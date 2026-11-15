@@ -2888,15 +2888,6 @@ button.room-tog:hover {
 .decks-third {
   position: relative;
 }
-/* Invisible input shield over the control surface only — the waveform lanes stay live so a
-   listener can still choose which deck to watch, zoom and expand. Taps on a control don't land. */
-.stage-lock {
-  position: absolute;
-  inset: 0;
-  z-index: 30;
-  background: transparent;
-  cursor: not-allowed;
-}
 
 /* ── Cue / loop pad layout per breakpoint ────────────────────────────────────
    DESKTOP: the cue + loop pads WIDEN to fill their row (drop the square cap) so

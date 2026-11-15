@@ -3217,8 +3217,8 @@ function AppBody() {
       // A watch-only passenger (joined but not driving) MIRRORS the session — it must
       // not load locally. Doing so both diverges its deck from the session AND poisons
       // roomLoadTarget so the snapshot can never restore the correct track (the "Deck B
-      // stuck on a different track" desync). The library lives outside the stage-lock
-      // overlay, so this is the one place that input still reaches us — gate it here.
+      // stuck on a different track" desync). The library lives outside the locked deck banks,
+      // so nothing in CSS stops this input — gate it here.
       if (room.enabled && !room.controlling) return;
       if (track.videoId) {
         roomLoadTarget.current[id] = track.videoId; // so the master's echo snapshot doesn't reload it
@@ -4543,18 +4543,18 @@ function AppBody() {
 
         {/* Middle third: the A↔B crossfader across the top, then the two decks'
             button banks side by side beneath it. */}
-        <div className="decks-third">
-        {/* Locked out (joined but not driving): the controls stay fully visible, we just swallow
-            pointer input over THEM. It used to cover the whole stage, which also swallowed the
-            two gestures that only LOOK: switching which deck is on screen, and zoom/expand. On a
-            phone the unfocused deck is display:none, so a listener was pinned to deck A with no
-            way to watch the host work the other one. Ruling 7ba93a22 separates the listener's
-            stream from the driver's by design — see everything, drive nothing — and looking is
-            the "see" half. The lanes police themselves: every driving gesture in DeckLane
-            early-returns on `locked`. */}
-        {room.enabled && !room.controlling && (
-          <div className="stage-lock" aria-hidden="true" />
-        )}
+        {/* ★ A LISTENER IS A CO-DJ WITH NO HANDS (operator, 2026-11-14: "the listener model is not
+            different from the copilot, they should be able to see all the changes live just no
+            control ability"). There used to be an invisible shield over this whole third, which
+            also swallowed every gesture that only LOOKS — on a phone the FX page opens only from a
+            tab tap, so a listener could never see the host's effects. The shield is gone. What
+            replaces it is narrower and opt-in: a locked deck's bank stays pointer-events:none, and
+            only the controls that change what THIS device is looking at (the chain chips, the FX
+            tabs, the page ✕) take input back (setup.css, `.bank.locked`). Anything new added to
+            a bank is inert to a listener by default. The board bar (mic, master, sampler, phones,
+            crossfader) has no look-only control, so for a listener it is inert whole. Behind both,
+            every mutating handler still refuses on `locked` itself. */}
+        <div className={`decks-third ${room.enabled && !room.controlling ? "listening" : ""}`}>
           <BoardBar
             master={{
               value: masterVol,

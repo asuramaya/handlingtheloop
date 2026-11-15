@@ -2,42 +2,44 @@ import { describe, test, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-// The listener's input shield, asserted against the stylesheets themselves — the same trick
+// What a listener can touch, asserted against the stylesheets themselves — the same trick
 // phoneBoardLayout.test.ts uses, because these are layout facts no unit test can reach.
 //
-// WHAT THIS PINS: the shield covers the CONTROLS, not the whole stage. It used to cover the
-// stage, and that also swallowed the gestures that only LOOK — choosing which deck is on screen
-// (on a phone the other one is display:none), zoom and expand. A listener could not watch the
-// host work the other deck.
+// THE MODEL (operator, 2026-11-14): a listener is a co-DJ with no hands. They see every change
+// live and can look anywhere — which deck, which chain, which effect, the phone's FX page — and
+// change nothing. There used to be an invisible shield over the whole control third, which also
+// took away looking: on a phone the FX page opens only from a tab tap, so a listener never saw the
+// host's effects. Now the locked bank is inert by default and a WHITELIST of look-only controls
+// takes input back.
 const css = (f: string) => readFileSync(resolve(__dirname, f), "utf8");
+const setup = css("setup.css");
 const fx = css("fx.css");
 const board = css("board.css");
+const app = readFileSync(resolve(__dirname, "../App.tsx"), "utf8");
 
-/** The selector block a rule lives in, for `prop`, searching from the rule's own declaration. */
-function blockFor(sheet: string, selector: string): string {
-  const at = sheet.indexOf(`${selector} {`);
-  expect(at, `${selector} not found`).toBeGreaterThan(-1);
-  return sheet.slice(at, sheet.indexOf("}", at));
-}
-
-describe("the listener input shield", () => {
-  test("is positioned against the CONTROLS region, not the whole stage", () => {
-    expect(blockFor(fx, ".decks-third")).toMatch(/position:\s*relative/);
-    // A bare `.stage { position: relative }` in this file is what scoped it to the whole stage.
-    expect(fx).not.toMatch(/\n\.stage \{[^}]*position:\s*relative/);
+describe("a listener looks but does not drive", () => {
+  test("no full-surface shield: it swallowed looking along with driving", () => {
+    expect(fx).not.toMatch(/\.stage-lock\s*\{/);
+    expect(app).not.toMatch(/className="stage-lock"/);
   });
 
-  test("still covers its container completely and outranks the deck surface", () => {
-    const shield = blockFor(fx, ".stage-lock");
-    expect(shield).toMatch(/position:\s*absolute/);
-    expect(shield).toMatch(/inset:\s*0/);
-    // Only the DECK SURFACE has to sit under it. Modal backdrops (40), the FX menu catcher (40)
-    // and the chin (5000) are deliberately above: an overlay a listener is allowed to use must
-    // not be swallowed, and none of them is reachable while the controls beneath are shielded.
-    const deckLayers = Array.from(board.matchAll(/(\.(?:bank|lane|lanes|deck)[^{]*)\{([^}]*)\}/g))
-      .flatMap(([, , body]) => Array.from(body.matchAll(/z-index:\s*(\d+)/g), (m) => Number(m[1])));
-    expect(deckLayers.length).toBeGreaterThan(0);
-    expect(Number(/z-index:\s*(\d+)/.exec(shield)?.[1])).toBeGreaterThan(Math.max(...deckLayers));
+  test("a locked bank is inert by default", () => {
+    expect(setup).toMatch(/\.bank\.locked,\s*\n\.xfader-bar\.locked \{[^}]*pointer-events:\s*none/);
+  });
+
+  test("ONLY the look-only controls take input back inside a locked bank", () => {
+    const back = Array.from(setup.matchAll(/((?:\.bank\.locked [^,{]+,?\s*)+)\{\s*pointer-events:\s*auto;?\s*\}/g))
+      .flatMap((m) => m[1].split(",").map((s) => s.trim()).filter(Boolean));
+    // Each one changes what THIS device shows, never the deck. Adding to this list is a decision
+    // about what a listener may do: check that the handler refuses on `locked` first.
+    expect(back.sort()).toEqual(
+      [".bank.locked .fx-chains", ".bank.locked .fx-chain:not(.add)", ".bank.locked .fx-tab:not(.fx-tab-add)", ".bank.locked .fx-page-close"].sort(),
+    );
+  });
+
+  test("the board bar has no look-only control, so a listener's is inert whole", () => {
+    expect(setup).toMatch(/\.decks-third\.listening \.board-bar \{[^}]*pointer-events:\s*none/);
+    expect(app).toMatch(/decks-third \$\{room\.enabled && !room\.controlling \? "listening" : ""\}/);
   });
 
   test("the phone really does hide the unfocused deck — which is why looking had to be freed", () => {

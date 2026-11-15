@@ -338,6 +338,23 @@
   pointer-events: none;
   opacity: 0.6;
 }
+/* ★ LOOKING IS NOT DRIVING (operator, 2026-11-14: a listener sees everything live, like a co-DJ,
+   and controls nothing). Inside a locked bank these, and ONLY these, take input back: each one
+   changes what this device is looking at (which chain is open, which effect is shown, the phone's
+   FX page and its ✕), never the deck. A whitelist on purpose, so a control added later is inert
+   to a listener until someone decides otherwise. Their handlers' mutating paths (long-press
+   menus, drags, presets) still refuse on `locked` in FxStrip. The chain scroller takes input
+   only so a long rack can be swiped; its reorder drag is one of those guarded paths. */
+.bank.locked .fx-chains,
+.bank.locked .fx-chain:not(.add),
+.bank.locked .fx-tab:not(.fx-tab-add),
+.bank.locked .fx-page-close {
+  pointer-events: auto;
+}
+/* A listener's board bar (mic, recorder, master, sampler, phones, crossfader) is inert whole. */
+.decks-third.listening .board-bar {
+  pointer-events: none;
+}
 
 /* "Listen live" button on a public /@handle profile when the host is broadcasting. */
 .listen-live-btn {

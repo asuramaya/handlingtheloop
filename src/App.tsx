@@ -16,7 +16,8 @@ import { crossfadeGainsDb } from "./components/Crossfader";
 import { BoardBar } from "./components/BoardBar";
 import { useSampler, deckPadBase } from "./components/useSampler";
 import { fxPadArg, fxPadIsOn, fxPadPress, fxPadRelease, padsForDeck } from "./components/fxPads";
-import { quantizedHotCue, quantizedJumpToCue, quantizedTogglePlay } from "./components/quantizedTransport";
+import { quantizedHotCue, quantizedJumpToCue, quantizedTogglePlay, transportNow } from "./components/quantizedTransport";
+import { deckAccess } from "./App/deckAccess";
 import { jogMode } from "./components/jogMode";
 import { markerStyleOf } from "./components/markerStyle";
 import { fetchMeta, searchYouTube } from "@htl/media";
@@ -815,6 +816,10 @@ function AppBody() {
   // controller drives both decks, a stepped-up listener only their one deck. Read through a
   // ref so the input handlers see the live value without re-subscribing.
   const canDriveDeckRef = useRef<(id: DeckId) => boolean>(() => true);
+  // ★ AND THE ONLY WAY AN INPUT PATH GETS A DECK TO CHANGE (deckAccess.ts): `decks.drive(id)` is
+  // null when this device may not drive it, `decks.local(id)` is this device's own feel. The ref
+  // above is read in exactly one place, here (deckAccess.test.ts).
+  const decks = useMemo(() => deckAccess(engine, (id) => canDriveDeckRef.current(id)), [engine]);
   // ★ AND THE BOARD-WIDE ONE, WHICH EXISTED AND NOTHING EVER ASKED. canDriveBoard has said since it
   // was written that the crossfader "needs FULL control — never a stage DJ, never a follower", and
   // its only consumer was a `locked:` prop driving pointer-events. dragCrossfade guarded on
@@ -986,8 +991,8 @@ function AppBody() {
     // is not a gate on what the button DOES. The other deck's owner clamps their own, on their own
     // device, from their own copy of this setting.
     (["A", "B"] as const).forEach((id) => {
-      if (!canDriveDeckRef.current(id)) return;
-      const deck = engine.deck(id);
+      const deck = decks.drive(id);
+      if (!deck) return;
       const clamped = Math.max(-next, Math.min(next, deck.tempo));
       if (clamped !== deck.tempo) {
         deck.setTempo(clamped);
@@ -1003,8 +1008,8 @@ function AppBody() {
     setSettings((s) => ({ ...s, pitchRange: next }));
     // Same rule as cycleTempoRange: never clamp a deck this device does not hold.
     (["A", "B"] as const).forEach((id) => {
-      if (!canDriveDeckRef.current(id)) return;
-      const deck = engine.deck(id);
+      const deck = decks.drive(id);
+      if (!deck) return;
       const clamped = Math.max(-next, Math.min(next, deck.pitch));
       if (clamped !== deck.pitch) {
         deck.setPitch(clamped);
@@ -1361,8 +1366,9 @@ function AppBody() {
       eqBypass: () => {
         const on = !engine.deck("A").eqBypassed;
         for (const d of ["A", "B"] as const) {
-          if (!canDriveDeckRef.current(d)) continue;
-          engine.deck(d).setEqBypass(on);
+          const deck = decks.drive(d);
+          if (!deck) continue;
+          deck.setEqBypass(on);
           emitRef.current({ kind: "toggle", deck: d, param: "eqBypass", value: on });
         }
         refresh();
@@ -1494,7 +1500,7 @@ function AppBody() {
         else if (libAct.kind === "sources") lib.setSourceNav(libAct.on);
         else {
           const target: DeckId = libAct.toOther ? (focused === "A" ? "B" : "A") : focused;
-          if (canDriveDeckRef.current(target)) lib.load(target);
+          if (decks.drive(target)) lib.load(target);
         }
         return;
       }
@@ -1515,8 +1521,8 @@ function AppBody() {
       const id = focused;
       // A stepped-up listener may only key their OWN deck (focus-toggle above still works,
       // so they can still look at the other one). A full controller drives both.
-      if (!canDriveDeckRef.current(id)) return;
-      const deck = engine.deck(id);
+      const deck = decks.drive(id);
+      if (!deck) return;
       // Read Shift off the event too: a fast Shift+key combo can fire before the
       // on-screen latch state commits; `shift` folds that latch in.
       const s = shift || e.shiftKey;
@@ -1561,13 +1567,12 @@ function AppBody() {
     document.documentElement.style.setProperty("--neon-cyan", ACCENT.A);
     document.documentElement.style.setProperty("--neon-pink", ACCENT.B);
     saveSettings(settings);
-    engine.deckA.setJogPhysics(settings.jogWeight, platterDrag(settings.jogWeight));
-    engine.deckB.setJogPhysics(settings.jogWeight, platterDrag(settings.jogWeight));
-    engine.deckA.setBendStrength(settings.jogBendStrength);
-    engine.deckB.setBendStrength(settings.jogBendStrength);
-    engine.deckA.setBendMax(settings.tempoRange / 100); // the ring bends within the tempo range
-    engine.deckB.setBendMax(settings.tempoRange / 100);
-    for (const d of [engine.deckA, engine.deckB]) {
+    // This device's own feel, set on both decks whoever drives them (decks.local, never gated).
+    for (const id of ["A", "B"] as const) {
+      const d = decks.local(id);
+      d.setJogPhysics(settings.jogWeight, platterDrag(settings.jogWeight));
+      d.setBendStrength(settings.jogBendStrength);
+      d.setBendMax(settings.tempoRange / 100); // the ring bends within the tempo range
       d.setVinylSpeed(true, settings.vinylBrakeTime, settings.vinylStartTime); // a time of 0 = instant
       d.setBackSpinLength(settings.backSpinLength);
       d.setSlip(settings.slip); // Slip is a scrub behaviour now, driven from Controls (not a per-deck button)
@@ -4141,8 +4146,21 @@ function AppBody() {
       try {
         // Two decks → one CarPlay transport: pause stops the mix, play resumes any
         // loaded deck (deck.play()/pause() are no-ops on an empty/already-matching deck).
-        ms.setActionHandler("play", wrap(() => { engine.deckA.play(); engine.deckB.play(); }));
-        ms.setActionHandler("pause", wrap(() => { engine.deckA.pause(); engine.deckB.pause(); }));
+        // ★ A LOCK-SCREEN PRESS IS AN INPUT LIKE ANY OTHER. It used to play or pause both decks
+        // locally, ungated and unannounced: a listener's headphone pause desynced their own decks
+        // from the room, and a host's left every guest playing. Now it drives only the decks this
+        // device may drive, and says what it did.
+        const transport = (go: "play" | "pause") => {
+          for (const id of ["A", "B"] as const) {
+            const deck = decks.drive(id);
+            if (!deck || !deck.duration || deck.playing === (go === "play")) continue; // empty, or already there
+            if (go === "play") deck.play();
+            else deck.pause();
+            emitRef.current(transportNow(deck, id));
+          }
+        };
+        ms.setActionHandler("play", wrap(() => transport("play")));
+        ms.setActionHandler("pause", wrap(() => transport("pause")));
         ms.playbackState = engine.deckA.playing || engine.deckB.playing ? "playing" : "paused";
       } catch {
         /* setActionHandler unsupported — ignore */

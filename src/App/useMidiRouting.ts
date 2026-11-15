@@ -2,7 +2,7 @@
 // agent owns this file instead of contending on App. PURE RELOCATION: the body is verbatim from
 // App (sed-extracted); the App spine arrives via `deps`, destructured to the original names so the
 // closure + its useCallback dep array are unchanged. Consumed by useMidi + useGamepad in App.
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { decideSpinFollow, SPIN_MAX_MS, SPIN_STILL_MS } from "./jogSpinFollow";
 import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from "react";
 import { EQ_MIN_DB, EQ_MAX_DB, cueBankBase, type Deck, type DeckId, type SmartFader } from "@htl";
@@ -14,6 +14,7 @@ import { pickupStep } from "./pickup";
 import { fxPadRelease, fxPadArg } from "../components/fxPads";
 import { quantizedPlay } from "../components/quantizedTransport";
 import { useSpine } from "./spine";
+import { deckAccess } from "./deckAccess";
 import { fxParamIntent } from "@htl/room/fxWire";
 
 /** Quantized loop-edge adjust on the jog: platter roll (track-seconds at 0.0025 s/tick) per beat
@@ -103,6 +104,10 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
     jogVinyl,
     latest,
   } = deps;
+  // Every deck this hook changes comes from `decks.drive(id)` (null when this device may not drive
+  // it), or from `decks.local(id)` for the jog hand's own feel. Never from the engine directly:
+  // deckAccess.test.ts holds this file to that.
+  const decks = useMemo(() => deckAccess(engine, (id) => canDriveDeckRef.current(id)), [engine, canDriveDeckRef]);
 
   // onMidiEvent-private accumulators (moved verbatim from App — used only by the dispatcher).
   const jogTouched = useRef<Record<DeckId, boolean>>({ A: false, B: false });
@@ -120,14 +125,14 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
   // performance.now() ms.
   const spinDrain = useRef<Record<DeckId, { lastTick: number; from: number } | null>>({ A: null, B: null });
   // The latest jog callbacks/engine, for the timer (which outlives any one render's closure).
-  const spinDeps = useRef({ engine, onJogEnd });
-  spinDeps.current = { engine, onJogEnd };
+  const spinDeps = useRef({ decks, onJogEnd });
+  spinDeps.current = { decks, onJogEnd };
   // End a follow: release the grab for real. The platter has settled, so JogEngine's coast starts
   // from the platter's actual (small or play-speed) velocity instead of a stale hand fling.
   const endSpinFollow = useCallback((id: DeckId) => {
     if (!spinFollow.current[id]) return;
     spinFollow.current[id] = null;
-    const deck = spinDeps.current.engine.deck(id);
+    const deck = spinDeps.current.decks.local(id);
     if (deck.grabbing) {
       if (deck.jogReturnsToPlay) spinDrain.current[id] = { lastTick: performance.now(), from: performance.now() };
       deck.scrubEnd();
@@ -143,7 +148,7 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
     (id: DeckId) => {
       const f = spinFollow.current[id];
       if (!f) return;
-      const deck = spinDeps.current.engine.deck(id);
+      const deck = spinDeps.current.decks.local(id);
       if (!deck.grabbing) {
         // Something else ended the grab (a transport action, a load): nothing left to hand back.
         spinFollow.current[id] = null;
@@ -188,7 +193,7 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
       // A stepped-up listener may drive ONLY their own deck — block control aimed at the
       // other one (navigation/zoom stay free). A deck-less control event targets `focused`.
       const evNav = ev.type === "zoom" || ev.type === "focus" || ev.type === "browse" || ev.type === "selector" || ev.type === "selectorHold" || ev.type === "library";
-      if (!evNav && !canDriveDeckRef.current((ev as { deck?: DeckId }).deck ?? focused)) return;
+      if (!evNav && !decks.drive((ev as { deck?: DeckId }).deck ?? focused)) return;
       // Map a 0..1 knob to dB with a centre detent at 0 dB (DJ EQ convention).
       const eqDb = (v: number) => (v < 0.5 ? EQ_MIN_DB * (0.5 - v) * 2 : EQ_MAX_DB * (v - 0.5) * 2);
       // Stem-volume knob curve: bottom = 0%, CENTRE = 100% (unity), top = 150% (overdrive).
@@ -254,7 +259,8 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
             break;
           }
           const id = ev.deck ?? focused;
-          const deck = engine.deck(id);
+          const deck = decks.drive(id);
+          if (!deck) break;
           // ★ THE GRID PAIR (operator, 2026-11-10): SHIFT + ◀ or ▶ steps the jump size on RELEASE, so
           // that pressing the other one while it is down can be the chord instead: both together
           // toggle grid lock, at the moment the second goes down, and then neither steps.
@@ -352,7 +358,8 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
           break;
         }
         case "beatjump": {
-          const deck = engine.deck(ev.deck);
+          const deck = decks.drive(ev.deck);
+          if (!deck) break;
           deck.beatJump(ev.beats);
           emitSeekTo(ev.deck, deck.position());
           refresh();
@@ -390,8 +397,10 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
             // (which reads the live param) actually moves. (No-op if the EQ tab is selected.)
             const fid = ev.deck ?? focused;
             const slot = fxSelRef.current[fid];
-            engine.deck(fid).setFxParam(slot, "mix", ev.value);
-            emitRef.current(fxParamIntent(engine.deck(fid), fid, slot, "mix", ev.value));
+            const fdeck = decks.drive(fid);
+            if (!fdeck) break;
+            fdeck.setFxParam(slot, "mix", ev.value);
+            emitRef.current(fxParamIntent(fdeck, fid, slot, "mix", ev.value));
             refresh();
             break;
           }
@@ -416,7 +425,8 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
             break;
           }
           const id = ev.deck ?? focused;
-          const deck = engine.deck(id);
+          const deck = decks.drive(id);
+          if (!deck) break;
           const ctl = emitRef.current;
           // ★ SHIFT + TEMPO FADER = KEY SHIFT (operator, 2026-11-06: "find a way to do key shifting,
           // possibly by using the same tempo slider during shift mode"), and ABSOLUTE like the tempo
@@ -546,7 +556,8 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
           // A relative encoder (endless knob) → nudge the target on the focused deck
           // from its CURRENT value by `delta` (a signed fraction of the full range).
           const id = ev.deck ?? focused;
-          const deck = engine.deck(id);
+          const deck = decks.drive(id);
+          if (!deck) break;
           const ctl = emitRef.current;
           const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
           const d = ev.delta;
@@ -603,7 +614,8 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
           // feel) when the unit is in vinyl/scratch mode. In non-vinyl mode the touch
           // is inert — the top plate just bends (jogTurn scratch:false handles motion),
           // so resting a finger to nudge no longer halts playback.
-          const deck = engine.deck(ev.deck);
+          const deck = decks.drive(ev.deck);
+          if (!deck) break;
           jogTouched.current[ev.deck] = ev.down;
           if (ev.down) spinDrain.current[ev.deck] = null; // the hand is back on the platter
           if (ev.down) {
@@ -635,7 +647,8 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
           // button picks which CC it sends): the SCRATCH stream moves the platter
           // (position); the BEND stream nudges the tempo (deck.bend self-routes to a
           // frame-search when paused). Latch the mode from whichever arrives.
-          const deck = engine.deck(ev.deck);
+          const deck = decks.drive(ev.deck);
+          if (!deck) break;
           const sec = ev.delta * SEC_PER_TICK;
           // Loop-edge fine-adjust armed (Shift+IN / Shift+OUT) → the platter repositions
           // the loop head rekordbox-style instead of scratching the track. Snap follows the
@@ -679,7 +692,8 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
           // Outer ring (never touched) → momentary pitch-bend / paused frame-search.
           // When loop-edge adjust is armed it repositions the loop head too (parity with
           // the top plate), so either rim or platter nudges the boundary rekordbox-style.
-          const deck = engine.deck(ev.deck);
+          const deck = decks.drive(ev.deck);
+          if (!deck) break;
           if (deck.adjusting) {
             loopAdjustJog(deck, ev.deck, ev.delta * SEC_PER_TICK);
             break;
@@ -730,7 +744,8 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
         case "jogSearch": {
           // SHIFT + jog → fast scan through the track (works playing or paused). A
           // coarse needle-drop, coalesced/streamed to session peers like a scrub seek.
-          const deck = engine.deck(ev.deck);
+          const deck = decks.drive(ev.deck);
+          if (!deck) break;
           const sec = ev.delta * SEARCH_SEC_PER_TICK;
           deck.needleDrop(sec);
           emitSeekTo(ev.deck, deck.position());
@@ -772,7 +787,7 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
           break;
       }
     },
-    [engine, refresh, settings.tempoRange, settings.pitchRange, settings.jogSensitivity, emitSeekTo, onJogStart, onJogEnd, emitJog, emitBend, room, focused, midiShift, focusShift, shiftLatched, shiftHeld, setZoomFor, toggleLibrary, closeLibrary, ensureSpinTimer, checkSpinFollow],
+    [engine, decks, refresh, settings.tempoRange, settings.pitchRange, settings.jogSensitivity, emitSeekTo, onJogStart, onJogEnd, emitJog, emitBend, room, focused, midiShift, focusShift, shiftLatched, shiftHeld, setZoomFor, toggleLibrary, closeLibrary, ensureSpinTimer, checkSpinFollow],
   );
 
   return { onMidiEvent };

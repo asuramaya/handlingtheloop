@@ -15,7 +15,7 @@ import { hotCueResultIntent } from "@htl/room/loopWire";
 type Emit = (i: Intent) => void;
 
 /** The transport intent for the deck's state right now, with where its head is. */
-function transportNow(deck: Deck, id: DeckId): Intent {
+export function transportNow(deck: Deck, id: DeckId): Intent {
   return { kind: "transport", deck: id, action: deck.playing ? "play" : "pause", position: deck.position() };
 }
 

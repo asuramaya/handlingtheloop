@@ -13,7 +13,8 @@ import { nextSkip, skipLabel, skipTitle, TEMPO_RANGES, PITCH_RANGES } from "@htl
 import { ValueCell } from "./ValueCell";
 import { useLongPress } from "./useLongPress";
 import { FxStrip, type FxStripCtl } from "./FxStrip";
-import { quantizedHotCue, quantizedJumpToCue, quantizedTogglePlay } from "./quantizedTransport";
+import { quantizedHotCue, quantizedTogglePlay } from "./quantizedTransport";
+import { cueDown, cueUp } from "./cueButton";
 import { jogMode } from "./jogMode";
 import { LevelFader } from "./LevelFader";
 
@@ -312,64 +313,24 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
     });
   // CUE-point action (set / jump-to-cue / START-on-shift). Shared by the plain CUE
   // button and — when a separate cue device is selected — the CUE fader's tap.
-  const cueAction = () => {
-    // ★ THE SITE THE WATCH-ONLY SWEEP ABOVE MISSED. Every branch below changes what THIS device
-    // plays — seek(0), jumpToCue, setCue — which the note above changePadMode names as exactly the
-    // violation: local divergence between a performer and a listener. CUE was reachable only
-    // through `.bank.locked { pointer-events: none }` and the stage shield, and that note says in
-    // its own words that a class sitting over a handler is not a guard.
-    //
-    // It matters NOW rather than eventually, because the listener FX fix (thread 3a1da460) removes
-    // one of those two blockers by design. DeckLane's onDrop was the same shape and became live the
-    // moment the shield moved (d29dcd1); this one is guarded before that happens, not after.
-    if (locked) return; // watch-only: see the lock note above changePadMode
-    if (shift) {
-      deck.seek(0);
-      emit({ kind: "transport", deck: id, action: "seek", position: 0 });
-    } else if (deck.playing) {
-      quantizedJumpToCue(deck, id, emit, refresh);
-    } else {
-      deck.setCue();
-      emit({ kind: "cue", deck: id, position: deck.cuePoint });
-    }
-  };
-  // CUE button HOLD = momentary preview from the cue point (CDJ "cue play"): paused + held
-  // past HOLD_MS plays from the cue while down; release snaps back (slip-aware previewRelease,
-  // the same primitive as the hot-cue hold). A quick tap stays the normal cueAction. Only
-  // arms when paused & un-shifted — holding while playing, or with Shift, is just a tap.
-  const cueHold = useRef<{ held: boolean; tmr: number } | null>(null);
-  const cueSuppress = useRef(false);
-  const cueDown = () => {
-    if (locked) return; // watch-only — the hold preview moves this device's playhead too
-    if (shift || deck.playing) return; // tap-only path (START / jump-to-cue) resolves on click
-    const rec = { held: false, tmr: 0 };
-    rec.tmr = window.setTimeout(() => {
-      rec.held = true;
-      deck.previewHold(deck.cuePoint); // play from the cue while held
-      // ★ The hold crosses (operator, 2026-11-11: session sync audit). It moves the playhead and
-      // starts playback; kept local, a follower's preview was undone by the anchor's next tick and
-      // an anchor's never reached anyone. The release carries the presser's slip (board `preview`).
-      emit({ kind: "board", deck: id, id: "preview", phase: "down", arg: deck.cuePoint });
-      refresh();
-    }, HOLD_MS);
-    cueHold.current = rec;
-  };
-  const cueEndHold = () => {
-    const rec = cueHold.current;
-    cueHold.current = null;
-    if (!rec) return;
-    clearTimeout(rec.tmr);
-    if (rec.held) {
-      deck.previewRelease(); // slip-aware return to the cue point
-      emit({ kind: "board", deck: id, id: "preview", phase: "up", arg: deck.slipping ? 1 : 0 });
-      cueSuppress.current = true; // the hold owned it — don't also set/jump on the trailing click
-      refresh();
-    }
-  };
-  const cueClick = () => {
-    if (cueSuppress.current) { cueSuppress.current = false; return; }
-    cueAction(); // quick tap (or the play/shift tap-only path)
+  // ★ CUE IS ONE STATE MACHINE FOR EVERY SURFACE (cueButton.ts, rekordbox / FLX4 rules): playing →
+  // back to the mark and pause; paused elsewhere → set the mark; paused ON the mark → play while held,
+  // release returns. The press does the work and the release ends a hold; there is no hold delay any
+  // more, so taps at the mark each play a burst from it. Watch-only decks never reach it (`locked`).
+  const cuePress = () => {
+    if (locked) return; // watch-only: the cue moves this device's playhead
+    cueDown(deck, id, emit, shift);
     refresh();
+  };
+  const cueRelease = () => {
+    if (locked) return;
+    cueUp(deck, id, emit);
+    refresh();
+  };
+  // The CUE fader's tap (a separate cue device): a press and its release, at once.
+  const cueAction = () => {
+    cuePress();
+    cueRelease();
   };
 
   return (
@@ -786,11 +747,13 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
           ) : (
             <button
               className="hw-btn cue"
-              title={shift ? "Jump to start" : "Cue — tap to set/jump, hold to preview from the cue"}
-              onPointerDown={cueDown}
-              onPointerUp={cueEndHold}
-              onPointerLeave={cueEndHold}
-              onClick={cueClick}
+              title={shift ? "Jump to start" : "Cue — playing: back to the mark and pause · paused: set the mark · on the mark: hold to play from it"}
+              onPointerDown={(e) => {
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+                cuePress();
+              }}
+              onPointerUp={cueRelease}
+              onPointerCancel={cueRelease}
             >
               {shift ? "START" : "CUE"}
               <span className="kbd">C</span>

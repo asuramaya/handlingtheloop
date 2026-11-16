@@ -2287,6 +2287,10 @@ export class Deck {
     this.seek(Math.max(0, Math.min(this._duration, pos)));
     if (!this._playing) this.play();
   }
+  /** PLAY pressed during a preview hold: keep playing from here; the release no longer returns. */
+  previewCommit() {
+    this.previewAnchor = null;
+  }
   /** Release a preview hold: SLIP on (and we were playing) → snap to the shadow and keep
    *  playing (the hold was a non-destructive roll); else return to the pre-press position
    *  and restore the prior play state (classic cue-preview). */

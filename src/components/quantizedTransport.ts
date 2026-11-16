@@ -1,6 +1,7 @@
 import type { Deck, DeckId } from "@htl";
 import type { Intent } from "@htl/room/protocol";
 import { hotCueResultIntent } from "@htl/room/loopWire";
+import { playOverCue } from "./cueButton";
 
 // The user's play / CUE / hot cue, QUANTIZED when the deck's grid lock is on (Deck.quantized,
 // quantize.ts). One definition shared by every surface that has these buttons (keyboard, the board,
@@ -21,6 +22,11 @@ export function transportNow(deck: Deck, id: DeckId): Intent {
 
 /** Play / pause. A start waits for its moment; pressing again while it waits calls it off. */
 export function quantizedTogglePlay(deck: Deck, id: DeckId, emit: Emit, after?: () => void): void {
+  // PLAY while CUE is held: carry on playing instead of toggling the preview off (cueButton.ts).
+  if (playOverCue(deck, id, emit)) {
+    after?.();
+    return;
+  }
   if (deck.quantizePending) {
     deck.cancelQuantized();
     after?.();

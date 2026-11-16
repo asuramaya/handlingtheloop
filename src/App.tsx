@@ -16,7 +16,8 @@ import { crossfadeGainsDb } from "./components/Crossfader";
 import { BoardBar } from "./components/BoardBar";
 import { useSampler, deckPadBase } from "./components/useSampler";
 import { fxPadArg, fxPadIsOn, fxPadPress, fxPadRelease, padsForDeck } from "./components/fxPads";
-import { quantizedHotCue, quantizedJumpToCue, quantizedTogglePlay, transportNow } from "./components/quantizedTransport";
+import { quantizedHotCue, quantizedTogglePlay, transportNow } from "./components/quantizedTransport";
+import { cueDown, cueUp } from "./components/cueButton";
 import { deckAccess } from "./App/deckAccess";
 import { jogMode } from "./components/jogMode";
 import { markerStyleOf } from "./components/markerStyle";
@@ -1203,17 +1204,9 @@ function AppBody() {
           quantizedTogglePlay(deck, id, (i) => emitRef.current(i), refresh); // grid lock = quantized start
         }
       },
-      cue: (deck, id, s) => {
-        if (s) {
-          deck.seek(0);
-          emitRef.current({ kind: "transport", deck: id, action: "seek", position: 0 });
-        } else if (deck.playing) {
-          quantizedJumpToCue(deck, id, (i) => emitRef.current(i), refresh);
-        } else {
-          deck.setCue();
-          emitRef.current({ kind: "cue", deck: id, position: deck.cuePoint });
-        }
-      },
+      // CUE (cueButton.ts, rekordbox / FLX4 rules): the press; the key's and the controller's
+      // release end a hold through cueUp.
+      cue: (deck, id, s) => cueDown(deck, id, (i) => emitRef.current(i), s),
       sync: (deck, id, s) => {
         if (s) {
           deck.setTempo(0);
@@ -1554,6 +1547,9 @@ function AppBody() {
       // Read Shift off the event too: a fast Shift+key combo can fire before the
       // on-screen latch state commits; `shift` folds that latch in.
       const s = shift || e.shiftKey;
+      // A held CUE key auto-repeats; a repeat must not count as a new press (it would start a preview
+      // the moment Back Cue had stopped on the mark).
+      if (actionId === "cue" && e.repeat) return;
       // In the flight recorder, so a debug report shows what each key press was taken to mean
       // (operator, 2026-11-15: arrows "buggy", loop edges that would not line up).
       event("key", { code: e.code, action: actionId, deck: id, shift: s, repeat: e.repeat, adjusting: deck.adjusting, loop: !!deck.loop?.active });
@@ -1565,6 +1561,16 @@ function AppBody() {
     // decides whether it was a tap (stay latched) or a hold (let go).
     const onKeyRelease = (e: KeyboardEvent) => {
       const actionId = keyIndex.get(e.code);
+      if (actionId === "cue") {
+        // The CUE key's release ends a hold on the mark (cueButton.ts). Both decks: focus may have
+        // moved while it was held, and a preview left running is a deck that will not stop.
+        for (const d of ["A", "B"] as DeckId[]) {
+          const deck = decks.drive(d);
+          if (deck) cueUp(deck, d, (i) => emitRef.current(i));
+        }
+        refresh();
+        return;
+      }
       if (!actionId?.startsWith("hotcue")) return;
       const i = Number(actionId.slice(6)) - 1;
       if (!(i >= 0 && i < 8)) return;

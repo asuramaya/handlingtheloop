@@ -14,6 +14,7 @@ import { pickupStep } from "./pickup";
 import { fxPadRelease, fxPadArg } from "../components/fxPads";
 import { quantizedPlay } from "../components/quantizedTransport";
 import { useSpine } from "./spine";
+import { cueUp } from "../components/cueButton";
 import { deckAccess } from "./deckAccess";
 import { fxParamIntent } from "@htl/room/fxWire";
 
@@ -288,6 +289,13 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
           // LOOP / FX, which latch. Every other action ignores the release (it already acted on
           // press). Handle it BEFORE the pad-bank switch so a release never reflows the pad mode.
           if (ev.pressed === false) {
+            // The CUE button's release ends a hold on the mark (cueButton.ts). It used to be dropped
+            // with every other release, so the controller's CUE could never play from the mark.
+            if (ev.action === "cue") {
+              cueUp(deck, id, (i) => emitRef.current(i));
+              refresh();
+              break;
+            }
             const rel = /^hotcue(\d)$/.exec(ev.action);
             if (rel) {
               const i = Number(rel[1]) - 1;

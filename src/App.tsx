@@ -1,7 +1,7 @@
 import { separationForces, type SeparatePurpose } from "./App/separatePurpose";
 import { canArmAutoMix } from "./htl/automix/autoMixAuthority";
 import { DeckPlayingContext } from "./components/lib/deckPlaying";
-import { setBeatlockMax, BEATLOCK_ANY, beatPhase } from "./htl/analysis";
+import { setBeatlockMax, BEATLOCK_ANY, beatPhase, commonPhaseError } from "./htl/analysis";
 import { canDriveDeck as canDriveDeckFor, canDriveBoard as canDriveBoardFor } from "./App/drivePermission";
 import type { StemAckState } from "./htl/room/protocol";
 // The requester's stall limit and the host's heartbeat are one invariant with two owners, so both
@@ -3886,6 +3886,14 @@ function AppBody() {
         focused,
         A: d(engine.deckA, "A"),
         B: d(engine.deckB, "B"),
+        // B's beat against A's, in beats, folded for a half/double-time pair (what SYNC's lock reads)
+        phaseErr: (() => {
+          const a = engine.deckA, b = engine.deckB;
+          if (!a.beatgrid || !b.beatgrid) return null;
+          const fold = (b.effectiveRate * b.beatgrid.bpm) / (a.effectiveRate * a.beatgrid.bpm);
+          const at = (x: Deck) => beatPhase(x.beatgrid!, x.position() - (x.playing ? lat * x.effectiveRate : 0));
+          return commonPhaseError(at(b), at(a), fold);
+        })(),
         // AUTO's own view: what the Mix-in chip is drawn from (the loop-timer race, 2026-11-14).
         auto: (() => {
           const st = mixerRef.current?.getStatus();

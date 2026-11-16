@@ -66,3 +66,19 @@ describe("phaseAlignedStart: a synced deck starts in phase", () => {
     expect(phaseAlignedStart({ grid: comb(120, 0), pos: 10, rate: 1 }, { ...master, grid: bad })).toBe(10);
   });
 });
+
+describe("a synced start from the very top of the track (operator, 2026-11-15)", () => {
+  it("moves FORWARD to the next in-phase point instead of clamping to 0 off the beat", () => {
+    // The follower's top (pos 0) sits 0.855 into its beat (first beat at 0.07, 124 bpm); the master
+    // is 0.75 into its beat, so the NEAREST in-phase point is a tenth of a beat BEFORE the top.
+    const master = { grid: comb(128, 0.31), pos: 0.31 + 100.75 * (60 / 128), rate: 1 };
+    const sg = comb(124, 0.07);
+    expect(beatPhase(sg, 0)).toBeCloseTo(0.855, 2);
+    const rate = 128 / 124;
+    const self = { grid: sg, pos: 0, rate };
+    const at = phaseAlignedStart(self, master);
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(at).toBeLessThan(sg.interval); // the next in-phase point, within a beat of the top
+    expect(Math.abs(err({ ...self, pos: at }, master))).toBeLessThan(1e-3); // and actually in phase
+  });
+});

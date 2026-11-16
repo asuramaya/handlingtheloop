@@ -1533,10 +1533,9 @@ export class AudioEngine {
       { grid: me.beatgrid, pos, rate: me.rate },
       { grid: them.beatgrid, pos: them.position(), rate: them.rate },
     );
-    if (next !== pos) {
-      this.syncIntegral = 0; // a fresh, already-aligned start: the PI starts from zero
-      trace("sync.start", { deck: id, from: +pos.toFixed(3), to: +next.toFixed(3) });
-    }
+    if (next !== pos) this.syncIntegral = 0; // a fresh, already-aligned start: the PI starts from zero
+    // An EVENT, not a trace: a synced start that lands off the beat is the thing a debug report needs.
+    event("sync.start", { deck: id, from: +pos.toFixed(3), to: +next.toFixed(3) });
     return next;
   }
 
@@ -1584,6 +1583,11 @@ export class AudioEngine {
       const pos = slave.position();
       if (target - pos > bar.length / 2) target -= bar.length;
       else if (pos - target > bar.length / 2) target += bar.length;
+      // ★ BEFORE THE TOP OF THE TRACK IS NOT A PLACE (operator, 2026-11-15: decks that will not line
+      // up). A deck parked at 0 found its nearest in-phase point a fraction of a bar BEHIND the
+      // start; seek() clamped it to 0, so it started off the beat and the slow lock had to drag it
+      // in. The next in-phase point forward is just as in phase.
+      while (target < 0) target += bar.length;
       slave.seek(target);
       this.alignSeek = { deck: sid, pos: slave.position() };
     } else {

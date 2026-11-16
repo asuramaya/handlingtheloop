@@ -45,5 +45,10 @@ export function phaseAlignedStart(self: AlignSide, other: AlignSide): number {
     // a grid oddity pushed it further than the nearest in-phase point can be: do not move at all
     return self.pos;
   }
-  return Math.max(0, pos);
+  // ★ The nearest in-phase point can lie BEFORE the top of the track (a deck parked at 0, ahead of
+  // its first beat). Clamping it to 0 started the deck off the beat, which is exactly what this
+  // function exists to prevent (measured: every first play from the top landed off). The next one
+  // forward is just as in phase; take that.
+  while (pos < 0) pos += audibleInterval;
+  return pos;
 }

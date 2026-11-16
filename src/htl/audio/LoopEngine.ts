@@ -5,7 +5,9 @@
 // forwarding getters (`get loop()` → `this.loops.loop`) + thin delegator methods, so every
 // existing `deck.loop` reader and `deck.setBeatLoop()` caller is unchanged.
 import type { Beatgrid } from "../analysis/analyze";
-import { beatTimeOffset, nearestBeat } from "../analysis/analyze";
+import { beatTimeOffset } from "../analysis/analyze";
+import { snapToGrid, stepOnGrid } from "./gridSnap";
+import { event } from "../debug/trace";
 
 /** Pads per hot-cue bank, and the number of hot cues (two banks: CUE 1–8, CUE 2 9–16). */
 export const HOT_CUE_BANK = 8;
@@ -51,6 +53,8 @@ export interface LoopHost {
   playing(): boolean;
   loaded(): boolean;
   quantize(): boolean;
+  /** The snap grid in beats (gridSnap.snapUnit of the deck's grid size): 1, or the sub-grid. */
+  snapUnit?(): number;
   /** Fired after EVERY local loop mutation so the App can broadcast the absolute result to a
    *  session. Never fired by the apply* paths (a peer's result, a snapshot, a tick heal). */
   onLoopEdit(edit: LoopEdit): void;
@@ -83,6 +87,8 @@ export class LoopEngine {
     const seek = this.seeked;
     this.seeked = null;
     this.host.onLoopEdit({ action, ...(beats != null ? { beats } : {}), ...(seek != null ? { seek } : {}) });
+    const l = this.loop;
+    event("loop.edit", { action, start: l ? +l.start.toFixed(3) : null, end: l ? +l.end.toFixed(3) : null, active: !!l?.active, inPoint: this.loopInPoint == null ? null : +this.loopInPoint.toFixed(3), adjusting: this.adjusting });
   }
   /** The absolute loop state — what a session broadcast carries. */
   loopState(): LoopState {
@@ -123,10 +129,23 @@ export class LoopEngine {
     this.loopInPoint = null;
   }
 
+  private unit(): number {
+    return this.host.snapUnit?.() ?? 1;
+  }
+  /** Snap to the grid the waveform draws: the sub-grid when the grid size is under a beat
+   *  (gridSnap.ts; it used to be whole beats only, whatever the screen showed). */
   private snap(t: number): number {
     const g = this.host.beatgrid();
     if (!g) return t;
-    return nearestBeat(g, t); // dynamic grid aware (falls back to the uniform comb)
+    return snapToGrid(g, t, this.unit());
+  }
+  /** The shortest loop allowed from `start`: one grid unit under grid lock, a sixteenth of a beat
+   *  without. ★ An edge pushed onto the other used to be clamped to a 1 ms loop, which plays as a
+   *  1 kHz buzz (operator: "a horrible screech"). */
+  private minLoop(start: number): number {
+    const g = this.host.beatgrid();
+    if (this.host.quantize() && g) return Math.max(1e-3, stepOnGrid(g, start, this.unit(), this.unit()) - start);
+    return (g?.interval ?? 0.5) / 16;
   }
   private maybeSnap(t: number): number {
     return this.host.quantize() ? this.snap(t) : t;
@@ -226,7 +245,7 @@ export class LoopEngine {
     const t = this.maybeSnap(this.host.position());
     if (this.loop?.active) {
       this.host.reanchorClock(); // phase-lock the playhead across the in-point nudge
-      this.loop.start = Math.min(t, this.loop.end - 1e-3);
+      this.loop.start = Math.min(t, this.loop.end - this.minLoop(t));
       this.loop.beats = this.loopBeats(this.loop);
       this.applyLoop();
       if (this.host.playing() && this.host.position() < this.loop.start) this.seekTo(this.loop.start);
@@ -256,7 +275,7 @@ export class LoopEngine {
     // pressed within half a beat of IN landed on the same beat and the loop was silently dropped,
     // spending the in-point. The shortest loop the grid can make is one beat; make that.
     const g = this.host.beatgrid();
-    if (this.host.quantize() && g && end <= start + 1e-3) end = beatTimeOffset(g, start, 1);
+    if (this.host.quantize() && g && end <= start + 1e-3) end = start + this.minLoop(start);
     if (end <= start) return void this.edited("out"); // the in-point is spent either way: say so
     this.loop = { active: true, start, end, beats: 0 };
     this.loop.beats = this.loopBeats(this.loop);
@@ -310,17 +329,28 @@ export class LoopEngine {
    *  = forward. Used to move a loop a bar/beat at a time without resizing it. */
   moveLoop(beats: number) {
     if (!this.loop) return;
-    const interval = this.host.beatgrid()?.interval ?? 60 / 120;
-    const len = this.loop.end - this.loop.start;
-    let start = this.loop.start + beats * interval;
-    if (start < 0) start = 0;
-    if (start + len > this.host.duration()) start = Math.max(0, this.host.duration() - len);
+    const g = this.host.beatgrid();
+    const interval = g?.interval ?? 60 / 120;
+    // ★ ALONG THE REAL GRID, both edges (gridSnap.stepOnGrid). n × the AVERAGE beat put a moved loop
+    // a little further off the lines with every press on a tracked grid ("cannot get it to line up").
+    let start = g ? stepOnGrid(g, this.loop.start, beats, this.unit()) : this.loop.start + beats * interval;
+    let end = g ? stepOnGrid(g, this.loop.end, beats, this.unit()) : this.loop.end + beats * interval;
+    if (!(end > start)) end = start + (this.loop.end - this.loop.start);
+    const len = end - start;
+    if (start < 0) {
+      start = 0;
+      end = len;
+    }
+    if (end > this.host.duration()) {
+      end = this.host.duration();
+      start = Math.max(0, end - len);
+    }
     this.host.reanchorClock(); // phase-lock the playhead across the loop move
-    this.loop = { ...this.loop, start, end: start + len };
+    this.loop = { ...this.loop, start, end };
     this.applyLoop();
     if (this.host.playing() && this.loop.active) {
       const pos = this.host.position();
-      if (pos < start || pos > start + len) this.seekTo(start);
+      if (pos < start || pos > end) this.seekTo(start);
     }
     this.edited("bounds");
   }
@@ -419,7 +449,9 @@ export class LoopEngine {
     if (this.loop?.active) this.host.reanchorClock(); // phase-lock the playhead before reshaping the live loop
     if (this.adjusting === "in") {
       if (this.loop) {
-        this.loop.start = Math.min(pos, this.loop.end - 1e-3);
+        // never closer to OUT than one grid unit: the old 1 ms floor buzzed (see minLoop)
+        const lim = this.host.quantize() && this.host.beatgrid() ? stepOnGrid(this.host.beatgrid()!, this.loop.end, -this.unit(), this.unit()) : this.loop.end - this.minLoop(this.loop.start);
+        this.loop.start = Math.min(pos, lim);
         this.loop.beats = this.loopBeats(this.loop);
         this.applyLoop();
         if (this.host.playing() && this.host.position() < this.loop.start) this.seekTo(this.loop.start);
@@ -427,7 +459,7 @@ export class LoopEngine {
         this.loopInPoint = pos;
       }
     } else if (this.adjusting === "out" && this.loop) {
-      this.loop.end = Math.max(pos, this.loop.start + 1e-3);
+      this.loop.end = Math.max(pos, this.loop.start + this.minLoop(this.loop.start));
       this.loop.beats = this.loopBeats(this.loop);
       this.applyLoop();
     }
@@ -458,7 +490,9 @@ export class LoopEngine {
     this.adjustRaw = null;
     const g = this.host.beatgrid();
     if (this.host.quantize() && g) {
-      this.setAdjustPos(beatTimeOffset(g, cur, units));
+      // ★ Stepped on the fractional index (gridSnap.stepOnGrid): from the beat AT OR BEFORE the edge
+      // (beatTimeOffset), an edge a float hair under its line stepped back TWO beats ("overshoots").
+      this.setAdjustPos(stepOnGrid(g, cur, units, this.unit()));
     } else {
       const interval = g?.interval ?? 60 / 120;
       this.setAdjustPos(cur + units * interval * ADJUST_FINE_BEATS);

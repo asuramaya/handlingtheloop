@@ -1,4 +1,5 @@
 import type { ScratchKind } from "./scratchPatterns";
+import { snapUnit, beatIndexAt, timeAtBeatIndex } from "./gridSnap";
 import type { Beatgrid, KeyInfo, Pyramid, PyramidLevel } from "../analysis/analyze";
 import { perfWork } from "../debug/perfCapture";
 import { barAnchor, beatTimeOffset, shiftKey } from "../analysis/analyze";
@@ -491,6 +492,7 @@ export class Deck {
       playing: () => this._playing,
       loaded: () => this._loaded,
       quantize: () => this.quantizeOn,
+      snapUnit: () => snapUnit(this.skipBeats),
       onLoopEdit: (edit) => this.onLoopEdit?.(edit),
     });
     // The FX rack is the deck's channel-strip device chain. The EQ is the first
@@ -2321,8 +2323,10 @@ export class Deck {
     // can equal where we already are, leaving the jump stuck (the deck-B "jog forward dead"
     // bug: its skip was 0.5). The local interval = the gap between this beat and the next,
     // valid on a dynamic grid too; scaling it by `beats` always advances by the skip amount.
-    const interval = beatTimeOffset(g, pos, 1) - beatTimeOffset(g, pos, 0);
-    this.seek(pos + beats * interval);
+    // ★ COUNTED ON THE REAL GRID (gridSnap): the fractional beat index moves by exactly `beats`, so
+    // a jump keeps its place in the beat on a tracked grid that drifts. The local interval × beats
+    // it replaced landed a 16-beat jump a fraction of a beat off wherever the tempo moved.
+    this.seek(timeAtBeatIndex(g, beatIndexAt(g, pos) + beats));
   }
 
   /** Jump to the next (dir>0) / previous (dir<0) phrase boundary — an 8/16/32-bar

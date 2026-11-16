@@ -371,8 +371,14 @@ function AppBody() {
   // action like focusToggle — it is not a deck's, so it is handled before the deck dispatch below.
   const micToggleRef = useRef<(() => void) | null>(null);
   const [zoom, setZoom] = useState<Record<DeckId, number>>({ A: 8, B: 8 }); // per-deck waveform zoom (real seconds)
-  const setZoomFor = useCallback((id: DeckId, next: number) => {
-    setZoom((z) => ({ ...z, [id]: next }));
+  // ★ ONE ZOOM FOR BOTH LANES (operator, 2026-11-15: "zoom and lining up the zoom levels so the
+  // grids align"). Zoom is real seconds across the lane, so two tempo-matched decks at the SAME zoom
+  // draw their beats at the same spacing and the grids overlay. It was per deck: zooming one lane (a
+  // wheel, a pinch, the keys, the FLX4) left the other at its old scale, and only engaging SYNC copied
+  // one to the other. rekordbox has one zoom for both decks; so does this now, from every surface.
+  // `id` is kept so callers still say where the zoom came from.
+  const setZoomFor = useCallback((_id: DeckId, next: number) => {
+    setZoom({ A: next, B: next });
   }, []);
   // SYNC toggle: engage/flip/release the master-slave lock. On ENGAGE (this deck
   // became the slave) also match its zoom to the master's — with tempos locked and
@@ -1548,6 +1554,9 @@ function AppBody() {
       // Read Shift off the event too: a fast Shift+key combo can fire before the
       // on-screen latch state commits; `shift` folds that latch in.
       const s = shift || e.shiftKey;
+      // In the flight recorder, so a debug report shows what each key press was taken to mean
+      // (operator, 2026-11-15: arrows "buggy", loop edges that would not line up).
+      event("key", { code: e.code, action: actionId, deck: id, shift: s, repeat: e.repeat, adjusting: deck.adjusting, loop: !!deck.loop?.active });
       HANDLERS[actionId]?.(deck, id, s);
       refresh();
     };
@@ -3876,6 +3885,9 @@ function AppBody() {
         // where the audible playhead sits in its beat [0,1), and whether a nudge put SYNC on tempo-only
         beat: x.beatgrid ? beatPhase(x.beatgrid, x.position() - (x.playing ? lat * x.effectiveRate : 0)) : null,
         phaseFree: x.syncPhaseFree,
+        skip: x.skipBeats, // grid size (beats)
+        adjusting: x.adjusting,
+        grid: x.quantizing,
       });
       return {
         wall: performance.timeOrigin + performance.now(),
@@ -3886,6 +3898,7 @@ function AppBody() {
         focused,
         A: d(engine.deckA, "A"),
         B: d(engine.deckB, "B"),
+        zoom: { ...latest.current.zoom }, // each lane's window, real seconds (one zoom since 2026-11-15)
         // B's beat against A's, in beats, folded for a half/double-time pair (what SYNC's lock reads)
         phaseErr: (() => {
           const a = engine.deckA, b = engine.deckB;

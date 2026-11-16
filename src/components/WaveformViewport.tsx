@@ -131,6 +131,15 @@ function stemMask(_deck: Deck, st: Record<string, Pyramid> | null): string {
 
 // hex (#rgb / #rrggbb) → rgba() string at the given alpha; passes other inputs
 // through unchanged so named/rgb colours still work.
+/** The colour mixed toward white by `k` (0 = unchanged, 1 = white), as an rgba at alpha `a`. */
+function lightRgba(hex: string, k: number, a: number): string {
+  let h = hex.replace("#", "").trim();
+  if (h.length === 3) h = h.split("").map((c) => c + c).join("");
+  const n = parseInt(h, 16);
+  if (h.length !== 6 || Number.isNaN(n)) return `rgba(255, 255, 255, ${a})`;
+  const mix = (c: number) => Math.round(c + (255 - c) * k);
+  return `rgba(${mix((n >> 16) & 255)}, ${mix((n >> 8) & 255)}, ${mix(n & 255)}, ${a})`;
+}
 function rgba(hex: string, a: number): string {
   let h = hex.replace("#", "").trim();
   if (h.length === 3) h = h.split("").map((c) => c + c).join("");
@@ -1176,14 +1185,43 @@ export function WaveformViewport(props: WaveformViewportProps) {
       // Beat grid weight (Settings ▸ Markers): widths scale, and above 1× the ink deepens too.
       const gw = Math.max(0.25, p.markerStyle?.grid ?? 1);
       const ga = (a: number) => Math.min(1, gw > 1 ? a * gw : a);
-      const subCol = (f: number) => rgba(p.markerColor, ga(GRID_ALPHA.sub) * f);
-      const beatCol = (f: number) => rgba(p.markerColor, ga(GRID_ALPHA.beat) * f);
-      const barCol = (f = 1) => rgba(p.markerColor, ga(GRID_ALPHA.bar) * f);
+      // ★ THE GRID HAS TO READ OVER A SOLID WAVE (operator, 2026-11-15: "the grid lines in single
+      // track mode are near invisible", against a rekordbox screenshot). Lines in the marker colour
+      // at 22-52% alpha vanished into a dense full-mix waveform: same family of hue, no contrast,
+      // no gaps to show through (the stem lanes have black between their waves, which is why the
+      // grid read there). rekordbox does two things this now does too:
+      //   • the line through the wave is a LIGHT core with a thin dark edge either side, so it
+      //     reads on a bright wave and on black alike;
+      //   • every beat gets a TICK at the lane's top and bottom edge, the bar a longer one in the
+      //     marker colour, where the wave is quietest: the ruler stays legible whatever the music
+      //     draws underneath it.
+      // The line weights (GRID_ALPHA / GRID_W, swept in gridLod.test.ts) are unchanged; the core is
+      // lightened and cased instead of made heavier, so the density work there still holds.
+      const subCol = (f: number) => lightRgba(p.markerColor, 0.6, ga(GRID_ALPHA.sub) * f);
+      const beatCol = (f: number) => lightRgba(p.markerColor, 0.6, Math.min(1, ga(GRID_ALPHA.beat) * 1.7) * f);
+      const barCol = (f = 1) => lightRgba(p.markerColor, 0.45, Math.min(1, ga(GRID_ALPHA.bar) * 1.5) * f);
+      const casing = { bar: 0.5, beat: 0.32, sub: 0 };
+      const TICK = { bar: 11 * dpr, beat: 6 * dpr };
 
-      const vline = (t: number, wpx: number, color: string, top = 0, frac = 1) => {
+      const vline = (t: number, wpx: number, color: string, top = 0, frac = 1, edge = 0) => {
         if (t < 0 || t > dur || t < left || t > right) return;
+        const x = toX(t);
+        const cw = Math.max(1, wpx * gw * dpr);
+        if (edge > 0) {
+          ctx.fillStyle = `rgba(0, 0, 0, ${edge})`;
+          ctx.fillRect(x - cw / 2 - dpr, top, cw + 2 * dpr, h * frac);
+        }
         ctx.fillStyle = color;
-        ctx.fillRect(toX(t) - (wpx * gw * dpr) / 2, top, Math.max(1, wpx * gw * dpr), h * frac);
+        ctx.fillRect(x - cw / 2, top, cw, h * frac);
+      };
+      /** The edge ticks: top and bottom of the lane, opaque, so the ruler survives any wave. */
+      const ticks = (t: number, len: number, color: string) => {
+        if (t < 0 || t > dur || t < left || t > right) return;
+        const x = toX(t);
+        const tw = Math.max(1, 1.5 * dpr);
+        ctx.fillStyle = color;
+        ctx.fillRect(x - tw / 2, 0, tw, len);
+        ctx.fillRect(x - tw / 2, h - len, tw, len);
       };
       // Time of a (possibly fractional) beat index — interpolated between tracked beats so
       // sub-beat / coarse lines ride the real groove; extrapolated past the ends.
@@ -1212,7 +1250,9 @@ export function WaveformViewport(props: WaveformViewportProps) {
         if (t > right) break;
         // A line that belongs to the COARSE tier is solid; a half-step line rides the fade.
         const onCoarse = ((b / barStep) | 0) * barStep === b;
-        vline(t, GRID_W.bar, barCol(onCoarse ? 1 : halfFade));
+        const bf = onCoarse ? 1 : halfFade;
+        vline(t, GRID_W.bar, barCol(bf), 0, 1, casing.bar * bf);
+        ticks(t, TICK.bar, rgba(p.markerColor, bf));
         // Only the coarse tier is ever labelled — numbering the fading half-steps would double
         // the label density for the length of every transition, which is the noisiest possible
         // moment to do it.
@@ -1231,7 +1271,10 @@ export function WaveformViewport(props: WaveformViewportProps) {
         const drawFine = (i: number, t: number) => {
           if (subFade > 0) for (let j = 1; j < subs; j++) vline(beatTimeAt(i + j / subs), GRID_W.sub, sc);
           const isBar = (((i - downbeat) % beatsPerBar) + beatsPerBar) % beatsPerBar === 0;
-          if (!isBar && beatFade > 0) vline(t, GRID_W.beat, bc);
+          if (!isBar && beatFade > 0) {
+            vline(t, GRID_W.beat, bc, 0, 1, casing.beat * beatFade);
+            ticks(t, TICK.beat, `rgba(255, 255, 255, ${0.85 * beatFade})`);
+          }
         };
         if (beats && beats.length >= 2) {
           let lo = 0;

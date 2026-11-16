@@ -2663,3 +2663,18 @@ body.no-glow .hw-btn.shift.on {
     min-width: 34px;
   }
 }
+
+/* ★ A PRESS FROM THE CONTROLLER, THE KEYBOARD OR ANOTHER SCREEN (hwPress.ts; operator, 2026-11-16:
+   "when i press a button in midi like on an flx it lights up the pressed button in the ui … and show
+   on the guests screen"). The same pushed-in look a finger gives a button (:active, .vcell.pressing),
+   plus an accent ring and a light glow: a controller tap is ~100 ms long and the eye is on the
+   hardware, so it has to read from the corner of the eye, and on a guest's screen it is the only
+   sign the host's hand moved. */
+[data-hw-down] {
+  transform: translateY(1px);
+  box-shadow:
+    inset 0 0 0 2px var(--accent),
+    0 0 12px color-mix(in srgb, var(--accent) 55%, transparent) !important;
+  filter: brightness(1.35);
+  transition: none !important;
+}

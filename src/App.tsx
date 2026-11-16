@@ -19,6 +19,7 @@ import { fxPadArg, fxPadIsOn, fxPadPress, fxPadRelease, padsForDeck } from "./co
 import { quantizedHotCue, quantizedTogglePlay, transportNow } from "./components/quantizedTransport";
 import { cueDown, cueUp } from "./components/cueButton";
 import { deckAccess } from "./App/deckAccess";
+import { pressLight, pressIntent, showPress } from "./components/hwPress";
 import { DEFAULT_POLICY as FOLLOW_POLICY, focusOf, initialFocus, nextFocus, type Focus } from "./App/listenerFocus";
 import type { FxKind } from "@htl/audio";
 /** How long a listener's own touch on the board holds off following the host. */
@@ -1558,6 +1559,8 @@ function AppBody() {
       // (operator, 2026-11-15: arrows "buggy", loop edges that would not line up).
       event("key", { code: e.code, action: actionId, deck: id, shift: s, repeat: e.repeat, adjusting: deck.adjusting, loop: !!deck.loop?.active });
       HANDLERS[actionId]?.(deck, id, s);
+      // A held key auto-repeats: the button is already down on screen.
+      if (!e.repeat) showPress(id, actionId, true, (i) => emitRef.current(i));
       refresh();
     };
     // The keyboard's release half. Only the FX pads care — everything else on the board is a
@@ -1565,6 +1568,13 @@ function AppBody() {
     // decides whether it was a tap (stay latched) or a hold (let go).
     const onKeyRelease = (e: KeyboardEvent) => {
       const actionId = keyIndex.get(e.code);
+      // Its on-screen button comes back up, on both decks: focus may have moved while it was held.
+      if (actionId) {
+        for (const d of ["A", "B"] as DeckId[]) {
+          pressLight(d, actionId, false);
+          if (decks.drive(d)) emitRef.current(pressIntent(d, actionId, false));
+        }
+      }
       if (actionId === "cue") {
         // The CUE key's release ends a hold on the mark (cueButton.ts). Both decks: focus may have
         // moved while it was held, and a preview left running is a deck that will not stop.

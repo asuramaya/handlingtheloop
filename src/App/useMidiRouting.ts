@@ -17,6 +17,7 @@ import { useSpine } from "./spine";
 import { cueUp } from "../components/cueButton";
 import { deckAccess } from "./deckAccess";
 import { fxParamIntent } from "@htl/room/fxWire";
+import { showPress } from "../components/hwPress";
 
 /** Quantized loop-edge adjust on the jog: platter roll (track-seconds at 0.0025 s/tick) per beat
  *  step. 0.15 s = 60 ticks ≈ 30° of platter. */
@@ -262,6 +263,9 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
           const id = ev.deck ?? focused;
           const deck = decks.drive(id);
           if (!deck) break;
+          // The on-screen twin of this button goes down with it, here and on every screen in the room
+          // (hwPress.ts; operator, 2026-11-16: presses on the FLX4 showed nothing on screen).
+          showPress(id, ev.action, ev.pressed, (i) => emitRef.current(i));
           // ★ THE GRID PAIR (operator, 2026-11-10): SHIFT + ◀ or ▶ steps the jump size on RELEASE, so
           // that pressing the other one while it is down can be the chord instead: both together
           // toggle grid lock, at the moment the second goes down, and then neither steps.

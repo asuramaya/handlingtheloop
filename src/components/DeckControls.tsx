@@ -17,6 +17,7 @@ import { quantizedHotCue, quantizedTogglePlay } from "./quantizedTransport";
 import { cueDown, cueUp } from "./cueButton";
 import { jogMode } from "./jogMode";
 import { LevelFader } from "./LevelFader";
+import { hw } from "./hwPress";
 
 // Per-stem cells (under the PITCH foot). Each is a level knob AND the mute toggle:
 // tap = mute / unmute, scroll/drag = level. `kbd` is the global keyboard hint.
@@ -333,11 +334,12 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
         {/* Beat-jump / loop-move row (SHIFT remaps it to move the loop; the ⌗ in
             the middle is the grid magnet, or the skip selector under SHIFT). */}
         <div className="jog">
-          <button className="jog-btn" title={deck.adjusting ? `Nudge ${deck.adjusting} marker back` : shift || deck.loop?.active ? "Move loop back" : "Jump back"} onClick={jog(-deck.skipBeats)}>◀◀<span className="kbd">↓</span></button>
-          <button className="jog-btn" title={deck.adjusting ? `Nudge ${deck.adjusting} marker back a beat` : shift || deck.loop?.active ? "Move loop back a beat" : "Back a beat"} onClick={jog(-1)}>◀<span className="kbd">←</span></button>
+          <button className="jog-btn" title={deck.adjusting ? `Nudge ${deck.adjusting} marker back` : shift || deck.loop?.active ? "Move loop back" : "Jump back"} data-hw={hw(id, "jogBack")} onClick={jog(-deck.skipBeats)}>◀◀<span className="kbd">↓</span></button>
+          <button className="jog-btn" title={deck.adjusting ? `Nudge ${deck.adjusting} marker back a beat` : shift || deck.loop?.active ? "Move loop back a beat" : "Back a beat"} data-hw={hw(id, "jogBackBeat")} onClick={jog(-1)}>◀<span className="kbd">←</span></button>
           {shift ? (
             <button
               className="jog-btn mag skip"
+              data-hw={hw(id, "jumpSizeUp", "jumpSizeDown")}
               title={skipTitle(deck.skipBeats)}
               onClick={act(() => {
                 deck.skipBeats = nextSkip(deck.skipBeats);
@@ -350,6 +352,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
           ) : (
             <button
               className={`jog-btn mag ${deck.quantizing ? "on" : ""}`}
+              data-hw={hw(id, "grid")}
               onClick={act(() => {
                 onGridLock();
               })}
@@ -357,8 +360,8 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               ⌗<span className="kbd">G</span>
             </button>
           )}
-          <button className="jog-btn" title={deck.adjusting ? `Nudge ${deck.adjusting} marker forward a beat` : shift || deck.loop?.active ? "Move loop forward a beat" : "Forward a beat"} onClick={jog(1)}>▶<span className="kbd">→</span></button>
-          <button className="jog-btn" title={deck.adjusting ? `Nudge ${deck.adjusting} marker forward` : shift || deck.loop?.active ? "Move loop forward" : "Jump forward"} onClick={jog(deck.skipBeats)}>▶▶<span className="kbd">↑</span></button>
+          <button className="jog-btn" title={deck.adjusting ? `Nudge ${deck.adjusting} marker forward a beat` : shift || deck.loop?.active ? "Move loop forward a beat" : "Forward a beat"} data-hw={hw(id, "jogFwdBeat")} onClick={jog(1)}>▶<span className="kbd">→</span></button>
+          <button className="jog-btn" title={deck.adjusting ? `Nudge ${deck.adjusting} marker forward` : shift || deck.loop?.active ? "Move loop forward" : "Jump forward"} data-hw={hw(id, "jogFwd")} onClick={jog(deck.skipBeats)}>▶▶<span className="kbd">↑</span></button>
         </div>
 
         {/* SLIP moved to a Controls setting (it's a scrub behaviour); BRAKE is the Vinyl
@@ -371,6 +374,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               that boundary. RELOOP/EXIT toggles the loop; SHIFT clears it outright. */}
           <button
             className={`loop-btn ${deck.loopInPoint != null ? "armed" : ""} ${deck.adjusting === "in" ? "adjust" : ""}`}
+            data-hw={hw(id, "loopIn")}
             title={deck.adjusting === "in" ? "Tap to put the loop-in edge down" : deck.loop?.active ? "Pick up the loop-in edge: the jog, a drag or the arrows move it (snaps to grid when ⌗ is on)" : "Loop in"}
             onClick={(e) => {
               // Already armed → a plain tap disarms (no need to re-hold Shift to release).
@@ -384,6 +388,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
           </button>
           <button
             className={`loop-btn ${deck.adjusting === "out" ? "adjust" : ""}`}
+            data-hw={hw(id, "loopOut")}
             title={deck.adjusting === "out" ? "Tap to put the loop-out edge down" : deck.loop?.active ? "Pick up the loop-out edge: the jog, a drag or the arrows move it (snaps to grid when ⌗ is on)" : "Loop out"}
             onClick={(e) => {
               // Already armed → a plain tap disarms (no need to re-hold Shift to release).
@@ -397,6 +402,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
           </button>
           <button
             className={`loop-btn ${deck.loop?.active ? "on" : ""}`}
+            data-hw={hw(id, "loopExit")}
             disabled={!deck.loop}
             title={shift ? "Clear the loop" : deck.loop && !deck.loop.active ? "Reloop" : "Exit loop"}
             onClick={(e) => {
@@ -439,6 +445,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             return (
               <button
                 key={base}
+                data-hw={hw(id, `padMode${base[0].toUpperCase()}${base.slice(1)}`)}
                 disabled={reserved}
                 className={`${on ? "on" : ""} ${showPeer ? "alt" : ""} ${reserved ? "reserved" : ""}`}
                 title={reserved ? `${shiftLabel} — coming soon` : activeIsPeer ? `In ${shiftLabel} (shifted) mode` : undefined}
@@ -457,6 +464,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             return (
               <button
                 key={s.n}
+                data-hw={hw(id, `hotcue${i + 1}`, `beatLoop${i + 1}`)}
                 className={`loop-btn ${active || rolling.current === s.n ? "on" : ""}`}
                 title={deck.padMode === "roll" ? `Loop roll ${s.label} — hold` : `Beat loop ${s.label}`}
                 onPointerDown={(e) => {
@@ -502,6 +510,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
                 key={i}
                 className={`pad ${set ? "set" : ""} ${isLoop ? "loop" : ""}`}
                 data-cue={p + 1}
+                data-hw={hw(id, `hotcue${p + 1}`)}
                 title={shift ? "Clear cue" : isLoop ? "Recall loop" : set ? "Hot cue — plays from here, every press" : "Hot cue — tap to set"}
                 // ★ ON THE PRESS, every time (operator, 2026-11-15: hot cues could not be spammed like
                 // CUE and PLAY). It acted on the click (the release) and needed a 220 ms hold to sound
@@ -536,6 +545,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               key={pad.index}
               className={`pad smp ${pad.kind === "empty" ? "" : "set"} ${pad.playing ? "playing" : ""} ${pad.stems ? "stemmed" : ""}`}
               data-cue={i + 1}
+              data-hw={hw(id, `hotcue${i + 1}`)}
               disabled={pad.kind === "empty" && !pad.hasTrack}
               title={
                 pad.kind === "empty"
@@ -567,6 +577,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               key={pad.index}
               className={`pad smp glb ${pad.kind === "empty" ? "" : "set"} ${pad.playing ? "playing" : ""} ${pad.uploading ? "uploading" : ""}`}
               data-cue={i + 1}
+              data-hw={hw(id, `hotcue${i + 1}`)}
               title={
                 pad.kind === "empty"
                   ? "Load an audio file into this global pad"
@@ -595,6 +606,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               key={pad?.label ?? `empty${i}`}
               className={`pad fx ${pad ? "" : "empty"} ${pad && fxPadIsOn(deck, pad) ? "playing latched" : ""}`}
               data-cue={i + 1}
+              data-hw={hw(id, `hotcue${i + 1}`)}
               disabled={!pad}
               title={pad ? `${pad.label} — hold = live, SHIFT = latch · ${pad.hint} · right-click to tweak` : "Empty slot — add an effect to this chain in the rack below"}
               onPointerDown={(e) => fxPadDown(e, i)}
@@ -627,6 +639,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               key={pad?.label ?? `e${i}`}
               className={`pad fx fx2 ${pad ? "" : "empty"} ${pad && fxPadIsOn(deck, pad) ? "playing" : ""}`}
               data-cue={i + 1}
+              data-hw={hw(id, `hotcue${i + 1}`)}
               disabled={!pad}
               title={pad ? `${pad.label} — ${pad.hint} · hold = live, SHIFT = latch` : ""}
               onPointerDown={(e) => fxPadDown(e, i)}
@@ -719,6 +732,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               step={0.02}
               reset={0}
               kbd="C"
+              hw={hw(id, "cue")}
               onTap={() => { cueAction(); refresh(); }}
               onChange={(v) => { deck.setCueLevel(v); refresh(); }}
               format={(v) => `${Math.round(v * 100)}`}
@@ -726,6 +740,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
           ) : (
             <button
               className="hw-btn cue"
+              data-hw={hw(id, "cue")}
               title={shift ? "Jump to start" : "Cue — playing: back to the mark and pause · paused: set the mark · on the mark: hold to play from it"}
               onPointerDown={(e) => {
                 e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -743,6 +758,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               click resets trim to unity. The board's TRIM knob drives the same value. */}
           <ValueCell
             className={`play ${deck.playing ? "playing" : ""}`}
+            hw={hw(id, "play")}
             label={shift ? "RESET" : "" /* no "TRIM": the glyphs and the number say what it is (operator) */}
             value={deck.trim}
             min={0}
@@ -783,6 +799,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             where those two keys actually sit on the keyboard (A left of S). */}
         <div className="pitch-row">
           <button
+            data-hw={hw(id, "keyMatch")}
             className={`hw-btn key ${deck.keyRole !== "off" || deck.pitch !== 0 ? "on" : ""} ${deck.keyRole === "master" ? "master" : ""}`}
             title={
               deck.keyRole === "master"
@@ -837,6 +854,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               the state readout too: locked is quiet, unlocked swings the shackle open and
               picks up the board's shift-tint/glow language. */}
           <button
+            data-hw={hw(id, "keylock")}
             className={`keylock-btn ${deck.keylock ? "locked" : "unlocked"}`}
             title={
               deck.keylock
@@ -884,6 +902,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             </div>
           </ValueCell>
           <button
+            data-hw={hw(id, "sync")}
             className={`hw-btn sync ${deck.syncRole !== "off" ? "on" : ""} ${deck.syncRole === "master" ? "master" : ""}`}
             title={
               deck.syncRole === "master"

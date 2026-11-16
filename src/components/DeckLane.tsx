@@ -14,6 +14,7 @@ import { displayTrack, fmtTime } from "../util/format";
 import type { StemBadge, StemStatus } from "../App";
 import { isStemBusy, stemProcText } from "./stemProcText";
 import { MetaChip } from "./MetaChip";
+import { hw } from "./hwPress";
 
 export interface DeckMeta {
   name: string;
@@ -356,6 +357,7 @@ export function DeckLane({ id, deck, accent, focused, onFocus, background, selec
               refresh();
             }}
             aria-label="Smaller grid"
+            data-hw={hw(id, "jumpSizeDown")}
           >
             −
           </button>
@@ -368,6 +370,7 @@ export function DeckLane({ id, deck, accent, focused, onFocus, background, selec
               refresh();
             }}
             aria-label="Larger grid"
+            data-hw={hw(id, "jumpSizeUp")}
           >
             +
           </button>

@@ -46,6 +46,7 @@ import { applyDeckFxSnapshot } from "./deckFxSnapshot";
 import { STEM_KEYS } from "./useStemPipeline";
 import { useSpine } from "./spine";
 import { event } from "@htl/debug/trace";
+import { PRESS_BOARD_ID, pressLight } from "../components/hwPress";
 import type { StemStatus } from "../App";
 import { applyQueueIntent, type QueueTarget } from "../htl/room/queueIntent";
 
@@ -448,6 +449,11 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
       applyIntentTo(intent, engine as unknown as IntentEngine, {
         automix: (action) => autoMixerControlRef.current(action),
         board: (deckId, id, phase, arg) => {
+          // A button press on another screen: light our twin of it (hwPress.ts). Changes nothing.
+          if (id === PRESS_BOARD_ID) {
+            if (typeof arg === "string") pressLight(deckId, arg, phase !== "up");
+            return;
+          }
           applyBoardAction(engine.deck(deckId), id, phase, arg);
         },
         // The authority rule and the four actions live in htl/room/queueIntent.ts — pure, so the

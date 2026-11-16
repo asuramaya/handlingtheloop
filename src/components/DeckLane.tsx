@@ -8,6 +8,7 @@ import { WaveformViewport } from "./WaveformViewport";
 import { CaptionBar } from "./CaptionBar";
 import type { MarkerStyle } from "./markerStyle";
 import { usePhone } from "../htl/state/usePhone";
+import { event } from "../htl/debug/trace";
 import { TRACK_DND_MIME } from "./TrackTable";
 import { displayTrack, fmtTime } from "../util/format";
 import type { StemBadge, StemStatus } from "../App";
@@ -395,7 +396,12 @@ export function DeckLane({ id, deck, accent, focused, onFocus, background, selec
         onZoom={onZoom}
         wheelSeeks={wheelSeeks}
         onScrubStart={() => {
-          if (locked || deck.adjusting) return; // watch-only / boundary-adjust: no platter scrub
+          if (locked || deck.adjusting) {
+            // Say WHY a drag did not scrub, so a debug report can tell "watch-only" from "a loop edge
+            // was armed" (operator, 2026-11-15: a viewport that sometimes cannot be scrubbed).
+            event("lane.scrubRefused", { deck: id, why: locked ? "locked" : `adjust-${deck.adjusting}` });
+            return; // watch-only / boundary-adjust: no platter scrub
+          }
           deck.scrubBegin();
           onJogStart?.();
         }}

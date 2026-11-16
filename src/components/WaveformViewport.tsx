@@ -7,6 +7,7 @@ import { GRID_ALPHA, GRID_W, gridLod } from "./gridLod";
 import { MARK_EDGE, type MarkerStyle } from "./markerStyle";
 import { pickLevel, envelope } from "./waveformEnvelope";
 import { perfWork } from "@htl/debug/perfCapture";
+import { event } from "@htl/debug/trace";
 
 interface WaveformViewportProps {
   // The deck is read LIVE inside an imperative rAF (position, beatgrid, loop,
@@ -1445,7 +1446,25 @@ export function WaveformViewport(props: WaveformViewportProps) {
           }
         }}
         onPointerDown={(e) => {
-          e.currentTarget.setPointerCapture(e.pointerId);
+          // ★ A NEW GESTURE STARTS WITH NO FINGERS DOWN (operator, 2026-11-15: "on mobile sometimes
+          // i get one viewport that cannot be scrubbed"). This map is how one finger (scrub) is told
+          // from two (pinch zoom / censor), and it only ever forgot a finger on pointerup or
+          // pointercancel. Miss one of those (iOS dropping the cancel on a system gesture, a capture
+          // lost without an up) and the dead finger stayed in it for the life of the page: every
+          // later single touch counted as the SECOND finger, so a drag zoomed instead of scrubbing
+          // and a tap did nothing. The primary pointer is by definition the first finger of a fresh
+          // touch sequence (and always the mouse), so anything still recorded then is stale.
+          if (e.isPrimary && pinch.current.size) {
+            event("lane.stalePointers", { n: pinch.current.size });
+            pinch.current.clear();
+            pinchDist.current = 0;
+            twoFinger.current = null;
+          }
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            /* a pointer the browser already considers gone: the gesture still works without capture */
+          }
           pinch.current.set(e.pointerId, e.clientX);
           if (pinch.current.size === 1) {
             const rect = e.currentTarget.getBoundingClientRect();
@@ -1535,6 +1554,19 @@ export function WaveformViewport(props: WaveformViewportProps) {
             }
           }
           e.currentTarget.releasePointerCapture(e.pointerId);
+        }}
+        onLostPointerCapture={(e) => {
+          // Capture lost without an up (the element hidden, the browser taking the touch): forget
+          // that finger, or it is counted as still down by the next gesture.
+          if (!pinch.current.delete(e.pointerId)) return;
+          if (pinch.current.size < 2) pinchDist.current = 0;
+          if (pinch.current.size === 0) {
+            releaseScrub();
+            clearLongPress();
+            drag.current = null;
+            tap.current = null;
+            twoFinger.current = null;
+          }
         }}
         onPointerCancel={() => {
           releaseScrub();

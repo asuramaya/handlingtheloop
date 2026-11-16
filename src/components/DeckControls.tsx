@@ -678,8 +678,8 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             not follow it — the one place the two can disagree, and an unlabelled disagreement is
             how this bank accumulated three contradictory comments in the first place (9ee26ff4).
             Until 2026-09-10 this was an exact duplicate of the bank above. */}
-        {/* FX2 = deck moves, not effects (movePads.ts): SPIN · CENSOR · BRAKE, the rest to be decided.
-            Same gesture as the FX bank. */}
+        {/* FX2 (movePads.ts): FREEZE · SPIN · BRAKE · CUT, then the four stems on pads 5-8
+            (2026-11-15). Same gesture as the FX bank; the stem pads are toggles. */}
         {deck.padMode === "fx2" && (
         <div className="hotcues fx-bank fx2-bank" ref={fxBankRef}>
           {padsForDeck(deck).map((pad, i) => (

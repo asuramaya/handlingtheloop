@@ -3,8 +3,8 @@ import { MOVE_PADS } from "./movePads";
 import { fireFxPadArg, fxPadPress, fxPadRelease, padsForDeck } from "./fxPads";
 import type { Deck } from "@htl/audio";
 
-// FX2 (operator, 2026-11-07): FREEZE · CENSOR · BRAKE · CUT / SPIN · DRAG · PUSH · RUB, one rule for
-// all eight: plain = SLIP (lands on the beat), SHIFT = COMMIT (the track stays where the move took it).
+// FX2 (operator, 2026-11-07, re-laid 2026-11-15): FREEZE · SPIN · BRAKE · CUT, plain = SLIP (lands on
+// the beat), SHIFT = COMMIT; pads 5-8 switch the stems (drums, bass, vocals, other), SHIFT solos.
 function fakeDeck(padMode = "fx2") {
   const held = new Set<string>();
   return {
@@ -19,11 +19,16 @@ function fakeDeck(padMode = "fx2") {
     get cutting(): boolean { return this.cut; },
     cutPause(on: boolean) { this.paused = on; this.calls.push(`pause ${on}`); },
     get cutPaused(): boolean { return this.paused; },
+    stemControlsReady: true,
+    muted: new Set<string>(),
+    toggleStem(n: string) { this.calls.push(`toggle ${n}`); if (this.muted.has(n)) this.muted.delete(n); else this.muted.add(n); },
+    soloStem(n: string) { this.calls.push(`solo ${n}`); },
+    stemActive(n: string) { return !this.muted.has(n); },
   };
 }
 const D = (d: ReturnType<typeof fakeDeck>) => d as unknown as Deck;
-const LABELS = ["FREEZE", "CENSOR", "BRAKE", "CUT", "SPIN", "DRAG", "PUSH", "RUB"];
-const KINDS = ["freeze", "censor", "brake", null, "spin", "drag", "push", "rub"];
+const LABELS = ["FREEZE", "SPIN", "BRAKE", "CUT", "DRUMS", "BASS", "VOCAL", "INST"];
+const KINDS = ["freeze", "spin", "brake", null, null, null, null, null];
 
 describe("FX2: plain = slip, SHIFT = commit, on every pad", () => {
   it("the bank", () => {
@@ -58,16 +63,18 @@ describe("FX2: plain = slip, SHIFT = commit, on every pad", () => {
     const d = fakeDeck();
     fxPadPress(D(d), "L", 1, true);
     expect(fxPadRelease(D(d), "L", 1)).toBe("alt");
-    expect(d.calls).toEqual(["down censor commit", "up censor"]);
+    expect(d.calls).toEqual(["down spin commit", "up spin"]);
   });
 
   it("both layers cross the wire: a co-DJ hears the slip or the commit you played", () => {
     const d = fakeDeck("cue");
-    fireFxPadArg(D(d), "@moves:5", true);
-    fireFxPadArg(D(d), "@moves:5", false);
-    fireFxPadArg(D(d), "@moves:6!", true);
-    fireFxPadArg(D(d), "@moves:6!", false);
-    expect(d.calls).toEqual(["down drag", "up drag", "down push commit", "up push"]);
+    fireFxPadArg(D(d), "@moves:1", true);
+    fireFxPadArg(D(d), "@moves:1", false);
+    fireFxPadArg(D(d), "@moves:2!", true);
+    fireFxPadArg(D(d), "@moves:2!", false);
+    fireFxPadArg(D(d), "@moves:6", true);
+    fireFxPadArg(D(d), "@moves:6", false);
+    expect(d.calls).toEqual(["down spin", "up spin", "down brake commit", "up brake", "toggle vocals"]);
   });
 
   it("a move pad lights while its move sounds", () => {
@@ -77,5 +84,36 @@ describe("FX2: plain = slip, SHIFT = commit, on every pad", () => {
     expect(brake.active!(D(d))).toBe(true);
     brake.off!(D(d));
     expect(brake.active!(D(d))).toBe(false);
+  });
+});
+
+describe("FX2 pads 5-8: the stems (operator, 2026-11-15)", () => {
+  const NAMES = ["drums", "bass", "vocals", "other"];
+  it("each pad switches its stem in and out, and lights while it plays", () => {
+    NAMES.forEach((n, k) => {
+      const d = fakeDeck();
+      const pad = MOVE_PADS[4 + k]!;
+      expect(pad.active!(D(d))).toBe(true);
+      fxPadPress(D(d), "S", 4 + k);
+      fxPadRelease(D(d), "S", 4 + k);
+      expect(d.calls).toEqual([`toggle ${n}`]);
+      expect(pad.active!(D(d))).toBe(false); // out
+      fxPadPress(D(d), "S", 4 + k);
+      fxPadRelease(D(d), "S", 4 + k);
+      expect(pad.active!(D(d))).toBe(true); // back in
+    });
+  });
+  it("SHIFT solos that stem", () => {
+    const d = fakeDeck();
+    fxPadPress(D(d), "T", 6, true);
+    fxPadRelease(D(d), "T", 6);
+    expect(d.calls).toEqual(["solo vocals"]);
+  });
+  it("does nothing while the stems are not ready (no separated track)", () => {
+    const d = fakeDeck();
+    d.stemControlsReady = false;
+    fxPadPress(D(d), "S", 4);
+    expect(d.calls).toEqual([]);
+    expect(MOVE_PADS[4]!.active!(D(d))).toBe(false);
   });
 });

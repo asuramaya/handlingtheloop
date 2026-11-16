@@ -1,4 +1,5 @@
 import type { MoveKind } from "@htl/audio";
+import type { StemName } from "@htl/stems";
 import type { FxPadDef } from "./fxPads";
 
 // ★ FX2 IS THE MOVES BANK (operator, 2026-11-06: "transition tools are cool, maybe some of the
@@ -6,7 +7,7 @@ import type { FxPadDef } from "./fxPads";
 // lets try the first draft"). FX2 used to be the same eight effects as FX, aimed at the master
 // chain, so with no stem chains it was an exact duplicate ("they feel the same"). FX stays the
 // chain's effects; FX2 is eight DECK MOVES:
-//   FREEZE · CENSOR · BRAKE · CUT / SPIN · DRAG · PUSH · RUB (plain = slip, SHIFT = commit)
+//   FREEZE · SPIN · BRAKE · CUT (plain = slip, SHIFT = commit) / the four stems (2026-11-15)
 // Same gesture as every FX pad (fxPads): a plain press is live while held, SHIFT+press latches.
 // SPIN, CENSOR and BRAKE are SLIP overlays: the track keeps going underneath and the release lands
 // on it. CUT just silences it.
@@ -32,11 +33,32 @@ const move = (label: string, k: MoveKind, hint: string, extra: Partial<FxPadDef>
 const both = (label: string, k: MoveKind, hint: string): FxPadDef =>
   move(label, k, hint, { shift: { on: (d) => d.moveDown(k, true), off: (d) => d.moveUp(k), active: (d) => d.moveHeld(k) } });
 
-//   FREEZE · CENSOR · BRAKE · CUT
-//   SPIN   · DRAG   · PUSH  · RUB
+// ★ THE BOTTOM ROW IS THE STEMS (operator, 2026-11-15: "on fx2 lets try removing censor, move spin
+// to its position. remove drag push rub and use 5 6 7 8 for stem on off controls"). Pads 5-8 switch
+// a stem in or out, in the order the lanes stack on the waveform (drums, bass, vocals, other); SHIFT
+// solos it (again to un-solo), as on the keyboard's stem keys. Lit = that stem is playing. A stem pad
+// is a one-shot toggle, not a held move, so nothing of it lands on the beat.
+const stem = (label: string, name: StemName): FxPadDef => ({
+  label,
+  hold: false,
+  toggle: true,
+  on: (d) => {
+    if (d.stemControlsReady) d.toggleStem(name);
+  },
+  active: (d) => d.stemControlsReady && d.stemActive(name),
+  shift: {
+    on: (d) => {
+      if (d.stemControlsReady) d.soloStem(name);
+    },
+  },
+  hint: `${label}: tap to switch this stem in or out · SHIFT = solo it (again to bring the rest back)`,
+});
+
+//   FREEZE · SPIN  · BRAKE · CUT
+//   DRUMS  · BASS  · VOCAL · INST
 export const MOVE_PADS: (FxPadDef | null)[] = [
   both("FREEZE", "freeze", "Holds this instant as a drone, then lands on the beat · SHIFT = time stops: carries on from the frozen instant"),
-  both("CENSOR", "censor", "Reverse, then land on the beat · SHIFT = a real reverse: plays on from where it reversed to"),
+  both("SPIN", "spin", "Backspin, then land on the beat · SHIFT = a real backspin: plays on from where it spun back to"),
   both("BRAKE", "brake", "Power down, then land on the beat · SHIFT = a real power-down: spins back up from where it stopped"),
   {
     label: "CUT",
@@ -47,8 +69,8 @@ export const MOVE_PADS: (FxPadDef | null)[] = [
     shift: { on: (d) => d.cutPause(true), off: (d) => d.cutPause(false), active: (d) => d.cutPaused },
     hint: "Silent while held, the track runs on · SHIFT = a pause: time stops and picks up where it left off",
   },
-  both("SPIN", "spin", "Backspin, then land on the beat · SHIFT = a real backspin: plays on from where it spun back to"),
-  both("DRAG", "drag", "Pull the record back a beat, then land on the beat · SHIFT = stay there: the track carries on a beat behind"),
-  both("PUSH", "push", "Shove the record forward a beat, then land on the beat · SHIFT = stay there: the track carries on a beat ahead"),
-  both("RUB", "rub", "Rub the record back and forth on the beat, then land · SHIFT = carry on from where the rub left it"),
+  stem("DRUMS", "drums"),
+  stem("BASS", "bass"),
+  stem("VOCAL", "vocals"),
+  stem("INST", "other"),
 ];

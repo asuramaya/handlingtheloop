@@ -1,3 +1,5 @@
+// (2026-11-15: DRAG, PUSH and RUB left the FX2 pads for the stem toggles. The moves stay in the deck's
+// move stack, so a surface can still call them.)
 // FX2 PLATTER PATTERNS — DRAG · PUSH · RUB (operator, 2026-11-07: "not a fan of baby, scrib, or tear
 // after hearing it performed … missing a piece where the actually shift the timeline"). Each is the
 // RECORD'S OFFSET, in beats, as a function of beats since the press — a curve of platter motion (the

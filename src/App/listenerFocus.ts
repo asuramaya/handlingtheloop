@@ -92,13 +92,29 @@ export const DEFAULT_POLICY: FocusPolicy = { dwellMs: 1200, cooldownMs: 2500, wi
 export function focusOf(i: Intent): Focus | null {
   switch (i.kind) {
     case "fxParam":
+    case "fxBypass":
+    case "fxRack":
       return { deck: i.deck, fx: true };
+    // ★ THE HANDS ON THE DECK, not only its knobs (operator, 2026-11-16, asking for this to be wired:
+    // "follow the attention of the host so it automatically shows when a deck is focused or the
+    // effects are being used"). A host playing hot cues, cueing, looping, scratching or loading is
+    // looking at that deck as surely as one turning its EQ. An FX pad throw is the FX layer; an FX2
+    // move or any other board gesture is the deck.
+    case "board":
+      return { deck: i.deck, fx: i.id === "fxPad" && !String(i.arg ?? "").startsWith("@moves") };
     case "control":
     case "toggle":
     case "stemGain":
     case "stem":
     case "skip":
     case "reqStems":
+    case "cue":
+    case "hotcue":
+    case "jog":
+    case "loop":
+    case "loopBounds":
+    case "transport":
+    case "load":
       return { deck: i.deck, fx: false };
     default:
       return null; // crossfade, tempoRange, sync, key, chat, and everything global

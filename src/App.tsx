@@ -19,6 +19,10 @@ import { fxPadArg, fxPadIsOn, fxPadPress, fxPadRelease, padsForDeck } from "./co
 import { quantizedHotCue, quantizedTogglePlay, transportNow } from "./components/quantizedTransport";
 import { cueDown, cueUp } from "./components/cueButton";
 import { deckAccess } from "./App/deckAccess";
+import { DEFAULT_POLICY as FOLLOW_POLICY, focusOf, initialFocus, nextFocus, type Focus } from "./App/listenerFocus";
+import type { FxKind } from "@htl/audio";
+/** How long a listener's own touch on the board holds off following the host. */
+const FOLLOW_PAUSE_MS = 8000;
 import { jogMode } from "./components/jogMode";
 import { markerStyleOf } from "./components/markerStyle";
 import { fetchMeta, searchYouTube } from "@htl/media";
@@ -2540,7 +2544,9 @@ function AppBody() {
   const mixQueueRef = useRef<MixQueue | null>(null);
   const autoIsRemoteRef = useRef(false);
   const samplerApplyRef = useRef<((intent: Extract<Intent, { kind: "sample" }>) => void) | null>(null);
+  const remoteIntentRef = useRef<((i: Intent) => void) | null>(null); // the listener's follow (below)
   const { runRoomLoad, applyRoomSnapshot, onRoomIntent, onRoomTick } = useSessionSync({
+    remoteIntentRef,
     setStatusFor,
     nameDeckFromSnapshot,
     loadTrackToDeck,
@@ -2980,6 +2986,67 @@ function AppBody() {
   const seat = { enabled: room.enabled, controlling: room.controlling, myDeck: room.myDeck };
   const canDriveDeck = (id: DeckId) => canDriveDeckFor(seat, id);
   const deckLocked = (id: DeckId) => !canDriveDeckFor(seat, id, replay.active);
+
+  // ★ A LISTENER FOLLOWS THE HOST'S ATTENTION (operator, 2026-11-16: "in listener mode follow the
+  // attention of the host so it automatically shows when a deck is focused or the effects are being
+  // used … control mode is different because the point is that both ends can use different elements
+  // simultaneously"). Only a LISTENER follows; a co-DJ keeps their own view. What the host touches
+  // arrives as intents; App/listenerFocus.ts turns them into the deck to show and whether its FX page
+  // is open, with hysteresis so a host working both decks does not thrash the screen (measured in
+  // scripts/followlab: 2 screen changes in a 21 s transition, against 12 for following every touch).
+  // The listener can still look around: any touch on the board pauses following for FOLLOW_PAUSE_MS,
+  // and the FOLLOW chip turns it off and on.
+  const listening = room.enabled && !room.controlling;
+  const [followHost, setFollowHost] = useState(true);
+  const [follow, setFollow] = useState<{ deck: DeckId; fx: boolean; kind?: FxKind; n: number } | null>(null);
+  const followState = useRef(initialFocus());
+  const followPausedUntil = useRef(0);
+  const followLastFxAt = useRef(0);
+  const followKind = useRef<FxKind | undefined>(undefined);
+  const followLive = listening && followHost;
+  const showFollow = useCallback((f: Focus, kind?: FxKind) => {
+    followKind.current = kind;
+    setFocused(f.deck);
+    setFollow((p) => ({ deck: f.deck, fx: f.fx, kind, n: (p?.n ?? 0) + 1 }));
+  }, []);
+  remoteIntentRef.current = (i: Intent) => {
+    if (!followLive) return;
+    const now = performance.now();
+    const before = followState.current.current;
+    const next = nextFocus(followState.current, i, now);
+    followState.current = next;
+    const ev = focusOf(i);
+    if (ev?.fx) followLastFxAt.current = now;
+    const cur = next.current;
+    if (!cur || now < followPausedUntil.current) return;
+    // the effect the host is working, so the listener sees THAT panel, not just "the FX page"
+    const kind = i.kind === "fxParam" ? engine.deck(i.deck).fxDeviceAt(i.slot)?.kind : undefined;
+    const changed = !before || before.deck !== cur.deck || before.fx !== cur.fx;
+    if (changed || (kind && kind !== followKind.current)) showFollow(cur, kind ?? (cur.fx ? followKind.current : undefined));
+  };
+  // The FX layer closes on a lag after the host's last FX touch (listenerFocus fxHoldMs), and no
+  // intent arrives to say so: a slow tick closes it.
+  useEffect(() => {
+    if (!followLive) return;
+    const t = window.setInterval(() => {
+      const cur = followState.current.current;
+      if (!cur?.fx || performance.now() - followLastFxAt.current < FOLLOW_POLICY.fxHoldMs) return;
+      followState.current = { ...followState.current, current: { ...cur, fx: false } };
+      if (performance.now() >= followPausedUntil.current) showFollow({ ...cur, fx: false });
+    }, 400);
+    return () => window.clearInterval(t);
+  }, [followLive, showFollow]);
+  // Turning FOLLOW back on catches up at once with wherever the host is.
+  useEffect(() => {
+    if (!followLive) return;
+    followPausedUntil.current = 0;
+    const cur = followState.current.current;
+    if (cur) showFollow(cur, followKind.current);
+  }, [followLive, showFollow]);
+  /** A listener's own touch on the board: look around without the follow pulling them back. */
+  const pauseFollow = () => {
+    if (followLive) followPausedUntil.current = performance.now() + FOLLOW_PAUSE_MS;
+  };
   // A whole-board move (the crossfader) needs FULL control — locked for a stage DJ, any follower,
   // and during replay.
   const boardLocked = !canDriveBoardFor(seat, replay.active);
@@ -4497,7 +4564,7 @@ function AppBody() {
           width with the board (push it, don't overlay). On mobile a column with the
           docks as centered modals. */}
       <div className="workspace">
-      <main className="stage">
+      <main className="stage" onPointerDownCapture={listening ? pauseFollow : undefined}>
         <div className="lanes-flank">
         {/* The "gestalt of the song" rail — rekordbox's overview strip, rotated vertical, one
             per deck, spanning the FULL height of the stacked pair (not just its own deck's
@@ -4629,6 +4696,16 @@ function AppBody() {
             crossfader) has no look-only control, so for a listener it is inert whole. Behind both,
             every mutating handler still refuses on `locked` itself. */}
         <div className={`decks-third ${room.enabled && !room.controlling ? "listening" : ""}`}>
+          {listening && (
+            <button
+              className={`follow-chip ${followHost ? "on" : ""}`}
+              onPointerDownCapture={(e) => e.stopPropagation()} // the chip itself is not "looking around"
+              onClick={() => setFollowHost((v) => !v)}
+              title={followHost ? "Following the host: your view goes where they are working. Touching the board pauses it for a few seconds. Tap to stop following." : "Not following: your view stays where you put it. Tap to follow the host."}
+            >
+              {followHost ? "● FOLLOWING HOST" : "○ FOLLOW HOST"}
+            </button>
+          )}
           <BoardBar
             master={{
               value: masterVol,
@@ -4704,6 +4781,7 @@ function AppBody() {
             onSync={() => pressSync("A")}
             onKey={() => pressKey("A")}
             onGridLock={() => toggleGridLock("A")}
+            follow={follow?.deck === "A" ? follow : null}
             roleLocked={boardLocked}
             cueFader={!!settings.audioCueOutputId && engine.canCueDevice}
             locked={deckLocked("A")}
@@ -4737,6 +4815,7 @@ function AppBody() {
             onSync={() => pressSync("B")}
             onKey={() => pressKey("B")}
             onGridLock={() => toggleGridLock("B")}
+            follow={follow?.deck === "B" ? follow : null}
             roleLocked={boardLocked}
             cueFader={!!settings.audioCueOutputId && engine.canCueDevice}
             locked={deckLocked("B")}

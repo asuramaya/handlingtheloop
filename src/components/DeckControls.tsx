@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { useEmit, useRefresh } from "../App/spine";
-import type { Deck, PadMode } from "@htl/audio";
+import type { Deck, FxKind, PadMode } from "@htl/audio";
 import { HOT_CUE_BANK, cueBankBase, PAD_MODE_SHIFT, PAD_MODE_RESERVED } from "@htl/audio";
 import { deckPadBase, GLOBAL_COUNT, type SamplerApi, type SamplerPad } from "./useSampler";
 import { padsForDeck, fxPadArg, fxPadPress, fxPadRelease, fxPadIsOn } from "./fxPads";
@@ -52,6 +52,9 @@ interface DeckControlsProps {
   onKey: () => void;
   /** Grid lock for the whole board (App.toggleGridLock): the ⌗ button no longer toggles only this deck. */
   onGridLock: () => void;
+  /** A listener following the host (App): show the FX page (and that effect) or the controls. `n`
+   *  changes on every follow move, so the same target can be shown again after the listener moved. */
+  follow?: { fx: boolean; kind?: FxKind; n: number } | null;
   /** SYNC / KEY are BOARD-wide (a role spans both decks): a session device that does not hold both
    *  decks may not press them (the server refuses the intent; audit 2026-11-11). Shown disabled. */
   roleLocked?: boolean;
@@ -96,7 +99,7 @@ const PAD_MODE_BTNS: { base: PadMode; label: string; shiftLabel: string; kbd: st
 //   • ⌗ → a skip-size selector (1/16 beat … 8 bars) instead of the grid magnet
 //   • a pad → save the active loop to that pad (empty) / clear it (set)
 // `mirror` flips deck B so the two banks are symmetric around the center mixer.
-export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused, onFocus, expanded, collapsed, mirror, shift, stemPending, stemPendingPct, otherStemPending, tempoRange, pitchRange, levelGainDb, onCycleTempoRange, onCyclePitchRange, onToggleShift, onSync, onKey, onGridLock, roleLocked, cueFader, knobs, locked, emitControls, sampler, onFxSelect, fxCtlRef }: DeckControlsProps) {
+export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused, onFocus, expanded, collapsed, mirror, shift, stemPending, stemPendingPct, otherStemPending, tempoRange, pitchRange, levelGainDb, onCycleTempoRange, onCyclePitchRange, onToggleShift, onSync, onKey, onGridLock, follow, roleLocked, cueFader, knobs, locked, emitControls, sampler, onFxSelect, fxCtlRef }: DeckControlsProps) {
   const emit = useEmit();
   const refresh = useRefresh();
   // Beat size currently rolling (Shift-held loop pad), or null. A roll engages a
@@ -122,6 +125,14 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
   // wired to the FLX4's hardware bank buttons, so folding the page into it would mean a
   // controller press — or another device in the session — silently re-laying-out your phone.
   const [page, setPage] = useState<"perform" | "fx">("perform");
+  // Following the host: open (or close) this deck's FX page, and on it the effect being worked.
+  const followN = follow?.n;
+  useEffect(() => {
+    if (!follow) return;
+    setPage(follow.fx ? "fx" : "perform");
+    if (follow.fx && follow.kind) fxCtlRef?.current?.selectKind(follow.kind);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [followN]);
   // The stem-mixer row: cells / this deck loading / a silent alignment spacer / nothing.
   // "Marked" covers a mirror still waiting for the host's envelopes — see stemRowState.ts.
   const stemRow = stemRowState({

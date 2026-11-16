@@ -396,3 +396,25 @@
 .jam-knock-btn:hover {
   filter: brightness(1.08);
 }
+
+/* The listener's FOLLOW HOST switch (App: listener follow, 2026-11-16). Pinned to the corner of the
+   control third so it costs the board no row; .decks-third is the positioned ancestor (fx.css). */
+.follow-chip {
+  position: absolute;
+  top: 4px;
+  right: 8px;
+  z-index: 6;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.18));
+  background: var(--surface, #111);
+  color: var(--muted, #9aa);
+  font: 600 10px/1.2 ui-monospace, monospace;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.follow-chip.on {
+  color: var(--accent, #7cf);
+  border-color: color-mix(in srgb, var(--accent, #7cf) 55%, transparent);
+}

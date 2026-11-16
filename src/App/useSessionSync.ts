@@ -50,6 +50,9 @@ import type { StemStatus } from "../App";
 import { applyQueueIntent, type QueueTarget } from "../htl/room/queueIntent";
 
 export interface SessionSyncDeps {
+  /** Every LIVE intent from the room, before it is applied: the listener's follow-the-host view
+   *  reads the host's attention from it (App/listenerFocus.ts). */
+  remoteIntentRef?: { current: ((i: Intent) => void) | null };
   setStatusFor: (id: DeckId, st: StemStatus | null) => void;
   // Fill in a deck's name/artist/bpm/duration from the authoritative snapshot when ours are blank.
   // A deck can arrive on a track with no name at all (the tick-resync loads from a videoId), and
@@ -150,6 +153,7 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
     ownLoad,
     replayActiveRef,
     samplerPadsRef,
+    remoteIntentRef,
   } = deps;
 
   // May a snapshot overwrite `field` on deck `id` now? (our own recent edit / own shared load → no)
@@ -552,10 +556,11 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
       // tick corrects anything this does not.
       const sNow = roomRef.current?.serverNow() ?? null;
       const lateS = at != null && sNow != null ? (sNow - at) / 1000 : 0;
+      remoteIntentRef?.current?.(intent);
       applyIntent(intent, { late: lateS > 0 && lateS < 1.5 ? lateS : 0 });
       refresh();
     },
-    [applyIntent, refresh],
+    [applyIntent, refresh, remoteIntentRef],
   );
 
   // Inbound master playhead tick (we're a co-DJ): mirror play state + correct drift. A

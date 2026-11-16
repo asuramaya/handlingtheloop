@@ -250,10 +250,15 @@ function applyIntentNow(intent: Intent, engine: IntentEngine, host: IntentHost, 
       // mix-only remote stays in sync and reflects it on its cells.
       deck.setStemGain(intent.stem, intent.value);
       host.ensureGuestStems(intent.deck);
+      // The cells are drawn from this state: without a refresh they kept showing the old level until
+      // something else redrew the bank (operator, 2026-11-16: stem moves "did not propagate to
+      // mobile immediately").
+      host.refresh();
       break;
     case "stem":
       deck.setStemMute(intent.stem, !intent.on);
       host.ensureGuestStems(intent.deck);
+      host.refresh();
       break;
     case "transport":
       // ★ PLAY/PAUSE CARRY WHERE (operator, 2026-11-11: session sync audit): a quantized start seeks

@@ -22,6 +22,8 @@ import { deckAccess } from "./App/deckAccess";
 import { pressLight, pressIntent, showPress } from "./components/hwPress";
 import { DEFAULT_POLICY as FOLLOW_POLICY, focusOf, initialFocus, nextFocus, type Focus } from "./App/listenerFocus";
 import type { FxKind } from "@htl/audio";
+/** A phone guest whose stem build found nothing may try again after this long (ensureGuestStems). */
+const GUEST_STEMS_RETRY_MS = 15000;
 /** How long a listener's own touch on the board holds off following the host. */
 const FOLLOW_PAUSE_MS = 8000;
 import { jogMode } from "./components/jogMode";
@@ -1869,6 +1871,16 @@ function AppBody() {
   // downloaded the real stem AUDIO → the host's mute/duck did nothing and you heard the flat
   // mix. Materialising real stems OVER the mirror (setStems clears remoteStems) makes the
   // host's stem moves audible; an idle follower (no divergence) still stays light.
+  //
+  // ★ ONCE PER TRACK (operator, 2026-11-16: stems turned on/off or ridden by the host "did not
+  // propagate to mobile immediately like there was a lag or a race condition that lost, then it
+  // crashed"). This runs on EVERY stem intent, and a stem knob ride is dozens of them. It cleared the
+  // derive guard each time, so each one started another deriveStems: dozens of full stem downloads
+  // queued on the mobile chain (the lag: the set the guest needed sat behind copies of itself), and
+  // every queued one had already dropped "the current set" before the first landed, so each then
+  // decoded a second ~400 MB set over a resident one — the two-sets state the phone budget exists to
+  // prevent (the crash). One build per deck per track now; a new track is a new key.
+  const guestStemsFor = useRef<Record<DeckId, string>>({ A: "", B: "" });
   const ensureGuestStemsRef = useRef<(id: DeckId) => void>(() => {});
   ensureGuestStemsRef.current = (id: DeckId) => {
     if (!isMobileDevice()) return;
@@ -1877,8 +1889,18 @@ function AppBody() {
     const vid = latest.current.loaded[id];
     if (!vid || !deck.buffer) return;
     if (!STEM_KEYS.some((n) => deck.stemLevel(n) !== 1 || !deck.stemActive(n))) return; // no divergence
+    if (guestStemsFor.current[id] === vid) return; // this track's build is already under way (or done)
+    guestStemsFor.current[id] = vid;
+    event("stems.guestEnsure", { deck: id, vid });
     deriveGuard.current[id] = ""; // allow a fresh derive even for the same (track, model)
-    void deriveStems(id, vid, deck.buffer, () => latest.current.loaded[id] !== vid);
+    void deriveStems(id, vid, deck.buffer, () => latest.current.loaded[id] !== vid).finally(() => {
+      // Came back without stems (none shared yet: the host may still be making them, or it failed):
+      // let a later stem move try again, but not sooner than GUEST_STEMS_RETRY_MS.
+      if (engine.deck(id).ownStems) return;
+      window.setTimeout(() => {
+        if (guestStemsFor.current[id] === vid) guestStemsFor.current[id] = "";
+      }, GUEST_STEMS_RETRY_MS);
+    });
   };
 
   // Latest UI state for snapshotting from intervals / unload without stale closures.

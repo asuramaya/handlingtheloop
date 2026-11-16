@@ -1161,6 +1161,14 @@ export class Deck {
    *  separated" — a different question that merely CORRELATED with this one, and only because
    *  releaseMixBuffer() happens to have a single call site. A proxy that happens to be right is a bug
    *  waiting for its trigger. */
+  /** A track is loaded and playable. ★ ASK THIS, NOT `buffer`. The float32 mix is freed once
+   *  downloaded stems are packed into the worklet (releaseMixBuffer), on desktop as well as phones,
+   *  so `!buffer` means "the mix was released", not "nothing is loaded". SYNC read it as the latter
+   *  and refused, silently, to engage any deck that had stems (operator, 2026-11-15: "one of the
+   *  decks cannot be synced to the other, the sync button is inert"). */
+  get isLoaded(): boolean {
+    return this._loaded;
+  }
   get hasLocalPcm(): boolean {
     return this._loaded && (!!this.buffer || !!this.stretchNode);
   }

@@ -1408,7 +1408,7 @@ export class AudioEngine {
     } else {
       const me = this.deck(id);
       const them = this.deck(other(id));
-      if (!me.beatgrid || !them.beatgrid || !me.buffer) return;
+      if (!me.beatgrid || !them.beatgrid || !me.isLoaded) return; // not `buffer`: see Deck.isLoaded
       this.slaveId = id; // engage / flip: `id` follows the other
       this.alignSlave();
     }
@@ -1509,7 +1509,7 @@ export class AudioEngine {
     const master = this.deck(other(sid));
     const sg = slave.beatgrid;
     const mg = master.beatgrid;
-    if (!sg || !mg || !slave.buffer) return;
+    if (!sg || !mg || !slave.isLoaded) return; // not `buffer`: a deck with stems has released it
     this.syncFoldFactor = null; // fresh engage / re-arm (roles may have swapped) → re-capture the octave
     this.matchSlaveTempo();
     slave.setSyncTrim(0); // start the lock from zero; the corrector takes over from here

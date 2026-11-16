@@ -1031,7 +1031,7 @@ function AppBody() {
     (id: DeckId) => {
       const self = engine.deck(id);
       const other = engine.deck(id === "A" ? "B" : "A");
-      if (!self.buffer || !other.buffer) return;
+      if (!self.isLoaded || !other.isLoaded) return; // loudness is cached before the mix is released
       const sl = self.loudness;
       const ol = other.loudness;
       if (sl <= 0 || ol <= 0) return;
@@ -3847,6 +3847,9 @@ function AppBody() {
         sync: engine.syncRole(id),
         tempo: x.tempo,
         dur: x.duration,
+        // memory state: is the float32 mix still held, and are stems loaded (the sync fix, 2026-11-15)
+        mix: !!x.buffer,
+        stems: x.hasStems,
       });
       return {
         wall: performance.timeOrigin + performance.now(),

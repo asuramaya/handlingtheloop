@@ -39,6 +39,7 @@ export type LocalDeck = Pick<
   | "setVinylSpeed"
   | "setBackSpinLength"
   | "setSlip"
+  | "quantizeMode"
   | "grabbing"
   | "jogReturnsToPlay"
   | "jogVelocity"

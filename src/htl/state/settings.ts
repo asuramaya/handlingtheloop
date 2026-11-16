@@ -41,6 +41,9 @@ export interface Settings {
   jogWeight: number; // Settings ▸ Platter "Mass": 0 = featherweight/snappy … 1 = heavy flywheel; drag derives from it (platterDrag)
   jogSensitivity: number; // hardware jog SHIFT-SEARCH speed only (0.25..4); scratching is always 1:1 with the platter
   jogBendStrength: number; // MIDI jog pitch-bend push scale (0.25..2, 1 = default)
+  /** Grid lock's quantized jumps (hot cue, CUE, play): "jump" = at once, in phase (rekordbox's
+   *  "jump before reaching the next beat"); "wait" = on the next grid-size boundary. */
+  quantizeMode: "jump" | "wait";
   vinylBrakeTime: number; // 0..1 — Pause's motor spin-down; 0 = instant (there is no separate on/off any more)
   vinylStartTime: number; // 0..1 — Play's motor spin-up; 0 = instant
   backSpinLength: number; // 0..1 — spinback length + strength (Short … Long)
@@ -308,6 +311,7 @@ export const DEFAULT_SETTINGS: Settings = {
   jogWeight: 0.4,
   jogSensitivity: 1,
   jogBendStrength: 1,
+  quantizeMode: "jump",
   vinylBrakeTime: 0, // instant, as the old default (motor toggle off) was
   vinylStartTime: 0,
   backSpinLength: 0.5,
@@ -475,6 +479,7 @@ export function loadSettings(): Settings {
   // "htdemucs" via getStemModel's legacy map — persist the mapped id so the raw string
   // never resurfaces in debug UIs. Anything else that isn't in the registry (umx*,
   // the fp16 experiment, dead ids) reads as Single.
+  if (s.quantizeMode !== "jump" && s.quantizeMode !== "wait") s.quantizeMode = "jump";
   s.stemModel = getStemModel(s.stemModel).id; // unknown ids fall back to "off" (Single)
   // Whisper is retired — a pre-removal install can still have "base"/"small"/"turbo" sitting in
   // local storage. The engine only understands two values now; anything else reads as garbage in

@@ -249,13 +249,44 @@ export class LoopEngine {
     }
     if (this.loopInPoint == null) return;
     const start = this.loopInPoint;
-    const end = t;
+    let end = t;
     this.loopInPoint = null;
+    // ★ OUT ONTO IN IS A ONE-BEAT LOOP, NOT NOTHING (operator, 2026-11-15: IN/OUT "lacking the
+    // finesse" of rekordbox). With grid lock on, IN and OUT each snap to the nearest beat, so an OUT
+    // pressed within half a beat of IN landed on the same beat and the loop was silently dropped,
+    // spending the in-point. The shortest loop the grid can make is one beat; make that.
+    const g = this.host.beatgrid();
+    if (this.host.quantize() && g && end <= start + 1e-3) end = beatTimeOffset(g, start, 1);
     if (end <= start) return void this.edited("out"); // the in-point is spent either way: say so
     this.loop = { active: true, start, end, beats: 0 };
     this.loop.beats = this.loopBeats(this.loop);
     this.applyLoop();
+    // ★ A LATE OUT WRAPS IN TIME. OUT snaps to the NEAREST beat (rekordbox does too), so pressed a
+    // hair after a beat its end lands BEHIND the playhead. The worklet only wraps when it crosses
+    // the end, so the deck played on outside the loop it had just made. Wrap now, carrying how far
+    // past the end the head already is, so the next beat lands where it would have: no skip.
+    if (this.host.playing()) {
+      const pos = this.host.position();
+      if (pos >= end) {
+        const len = end - start;
+        this.host.reanchorClock();
+        this.seekTo(start + ((pos - end) % len));
+      }
+    }
     this.edited("out");
+  }
+
+  /** The IN / OUT BUTTONS, as a performer presses them (the FLX4 under rekordbox): with no loop
+   *  running, IN drops the in-point and OUT closes the loop; WHILE LOOPING, IN or OUT picks that
+   *  edge up for the jog to move (press it again to put it down). loopIn/loopOut stay as the bare
+   *  "set this edge at the playhead" primitives. */
+  pressIn() {
+    if (this.loop?.active || this.adjusting === "in") return void this.toggleAdjust("in");
+    this.loopIn();
+  }
+  pressOut() {
+    if (this.loop?.active || this.adjusting === "out") return void this.toggleAdjust("out");
+    this.loopOut();
   }
 
   private loopBeats(loop: Loop): number {
@@ -355,6 +386,7 @@ export class LoopEngine {
    *    - OUT → arm "out"; if only an in-point exists, close the loop here first so
    *      there's an end to nudge; with nothing at all, stay off (nothing to adjust) */
   toggleAdjust(which: "in" | "out"): "in" | "out" | null {
+    this.adjustRaw = null; // a fresh pick-up starts its motion from the edge where it is
     if (this.adjusting === which) {
       this.adjusting = null;
       return null;
@@ -407,14 +439,23 @@ export class LoopEngine {
   adjustBy(deltaSec: number) {
     const cur = this.adjustAnchor();
     if (cur == null) return;
-    this.setAdjustPos(this.maybeSnap(cur + deltaSec));
+    // ★ SNAP THE HAND'S TOTAL TRAVEL, NOT EACH TICK. A jog tick is a few ms of track; snapped one
+    // tick at a time to the nearest beat it always rounded straight back to where it was, so with
+    // grid lock on the edge could not be moved by the jog at all. The unsnapped position rides
+    // along (reset whenever an edge is picked up or set elsewhere) and the snap is applied to it.
+    const raw = (this.adjustRaw ?? cur) + deltaSec;
+    this.adjustRaw = raw;
+    this.setAdjustPos(this.maybeSnap(raw));
   }
+  /** The unsnapped position the jog has carried the adjusted edge to (see adjustBy). */
+  private adjustRaw: number | null = null;
   /** Discrete step of the adjusted boundary by `units` (arrow keys / scroll ticks).
    *  Quantize on → move `units` whole beats along the real grid (lands on a beat);
    *  off → move a fine fraction of a beat so unlocked edits stay surgical. */
   adjustStep(units: number) {
     const cur = this.adjustAnchor();
     if (cur == null) return;
+    this.adjustRaw = null;
     const g = this.host.beatgrid();
     if (this.host.quantize() && g) {
       this.setAdjustPos(beatTimeOffset(g, cur, units));

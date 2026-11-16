@@ -1,7 +1,7 @@
 import { separationForces, type SeparatePurpose } from "./App/separatePurpose";
 import { canArmAutoMix } from "./htl/automix/autoMixAuthority";
 import { DeckPlayingContext } from "./components/lib/deckPlaying";
-import { setBeatlockMax, BEATLOCK_ANY } from "./htl/analysis";
+import { setBeatlockMax, BEATLOCK_ANY, beatPhase } from "./htl/analysis";
 import { canDriveDeck as canDriveDeckFor, canDriveBoard as canDriveBoardFor } from "./App/drivePermission";
 import type { StemAckState } from "./htl/room/protocol";
 // The requester's stall limit and the host's heartbeat are one invariant with two owners, so both
@@ -387,6 +387,8 @@ function AppBody() {
       // lit button on either deck lets go, and nothing's tempo moves. To swap who leads, press SYNC
       // on the deck that should follow.
       if (engine.syncRole(id) === "master") engine.releaseSync();
+      // A follower a nudge put on tempo-only sync: SYNC re-locks the beat; press again to release.
+      else if (engine.syncRole(id) === "slave" && engine.syncPhaseFree) engine.relockPhase();
       else engine.toggleSync(id);
       if (engine.syncRole(id) === "slave") {
         const other: DeckId = id === "A" ? "B" : "A";
@@ -843,6 +845,24 @@ function AppBody() {
     },
     [engine, doSync, emitRef, refresh],
   );
+  // ★ GRID LOCK IS ONE SWITCH FOR THE WHOLE BOARD (operator, 2026-11-15: "the G grid locks are
+  // ignored"). It was per deck and every surface toggled only the deck in focus, so G pressed with A
+  // focused left B unlocked and B's IN / OUT / cues kept landing off the grid. rekordbox offers
+  // quantize for all decks at once and that is what the operator chose. The pressed deck decides the
+  // new state; each deck this device may drive takes it and says so.
+  const toggleGridLock = useCallback(
+    (from: DeckId) => {
+      const on = !engine.deck(from).quantizing;
+      for (const id of ["A", "B"] as const) {
+        const deck = decks.drive(id);
+        if (!deck) continue;
+        deck.setQuantize(on);
+        emitRef.current({ kind: "toggle", deck: id, param: "quantize", value: on });
+      }
+      refresh();
+    },
+    [engine, decks, emitRef, refresh],
+  );
   const pressKey = useCallback(
     (id: DeckId) => {
       if (boardLockedRef.current) return;
@@ -1285,8 +1305,7 @@ function AppBody() {
           deck.skipBeats = nextSkip(deck.skipBeats);
           emitRef.current({ kind: "skip", deck: id, beats: deck.skipBeats });
         } else {
-          deck.setQuantize(!deck.quantizing);
-          emitRef.current({ kind: "toggle", deck: id, param: "quantize", value: deck.quantizing });
+          toggleGridLock(id); // both decks (see toggleGridLock)
         }
       },
       pitchDown: (deck, id, s) => {
@@ -1303,12 +1322,15 @@ function AppBody() {
         // Shift arms fine-adjust; a plain tap while already armed disarms it (so you
         // don't have to re-hold Shift to release the lock).
         // (Each loop call below broadcasts its own absolute result via deck.onLoopEdit.)
-        if (s || deck.adjusting === "in") return void deck.toggleAdjust("in");
-        deck.loopIn();
+        // ★ WHILE LOOPING, IN / OUT PICK THAT EDGE UP FOR THE JOG (the FLX4 under rekordbox;
+        // operator, 2026-11-15). It used to re-set the edge at the playhead, which inside a loop
+        // only ever shortened it from wherever you happened to be. Deck.pressIn/pressOut.
+        if (s) return void deck.toggleAdjust("in");
+        deck.pressIn();
       },
       loopOut: (deck, _id, s) => {
-        if (s || deck.adjusting === "out") return void deck.toggleAdjust("out");
-        deck.loopOut();
+        if (s) return void deck.toggleAdjust("out");
+        deck.pressOut();
       },
       loopExit: (deck, _id, s) => {
         if (s) deck.clearLoop(); // Shift: wipe the loop outright (receivers wipe it too, not just exit)
@@ -1573,6 +1595,7 @@ function AppBody() {
       d.setJogPhysics(settings.jogWeight, platterDrag(settings.jogWeight));
       d.setBendStrength(settings.jogBendStrength);
       d.setBendMax(settings.tempoRange / 100); // the ring bends within the tempo range
+      d.quantizeMode = settings.quantizeMode; // grid lock: jump at once in phase, or wait for the beat
       d.setVinylSpeed(true, settings.vinylBrakeTime, settings.vinylStartTime); // a time of 0 = instant
       d.setBackSpinLength(settings.backSpinLength);
       d.setSlip(settings.slip); // Slip is a scrub behaviour now, driven from Controls (not a per-deck button)
@@ -3850,6 +3873,9 @@ function AppBody() {
         // memory state: is the float32 mix still held, and are stems loaded (the sync fix, 2026-11-15)
         mix: !!x.buffer,
         stems: x.hasStems,
+        // where the audible playhead sits in its beat [0,1), and whether a nudge put SYNC on tempo-only
+        beat: x.beatgrid ? beatPhase(x.beatgrid, x.position() - (x.playing ? lat * x.effectiveRate : 0)) : null,
+        phaseFree: x.syncPhaseFree,
       });
       return {
         wall: performance.timeOrigin + performance.now(),
@@ -4650,6 +4676,7 @@ function AppBody() {
             onToggleShift={() => setShiftLatched((v) => !v)}
             onSync={() => pressSync("A")}
             onKey={() => pressKey("A")}
+            onGridLock={() => toggleGridLock("A")}
             roleLocked={boardLocked}
             cueFader={!!settings.audioCueOutputId && engine.canCueDevice}
             locked={deckLocked("A")}
@@ -4682,6 +4709,7 @@ function AppBody() {
             onToggleShift={() => setShiftLatched((v) => !v)}
             onSync={() => pressSync("B")}
             onKey={() => pressKey("B")}
+            onGridLock={() => toggleGridLock("B")}
             roleLocked={boardLocked}
             cueFader={!!settings.audioCueOutputId && engine.canCueDevice}
             locked={deckLocked("B")}

@@ -1174,9 +1174,33 @@ export class AudioEngine {
     return this.slaveId != null;
   }
 
+  /** ★ A NUDGE ON THE FOLLOWER HOLDS (operator, 2026-11-15: lining decks up "and finesse them into
+   *  place using the outer jog wheels"; chose the CDJ rule). Turning the follower's ring used to
+   *  pause the phase lock and then, the moment the hand left, pull the deck straight back onto the
+   *  grid: a hand nudge could not stick while SYNC was on. Now the first bend of the follower drops
+   *  the pair to TEMPO-only sync, as a CDJ does ("Beat Sync turns off and only the BPM
+   *  synchronizes"): tempos stay matched, the phase you nudged into stays put. SYNC on the follower
+   *  then re-locks the beat (relockPhase) instead of releasing. */
+  private phaseFree = false;
+  get syncPhaseFree(): boolean {
+    return this.phaseFree && this.slaveId != null;
+  }
+  /** Re-lock the beat after a nudge: align the follower to the nearest beat again and resume the
+   *  phase lock. A no-op unless the pair is synced. */
+  relockPhase() {
+    if (this.slaveId == null) return;
+    this.alignSeek = null;
+    this.phaseFree = false;
+    this.alignSlave();
+    this.writeRoles();
+    event("sync.relock", { deck: this.slaveId });
+  }
   private writeRoles() {
+    if (this.slaveId == null) this.phaseFree = false;
     this.deckA.syncRole = this.syncRole("A");
     this.deckB.syncRole = this.syncRole("B");
+    this.deckA.syncPhaseFree = this.phaseFree && this.slaveId === "A";
+    this.deckB.syncPhaseFree = this.phaseFree && this.slaveId === "B";
     // Releasing sync (or losing a grid) must drop any residual phase-lock trim so the
     // freed deck returns to its exact set tempo.
     if (this.slaveId == null) {
@@ -1235,6 +1259,13 @@ export class AudioEngine {
       this.syncDiagState = this.idleSyncDiag(sid);
       return;
     }
+    // The follower's ring turning is the hand taking the phase: from here the pair is tempo-only.
+    if (slave.bending && !this.phaseFree) {
+      this.phaseFree = true;
+      this.syncIntegral = 0;
+      this.writeRoles();
+      event("sync.phaseFree", { deck: sid });
+    }
     if (slave.jogging || master.jogging || slave.bending || master.bending) return; // keep last diag + integral
     if (slave.loop?.active || master.loop?.active) return; // a loop intentionally breaks phase
     // fold = ratio of the two grids' beat frequencies (effRate·bpm). ~1 = locked; ~2 / ~0.5 = a
@@ -1261,6 +1292,13 @@ export class AudioEngine {
       this.syncFF += AudioEngine.SYNC_FF_SMOOTH * (ffTarget - this.syncFF);
     }
     const ff = Math.max(-Deck.SYNC_TRIM_MAX, Math.min(Deck.SYNC_TRIM_MAX, this.syncFF));
+    if (this.phaseFree) {
+      // Tempo-only: keep riding the grids' local tempo (the feed-forward is tempo, not phase), and
+      // leave the phase where the hand put it.
+      slave.setSyncTrim(ff);
+      this.syncDiagState = { active: true, slave: sid, masterBpm: mg.bpm, slaveBpm: sg.bpm, fold, errBeats: err, trim: slave.syncTrim, feedFwd: ff, saturated: false };
+      return;
+    }
     // The PI cleans up residual phase within whatever headroom the feed-forward leaves — so the
     // integral's anti-windup sees the true remaining budget and never winds up behind a saturated ff.
     const headroom = Math.max(0, Deck.SYNC_TRIM_MAX - Math.abs(ff));
@@ -1421,6 +1459,7 @@ export class AudioEngine {
     if (this.slaveId == null || this.masterId === id) return;
     trace("sync.handoff", { master: id });
     this.slaveId = other(id);
+    this.phaseFree = false; // a new pair starts beat-locked
     this.syncFoldFactor = null;
     this.syncIntegral = 0;
     this.syncFF = 0;
@@ -1505,6 +1544,7 @@ export class AudioEngine {
   private alignSlave() {
     const sid = this.slaveId;
     if (sid == null) return;
+    this.phaseFree = false; // a fresh engage or re-align locks the beat again
     const slave = this.deck(sid);
     const master = this.deck(other(sid));
     const sg = slave.beatgrid;

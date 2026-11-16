@@ -74,3 +74,20 @@ export function quantizeStep(
   const wait = unit - late; // beats the reference still has to play
   return { waitSec: (wait * beatLen(ref.grid, ref.pos)) / ref.rate, pos: target };
 }
+
+/** How a quantized press fires (operator, 2026-11-15, choosing between rekordbox's two modes):
+ *  "jump" = at once, landing shifted so the BEAT does not slip (rekordbox's "jump before reaching
+ *  the next beat": "the playback position after being called is adjusted so that the beat is not
+ *  shifted"); "wait" = on the next boundary of the grid size (quantizeStep, the CDJ's way). */
+export type QuantizeMode = "jump" | "wait";
+
+/** "jump" mode: where to land NOW so `target`'s place in its beat matches the reference's place in
+ *  its beat. Always forward of the target by less than one beat, so a hot cue lands just after its
+ *  cue point exactly as far into the beat as the music already is. */
+export function jumpInPhase(self: Beatgrid, target: number, ref: QuantizeRef): number {
+  if (!(self.interval > 0) || !(ref.grid.interval > 0)) return target;
+  const pT = beatPhase(self, target);
+  const pR = beatPhase(ref.grid, ref.pos);
+  const off = (((pR - pT) % 1) + 1) % 1; // beats the reference is past the target's place in a beat
+  return target + off * beatLen(self, target);
+}

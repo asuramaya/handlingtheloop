@@ -147,6 +147,69 @@ describe("manual FLX4 loop (IN / OUT)", () => {
   });
 });
 
+describe("IN / OUT with grid lock, as performed (operator, 2026-11-15)", () => {
+  it("an OUT pressed just after a beat wraps to IN carrying the lateness: no skip, the beat holds", () => {
+    const { le, s, calls } = harness({ pos: 10.0, grid: GRID, quant: true, play: true });
+    le.loopIn(); // 10.0
+    s.pos = 12.08; // a hair past the beat at 12.0: OUT snaps BACK to 12.0, behind the head
+    le.loopOut();
+    expect(le.loop).toMatchObject({ active: true, start: 10, end: 12 });
+    expect(calls.seek.at(-1)).toBeCloseTo(10.08, 6); // in, plus how far past the end the head was
+  });
+  it("an OUT ahead of the head just closes the loop (nothing to wrap)", () => {
+    const { le, s, calls } = harness({ pos: 10.0, grid: GRID, quant: true, play: true });
+    le.loopIn();
+    s.pos = 11.9; // snaps FORWARD to 12.0
+    le.loopOut();
+    expect(le.loop).toMatchObject({ start: 10, end: 12 });
+    expect(calls.seek).toEqual([]);
+  });
+  it("an OUT that snaps onto IN makes a one-beat loop instead of nothing", () => {
+    const { le, s } = harness({ pos: 10.0, grid: GRID, quant: true, play: true });
+    le.loopIn();
+    s.pos = 10.2; // nearest beat is 10.0, the in-point itself
+    le.loopOut();
+    expect(le.loop).toMatchObject({ active: true, start: 10, end: 10.5 });
+  });
+  it("without grid lock an OUT at the in-point is still rejected (no inverted loop)", () => {
+    const { le, s } = harness({ pos: 10.0, grid: GRID, quant: false });
+    le.loopIn();
+    s.pos = 10.0;
+    le.loopOut();
+    expect(le.loop).toBeNull();
+  });
+  it("while looping, IN / OUT pick the edge up for the jog instead of moving it to the head", () => {
+    const { le, s } = harness({ pos: 10, grid: GRID, quant: true });
+    le.setBeatLoop(4); // 10..12
+    s.pos = 11.3;
+    le.pressIn();
+    expect(le.adjusting).toBe("in");
+    expect(le.loop).toMatchObject({ start: 10, end: 12 }); // untouched by the press
+    le.pressIn(); // put it down
+    expect(le.adjusting).toBeNull();
+    le.pressOut();
+    expect(le.adjusting).toBe("out");
+    le.pressIn(); // switch edges
+    expect(le.adjusting).toBe("in");
+  });
+  it("with no loop, IN / OUT set the edges as before", () => {
+    const { le, s } = harness({ pos: 10 });
+    le.pressIn();
+    expect(le.loopInPoint).toBe(10);
+    s.pos = 14;
+    le.pressOut();
+    expect(le.loop).toMatchObject({ active: true, start: 10, end: 14 });
+    expect(le.adjusting).toBeNull();
+  });
+  it("a drag under grid lock moves the edge by its total travel, not tick by tick", () => {
+    const { le } = harness({ pos: 10, grid: GRID, quant: true });
+    le.setBeatLoop(4); // 10..12
+    le.pressOut();
+    for (let i = 0; i < 30; i++) le.adjustBy(0.01); // 30 small ticks = 0.3 s, past half a beat
+    expect(le.loop!.end).toBe(12.5); // the old per-tick snap rounded every tick back to 12
+  });
+});
+
 describe("saved loops on pads", () => {
   it("saveLoop stores the current loop; recall via hotCue activates + seeks to start", () => {
     const { le, calls } = harness({ pos: 10 });

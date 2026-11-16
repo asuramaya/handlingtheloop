@@ -2,7 +2,7 @@ import type { ScratchKind } from "./scratchPatterns";
 import type { Beatgrid, KeyInfo, Pyramid, PyramidLevel } from "../analysis/analyze";
 import { perfWork } from "../debug/perfCapture";
 import { barAnchor, beatTimeOffset, shiftKey } from "../analysis/analyze";
-import { quantizeStep, type QuantizeRef } from "./quantize";
+import { quantizeStep, jumpInPhase, type QuantizeMode, type QuantizeRef } from "./quantize";
 import { event } from "../debug/trace";
 import { rackDelta } from "./fxSnapshotReconcile";
 import { chainPlan } from "./fxChainReconcile";
@@ -395,6 +395,8 @@ export class Deck {
   private qTimer: ReturnType<typeof setTimeout> | null = null;
   onRateChange?: () => void; // Sampler hook — region voices ride the deck tempo; fired at the end of setTempo
   keyRole: SyncRole = "off"; // harmonic (KEY) lock role — same gate as syncRole
+  /** Following on TEMPO only: a ring nudge took the phase (AudioEngine.syncPhaseFree). */
+  syncPhaseFree = false;
   onPitchChange?: () => void; // AudioEngine hook, fired at the end of setPitch
 
   // --- jog/platter physics + scratch resampler (state + driver) ---
@@ -2175,6 +2177,9 @@ export class Deck {
    *  deck's grid size; `run` gets the exact position to land on (the target, or a little in when
    *  the moment is already a hair past). Grid lock off, or nothing playing: at once, at `target`.
    *  A new quantized action replaces a pending one. */
+  /** How a quantized press fires: at once in phase ("jump", the default) or on the next boundary
+   *  of the grid size ("wait"). This device's preference (Settings), set by App. */
+  quantizeMode: QuantizeMode = "jump";
   quantized(target: number, run: (pos: number) => void): void {
     this.cancelQuantized();
     const asked = performance.now();
@@ -2183,6 +2188,11 @@ export class Deck {
       const other = this.quantizeOn && g ? (this.quantizeRef?.() ?? null) : null;
       const ref = other ?? (this.quantizeOn && g && this._playing ? { grid: g, pos: this.position(), rate: this.rate } : null);
       if (!g || !ref) return run(target);
+      if (this.quantizeMode === "jump") {
+        const pos = Math.max(0, Math.min(this.duration, jumpInPhase(g, target, ref)));
+        event("quantize.fire", { target: +target.toFixed(3), pos: +pos.toFixed(3), waitedMs: 0, mode: "jump", ref: other ? "other" : "self" });
+        return run(pos);
+      }
       const r = quantizeStep(g, target, ref, this.skipBeats, fired);
       if (r.waitSec > 0.002) {
         this.qTimer = setTimeout(() => {
@@ -2351,6 +2361,9 @@ export class Deck {
   setBeatLoop(beats: number) { this.loops.setBeatLoop(beats); }
   loopIn() { this.loops.loopIn(); }
   loopOut() { this.loops.loopOut(); }
+  /** IN / OUT as the performer presses them: set the edge, or while looping pick it up for the jog. */
+  pressIn() { this.loops.pressIn(); }
+  pressOut() { this.loops.pressOut(); }
   loopRegion() { return this.loops.loopRegion(); }
   applyLoopRegion(start: number, end: number, active: boolean) { this.loops.applyLoopRegion(start, end, active); }
   loopState() { return this.loops.loopState(); }

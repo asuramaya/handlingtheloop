@@ -49,6 +49,8 @@ interface DeckControlsProps {
   onToggleShift: () => void;
   onSync: () => void;
   onKey: () => void;
+  /** Grid lock for the whole board (App.toggleGridLock): the ⌗ button no longer toggles only this deck. */
+  onGridLock: () => void;
   /** SYNC / KEY are BOARD-wide (a role spans both decks): a session device that does not hold both
    *  decks may not press them (the server refuses the intent; audit 2026-11-11). Shown disabled. */
   roleLocked?: boolean;
@@ -93,7 +95,7 @@ const PAD_MODE_BTNS: { base: PadMode; label: string; shiftLabel: string; kbd: st
 //   • ⌗ → a skip-size selector (1/16 beat … 8 bars) instead of the grid magnet
 //   • a pad → save the active loop to that pad (empty) / clear it (set)
 // `mirror` flips deck B so the two banks are symmetric around the center mixer.
-export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused, onFocus, expanded, collapsed, mirror, shift, stemPending, stemPendingPct, otherStemPending, tempoRange, pitchRange, levelGainDb, onCycleTempoRange, onCyclePitchRange, onToggleShift, onSync, onKey, roleLocked, cueFader, knobs, locked, emitControls, sampler, onFxSelect, fxCtlRef }: DeckControlsProps) {
+export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused, onFocus, expanded, collapsed, mirror, shift, stemPending, stemPendingPct, otherStemPending, tempoRange, pitchRange, levelGainDb, onCycleTempoRange, onCyclePitchRange, onToggleShift, onSync, onKey, onGridLock, roleLocked, cueFader, knobs, locked, emitControls, sampler, onFxSelect, fxCtlRef }: DeckControlsProps) {
   const emit = useEmit();
   const refresh = useRefresh();
   // Beat size currently rolling (Shift-held loop pad), or null. A roll engages a
@@ -394,8 +396,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             <button
               className={`jog-btn mag ${deck.quantizing ? "on" : ""}`}
               onClick={act(() => {
-                deck.setQuantize(!deck.quantizing);
-                emit({ kind: "toggle", deck: id, param: "quantize", value: deck.quantizing });
+                onGridLock();
               })}
             >
               ⌗<span className="kbd">G</span>
@@ -415,12 +416,12 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               that boundary. RELOOP/EXIT toggles the loop; SHIFT clears it outright. */}
           <button
             className={`loop-btn ${deck.loopInPoint != null ? "armed" : ""} ${deck.adjusting === "in" ? "adjust" : ""}`}
-            title={deck.adjusting === "in" ? "Tap to exit loop-in adjust" : shift ? "Adjust loop-in — drag / scroll / arrow-key (snaps to grid when ⌗ is on)" : "Loop in"}
+            title={deck.adjusting === "in" ? "Tap to put the loop-in edge down" : deck.loop?.active ? "Pick up the loop-in edge: the jog, a drag or the arrows move it (snaps to grid when ⌗ is on)" : "Loop in"}
             onClick={(e) => {
               // Already armed → a plain tap disarms (no need to re-hold Shift to release).
               if (locked) return; // watch-only: a loop is the host's to place
-              if (shift || e.shiftKey || deck.adjusting === "in") deck.toggleAdjust("in");
-              else deck.loopIn(); // broadcasts its absolute result via deck.onLoopEdit
+              if (shift || e.shiftKey) deck.toggleAdjust("in");
+              else deck.pressIn(); // while looping: pick the edge up for the jog (rekordbox / FLX4)
               refresh();
             }}
           >
@@ -428,12 +429,12 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
           </button>
           <button
             className={`loop-btn ${deck.adjusting === "out" ? "adjust" : ""}`}
-            title={deck.adjusting === "out" ? "Tap to exit loop-out adjust" : shift ? "Adjust loop-out — drag / scroll / arrow-key (snaps to grid when ⌗ is on)" : "Loop out"}
+            title={deck.adjusting === "out" ? "Tap to put the loop-out edge down" : deck.loop?.active ? "Pick up the loop-out edge: the jog, a drag or the arrows move it (snaps to grid when ⌗ is on)" : "Loop out"}
             onClick={(e) => {
               // Already armed → a plain tap disarms (no need to re-hold Shift to release).
               if (locked) return; // watch-only
-              if (shift || e.shiftKey || deck.adjusting === "out") deck.toggleAdjust("out");
-              else deck.loopOut();
+              if (shift || e.shiftKey) deck.toggleAdjust("out");
+              else deck.pressOut();
               refresh();
             }}
           >
@@ -945,7 +946,9 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             title={
               deck.syncRole === "master"
                 ? "MASTER — the other deck follows this one (tap to follow it instead)"
-                : deck.syncRole === "slave"
+                : deck.syncRole === "slave" && deck.syncPhaseFree
+                  ? "Tempo synced — your jog nudge holds the beat where you put it (tap to re-lock the beat to the grid)"
+                  : deck.syncRole === "slave"
                   ? "Synced — following the other deck (tap to release)"
                   : "Beat sync — lock tempo + phase to the other deck"
             }
@@ -959,7 +962,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               onSync();
             })}
           >
-            <span className="btn-label-full">{deck.syncRole === "master" ? "MASTER" : "SYNC"}</span>
+            <span className="btn-label-full">{deck.syncRole === "master" ? "MASTER" : deck.syncRole === "slave" && deck.syncPhaseFree ? "BPM" : "SYNC"}</span>
             <span className="btn-label-short">{deck.syncRole === "master" ? "M" : "S"}</span>
             <span className="kbd">S</span>
           </button>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cyclePhase, quantizeStep } from "./quantize";
+import { cyclePhase, jumpInPhase, quantizeStep } from "./quantize";
 import type { Beatgrid } from "../analysis/analyze";
 
 // A 120 bpm grid (0.5 s beats) with its first downbeat on beat 0 at t = 1.0.
@@ -46,5 +46,32 @@ describe("quantizeStep — when and where a quantized jump lands", () => {
   it("a target mid-beat lines up with the same point in the reference's beat (unit 1 beat)", () => {
     const r = quantizeStep(g, 9.25, { grid: g, pos: 2.0, rate: 1 }, 1);
     expect(r.waitSec).toBeCloseTo(0.25, 6);
+  });
+});
+
+describe("jumpInPhase — 'jump' mode: fire now, land so the beat does not slip (operator, 2026-11-15)", () => {
+  const g = grid();
+  it("a hot cue on a beat, pressed 0.3 of a beat after the reference's beat, lands 0.3 of a beat in", () => {
+    // reference at 3.15 = beat at 3.0 + 0.3 beat (0.15 s); cue at 9.0 is on a beat
+    expect(jumpInPhase(g, 9.0, { grid: g, pos: 3.15, rate: 1 })).toBeCloseTo(9.15, 6);
+  });
+  it("pressed exactly on the reference's beat, it lands exactly on the cue", () => {
+    expect(jumpInPhase(g, 9.0, { grid: g, pos: 3.0, rate: 1 })).toBeCloseTo(9.0, 6);
+  });
+  it("never lands behind the cue or a whole beat past it", () => {
+    for (const pos of [3.0, 3.1, 3.25, 3.49, 3.499]) {
+      const at = jumpInPhase(g, 9.0, { grid: g, pos, rate: 1 });
+      expect(at).toBeGreaterThanOrEqual(9.0 - 1e-9);
+      expect(at).toBeLessThan(9.5);
+    }
+  });
+  it("a cue off the beat keeps its own offset: it lands where its beat-phase meets the reference's", () => {
+    // cue at 9.1 (0.2 beat in); reference 0.5 beat in → land 0.3 beat after the cue
+    expect(jumpInPhase(g, 9.1, { grid: g, pos: 3.25, rate: 1 })).toBeCloseTo(9.25, 6);
+  });
+  it("lines up against the OTHER deck's grid at a different tempo", () => {
+    const other: Beatgrid = { bpm: 128, firstBeat: 0, interval: 60 / 128, beatsPerBar: 4 } as Beatgrid;
+    const half = 60 / 128 / 2; // half a beat into the other track
+    expect(jumpInPhase(g, 9.0, { grid: other, pos: 10 * (60 / 128) + half, rate: 1 })).toBeCloseTo(9.25, 6);
   });
 });

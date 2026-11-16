@@ -169,6 +169,12 @@ export function TurntableTab({ settings, set }: { settings: Settings; set: (patc
             reset
           </button>
         </div>
+        <ToggleRow
+          label="Grid lock waits for the beat"
+          info="With grid lock (G) on, a hot cue, CUE or play while the music runs. Off: it happens the instant you press, landing shifted so the beat does not slip (rekordbox's 'jump before reaching the next beat'). On: it waits for the next boundary of the grid size (1 beat, or up to a bar at 4), like a CDJ."
+          on={settings.quantizeMode === "wait"}
+          onToggle={() => set({ quantizeMode: settings.quantizeMode === "wait" ? "jump" : "wait" })}
+        />
         <div className="tt-tiles">
           <Tile
             c={ring}

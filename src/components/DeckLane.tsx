@@ -266,22 +266,29 @@ export function DeckLane({ id, deck, accent, focused, onFocus, background, selec
         // Folded (the other deck is expanded): the whole header is the swap target, not just DECK X.
         onClick={collapsed ? (e) => { if (!(e.target as Element).closest(".lane-id")) onToggleExpand(); } : undefined}
       >
-        {/* DECK id + scrolling title — its own full-width row on mobile. Drag the
-            header (or the grip) onto a playlist to file the loaded track. */}
+        {/* ★ ONE READING ORDER, TWO SHAPES (operator, 2026-11-16: "mobile has the problem that it
+            turns into 3 rows and desktop has a problem where the pills bundle on the right side and
+            are hard to read at a glance"). The header is five slots: the DECK id, the READOUT (time,
+            tempo, key, loop: what you glance at mid-mix), the title, the stem tell, the grid control.
+            Desktop puts the readout right after DECK A/B, at a fixed width per figure, so it sits at
+            the same x on both decks and A's tempo reads straight against B's, and the title takes
+            what is left. A phone gets exactly two rows (board.css grid): id, title and tell on top;
+            readout and grid underneath. The tell used to wrap onto a third row of its own. */}
+        <button
+          className={`lane-id ${expanded ? "on" : ""}`}
+          onClick={() => onToggleExpand()}
+          title={expanded ? "Restore both decks" : "Expand to single-deck view"}
+          aria-pressed={expanded}
+        >
+          DECK {id}
+        </button>
+        {/* Scrolling title. Drag it (or the grip) onto a playlist to file the loaded track. */}
         <div
           className={`lane-head ${headerDrag ? "draggable" : ""}`}
           draggable={headerDrag}
           onDragStart={onHeaderDragStart}
           title={headerDrag ? "Drag to a playlist to add this track" : undefined}
         >
-          <button
-            className={`lane-id ${expanded ? "on" : ""}`}
-            onClick={() => onToggleExpand()}
-            title={expanded ? "Restore both decks" : "Expand to single-deck view"}
-            aria-pressed={expanded}
-          >
-            DECK {id}
-          </button>
           {(() => {
             const dt = displayTrack(meta.name, meta.artist);
             return <LaneTitle name={dt.title || meta.name} artist={meta.artist ? dt.artist : meta.artist} />;
@@ -292,38 +299,50 @@ export function DeckLane({ id, deck, accent, focused, onFocus, background, selec
             </span>
           )}
         </div>
-        <span className="lane-time">
-          <LaneTime deck={deck} duration={meta.duration} />
-        </span>
-        <MetaChip kind="bpm" className="lane-bpm">
-          {deck.effectiveBpm != null ? deck.effectiveBpm.toFixed(1) : "--"}
-          <span className="mchip-unit">BPM</span>
-        </MetaChip>
-        {deck.liveKey && (() => {
-          // Live sounding key — tracks the keylock-off pitch glide (Smart Fader / vinyl), with the
-          // sub-semitone drift shown in cents so the continuous shift `pitch` hides is visible.
-          const semis = deck.livePitchSemis;
-          const cents = Math.round((semis - Math.round(semis)) * 100);
-          return (
-            <MetaChip
-              kind="key"
-              keyName={deck.liveKey.camelot}
-              className={`lane-key${cents !== 0 ? " gliding" : ""}`}
-              title={`Key ${deck.liveKey.name} · pitch ${semis >= 0 ? "+" : ""}${semis.toFixed(2)} st`}
-            >
-              {deck.liveKey.camelot} <span className="mchip-unit">{deck.liveKey.name}</span>
-              {cents !== 0 && <span className="lane-key-cents"> {cents > 0 ? "+" : ""}{cents}¢</span>}
-            </MetaChip>
-          );
-        })()}
-        {/* Loop state — a pulsing ⟳ chip that shows ONLY while a loop is live (its beat length in
-            bars/fractions). Replaces the on-waveform pill that fought the cue flags; always visible
-            here even when the loop region scrolls off at deep zoom. Coloured with the loop hue. */}
-        {deck.loop?.active && (
-          <span className="lane-loop" style={{ color: loopColor }} title={`Looping · ${deck.loop.beats >= 1 ? `${deck.loop.beats} bar${deck.loop.beats > 1 ? "s" : ""}` : `1/${Math.round(1 / deck.loop.beats)} beat`}`}>
-            ⟳ {deck.loop.beats >= 1 ? deck.loop.beats : `1/${Math.round(1 / deck.loop.beats)}`}
+        {/* One processing indicator: while stems are separating/fetching, procText owns
+            the slot ("Separating 8%"); the terse stem badge (✦ Cached / ✓ Done / Failed)
+            shows only when nothing's in progress, so they never double up. */}
+        {status && !procText && <span className={`lane-status tone-${status.tone}`}>{status.text}</span>}
+        {procText && (
+          <span className="lane-proc" aria-live="polite" title={procTitle}>
+            <span className="lane-proc-dot" />
+            {procText}
           </span>
         )}
+        <div className="lane-read">
+          <span className="lane-time">
+            <LaneTime deck={deck} duration={meta.duration} />
+          </span>
+          <MetaChip kind="bpm" className="lane-bpm">
+            {deck.effectiveBpm != null ? deck.effectiveBpm.toFixed(1) : "--"}
+            <span className="mchip-unit">BPM</span>
+          </MetaChip>
+          {deck.liveKey && (() => {
+            // Live sounding key — tracks the keylock-off pitch glide (Smart Fader / vinyl), with the
+            // sub-semitone drift shown in cents so the continuous shift `pitch` hides is visible.
+            const semis = deck.livePitchSemis;
+            const cents = Math.round((semis - Math.round(semis)) * 100);
+            return (
+              <MetaChip
+                kind="key"
+                keyName={deck.liveKey.camelot}
+                className={`lane-key${cents !== 0 ? " gliding" : ""}`}
+                title={`Key ${deck.liveKey.name} · pitch ${semis >= 0 ? "+" : ""}${semis.toFixed(2)} st`}
+              >
+                {deck.liveKey.camelot} <span className="mchip-unit">{deck.liveKey.name}</span>
+                {cents !== 0 && <span className="lane-key-cents"> {cents > 0 ? "+" : ""}{cents}¢</span>}
+              </MetaChip>
+            );
+          })()}
+          {/* Loop state — a pulsing ⟳ chip that shows ONLY while a loop is live (its beat length in
+              bars/fractions). Replaces the on-waveform pill that fought the cue flags; always visible
+              here even when the loop region scrolls off at deep zoom. Coloured with the loop hue. */}
+          {deck.loop?.active && (
+            <span className="lane-loop" style={{ color: loopColor }} title={`Looping · ${deck.loop.beats >= 1 ? `${deck.loop.beats} bar${deck.loop.beats > 1 ? "s" : ""}` : `1/${Math.round(1 / deck.loop.beats)} beat`}`}>
+              ⟳ {deck.loop.beats >= 1 ? deck.loop.beats : `1/${Math.round(1 / deck.loop.beats)}`}
+            </span>
+          )}
+        </div>
         {/* Beat-grid size — also the beat-jump / loop-move resolution. */}
         <span className="lane-grid">
           <button
@@ -340,7 +359,7 @@ export function DeckLane({ id, deck, accent, focused, onFocus, background, selec
           >
             −
           </button>
-          <span className="grid-val">⊞ {gridLabel(deck.skipBeats)}</span>
+          <span className="grid-val"><span className="grid-glyph">⊞ </span>{gridLabel(deck.skipBeats)}</span>
           <button
             className="grid-btn"
             onClick={() => {
@@ -353,16 +372,6 @@ export function DeckLane({ id, deck, accent, focused, onFocus, background, selec
             +
           </button>
         </span>
-        {/* One processing indicator: while stems are separating/fetching, procText owns
-            the slot ("Separating 8%"); the terse stem badge (✦ Cached / ✓ Done / Failed)
-            shows only when nothing's in progress, so they never double up. */}
-        {status && !procText && <span className={`lane-status tone-${status.tone}`}>{status.text}</span>}
-        {procText && (
-          <span className="lane-proc" aria-live="polite" title={procTitle}>
-            <span className="lane-proc-dot" />
-            {procText}
-          </span>
-        )}
       </div>
       <WaveformViewport
         deck={deck}

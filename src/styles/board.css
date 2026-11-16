@@ -351,22 +351,7 @@
 .lane-artist {
   color: var(--muted);
 }
-/* On phones the header is too narrow for the title to share the row with the
-   time/BPM/key/grid — so the DECK id + title get their OWN full-width row, and the
-   rest wrap beneath. (Desktop keeps everything on one line.) */
-@media (max-width: 768px) {
-  .lane-info {
-    flex-wrap: wrap;
-    row-gap: 1px;
-    column-gap: 10px;
-  }
-  .lane-head {
-    flex-basis: 100%;
-  }
-  .lane-bpm {
-    white-space: nowrap;
-  }
-}
+/* (Phones: the header's two-row grid is at the end of this file, "THE DECK HEADER, LAID OUT".) */
 .lane-time {
   font-variant-numeric: tabular-nums;
 }
@@ -2564,4 +2549,117 @@ body.no-glow .hw-btn.shift.on {
   opacity: 1;
   color: var(--accent);
   text-shadow: 0 0 6px color-mix(in srgb, var(--accent) 70%, transparent);
+}
+
+/* ★ THE DECK HEADER, LAID OUT (operator, 2026-11-16: "mobile has the problem that it turns into 3
+   rows and desktop has a problem where the pills bundle on the right side and are hard to read at a
+   glance"). DeckLane renders five slots: .lane-id, .lane-head (title), the tell (.lane-status or
+   .lane-proc), .lane-read (time, tempo, key, loop) and .lane-grid.
+   DESKTOP, one row: DECK A, then the readout at fixed widths, then the title, the tell and the grid.
+   The readout is what a DJ glances at, so it sits beside the deck's name and not at the far end of a
+   title, and because every figure has a fixed width it lands at the same x on deck A's header and
+   deck B's footer: the two tempos, keys and times read straight down against each other. */
+.lane-id {
+  order: -2;
+}
+.lane-read {
+  order: -1;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lane-info {
+  font-size: 13px;
+}
+.lane-info .lane-head {
+  padding-left: 12px;
+  border-left: 1px solid var(--line);
+}
+.lane-read .lane-time {
+  min-width: 10ch;
+  white-space: nowrap;
+}
+.lane-read .lane-bpm.mchip {
+  min-width: 7.6em;
+  justify-content: center;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.lane-read .lane-key.mchip {
+  min-width: 7.4em;
+  justify-content: center;
+  font-size: 12px;
+}
+.lane-status,
+.lane-proc {
+  flex: none;
+  white-space: nowrap;
+}
+.lane-grid {
+  flex: none;
+}
+
+/* A NARROW LANE (a phone either way up, a narrow desktop window), two rows and never three: the id, the title and the tell on top; the readout and the grid underneath.
+   Each figure drops its unit word (the tempo is plainly a tempo next to the key; the key's name is
+   in its tooltip), and the grid loses its ⊞, so a 300px lane holds time, tempo, key, a live loop and
+   the grid on one line. */
+/* Keyed on the LANE's width, not the screen's: a desktop window narrowed to ~850px, or a phone on its
+   side, leaves a lane too short for one row as surely as a portrait phone does (measured: at 844px
+   wide the one-row header squeezed the title to nothing). Under 700px of lane, two rows. */
+.lane {
+  container: lane / inline-size;
+}
+@container lane (max-width: 700px) {
+  .stage .lane-info {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "id head tell"
+      "read read grid";
+    align-items: center;
+    column-gap: 8px;
+    row-gap: 2px;
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+  .stage .lane-info .lane-id {
+    grid-area: id;
+    padding: 1px 4px;
+  }
+  .stage .lane-info .lane-head {
+    grid-area: head;
+    flex: none;
+    min-width: 0;
+    padding-left: 0;
+    border-left: none;
+  }
+  .stage .lane-info .lane-status,
+  .stage .lane-info .lane-proc {
+    grid-area: tell;
+    font-size: 11px;
+  }
+  .stage .lane-info .lane-read {
+    grid-area: read;
+    min-width: 0;
+    gap: 6px;
+  }
+  .stage .lane-info .lane-grid {
+    grid-area: grid;
+  }
+  .lane-read .lane-time {
+    min-width: 0;
+  }
+  .lane-read .lane-bpm.mchip,
+  .lane-read .lane-key.mchip {
+    min-width: 0;
+    font-size: 12px;
+  }
+  .lane-read .mchip-unit,
+  .lane-grid .grid-glyph {
+    display: none;
+  }
+  .lane-grid .grid-val {
+    min-width: 34px;
+  }
 }

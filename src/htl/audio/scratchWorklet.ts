@@ -76,6 +76,21 @@ const TJ_WAIT = 0.0065, TJ_SINGLE = 0.010, TJ_MIN = 0.001, TJ_CONT = 0.05, TJ_CO
 // pitch 0.8x/1.25x per tick: measured on the capture's real nudges, 390-730 cents RMS of tick-rate
 // flutter; 3 gaps 270-415 (4: 240-400 but later stops). Every tick position is still passed exactly.
 const TJ_AVG = 3;
+// ★ THE CARTRIDGE (operator, 2026-11-15: "on super tiny movements i get clicks click click popping
+// as it tries to play tiny samples"). A phono cartridge is a VELOCITY sensor: its output scales with
+// how fast the groove moves under the stylus, so a record barely turning is nearly silent and a
+// stopped one is silent. This played every sample it read at full level whatever the speed: a nudge
+// snapped from silence to full and back (a click at each edge), and a stopped head kept outputting
+// the last sample it read (a held level under a still platter, which lurched when motion resumed).
+// Now the level follows the speed, linearly up to CART_FULL of normal speed (full above it, so
+// ordinary scratching is untouched), smoothed over CART_TAU so it never steps.
+const CART_FULL = 0.5, CART_TAU = 0.003;
+// The other half of a click is the SPEED snapping: a micro jog walks the hand's trajectory as straight
+// segments, so the head went from still to moving (and between segment speeds) inside one sample, a
+// kink in the waveform even at low level. The read head now follows that trajectory through a
+// TRAJ_TAU smoother, so its speed changes continuously; 2 ms of lag on a nudge is not audible as
+// lateness, and every tick position is still reached.
+const TRAJ_TAU = 0.002;
 class Scratch extends AudioWorkletProcessor {
   constructor(options) {
     super();
@@ -97,6 +112,10 @@ class Scratch extends AudioWorkletProcessor {
     this.nominal = Math.round(sampleRate / 60); // expected samples per UI frame
     this.kStep = 1 - Math.exp(-1 / (0.005 * sampleRate)); // ~5 ms pitch smoothing
     this.kGain = 1 - Math.exp(-1 / (0.004 * sampleRate)); // ~4 ms declick
+    this.cart = 0; // the cartridge level: follows the head's speed (see CART_FULL)
+    this.kCart = 1 - Math.exp(-1 / (CART_TAU * sampleRate));
+    this.rpos = -1; // the smoothed read head for a micro jog's trajectory (see TRAJ_TAU); -1 = unset
+    this.kTraj = 1 - Math.exp(-1 / (TRAJ_TAU * sampleRate));
     // GRANULAR fast-scrub: a continuous resampler can only walk through every sample,
     // so a fast/zoomed-out drag (the finger covering minutes of audio) rate-limits to
     // a multi-second 32× "spin" that LAGS the finger. The fix every pro scrubber uses:
@@ -600,6 +619,7 @@ class Scratch extends AudioWorkletProcessor {
       // position correction: each 'move' recomputes step from the ACTUAL current pos, so
       // any drift self-nulls within one update with no built-in convergence stall.
       const p0 = this.pos;
+      let trajRead = -1; // a micro jog reads its smoothed head: from trajRead to this.rpos
       this.quiet++;
       if (this.traj) {
         // A micro jog: walk the hand's trajectory (see HAND TRAJECTORY in the move handler). Each
@@ -620,8 +640,14 @@ class Scratch extends AudioWorkletProcessor {
           if (!e || e.dur < 0) this.tjEl = 0;
           this.pos = e && e.dur > 0 ? this.tjFrom + (e.to - this.tjFrom) * (this.tjEl / e.dur) : this.tjFrom;
         }
-        this.curStep = this.step = this.pos - p0;
+        // Read along the trajectory through the smoother (TRAJ_TAU): continuous speed, no kink.
+        if (this.rpos < 0) this.rpos = p0;
+        const r0 = this.rpos;
+        this.rpos += (this.pos - this.rpos) * this.kTraj;
+        this.curStep = this.step = this.rpos - r0;
+        trajRead = r0;
       } else {
+        this.rpos = -1; // not on a trajectory: the next one starts its smoother from the head
         this.curStep += (this.step - this.curStep) * this.kStep; // ease toward target velocity
         if (this.curStep > 32) this.curStep = 32; else if (this.curStep < -32) this.curStep = -32;
         this.pos += this.curStep; // feed-forward glide (fills the inter-update gap, no parking)
@@ -634,12 +660,14 @@ class Scratch extends AudioWorkletProcessor {
       if (this.pos < 0) { this.pos = 0; if (this.curStep < 0) this.curStep = 0; }
       else if (this.pos > last) { this.pos = last; if (this.curStep > 0) this.curStep = 0; }
       const sp = this.curStep < 0 ? -this.curStep : this.curStep;
+      this.cart += ((sp >= CART_FULL ? 1 : sp / CART_FULL) - this.cart) * this.kCart; // see CART_FULL
+      const ra = trajRead >= 0 ? trajRead : p0, rb = trajRead >= 0 ? this.rpos : this.pos;
       for (let c = 0; c < nCh; c++) {
-        const s = this.readScrub(c, p0, this.pos, sp);
+        const s = this.readScrub(c, ra, rb, sp);
         const st = this.lp[c] || (this.lp[c] = [0, 0]);
         st[0] += a * (s - st[0]);       // two cascaded one-poles clean the residual sidelobes
         st[1] += a * (st[0] - st[1]);
-        output[c][i] = st[1] * this.gain;
+        output[c][i] = st[1] * this.gain * this.cart;
       }
     }
     if (this.gainTarget === 0 && this.gain < 1e-3) this.active = false;

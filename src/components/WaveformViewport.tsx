@@ -140,6 +140,12 @@ function lightRgba(hex: string, k: number, a: number): string {
   const mix = (c: number) => Math.round(c + (255 - c) * k);
   return `rgba(${mix((n >> 16) & 255)}, ${mix((n >> 8) & 255)}, ${mix(n & 255)}, ${a})`;
 }
+/** ★ THE LANES ZOOM TOGETHER, LIVE (operator, 2026-11-15: "on twin zoom i notice a lag between the
+ *  lane on which zoom is applied and the lane that follows it"). Zoom is one value for both decks
+ *  (App.setZoomFor), but a gesture zooms its own lane locally and commits to App only after it
+ *  settles (90 ms), so the other lane trailed by that much plus a render. Every step of a gesture is
+ *  now handed straight to the other lanes' local zoom too, the same frame. The commit is unchanged. */
+const zoomPeers = new Set<(win: number) => void>();
 function rgba(hex: string, a: number): string {
   let h = hex.replace("#", "").trim();
   if (h.length === 3) h = h.split("").map((c) => c + c).join("");
@@ -295,12 +301,24 @@ export function WaveformViewport(props: WaveformViewportProps) {
   const applyZoom = (next: number) => {
     localWin.current = next;
     dirty.current = true;
+    for (const peer of zoomPeers) if (peer !== followZoom) peer(next); // the other lanes, this frame
     if (zoomCommit.current) clearTimeout(zoomCommit.current);
     zoomCommit.current = window.setTimeout(() => {
       zoomCommit.current = 0;
       if (localWin.current != null) onZoom(localWin.current);
     }, 90);
   };
+
+  // This lane following another lane's live gesture (see zoomPeers). The rAF redraws via `dirty`;
+  // App's committed zoom then lands on the same value and clears the override (above).
+  const followZoom = useRef((win: number) => {
+    localWin.current = win;
+    dirty.current = true;
+  }).current;
+  useEffect(() => {
+    zoomPeers.add(followZoom);
+    return () => void zoomPeers.delete(followZoom);
+  }, [followZoom]);
 
   const MOVE_PX = 4;
 

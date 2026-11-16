@@ -71,6 +71,7 @@ export function quantizedHotCue(deck: Deck, id: DeckId, slot: number, emit: Emit
   const t = deck.hotCues[slot];
   if (deck.playing && t != null && !deck.hotLoops[slot]) {
     deck.quantized(t, (pos) => {
+      deck.leaveLoopFor(pos); // a hot cue outside a running loop leaves it (LoopEngine.leaveLoopFor)
       deck.seek(pos);
       emit(hotCueResultIntent(id, slot, "press", deck, deck.position()));
       after?.();
@@ -81,5 +82,14 @@ export function quantizedHotCue(deck: Deck, id: DeckId, slot: number, emit: Emit
   const moves = deck.hotCues[slot] != null || deck.hotLoops[slot] != null;
   deck.hotCue(slot);
   emit(hotCueResultIntent(id, slot, "press", deck, moves ? deck.position() : undefined));
+  // ★ A HOT CUE PLAYS FROM ITS MARK, PAUSED OR NOT (operator, 2026-11-15: "i cant spam them the way
+  // i can spam the regular cue and play button"). Paused, a press only moved the needle, silently;
+  // hearing it took a 220 ms hold on screen and was impossible on the controller. On rekordbox and a
+  // CDJ a hot cue starts playback from its point the instant it is pressed, so every tap restarts
+  // from the mark. A saved loop's recall already plays on; an EMPTY slot only stores.
+  if (moves && !deck.playing && deck.hotCues[slot] != null) {
+    deck.play();
+    emit({ kind: "transport", deck: id, action: "play", position: deck.position() });
+  }
   after?.();
 }

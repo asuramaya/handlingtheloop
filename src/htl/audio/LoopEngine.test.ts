@@ -210,6 +210,35 @@ describe("IN / OUT with grid lock, as performed (operator, 2026-11-15)", () => {
   });
 });
 
+describe("a jump out of a running loop leaves it (operator, 2026-11-15)", () => {
+  it("a hot cue outside the loop exits it, then jumps; the region is kept for RELOOP", () => {
+    const { le, s, calls } = harness({ pos: 8, play: true });
+    le.hotCue(0); // set at 8
+    s.pos = 20;
+    le.setBeatLoop(4); // 20..22 (120 bpm fallback interval 0.5)
+    le.hotCue(0); // outside the loop
+    expect(le.loop?.active).toBe(false);
+    expect(le.loop).not.toBeNull();
+    expect(calls.seek.at(-1)).toBe(8);
+  });
+  it("a hot cue INSIDE the loop keeps it running", () => {
+    const { le, s } = harness({ pos: 20.5, play: true });
+    le.hotCue(1); // set at 20.5
+    s.pos = 20;
+    le.setBeatLoop(4); // 20..22
+    le.hotCue(1);
+    expect(le.loop?.active).toBe(true);
+  });
+  it("jumping to the CUE point outside the loop leaves it too", () => {
+    const { le, s } = harness({ pos: 3 });
+    le.setCue(); // 3
+    s.pos = 30;
+    le.setBeatLoop(2);
+    le.jumpToCue();
+    expect(le.loop?.active).toBe(false);
+  });
+});
+
 describe("saved loops on pads", () => {
   it("saveLoop stores the current loop; recall via hotCue activates + seeks to start", () => {
     const { le, calls } = harness({ pos: 10 });

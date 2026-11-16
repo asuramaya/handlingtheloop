@@ -91,6 +91,7 @@ export class FakeDeck implements IntentDeck {
   get cuePoint() { return this.loops.cuePoint; }
   set cuePoint(v: number) { this.loops.cuePoint = v; }
   get loop() { return this.loops.loop; }
+  leaveLoopFor(t: number) { return this.loops.leaveLoopFor(t); }
   get loopInPoint() { return this.loops.loopInPoint; }
   get hotCues() { return this.loops.hotCues; }
   get hotLoops() { return this.loops.hotLoops; }

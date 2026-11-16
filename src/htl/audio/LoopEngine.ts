@@ -151,11 +151,24 @@ export class LoopEngine {
     return this.host.quantize() ? this.snap(t) : t;
   }
 
+  /** ★ A JUMP OUT OF A RUNNING LOOP LEAVES IT (operator, 2026-11-15: "while im looping or go to a
+   *  hot cue loop saved i press a cue outside and it does not exit the loop"). The head moved and the
+   *  loop stayed active, so the deck either wrapped straight back into the loop or played on outside
+   *  a loop it still claimed. rekordbox releases the loop when you jump outside it; so does this,
+   *  before the jump. The region is kept (RELOOP brings it back). True when it left. */
+  leaveLoopFor(t: number): boolean {
+    const l = this.loop;
+    if (!l?.active || (t >= l.start - 1e-4 && t < l.end - 1e-4)) return false;
+    this.exitLoop();
+    return true;
+  }
+
   // --- cue ---
   setCue() {
     this.cuePoint = this.maybeSnap(this.host.position());
   }
   jumpToCue() {
+    this.leaveLoopFor(this.cuePoint);
     this.host.seek(this.cuePoint);
   }
 
@@ -168,7 +181,10 @@ export class LoopEngine {
     }
     const cur = this.hotCues[i];
     if (cur == null) this.hotCues[i] = this.maybeSnap(this.host.position());
-    else this.host.seek(cur);
+    else {
+      this.leaveLoopFor(cur);
+      this.host.seek(cur);
+    }
   }
   clearHotCue(i: number) {
     this.hotCues[i] = null;

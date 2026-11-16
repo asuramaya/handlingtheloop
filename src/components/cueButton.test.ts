@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Deck } from "@htl";
 import type { Intent } from "@htl/room/protocol";
 import { cueDown, cueUp, playOverCue } from "./cueButton";
-import { quantizedTogglePlay } from "./quantizedTransport";
+import { quantizedHotCue, quantizedTogglePlay } from "./quantizedTransport";
 
 // The CUE button's rules, from the rekordbox 7.2.18 manual p.160, the DDJ-FLX4 manual p.19 and the
 // CDJ-3000 manual pp.51-52 (operator, 2026-11-15: "use the cue to trigger the mark over and over
@@ -20,6 +20,7 @@ function fakeDeck(over: Partial<{ pos: number; cue: number; playing: boolean; sn
     pause() { this.playing = false; this.log.push("pause"); },
     play() { this.playing = true; },
     cancelQuantized() {},
+    leaveLoopFor() { return false; },
     setCue() { this.cuePoint = snap(this.pos); this.log.push(`set ${this.cuePoint}`); },
     get previewing() { return this.anchor != null; },
     previewHold(p: number) { this.anchor = { pos: this.pos, wasPlaying: this.playing }; this.pos = p; this.playing = true; this.log.push("hold"); },
@@ -110,5 +111,35 @@ describe("CUE, as rekordbox and the FLX4 define it", () => {
     cueDown(D(d), "A", emit, true);
     expect(d.pos).toBe(0);
     expect(out).toEqual([{ kind: "transport", deck: "A", action: "seek", position: 0 }]);
+  });
+});
+
+describe("a hot cue plays from its mark on every press, paused or not (operator, 2026-11-15)", () => {
+  function hotDeck() {
+    const d = {
+      pos: 50, playing: false, hotCues: [12, null] as (number | null)[], hotLoops: [null, null],
+      hotCue(i: number) { const c = this.hotCues[i]; if (c == null) this.hotCues[i] = this.pos; else this.pos = c; },
+      play() { this.playing = true; },
+      position() { return this.pos; },
+      loop: null, loopState: () => ({ loop: null, inPoint: null }),
+    };
+    return d;
+  }
+  it("paused: the press jumps AND plays, so every tap restarts from the mark", () => {
+    const d = hotDeck();
+    const { out, emit } = sink();
+    for (let k = 0; k < 3; k++) {
+      quantizedHotCue(d as unknown as Deck, "A", 0, emit);
+      expect(d.pos).toBe(12);
+      expect(d.playing).toBe(true);
+      d.playing = false; d.pos = 15; // whatever happens between taps
+    }
+    expect(out.filter((i) => i.kind === "transport" && i.action === "play").length).toBe(3);
+  });
+  it("an empty slot only stores; it does not start the deck", () => {
+    const d = hotDeck();
+    quantizedHotCue(d as unknown as Deck, "A", 1, sink().emit);
+    expect(d.hotCues[1]).toBe(50);
+    expect(d.playing).toBe(false);
   });
 });

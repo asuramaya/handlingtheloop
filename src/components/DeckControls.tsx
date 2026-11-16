@@ -108,25 +108,8 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
     deck.rollOut(); // broadcasts the roll's result (inactive loop + snap-back position) via onLoopEdit
     refresh();
   };
-  // Hot-cue HOLD: pressing a set hot cue and holding (past TAP_MS) previews from it (plays
-  // from the cue, slip-aware return on release); a quick tap is the normal jump. The timer
-  // arms the hold; `padSuppress` swallows the trailing click so a hold doesn't also jump.
-  const HOLD_MS = 220;
-  const padHold = useRef<{ held: boolean; tmr: number } | null>(null);
-  const padSuppress = useRef(false);
-  const endPadHold = () => {
-    const rec = padHold.current;
-    padHold.current = null;
-    if (!rec) return;
-    clearTimeout(rec.tmr);
-    if (rec.held) {
-      deck.previewRelease(); // slip → snap to shadow; else return to where we were
-      emit({ kind: "board", deck: id, id: "preview", phase: "up", arg: deck.slipping ? 1 : 0 }); // ★ shared (audit 2026-11-11)
-      padSuppress.current = true; // a hold consumed the gesture — don't also jump on click
-      refresh();
-    }
-    // a quick tap (timer never fired) falls through to onClick = the normal jump
-  };
+  // (The hot-cue HOLD preview went 2026-11-15: a hot cue now plays from its mark on the press, see
+  // quantizedHotCue, so there is nothing for a hold to add.)
   // Performance-pad mode lives on the DECK (so the keymap/MIDI route 1-8 by it); this is
   // just the UI mirror + persistence. Restore the saved mode onto the deck once on mount.
   // PHONE PAGE. The bank shows PERFORM or FX, never both — measured, the two together want
@@ -508,29 +491,14 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
                 key={i}
                 className={`pad ${set ? "set" : ""} ${isLoop ? "loop" : ""}`}
                 data-cue={p + 1}
-                title={shift ? "Clear cue" : isLoop ? "Recall loop" : "Hot cue — tap to jump, hold to preview"}
+                title={shift ? "Clear cue" : isLoop ? "Recall loop" : set ? "Hot cue — plays from here, every press" : "Hot cue — tap to set"}
+                // ★ ON THE PRESS, every time (operator, 2026-11-15: hot cues could not be spammed like
+                // CUE and PLAY). It acted on the click (the release) and needed a 220 ms hold to sound
+                // from a paused deck; quantizedHotCue now plays from the mark on any press.
                 onPointerDown={(e) => {
                   if (locked) return; // watch-only
-                  // Set hot-cue (not a loop, no shift): hold = momentary roll/preview.
-                  if (shift || e.shiftKey || !set || isLoop) return;
-                  const cuePos = deck.hotCues[i];
-                  if (cuePos == null) return;
-                  const rec = { held: false, tmr: 0 };
-                  rec.tmr = window.setTimeout(() => {
-                    rec.held = true;
-                    deck.previewHold(cuePos); // play from the cue while held
-                    emit({ kind: "board", deck: id, id: "preview", phase: "down", arg: cuePos }); // ★ shared (audit 2026-11-11)
-                    refresh();
-                  }, HOLD_MS);
-                  padHold.current = rec;
-                }}
-                onPointerUp={endPadHold}
-                onPointerLeave={endPadHold}
-                onClick={(e) => {
-                  if (locked) return; // watch-only
-                  if (padSuppress.current) { padSuppress.current = false; return; } // a hold already handled it
-                  const shiftNow = shift || e.shiftKey;
-                  if (shiftNow) {
+                  if (e.button !== 0) return;
+                  if (shift || e.shiftKey) {
                     // SHIFT on a cue pad = clear, ALWAYS (the old shift=save-loop was the vestigial
                     // hotLoops path — a saved region is a SONG sample now, not a cue-pad loop).
                     deck.clearHotCue(i);

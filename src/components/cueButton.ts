@@ -32,6 +32,7 @@ export function cueDown(deck: Deck, id: DeckId, emit: Emit, shift = false): void
     // Back Cue: jump to the mark and stop there.
     deck.cancelQuantized();
     deck.pause();
+    deck.leaveLoopFor(deck.cuePoint); // a mark outside a running loop leaves it
     deck.seek(deck.cuePoint);
     emit({ kind: "transport", deck: id, action: "pause", position: deck.position() });
     return;
@@ -48,6 +49,7 @@ export function cueDown(deck: Deck, id: DeckId, emit: Emit, shift = false): void
     return;
   }
   // At the mark: play from it for as long as the button is held.
+  deck.leaveLoopFor(deck.cuePoint);
   deck.previewHold(deck.cuePoint);
   emit({ kind: "board", deck: id, id: "preview", phase: "down", arg: deck.cuePoint });
 }

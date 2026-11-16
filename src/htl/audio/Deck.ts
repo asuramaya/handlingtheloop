@@ -2360,6 +2360,8 @@ export class Deck {
 
   // --- cue / loop / hot-cue: state + logic live in this.loops (LoopEngine); delegated. ---
   setCue() { this.loops.setCue(); }
+  /** Leave an active loop if `t` is outside it (LoopEngine.leaveLoopFor). */
+  leaveLoopFor(t: number): boolean { return this.loops.leaveLoopFor(t); }
   jumpToCue() { this.loops.jumpToCue(); }
   hotCue(i: number) { this.loops.hotCue(i); }
   clearHotCue(i: number) { this.loops.clearHotCue(i); }

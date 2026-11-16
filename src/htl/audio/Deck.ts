@@ -2191,6 +2191,13 @@ export class Deck {
       const ref = other ?? (this.quantizeOn && g && this._playing ? { grid: g, pos: this.position(), rate: this.rate } : null);
       if (!g || !ref) return run(target);
       if (this.quantizeMode === "jump") {
+        // ★ ONLY THE OTHER DECK SETS THE PHASE (operator, 2026-11-16: hot cues "a lag or a dead period
+        // between presses"). Against THIS deck's own beat, "keep the beat" meant keep wherever the
+        // playhead already was in its beat, which carries on from the last jump: measured, eight
+        // presses 110 ms apart landed 0.01, 0.12, 0.24, 0.36 … s after the mark, a beat-jump that
+        // never restarts from it. Grid lock exists to stay in time with the MIX; with nothing else
+        // playing a hot cue lands exactly on its mark, as CUE does.
+        if (!other) return run(target);
         const pos = Math.max(0, Math.min(this.duration, jumpInPhase(g, target, ref)));
         event("quantize.fire", { target: +target.toFixed(3), pos: +pos.toFixed(3), waitedMs: 0, mode: "jump", ref: other ? "other" : "self" });
         return run(pos);

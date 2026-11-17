@@ -296,3 +296,18 @@
     --fx-body-h: 100%;
   }
 }
+
+/* ★ ONE DECK'S CONTROLS, SIDEWAYS TOO (operator, 2026-11-17: "make it single deck instead of double
+   deck on the right side, same concept as portrait"). The portrait rule (board.css, SOLO CONTROLS ON
+   A PHONE) is gated on (max-width: 768px), which a phone on its side is not, so the right half held
+   two ~170 px banks with every pad cramped. Same rule, same guards: the focused deck owns the control
+   half, the other is put away until its lane or DECK header is tapped, and an explicit EXPAND still
+   wins. Both waveforms stay on the left half. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .stage .decks-row:has(> .bank.focused):not(:has(> .bank.expanded)) > .bank.focused {
+    flex: 1 1 100%;
+  }
+  .stage .decks-row:has(> .bank.focused):not(:has(> .bank.expanded)) > .bank:not(.focused) {
+    display: none;
+  }
+}

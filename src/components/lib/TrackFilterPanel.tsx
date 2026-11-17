@@ -83,6 +83,24 @@ export function TrackFilterPanel({ filter, onChange, shown, total, deckColors }:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  // ★ THE SHEET LEAVES THE APP'S BAR ALONE (operator, 2026-11-17: "when filters are open on mobile dont
+  // make them go over or hide the global header"). The sheet starts where the chin (AUTO / Library /
+  // settings) ends, or stops where it starts if the chin sits at the bottom; it covers only the rest.
+  const [chinInset, setChinInset] = useState<{ top: number; bottom: number }>({ top: 0, bottom: 0 });
+  useLayoutEffect(() => {
+    if (!open || !sheet) return;
+    const measure = () => {
+      const chin = document.querySelector("nav.chin");
+      const r = chin?.getBoundingClientRect();
+      const vh = window.innerHeight;
+      if (!r || r.height === 0) return setChinInset({ top: 0, bottom: 0 });
+      setChinInset(r.top < vh / 2 ? { top: Math.round(r.bottom), bottom: 0 } : { top: 0, bottom: Math.round(vh - r.top) });
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [open, sheet]);
+
   const deckInfo = (id: "A" | "B") => {
     const d = spine?.engine.deck(id);
     if (!d) return null;
@@ -133,7 +151,7 @@ export function TrackFilterPanel({ filter, onChange, shown, total, deckColors }:
           role="dialog"
           aria-label="Filters"
           ref={panelRef}
-          style={{ ...(shift ? { transform: `translateX(${shift}px)` } : {}), ...(matchColor ? { ["--match" as string]: matchColor } : {}) } as CSSProperties}
+          style={{ ...(shift ? { transform: `translateX(${shift}px)` } : {}), ...(matchColor ? { ["--match" as string]: matchColor } : {}), ...(sheet ? { ["--sheet-top" as string]: `${chinInset.top}px`, ["--sheet-bottom" as string]: `${chinInset.bottom}px` } : {}) } as CSSProperties}
         >
           {/* On a phone the panel is a full-screen sheet (library.css): it needs its own way out. */}
           <div className="tf-sheet-head">

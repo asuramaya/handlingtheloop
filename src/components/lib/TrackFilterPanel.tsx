@@ -153,13 +153,6 @@ export function TrackFilterPanel({ filter, onChange, shown, total, deckColors }:
           ref={panelRef}
           style={{ ...(shift ? { transform: `translateX(${shift}px)` } : {}), ...(matchColor ? { ["--match" as string]: matchColor } : {}), ...(sheet ? { ["--sheet-top" as string]: `${chinInset.top}px`, ["--sheet-bottom" as string]: `${chinInset.bottom}px` } : {}) } as CSSProperties}
         >
-          {/* On a phone the panel is a full-screen sheet (library.css): it needs its own way out. */}
-          <div className="tf-sheet-head">
-            <span className="tf-sheet-title">Filters</span>
-            <button className="tf-done" onClick={() => setOpen(false)}>
-              Done
-            </button>
-          </div>
           {decks.length > 0 && (
             <div className="tf-row">
               <span className="tf-label">MATCH</span>
@@ -234,19 +227,35 @@ export function TrackFilterPanel({ filter, onChange, shown, total, deckColors }:
                 <span className="pip pip-stems" />
                 <span className="tt-chip-label">Stemmed</span>
               </button>
+              {/* On the sheet the foot holds Done, so Clear moves in here (operator, 2026-11-17: "move done
+                  to where clear is and place clear somewhere in the inner screen"). */}
+              {sheet && (
+                <button className="tf-clear tf-clear-inline" disabled={!n} onClick={() => onChange({})}>
+                  Clear all
+                </button>
+              )}
             </span>
           </div>
+          {/* No KEY label (operator, 2026-11-17: "remove the 'key' text to center the wheel on all
+              dimensions"): the wheel names itself, and spans the whole row, centred. */}
           <div className="tf-row tf-row-top">
-            <span className="tf-label">KEY</span>
             <div className="tf-keys tf-wheel">
               <CamelotWheel selected={keys} onToggle={toggleKey} onSet={(ks) => set({ keys: ks, match: undefined })} onClear={() => set({ keys: [], match: undefined })} decks={decks.map((d) => ({ id: d.id, key: d.key, color: d.color }))} />
             </div>
           </div>
           <div className="tf-foot">
             <span className="tf-count">{n ? `${shown} of ${total} tracks` : `${total} tracks`}</span>
-            <button className="tf-clear" disabled={!n} onClick={() => onChange({})}>
-              Clear
-            </button>
+            {/* ★ NO TITLE BAR ON THE SHEET (operator, 2026-11-17: "remove the 'filters' text and 'done' buttons,
+                to let the wheel be bigger"): the sheet's way out is Done in the foot, under the thumb. */}
+            {sheet ? (
+              <button className="tf-done" onClick={() => setOpen(false)}>
+                Done
+              </button>
+            ) : (
+              <button className="tf-clear" disabled={!n} onClick={() => onChange({})}>
+                Clear
+              </button>
+            )}
           </div>
         </div>
   );

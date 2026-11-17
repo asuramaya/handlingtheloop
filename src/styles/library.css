@@ -2424,3 +2424,45 @@ td.col-num {
 .cw {
   touch-action: none;
 }
+
+/* ★ THE SHEET WITHOUT ITS TITLE BAR (operator, 2026-11-17: remove "Filters" and "Done" from the top "to let
+   the wheel be bigger, move Done to where Clear is and place Clear somewhere in the inner screen"). The
+   sheet opens straight onto its rows; Done is in the foot; Clear all sits at the end of the POOL row. */
+@media (pointer: coarse) and (max-width: 760px), (max-height: 560px) and (pointer: coarse) {
+  .tt-filters-panel {
+    padding-top: 16px;
+  }
+  .tf-pool {
+    align-items: center;
+  }
+  .tf-clear-inline {
+    margin-left: auto;
+  }
+}
+@media (max-height: 560px) and (pointer: coarse) {
+  .tt-filters-panel {
+    grid-template-rows: auto auto auto auto 1fr auto;
+    padding-top: 12px;
+  }
+  .tt-filters-panel > .tf-row-top {
+    grid-row: 1 / -2;
+  }
+  .tt-filters-panel > .tf-row-top .cw {
+    /* the height between the sheet's top and its foot (~54), less the KEY label and gaps */
+    width: min(46vw, calc(100dvh - var(--sheet-top, 0px) - var(--sheet-bottom, 0px) - 100px));
+  }
+}
+
+/* The wheel has no label column any more (TrackFilterPanel): it spans the row and centres in it. */
+.tf-row > .tf-keys.tf-wheel {
+  grid-column: 1 / -1;
+  justify-content: center;
+}
+@media (max-height: 560px) and (pointer: coarse) {
+  .tt-filters-panel > .tf-row-top {
+    justify-content: center;
+  }
+  .tt-filters-panel > .tf-row-top .cw {
+    width: min(46vw, calc(100dvh - var(--sheet-top, 0px) - var(--sheet-bottom, 0px) - 84px));
+  }
+}

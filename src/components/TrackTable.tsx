@@ -13,6 +13,8 @@ import { TrackContextMenu } from "./lib/TrackContextMenu";
 import { useColumnLayout } from "./lib/useColumnLayout";
 import { startTouchDrag, moveTouchDrag, endTouchDrag, cancelTouchDrag, type TouchDragPayload } from "../htl/state/touchDrag";
 import { loadTableState, saveTableState } from "./lib/trackTableState";
+import { activeCount, passes, type TrackFilter } from "./lib/trackFilter";
+import { TrackFilterPanel } from "./lib/TrackFilterPanel";
 import { useDeckPlaying } from "./lib/deckPlaying";
 import { MetaChip } from "./MetaChip";
 import {
@@ -163,8 +165,10 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
     return () => clearTimeout(t);
   }, [query, onSubmitSearch]);
   const [reorderOver, setReorderOver] = useState<number | null>(null); // queue: row being hovered for reorder
-  const [cacheOnly, setCacheOnly] = useState(saved.cacheOnly ?? false); // narrow to pooled (instant-load) tracks
-  const [stemOnly, setStemOnly] = useState(saved.stemOnly ?? false); // narrow to tracks whose stems are cached
+  // The advanced filter (trackFilter.ts / TrackFilterPanel.tsx). A list saved before it existed
+  // carries the old Cached / Stemmed chips, which become the filter's own two pool conditions.
+  const [filter, setFilter] = useState<TrackFilter>(() => saved.filter ?? { cached: saved.cacheOnly || undefined, stemmed: saved.stemOnly || undefined });
+  const filterOn = activeCount(filter) > 0;
   const cacheVer = useCacheStatus(); // re-render rows (+ recompute the filter) when the manifest lands
   const tableRef = useRef<HTMLTableElement>(null);
   // Column sizing (persisted widths, row scale, # / thumb px widths + resize handlers).
@@ -262,14 +266,11 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
     let filtered = searchMode || onReorder || !q
       ? shownRows
       : shownRows.filter((t) => `${t.title ?? ""} ${t.artist ?? ""}`.toLowerCase().includes(q));
-    // Cache-state chips (Library / Community): narrow to pooled and/or stemmed tracks.
-    // Both on ⇒ require both. Read live from the shared manifest; cacheVer forces the
-    // recompute once it lands. Never applies to the reorderable queue (indices must hold).
-    if (cacheFilter && !onReorder && (cacheOnly || stemOnly)) {
-      filtered = filtered.filter((t) => {
-        const cs = cacheState(t.videoId);
-        return (!cacheOnly || cs.song) && (!stemOnly || cs.stems);
-      });
+    // The advanced filter (Library / Community / playlists): tempo, length, keys, and the pool state
+    // read live from the shared manifest (cacheVer forces the recompute once it lands). Never on the
+    // reorderable queue, whose indices must hold. BPM and key are the enriched rows' (pooled analysis).
+    if (cacheFilter && !onReorder && filterOn) {
+      filtered = filtered.filter((t) => passes(t, filter, () => cacheState(t.videoId)));
     }
     if (onReorder || sortKey === "index") return sortDir === 1 || onReorder ? filtered : [...filtered].reverse();
     // A track with no BPM / key yet sorts LAST in either direction — "—" is not a small number, and
@@ -281,7 +282,7 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
       if (ua !== ub) return ua ? 1 : -1;
       return compareBy(a, b, sortKey) * sortDir;
     });
-  }, [shownRows, sortKey, sortDir, query, searchMode, onReorder, cacheFilter, cacheOnly, stemOnly, cacheVer]);
+  }, [shownRows, sortKey, sortDir, query, searchMode, onReorder, cacheFilter, filter, filterOn, cacheVer]);
 
   // ----- Row windowing (only render the visible slice of a large list) -----
   // Reorder lists (the queue) are small and their drag math wants every index present, so
@@ -349,8 +350,8 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
     // to the tracked value, which is the only thing available once the node is gone.
     const sc = scrollerRef.current;
     if (sc?.isConnected) savedScroll.current = sc.scrollTop;
-    saveTableState(stateKey, { sortKey, sortDir, query, cacheOnly, stemOnly, scrollTop: savedScroll.current, cursorKey: cursorKeyRef.current, allVersions });
-  }, [stateKey, sortKey, sortDir, query, cacheOnly, stemOnly, allVersions]);
+    saveTableState(stateKey, { sortKey, sortDir, query, filter, scrollTop: savedScroll.current, cursorKey: cursorKeyRef.current, allVersions });
+  }, [stateKey, sortKey, sortDir, query, filter, allVersions]);
   // Save when a control moves, AND on unmount — the cleanup is the one that catches closing the
   // panel or loading a track, where nothing changed but the component is about to be destroyed.
   useEffect(() => {
@@ -635,7 +636,7 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
                 Search the status of the search. The field is the same box, same width, same place
                 in Collection, Community, a playlist and Search. */}
             <span className="tt-filter-trail">
-              {!searchMode && (query.trim() || cacheOnly || stemOnly) && (
+              {!searchMode && (query.trim() || (cacheFilter && filterOn)) && (
                 <span className="tt-filter-count" aria-live="polite">
                   {view.length} of {shownRows.length}
                 </span>
@@ -645,28 +646,8 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
                   {searching ? "Searching…" : query.trim() && tracks.length ? `${tracks.length} results` : ""}
                 </span>
               )}
-              {cacheFilter && !onReorder && (
-                <span className="tt-cache-chips" role="group" aria-label="Show only">
-                  <button
-                    className={`tt-chip ${cacheOnly ? "on" : ""}`}
-                    aria-pressed={cacheOnly}
-                    title="Show only tracks whose audio is cached"
-                    onClick={() => setCacheOnly((v) => !v)}
-                  >
-                    <span className="pip pip-song" />
-                    <span className="tt-chip-label">Cached</span>
-                  </button>
-                  <button
-                    className={`tt-chip ${stemOnly ? "on" : ""}`}
-                    aria-pressed={stemOnly}
-                    title="Show only tracks with separated stems"
-                    onClick={() => setStemOnly((v) => !v)}
-                  >
-                    <span className="pip pip-stems" />
-                    <span className="tt-chip-label">Stemmed</span>
-                  </button>
-                </span>
-              )}
+              {/* The Cached / Stemmed chips live inside the advanced filter now (TrackFilterPanel). */}
+              {cacheFilter && !onReorder && <TrackFilterPanel filter={filter} onChange={setFilter} shown={view.length} total={shownRows.length} />}
               {grouped && grouped.hidden > 0 && !hideVersionsChip && (
                 <button
                   className={`tt-chip tt-chip-versions ${allVersions ? "on" : ""}`}
@@ -955,11 +936,7 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
         <div className="lib-empty">
           {query.trim()
             ? `No tracks here match “${query.trim()}”.`
-            : stemOnly && cacheOnly
-              ? "No cached tracks with stems here yet."
-              : stemOnly
-                ? "No tracks with cached stems here yet."
-                : "No cached tracks here yet."}
+            : "No tracks here pass the filters."}
           {query.trim() && onSearchEverywhere && (
             <button className="lib-empty-action" onClick={() => onSearchEverywhere(query.trim())}>
               Search everywhere for “{query.trim()}”

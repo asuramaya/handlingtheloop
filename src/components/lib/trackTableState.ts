@@ -17,14 +17,18 @@
 // and never misleads anything — its own view is the only reader.
 
 import type { SortKey } from "./trackTable";
+import type { TrackFilter } from "./trackFilter";
 
 export interface TrackTableState {
   sortKey: SortKey;
   sortDir: 1 | -1;
   /** The in-place filter text. Never the SEARCH box's query — that belongs to whoever searched. */
   query: string;
-  cacheOnly: boolean;
-  stemOnly: boolean;
+  /** Read only, from blobs written before the advanced filter: the old Cached / Stemmed chips. */
+  cacheOnly?: boolean;
+  stemOnly?: boolean;
+  /** The advanced filter (trackFilter.ts): tempo, length, keys, cached, stemmed. */
+  filter?: TrackFilter;
   scrollTop: number;
   /** The browse cursor's track (trackKey), so coming back to a list puts the cursor where it was —
    *  by identity, not index, so a re-sort or a moved queue row cannot strand it on another track. */
@@ -52,10 +56,30 @@ export function loadTableState(key: string | undefined): Partial<TrackTableState
       stemOnly: typeof v.stemOnly === "boolean" ? v.stemOnly : undefined,
       scrollTop: typeof v.scrollTop === "number" && v.scrollTop >= 0 ? v.scrollTop : undefined,
       cursorKey: typeof v.cursorKey === "string" ? v.cursorKey : undefined,
+      allVersions: typeof v.allVersions === "boolean" ? v.allVersions : undefined,
+      filter: readFilter(v.filter),
     };
   } catch {
     return {};
   }
+}
+
+// Each field on its own: a bad one is dropped, the rest kept.
+function readFilter(f: unknown): TrackFilter | undefined {
+  if (!f || typeof f !== "object") return undefined;
+  const o = f as Record<string, unknown>;
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
+  const out: TrackFilter = {
+    bpmMin: n(o.bpmMin),
+    bpmMax: n(o.bpmMax),
+    halfDouble: o.halfDouble === true || undefined,
+    lenMin: n(o.lenMin),
+    lenMax: n(o.lenMax),
+    keys: Array.isArray(o.keys) ? o.keys.filter((k): k is string => typeof k === "string") : undefined,
+    cached: o.cached === true || undefined,
+    stemmed: o.stemmed === true || undefined,
+  };
+  return out;
 }
 
 export function saveTableState(key: string | undefined, state: TrackTableState): void {

@@ -2736,3 +2736,18 @@ body.no-glow .hw-btn.shift.on {
     animation: none;
   }
 }
+
+/* ★ ON A DESKTOP, EXPAND IS THE VIEWPORT ONLY (operator, 2026-11-17: "on desktop deck focus expands
+   deck a/b to double width and it does not work very well, i would say expand the viewport but keep
+   both deck controls visible"). The DECK header's expand still gives that deck's waveform the lanes;
+   the control banks stay side by side, each at its own width. Phones keep the solo controls (portrait
+   and sideways: one deck's controls at a time), so this is the desktop shape only: wider than a phone
+   and not a phone on its side. */
+@media (min-width: 769px) and (min-height: 561px), (min-width: 769px) and (pointer: fine) {
+  .decks-row .bank.expanded {
+    flex: 1;
+  }
+  .decks-row .bank.collapsed {
+    display: flex;
+  }
+}

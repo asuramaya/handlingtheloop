@@ -27,6 +27,9 @@ interface CrossfaderProps {
   canControl?: boolean; // may this user toggle either of the above? (false = non-controller in a session)
   onToggleSmart?: () => void; // TAP THE HANDLE — fader ↔ smart (mirrors the `T` key)
   onToggleEnabled?: () => void; // right-click / long-press the bar — enable/disable (mirrors `Shift+T`)
+  // Drawn turned a quarter clockwise (a phone on its side: A at the top, B at the bottom, beside the
+  // lanes). The native range rotates with it; the handle maths below reads the vertical axis.
+  vertical?: boolean;
 }
 
 /** The handle's width — the transparent thumb's, and the visible pill's. They are one handle. */
@@ -50,7 +53,7 @@ const DECAY = 1.1; // per-frame fall (instant attack, slow decay — VU ballisti
 // The A↔B crossfader as a HORIZONTAL bar. The strip is always an A↔B blend gradient; instead of a
 // discrete level meter, each side's GLOW brightens with that deck's post-crossfade output (louder =
 // brighter), so position (handle), blend (gradient) and level (glow) never fight for the same pixels.
-export function Crossfader({ deckA, deckB, accentA, accentB, crossfade, onCrossfade, locked, smart, enabled = true, canControl = true, onToggleSmart, onToggleEnabled }: CrossfaderProps) {
+export function Crossfader({ deckA, deckB, accentA, accentB, crossfade, onCrossfade, locked, smart, enabled = true, canControl = true, onToggleSmart, onToggleEnabled, vertical = false }: CrossfaderProps) {
   const frac = (crossfade + 1) / 2; // 0 = full A (left) … 100 = full B (right)
   // A hair of tolerance: the slider's step is 0.01, and a fader sitting at 0.004 is centred as far
   // as anyone looking at it is concerned.
@@ -67,9 +70,13 @@ export function Crossfader({ deckA, deckB, accentA, accentB, crossfade, onCrossf
   // handle and stayed there — which a throw never does, so a fast mix can never trip the toggle.
   const press = useRef<{ x: number; v: number } | null>(null);
   const hold = useRef<number | undefined>(undefined);
-  const onHandle = (x: number) => {
+  // The pointer's position ALONG the track. Turned a quarter clockwise, the track's left edge is
+  // the screen's top, so its axis is clientY and its length the box's height.
+  const along = (e: { clientX: number; clientY: number }) => (vertical ? e.clientY : e.clientX);
+  const onHandle = (pos: number) => {
     const r = trackRef.current?.getBoundingClientRect();
-    return !!r && isOnHandle(x - r.left, r.width, crossfade);
+    if (!r) return false;
+    return vertical ? isOnHandle(pos - r.top, r.height, crossfade) : isOnHandle(pos - r.left, r.width, crossfade);
   };
   const heldRef = useRef(false); // the long-press fired → swallow the tap that follows it
   const toggleEnabled = () => { if (canControl) onToggleEnabled?.(); };
@@ -105,7 +112,7 @@ export function Crossfader({ deckA, deckB, accentA, accentB, crossfade, onCrossf
 
   return (
     <div
-      className={`xfader-bar ${locked ? "locked" : ""} ${smart ? "smart-armed" : ""} ${enabled ? "" : "xfader-off"}`}
+      className={`xfader-bar ${vertical ? "vertical" : ""} ${locked ? "locked" : ""} ${smart ? "smart-armed" : ""} ${enabled ? "" : "xfader-off"}`}
       style={{ ["--xa" as string]: accentA, ["--xb" as string]: accentB }}
       title={smart ? "Smart Fader armed — throw the fader to auto-transition (tempo morph + bass swap)" : undefined}
     >
@@ -137,15 +144,15 @@ export function Crossfader({ deckA, deckB, accentA, accentB, crossfade, onCrossf
           onPointerDown={(e) => {
             if (e.button !== 0) return;
             heldRef.current = false;
-            press.current = { x: e.clientX, v: crossfade };
-            if (e.pointerType === "touch" && onHandle(e.clientX)) {
+            press.current = { x: along(e), v: crossfade };
+            if (e.pointerType === "touch" && onHandle(along(e))) {
               clearTimeout(hold.current);
               hold.current = window.setTimeout(() => { heldRef.current = true; navigator.vibrate?.(8); toggleEnabled(); }, 480);
             }
           }}
           onPointerMove={(e) => {
             const p = press.current;
-            if (p && Math.abs(e.clientX - p.x) > 4) clearTimeout(hold.current); // it is a throw, not a hold
+            if (p && Math.abs(along(e) - p.x) > 4) clearTimeout(hold.current); // it is a throw, not a hold
           }}
           onPointerUp={(e) => {
             if (e.button !== 0) { press.current = null; return; }
@@ -155,7 +162,7 @@ export function Crossfader({ deckA, deckB, accentA, accentB, crossfade, onCrossf
             if (!p || heldRef.current || !canControl) return;
             // Landed on the handle and never left it: no drag, no value change. Anywhere else on
             // the track the click JUMPS the fader, which is a value change, so this cannot fire.
-            if (Math.abs(e.clientX - p.x) < 4 && crossfade === p.v) onToggleSmart?.();
+            if (Math.abs(along(e) - p.x) < 4 && crossfade === p.v) onToggleSmart?.();
           }}
           onPointerCancel={() => { clearTimeout(hold.current); press.current = null; }}
           // Re-centre lives on the double-click (it always has); the right-click is worth more as

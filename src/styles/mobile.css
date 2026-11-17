@@ -388,3 +388,69 @@
     height: 28px;
   }
 }
+
+/* ★ SIDEWAYS, THE PADS TAKE THE SPARE HEIGHT (operator, 2026-11-17, a phone on its side: "still getting this
+   dead vertical space bug"). The chain bar is anchored to the deck's foot, so on a taller landscape
+   phone (430 px) whatever the rows did not use opened as an empty band above it. The pad row now
+   absorbs it: its basis is 0 and it grows into what is left, its pads stretching to fill (taller pads,
+   easier hits), and it gives back down to a 30 px floor on a short screen or with stems showing, so
+   nothing overflows either. Every pad bank (cue, loop sizes, samples, FX) is one of these two rows. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .stage .decks-row .bank-main > :is(.hotcues, .loop-sizes) {
+    flex: 1 1 0;
+    min-height: 30px;
+    grid-auto-rows: 1fr;
+    align-content: stretch;
+    align-items: stretch;
+    justify-items: stretch;
+  }
+  .stage .decks-row .bank-main > :is(.hotcues, .loop-sizes) :is(.pad, .loop-btn) {
+    height: auto;
+    min-height: 0;
+    width: 100%;
+    max-width: none;
+    aspect-ratio: auto;
+  }
+  .stage .decks-row .bank-main:has(> .stems-row:not(.stems-reserve)) .hotcues .pad {
+    height: auto;
+  }
+}
+
+/* ★ SIDEWAYS, THE CROSSFADER STANDS BETWEEN THE HALVES (operator, 2026-11-17: "on mobile horizontal,
+   possibly we can place the mix a/b slider in the middle between the viewport and the controls, lets
+   try it"). App renders a second Crossfader in .xfader-col, between the lanes and the controls, on a
+   phone on its side only; the top strip's bar is hidden there. It is the same bar turned a quarter
+   clockwise (deck A at the top, B at the bottom, matching the lanes beside it): the column is a size
+   container, so the bar's length is the column's height (100cqh) before it is turned. The value inside
+   the handle is turned back upright. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .board-bar .xfader-bar {
+    display: none;
+  }
+  .stage > .xfader-col {
+    flex: 0 0 34px;
+    position: relative;
+    min-height: 0;
+    container-type: size;
+  }
+  .xfader-col .xfader-bar.vertical {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 100cqh;
+    height: 34px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    transform: translate(-50%, -50%) rotate(90deg);
+  }
+  .xfader-col .xfader-bar.vertical .xbar-track {
+    height: 34px;
+    border-top: 0;
+    border-radius: 6px;
+  }
+  .xfader-col .xfader-bar.vertical .xbar-val > span {
+    display: inline-block;
+    transform: rotate(-90deg);
+  }
+}

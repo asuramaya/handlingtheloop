@@ -13,7 +13,8 @@ import { DeckLane, type DeckMeta } from "./components/DeckLane";
 import { SongOverview } from "./components/SongOverview";
 import { DeckControls } from "./components/DeckControls";
 import type { FxStripCtl } from "./components/FxStrip";
-import { crossfadeGainsDb } from "./components/Crossfader";
+import { Crossfader, crossfadeGainsDb } from "./components/Crossfader";
+import { useLandscapePhone } from "./htl/state/usePhone";
 import { BoardBar } from "./components/BoardBar";
 import { useSampler, deckPadBase } from "./components/useSampler";
 import { fxPadArg, fxPadIsOn, fxPadPress, fxPadRelease, padsForDeck } from "./components/fxPads";
@@ -4535,6 +4536,27 @@ function AppBody() {
     ];
   };
 
+
+  // The A/B crossfader's props, shared by the top strip's bar and, on a phone held sideways, the
+  // vertical one between the waveforms and the controls (operator, 2026-11-17).
+  const landscapePhone = useLandscapePhone();
+  const xfaderProps = {
+    deckA: engine.deckA,
+    deckB: engine.deckB,
+    accentA: ACCENT.A,
+    accentB: ACCENT.B,
+    crossfade,
+    onCrossfade: dragCrossfade,
+    // ONLY the session lock. The DJ's own disable is `enabled`, which dims the bar but
+    // leaves it live — because the right-click that turns it back on is on the bar.
+    locked: boardLocked,
+    smart: smartFaderArmed,
+    enabled: xfaderEnabled,
+    canControl: !boardLocked,
+    onToggleSmart: () => handlersRef.current.smartFaderToggle?.(engine.deckA, "A", false),
+    onToggleEnabled: () => handlersRef.current.xfaderToggle?.(engine.deckA, "A", false),
+  };
+
   return (
     <div className="app">
       {/* Top chin: panel launchers, reserving their own row at the top so they never
@@ -4752,6 +4774,14 @@ function AppBody() {
             a bank is inert to a listener by default. The board bar (mic, master, sampler, phones,
             crossfader) has no look-only control, so for a listener it is inert whole. Behind both,
             every mutating handler still refuses on `locked` itself. */}
+        {/* ★ SIDEWAYS, THE CROSSFADER STANDS BETWEEN THE HALVES (operator, 2026-11-17: "on mobile
+            horizontal, possibly we can place the mix a/b slider in the middle between the viewport and
+            the controls"). A on top, B below, as the lanes beside it; the top strip's bar hides there. */}
+        {landscapePhone && (
+          <div className="xfader-col">
+            <Crossfader {...xfaderProps} vertical />
+          </div>
+        )}
         <div className={`decks-third ${room.enabled && !room.controlling ? "listening" : ""}`}>
           {listening && (
             <button
@@ -4795,22 +4825,7 @@ function AppBody() {
                   }
                 : null
             }
-            xfader={{
-              deckA: engine.deckA,
-              deckB: engine.deckB,
-              accentA: ACCENT.A,
-              accentB: ACCENT.B,
-              crossfade,
-              onCrossfade: dragCrossfade,
-              // ONLY the session lock. The DJ's own disable is `enabled`, which dims the bar but
-              // leaves it live — because the right-click that turns it back on is on the bar.
-              locked: boardLocked,
-              smart: smartFaderArmed,
-              enabled: xfaderEnabled,
-              canControl: !boardLocked,
-              onToggleSmart: () => handlersRef.current.smartFaderToggle?.(engine.deckA, "A", false),
-              onToggleEnabled: () => handlersRef.current.xfaderToggle?.(engine.deckA, "A", false),
-            }}
+            xfader={xfaderProps}
           />
           <div className="decks-row">
           <DeckControls

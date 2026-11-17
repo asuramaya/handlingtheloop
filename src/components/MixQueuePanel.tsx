@@ -320,7 +320,7 @@ export function MixQueuePanel({ queue, status, library, mirror, edit, canEdit, c
             </span>
           )}
           {plMenu && (
-            <Menu x={plMenu.x} y={plMenu.y} head="PLAY FROM" onClose={() => setPlMenu(null)}>
+            <Menu sheet x={plMenu.x} y={plMenu.y} head="PLAY FROM" onClose={() => setPlMenu(null)}>
               {library.playlists.map((p) => (
                 <button
                   key={p.id}

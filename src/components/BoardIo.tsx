@@ -340,7 +340,7 @@ export function BoardIo({
       {/* LEVEL is not in the mic cluster — it is the button you opened this from. A setting with a
           home on the surface does not get a second one in a menu. */}
       {pop?.kind === "mic" && (
-        <Menu x={pop.x || 40} y={pop.y || 40} head="MIC" onClose={() => setPop(null)}>
+        <Menu cover=".decks-third" x={pop.x || 40} y={pop.y || 40} head="MIC" onClose={() => setPop(null)}>
           <div className="io-pop-row">
             <ValueCell className="io-pop-cell" label="DUCK" value={duck} min={0} max={1} step={0.02} reset={0.6}
               format={(v) => `${Math.round(v * 100)}`} onChange={(v) => { setDuck(v); engine.setMicDuck(v); }} />
@@ -365,7 +365,7 @@ export function BoardIo({
         </Menu>
       )}
       {pop?.kind === "rec" && (
-        <Menu x={pop.x || 40} y={pop.y || 40} head="RECORD FROM" onClose={() => setPop(null)}>
+        <Menu cover=".decks-third" x={pop.x || 40} y={pop.y || 40} head="RECORD FROM" onClose={() => setPop(null)}>
           {SRC_ORDER.map((srcOpt) => (
             <button key={srcOpt} className={`fx-palette-item ${recSrc === srcOpt ? "sel" : ""}`} role="menuitem"
               onClick={() => { setRecSrc(srcOpt); setPop(null); }}>
@@ -375,7 +375,7 @@ export function BoardIo({
         </Menu>
       )}
       {pop?.kind === "cue" && phones && (
-        <Menu x={pop.x || 40} y={pop.y || 40} head="CUE" onClose={() => setPop(null)}>
+        <Menu cover=".decks-third" x={pop.x || 40} y={pop.y || 40} head="CUE" onClose={() => setPop(null)}>
           <div className="io-pop-row">
             {/* BLEND, not "MIX", so it never collides with the REC source value MST. */}
             <ValueCell className="io-pop-cell" label="BLEND" value={phones.mix} min={0} max={1} pivot={0.5}

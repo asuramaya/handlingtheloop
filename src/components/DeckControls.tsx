@@ -709,6 +709,9 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
 
         {smpMenu && sampler && (
           <Menu
+            // On a phone the pad's menu takes over this deck's controls, as the effect menus do
+            // (operator, 2026-11-17: "some menus clip out of bounds, apply this pattern on mobile").
+            cover={`.bank[data-deck="${id}"]`}
             x={smpMenu.x}
             y={smpMenu.y}
             // A pad's name is its BANK and its place in it (operator, 2026-11-09: "its not a pad its

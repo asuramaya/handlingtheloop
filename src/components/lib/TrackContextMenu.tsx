@@ -97,7 +97,7 @@ export function TrackContextMenu({
   const versions = single && versionsOf ? versionsOf(single) : [];
 
   return (
-    <Menu x={menu.x} y={menu.y} onClose={onClose} head={menu.ids.length > 1 ? `${menu.ids.length} tracks` : undefined}>
+    <Menu sheet x={menu.x} y={menu.y} onClose={onClose} head={menu.ids.length > 1 ? `${menu.ids.length} tracks` : undefined}>
 
         {/* LEFT-click menu: just pick a deck. */}
         {menu.kind === "load" && (

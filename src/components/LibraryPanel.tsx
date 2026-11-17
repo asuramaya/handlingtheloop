@@ -1154,6 +1154,7 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
       {plMenu && (
         <div className="lib-menu-layer" style={{ zIndex: (zIndex ?? 50) + 1 /* 50: .modal-backdrop's own default */ }}>
         <Menu
+          sheet
           x={plMenu.x}
           y={plMenu.y}
           head={plMenu.name}

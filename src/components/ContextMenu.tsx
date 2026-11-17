@@ -40,11 +40,20 @@ export interface MenuAct {
   danger?: boolean;
   onClick: () => void;
 }
-export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, cover, children }: { x: number; y: number; /** On a phone, lay the menu over this section (a selector) — see coverRect. */ cover?: string; head?: React.ReactNode; acts?: MenuAct[]; onClose: () => void; wide?: boolean; innerRef?: React.Ref<HTMLDivElement>; /** Stacking tier. Omit for a menu opened from the page; 3 for one opened from INSIDE another menu or its flyout — those sit at 41 and 43, so a row menu spawned from them has to clear both or it opens underneath what spawned it. */ layer?: 3 | 4; /** ★ THE CHIN — pinned under the scroll, not carried by it. See MENU_CHIN below. */ chin?: React.ReactNode; children: React.ReactNode }) {
+export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, cover, drill: drillOnDesk, sheet, children }: { x: number; y: number; /** On a phone, a card that slides up from the bottom (the library's menus) instead of a popup at the tap. */ sheet?: boolean; /** On a phone, lay the menu over this section (a selector) — see coverRect. */ cover?: string; /** On a desk, open as the fixed drill-down popover (the effect menus); otherwise a desk keeps the plain menu. */ drill?: boolean; head?: React.ReactNode; acts?: MenuAct[]; onClose: () => void; wide?: boolean; innerRef?: React.Ref<HTMLDivElement>; /** Stacking tier. Omit for a menu opened from the page; 3 for one opened from INSIDE another menu or its flyout — those sit at 41 and 43, so a row menu spawned from them has to clear both or it opens underneath what spawned it. */ layer?: 3 | 4; /** ★ THE CHIN — pinned under the scroll, not carried by it. See MENU_CHIN below. */ chin?: React.ReactNode; children: React.ReactNode }) {
   const box = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number; flipped: boolean; w?: number; h?: number } | null>(null);
   const phone = useMediaQuery(SHEET_QUERY);
-  const covering = !!cover; // a phone covers the section; a desk drills in a fixed popover
+  // A phone covers the section; a desk drills in a fixed popover only where the caller asks (drill).
+  const covering = !!cover && (phone || !!drillOnDesk);
+  // ★ ON A PHONE THE LIBRARY'S MENUS ARE A BOTTOM CARD (operator, 2026-11-17: the playlist menu and a track's
+  // tap / long-tap menu "should not take up the whole screen, make them move like a flyover card that
+  // appears from the bottom, like the share session / QR code pattern"). Pinned to the bottom edge, full
+  // width, as tall as its rows (to 70 % of the screen, then the rows scroll), with the share sheet's grab
+  // handle: drag it down, tap it, or tap the dimmed page above to close.
+  const sheeting = phone && !!sheet && !covering;
+  const grab = useRef<{ y: number; dy: number } | null>(null);
+  const [dragY, setDragY] = useState(0);
   // ★ FLIP, THEN CLAMP. A menu opens at the cursor, and a cursor near the right edge of a deck
   // column (or near the bottom of the viewport) puts most of the menu somewhere it cannot be
   // read — the COMP bank ran off the screen with half its presets past the edge. So: measure
@@ -84,6 +93,7 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
+    if (sheeting) return setPos({ left: 0, top: 0, flipped: false });
     const sec = covering && phone ? coverRect(cover) : null;
     if (sec) return setPos({ left: sec.left, top: sec.top, flipped: false, w: sec.width, h: sec.height });
     // On a desk a row's own menu (layer 3/4) is a page of the open box, not a second card at the cursor.
@@ -110,22 +120,52 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
       return setPos({ left, top, flipped, w: r.width, h: r.height });
     }
     setPos({ left, top, flipped });
-  }, [x, y, children, covering, cover, phone]);
+  }, [x, y, children, covering, cover, phone, sheeting]);
   return (
     <>
-      <div className={`fx-menu-backdrop ${layer ? `layer-${layer}` : ""}`} onClick={onClose} onContextMenu={(e) => { e.preventDefault(); onClose(); }} />
+      <div className={`fx-menu-backdrop ${layer ? `layer-${layer}` : ""} ${sheeting ? "fx-sheet-scrim" : ""}`} onClick={onClose} onContextMenu={(e) => { e.preventDefault(); onClose(); }} />
       <div
         ref={(n) => {
           box.current = n;
           if (typeof innerRef === "function") innerRef(n);
           else if (innerRef) (innerRef as React.MutableRefObject<HTMLDivElement | null>).current = n;
         }}
-        className={`fx-palette fx-preset-menu ${wide ? "fx-chain-menu" : ""} ${layer ? `layer-${layer}` : ""} ${pos?.flipped ? "flip-left" : ""} ${covering ? "fx-menu-cover" : ""}`}
+        className={`fx-palette fx-preset-menu ${wide ? "fx-chain-menu" : ""} ${layer ? `layer-${layer}` : ""} ${pos?.flipped ? "flip-left" : ""} ${covering ? "fx-menu-cover" : ""} ${sheeting ? "fx-menu-sheet" : ""}`}
         role="menu"
         // Hidden for the one frame between mount and measurement — an unplaced menu flashing at
         // the cursor before jumping is the same flicker this is meant to remove.
-        style={pos ? { left: pos.left, top: pos.top, ...(pos.w ? { width: pos.w, height: pos.h } : {}) } : { left: x, top: y, visibility: "hidden" }}
+        style={
+          sheeting
+            ? { transform: dragY ? `translateY(${dragY}px)` : undefined }
+            : pos ? { left: pos.left, top: pos.top, ...(pos.w ? { width: pos.w, height: pos.h } : {}) } : { left: x, top: y, visibility: "hidden" }
+        }
       >
+        {sheeting && (
+          <div
+            className="fx-sheet-grab"
+            role="button"
+            aria-label="Close"
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              grab.current = { y: e.clientY, dy: 0 };
+            }}
+            onPointerMove={(e) => {
+              const g = grab.current;
+              if (!g) return;
+              g.dy = Math.max(0, e.clientY - g.y);
+              setDragY(g.dy);
+            }}
+            onPointerUp={() => {
+              const g = grab.current;
+              grab.current = null;
+              setDragY(0);
+              if (!g || g.dy > 60 || g.dy < 6) onClose(); // a real pull down, or a plain tap on the handle
+            }}
+            onPointerCancel={() => { grab.current = null; setDragY(0); }}
+          >
+            <span className="fx-sheet-handle" />
+          </div>
+        )}
         {/* ★ THE HEAD IS THE VERBS, NOT A CAPTION. "EQ PRESETS" over a list of EQ presets you
             opened by right-clicking EQ restates three things you already knew; "CHAIN 2" names the
             chip you just clicked, which is lit. So the title is optional and mostly absent — the
@@ -204,10 +244,13 @@ export function MenuFly({
   layer,
   chin,
   cover,
+  drill: drillOnDesk,
   children,
 }: {
   /** On a phone, lay this window over the same section as its menu, with a back arrow (onLeave). */
   cover?: string;
+  /** On a desk, land in the drill popover's box (the effect menus). */
+  drill?: boolean;
   /** The row that opened it, in viewport coordinates. */
   anchor: { left: number; right: number; top: number; dir?: "left" | "right" };
 
@@ -232,7 +275,7 @@ export function MenuFly({
   const box = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number; leftward: boolean; w?: number; h?: number } | null>(null);
   const phone = useMediaQuery(SHEET_QUERY);
-  const covering = !!cover;
+  const covering = !!cover && (phone || !!drillOnDesk);
   // Same flip-then-clamp as Menu, for the same reason: a deck column is ~450 px and there are two
   // of them, so the side with room is frequently the LEFT one. ★ The PREFERRED side is the one the
   // parent window went (anchor.dir): a cascade that has turned left keeps fanning left, away from

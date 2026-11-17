@@ -1686,7 +1686,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
       {/* Preset menu — right-click an effect tab. Same FxMenu as the chain menu and the picker:
           one widget, one place to change it. */}
       {menu && menuDev && (
-        <Menu cover={coverSel}
+        <Menu drill cover={coverSel}
           x={menu.x}
           y={menu.y}
           innerRef={menuRef}
@@ -1812,7 +1812,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
           is a labelled item here rather than a bare right-click, because a right-click that
           destroys a chain is a gesture with no name and no second chance. */}
       {chainMenu && chains.some((c) => c.id === chainMenu.id) && (
-        <Menu cover={coverSel}
+        <Menu drill cover={coverSel}
           x={chainMenu.x}
           y={chainMenu.y}
           wide
@@ -1902,7 +1902,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
         const g = menuRows[presetFly.at];
         if (!g || !isGroup(g)) return null;
         return (
-          <MenuFly cover={coverSel}
+          <MenuFly drill cover={coverSel}
             anchor={presetFly.anchor}
             head={g.name}
             inert={presetDrag.from != null || sectionDrag.from != null}
@@ -1964,7 +1964,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
         // row. Same pattern as every other page in this menu: drill in, pick, done.
         if (r0.pick)
           return (
-            <Menu cover={coverSel} x={r0.x} y={r0.y} head={`Move ${r0.name} to`} onClose={() => setRowMenu({ ...r0, pick: false })} layer={r0.kind === CHAIN_KIND ? 4 : 3}>
+            <Menu drill cover={coverSel} x={r0.x} y={r0.y} head={`Move ${r0.name} to`} onClose={() => setRowMenu({ ...r0, pick: false })} layer={r0.kind === CHAIN_KIND ? 4 : 3}>
               {sections.map(({ g, gi }) => (
                 <div key={`mv:${gi}`} className="fx-preset-row fx-section-row">
                   <button className="fx-palette-item fx-section-name" role="menuitem" title={`Move ${r0.name} into ${g.name}`} onClick={() => moveTo(gi)}>
@@ -2031,7 +2031,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
         const g = chainRows[chainFly.at];
         if (!g || !isGroup(g)) return null;
         return (
-          <MenuFly cover={coverSel}
+          <MenuFly drill cover={coverSel}
             anchor={chainFly.anchor}
             head={g.name}
             inert={chainTopDrag.from != null || chainSectionDrag.from != null}
@@ -2084,7 +2084,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
       {/* ★ THE CHAIN ROW MENU — the FOURTH tier now: the peek above is a window at 45, and a menu
           opened from a row that can also be peeked has to clear it. */}
       {chainMenu && chainRowMenu && (
-        <Menu cover={coverSel} x={chainRowMenu.x} y={chainRowMenu.y} head={chainRowMenu.preset.name} onClose={() => setChainRowMenu(null)} layer={4}>
+        <Menu drill cover={coverSel} x={chainRowMenu.x} y={chainRowMenu.y} head={chainRowMenu.preset.name} onClose={() => setChainRowMenu(null)} layer={4}>
           <button className="fx-palette-item" role="menuitem" onClick={() => { applyChainPreset(chainMenu.id, chainRowMenu.preset); setChainRowMenu(null); setChainFly(null); }}>
             Recall into this chain
           </button>
@@ -2109,7 +2109,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
           chain in an unknown state. Both steps are the same list widget, so there is nothing new
           to learn and nothing new to style. */}
       {addMenu && chain && (
-        <Menu cover={coverSel} x={addMenu.x} y={addMenu.y} onClose={() => { setAddMenu(null); setAddHover(null); setAddFly(null); }}>
+        <Menu drill cover={coverSel} x={addMenu.x} y={addMenu.y} onClose={() => { setAddMenu(null); setAddHover(null); setAddFly(null); }}>
           {/* CLICK ADDS. The two-step version made you answer a question you usually don't have —
               most of the time you want the effect, not a particular preset of it. So the click is
               the whole gesture, and the presets live in a flyout that opens on HOVER beside the
@@ -2158,7 +2158,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
           bank. A picker that quietly rearranged your bank on the way past would be a worse
           disparity than the one this fixes. */}
       {addMenu && addHover && (
-        <MenuFly cover={coverSel}
+        <MenuFly drill cover={coverSel}
           anchor={addHover.anchor}
           head={KIND_LABEL[addHover.kind] ?? addHover.kind.toUpperCase()}
           onEnter={() => setAddHover(addHover)}
@@ -2200,7 +2200,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
         const g = addRows[addFly.at];
         if (!g || !isGroup(g)) return null;
         return (
-          <MenuFly cover={coverSel} layer={3} anchor={addFly.anchor} head={g.name} onEnter={() => setAddFly(addFly)} onLeave={() => setAddFly(null)}>
+          <MenuFly drill cover={coverSel} layer={3} anchor={addFly.anchor} head={g.name} onEnter={() => setAddFly(addFly)} onLeave={() => setAddFly(null)}>
             {g.items.map((l, i) => addLeaf(l, `af:${i}`, bc("aff", i)))}
           </MenuFly>
         );

@@ -23,7 +23,7 @@ export function SongMenu({ x, y, track, actions, onClose }: { x: number; y: numb
   };
   const { onLoad, onQueue, onQueueNext, playlists, onAddToPlaylist, onAddToCollection, inCollection } = actions;
   return (
-    <Menu x={x} y={y} onClose={onClose} head={track.title || undefined}>
+    <Menu sheet x={x} y={y} onClose={onClose} head={track.title || undefined}>
       <button className="fx-palette-item" role="menuitem" onClick={act(() => onLoad("A", track))}>
         ▶ Load to Deck A
       </button>

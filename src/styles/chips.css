@@ -159,3 +159,22 @@ body:not(.no-glow) .mchip-key.keyed {
   box-shadow: inset 0 0 0 1px var(--accent);
   color: color-mix(in srgb, var(--accent) 70%, #fff);
 }
+
+/* ★ TEMPO AND KEY ARE ONE SIZE (operator, 2026-11-17: "key and tempo indicator pills are off size, tempo is
+   larger while key is smaller and it is noticeable"). The deck header gave BPM 13 px text in a 7.6em
+   pill and KEY 12 px (11 px from chips.css) in a 7.4em one, and em widths at different sizes made the
+   key both narrower and smaller-lettered. Both read at the tempo's size and width now; the narrow
+   header (the container rule below 700 px) keeps them equal at its own size. */
+.lane-read .lane-bpm.mchip,
+.lane-read .lane-key.mchip {
+  font-size: 13px;
+  min-width: 7.6em;
+  justify-content: center;
+}
+@container lane (max-width: 700px) {
+  .lane-read .lane-bpm.mchip,
+  .lane-read .lane-key.mchip {
+    min-width: 4.2em; /* "128.0" and "11B" in one width */
+    font-size: 12px;
+  }
+}

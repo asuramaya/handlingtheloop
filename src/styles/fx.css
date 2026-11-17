@@ -4131,3 +4131,46 @@ body:not(.no-glow) .fx-mix-fill::after {
     justify-content: center;
   }
 }
+
+/* ★ THE DESK POPOVER IN DESK PROPORTIONS (operator, 2026-11-17: "it came out really disproportionate, footer
+   needs to be shorter, text needs to be larger, menu smaller"). The foot's 44 px targets are a finger's;
+   with a cursor they are 30 px, and the rows read at 14 px. */
+@media (pointer: fine) {
+  .fx-preset-menu.fx-menu-cover .fx-palette-item,
+  .fx-preset-menu.fx-menu-cover .fx-section-name {
+    font-size: 14px;
+  }
+  .fx-preset-menu.fx-menu-cover .fx-palette-item {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+  .fx-preset-menu.fx-menu-cover .fx-section-n {
+    min-width: 20px;
+    font-size: 11px;
+    padding: 2px 5px;
+    border-radius: 4px;
+    color: var(--text);
+    background: color-mix(in srgb, var(--text) 14%, transparent);
+  }
+  .fx-preset-menu.fx-menu-cover > .fx-menu-foot {
+    gap: 4px;
+    padding-top: 5px;
+  }
+  .fx-menu-foot > .fx-menu-back {
+    flex-basis: 32px;
+    min-height: 30px;
+    font-size: 18px;
+  }
+  .fx-menu-foot > .fx-menu-acts > .fx-act {
+    min-height: 30px;
+    font-size: 14px;
+  }
+  .fx-menu-foot > .fx-menu-acts {
+    gap: 4px;
+  }
+  .fx-menu-foot > .fx-menu-chin > :is(button, .fx-palette-item) {
+    min-height: 30px;
+    font-size: 13px;
+    padding: 0 8px;
+  }
+}

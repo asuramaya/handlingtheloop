@@ -11,7 +11,7 @@ import { SHEET_QUERY, useMediaQuery } from "../htl/state/usePhone";
 // more like mobile but as a flyover, makes way more sense"). A covering menu on a desk opens at the cursor
 // as one box of fixed size, and every page drilled into from it (a section, an effect's presets) lands in
 // that same box with the same foot: back, Default, the verbs. No second window hung beside the first.
-const DRILL_W = 280;
+const DRILL_W = 240;
 const DRILL_H = 380;
 let drillBox: { left: number; top: number; w: number; h: number } | null = null;
 const coverRect = (sel: string | undefined) => {
@@ -90,7 +90,11 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
     const M = 6; // never touch the edge
     const drill = covering && !phone;
     const measured = el.getBoundingClientRect();
-    const r = drill ? { width: Math.min(DRILL_W, vw - 2 * M), height: Math.min(DRILL_H, vh - 2 * M) } : measured;
+    // The popover is as tall as its content needs (operator, 2026-11-17: "menu smaller"), capped: the
+    // body's full scroll height plus everything around it, measured the same whether or not it is sized.
+    const body = el.querySelector<HTMLElement>(".fx-menu-body");
+    const natural = body ? el.offsetHeight - body.clientHeight + body.scrollHeight : measured.height;
+    const r = drill ? { width: Math.min(DRILL_W, vw - 2 * M), height: Math.min(DRILL_H, natural, vh - 2 * M) } : measured;
     let left = x;
     const flipped = x + r.width > vw - M;
     if (flipped) left = x - r.width; // flip to the cursor's left

@@ -283,7 +283,7 @@ export class FakeDeck implements IntentDeck {
   censorBegin() { this.log.push("censorBegin"); }
   censorEnd() { this.log.push("censorEnd"); }
   scrubMove(d: number) { this.log.push(`scrubMove ${d}`); }
-  scrubEnd() { this.log.push("scrubEnd"); }
+  scrubEnd(vel?: number) { this.log.push(vel != null ? `scrubEnd:${vel}` : "scrubEnd"); }
   // The loop surface — the real engine, with a receipt.
   loopIn() { this.log.push("loopIn"); this.loops.loopIn(); }
   loopOut() { this.log.push("loopOut"); this.loops.loopOut(); }

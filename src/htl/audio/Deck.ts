@@ -1880,9 +1880,16 @@ export class Deck {
     this.jog.scrubMove(deltaSec, ts);
   }
 
-  /** Release the platter — hands it its fling velocity to coast (or a back-spin). */
-  scrubEnd() {
-    this.jog.scrubEnd();
+  /** Release the platter — hands it its fling velocity to coast (or a back-spin). `vel` = a release
+   *  speed measured on the session sender's platter (JogEngine.scrubEnd). */
+  scrubEnd(vel?: number) {
+    this.jog.scrubEnd(undefined, vel);
+  }
+
+  /** The release speed this deck's last platter release used, if it was within `withinMs`. */
+  releaseVel(withinMs = 250): number | undefined {
+    const r = this.jog.lastRelease;
+    return r && performance.now() - r.at <= withinMs ? r.vel : undefined;
   }
 
   // --- Vinyl Speed Adjust: transport motor ramps (brake / soft-start / spinback) ---

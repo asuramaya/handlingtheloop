@@ -252,7 +252,9 @@ export type Intent =
   | { kind: "transport"; deck: DeckId; action: "play" | "pause" | "seek"; position?: number }
   // continuous scrub → platter physics. `slip` (optional, on "start"): the SENDER's slip setting, so
   // the receiver's release lands where the sender's does instead of by its own toggle (audit 2026-11-11).
-  | { kind: "jog"; deck: DeckId; phase: "start" | "move" | "end"; delta?: number; slip?: boolean }
+  // `vel` (on end): the sender's measured release speed, × realtime, so the receiver releases the same
+  // way (a backspin catches, a fling coasts) instead of guessing from network-bunched moves.
+  | { kind: "jog"; deck: DeckId; phase: "start" | "move" | "end"; delta?: number; slip?: boolean; vel?: number }
   | { kind: "cue"; deck: DeckId; position: number } // set the cue point
   // ★ A LOOP INTENT CARRIES ITS RESULT (operator, 2026-11-11: session sync audit). `action` is the
   // gesture's name, which older peers still re-run at their own playhead; `state` is what the

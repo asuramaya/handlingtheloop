@@ -3119,12 +3119,23 @@ function AppBody() {
   );
   const onJogEnd = useCallback(
     (id: DeckId) => {
-      emit({ kind: "jog", deck: id, phase: "end" });
+      // The last frame's motion first: moves go out once a frame, and an `end` sent ahead of them
+      // released the far platter short of where this one let go (the late move is then ignored).
+      if (jogRaf.current[id]) {
+        cancelAnimationFrame(jogRaf.current[id]);
+        jogRaf.current[id] = 0;
+        const d = jogDelta.current[id];
+        jogDelta.current[id] = 0;
+        if (d !== 0) emit({ kind: "jog", deck: id, phase: "move", delta: d });
+      }
+      // With the speed this platter was released at, so the far one releases the same way.
+      const vel = engine.deck(id).releaseVel();
+      emit({ kind: "jog", deck: id, phase: "end", ...(vel != null ? { vel } : {}) });
       const f = scrubbing.current[id];
       const token = scrubEnd(f); // cancel-safe: a newer scrub's start/move voids this tail
       setTimeout(() => scrubTailDone(f, token), SCRUB_TAIL_MS);
     },
-    [emit],
+    [emit, engine],
   );
   // ★ A BEND CROSSES (operator, 2026-11-11: session sync audit). The lane drag / Shift-wheel and the
   // MIDI ring/platter bend nudged only this device; on a guest that is a no-op (its rate is the

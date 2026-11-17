@@ -525,9 +525,18 @@ export class JogEngine {
   }
 
   /** Let go. `now` = when (performance.now() clock), for the timestamped release speed. */
-  scrubEnd(now?: number) {
+  /** The release speed the last scrubEnd used (× realtime), and when: a session sender ships it with
+   *  its jog `end` so a receiver releases exactly as this platter did (see scrubEnd's `vel`). */
+  lastRelease: { vel: number; at: number } | null = null;
+
+  /** `vel`: a release speed measured elsewhere (the session sender's own platter) to use instead of
+   *  this engine's estimate. A receiver's moves arrive bunched by the network and without the
+   *  controller's timestamps, so its own estimate of a flick is a guess, and a different guess made a
+   *  different release: a guest's backspin stalled or crawled where the host's caught cleanly. */
+  scrubEnd(now?: number, vel?: number) {
     if (this.jogPhase !== "grab") return;
-    const tracked = this.releaseVelocity(now ?? performance.now());
+    const tracked = vel ?? this.releaseVelocity(now ?? performance.now());
+    this.lastRelease = { vel: tracked ?? this.handVel, at: performance.now() };
     const action = decideRelease({
       handVel: tracked ?? this.handVel,
       jogReturnToPlay: this.jogReturnToPlay,
@@ -775,18 +784,46 @@ export class JogEngine {
 
   // --- the platter rAF loop ---
 
+  // ★ THE PLATTER KEEPS REAL TIME WHEN FRAMES DON'T (operator, 2026-11-16, an iPhone guest listening
+  // to a host's FLX4 set: "during backspins, a ghost would play at the end in super slow speed on the
+  // guest"). The loop rides requestAnimationFrame, which a phone slows to a few frames a second with
+  // the screen locked, the app in the background or Low Power Mode, and stops altogether when hidden.
+  // Every frame's step was capped at 50 ms, so at 4 fps a backspin's catch back to play ran ~5x slower
+  // than real time, voiced on the scratch resampler while normal playback waited for it: the ghost.
+  // Now (1) a coast heading back to play steps by the real elapsed time (motorStep is exact for any
+  // step, so a long one simply lands further along the same ramp), and (2) a timer stands in for a
+  // frame that does not come, so the platter is never left waiting on the screen.
+  private static readonly JOG_TIMER_MS = 100;
+  private jogTimer: ReturnType<typeof setTimeout> | 0 = 0;
+  private stopJogTimer() {
+    if (this.jogTimer) clearTimeout(this.jogTimer);
+    this.jogTimer = 0;
+  }
   private startJogLoop() {
     if (this.jogRaf || typeof requestAnimationFrame === "undefined") return;
     this.jogLast = this.ctx.currentTime;
+    const schedule = () => {
+      this.jogRaf = requestAnimationFrame(tick);
+      this.stopJogTimer();
+      this.jogTimer = setTimeout(() => {
+        this.jogTimer = 0;
+        if (!this.jogRaf) return;
+        if (typeof cancelAnimationFrame !== "undefined") cancelAnimationFrame(this.jogRaf);
+        tick();
+      }, JogEngine.JOG_TIMER_MS);
+    };
     const tick = () => {
       this.jogRaf = 0;
+      this.stopJogTimer();
       const phase = this.jogPhase;
       if (phase === "off") return;
       const now = this.ctx.currentTime;
       let dt = now - this.jogLast;
       this.jogLast = now;
       if (dt > 0) {
-        dt = Math.min(dt, 0.05); // a tab-blur gap must not fling the platter
+        // A tab-blur gap must not fling a gripped platter or a free glide; a catch back to play is
+        // time-true (see above), so it takes the whole gap, up to a second.
+        dt = Math.min(dt, phase === "coast" && this.jogReturnToPlay ? 1 : 0.05);
         if (phase === "grab") {
           this.grabTick(dt); // active motion posts in scrubMove(); this tracks fling + settles
         } else if (phase === "pattern" && this.pattern) {
@@ -812,9 +849,9 @@ export class JogEngine {
           if (this.jogPhase !== "off") this.scratchMove(); // voice the coast motion
         }
       }
-      if (this.jogPhase !== "off") this.jogRaf = requestAnimationFrame(tick);
+      if (this.jogPhase !== "off") schedule();
     };
-    this.jogRaf = requestAnimationFrame(tick);
+    schedule();
   }
 
   // Abort an in-flight jog (drag or coast) WITHOUT moving the playhead — the current

@@ -64,7 +64,7 @@ export interface IntentDeck {
   cuePoint: number;
   scrubBegin(slip?: boolean): void;
   scrubMove(delta: number): void;
-  scrubEnd(): void;
+  scrubEnd(vel?: number): void;
   loopIn(): void;
   loopOut(): void;
   exitLoop(): void;
@@ -290,7 +290,7 @@ function applyIntentNow(intent: Intent, engine: IntentEngine, host: IntentHost, 
       } else if (intent.phase === "move") {
         deck.scrubMove(intent.delta ?? 0);
       } else {
-        deck.scrubEnd();
+        deck.scrubEnd(intent.vel); // the sender's release speed when it said (older peers: our estimate)
         host.scrub(intent.deck, false);
       }
       break;

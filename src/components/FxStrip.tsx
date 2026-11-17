@@ -1966,6 +1966,30 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
               Move out of section
             </button>
           )}
+          {/* ★ MOVE TO A SECTION, BY NAME (operator, 2026-11-17: "adding and removing from sections breaks in this
+              mode and mobile"). Filing a preset meant dragging it from one window onto a section's heading
+              in another; the menus now drill down, one page in one box, so there is no second window to drag
+              to (and a phone never had the room for two). Every other section is offered here instead. */}
+          {!rowMenu.group &&
+            (rowMenu.kind === CHAIN_KIND ? bankChainRows() : resolveFxRows(rowMenu.kind)).map((g, gi) =>
+              isGroup(g) && gi !== (rowMenu.path.length === 2 ? rowMenu.path[0] : -1) ? (
+                <button
+                  key={`mv:${gi}`}
+                  className="fx-palette-item"
+                  role="menuitem"
+                  onClick={() => {
+                    const r = rowMenu;
+                    if (r.path.length === 2) moveBetweenGroups(r.kind, r.path[0], r.path[1] as number, gi);
+                    else fileIntoGroup(r.kind, r.path[0], gi);
+                    setRowMenu(null);
+                    closeBankFly(r.kind);
+                    bumpBank(r.kind);
+                  }}
+                >
+                  Move to {g.name}
+                </button>
+              ) : null,
+            )}
           <div className="fx-preset-sep" />
           <button
             className="fx-palette-item danger"

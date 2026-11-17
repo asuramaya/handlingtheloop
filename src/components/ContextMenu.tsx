@@ -103,7 +103,8 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
     if (y + r.height > vh - M) top = y - r.height; // flip above the cursor
     top = Math.max(M, Math.min(top, vh - r.height - M));
     if (drill) {
-      drillBox = { left, top, w: r.width, h: r.height };
+      // A row's own menu (layer 3/4) opens over a page; it must not move the box the pages land in.
+      if (!layer) drillBox = { left, top, w: r.width, h: r.height };
       return setPos({ left, top, flipped, w: r.width, h: r.height });
     }
     setPos({ left, top, flipped });

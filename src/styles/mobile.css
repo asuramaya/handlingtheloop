@@ -540,3 +540,10 @@
   .stage .decks-row .bank-main > .jog { flex-grow: 0.9; max-height: 38px; }
   .stage .decks-row .bank-main > .loops { flex-grow: 0.75; max-height: 32px; }
 }
+
+/* "No stems" and "Stems loading" stay centred in their row wherever the row rules stretch a stem row's
+   items (sideways: operator, 2026-11-17, "no stems text off center on mobile horizontal"). */
+.stage .decks-row .bank-main > .stems-row:is(.stems-reserve, .stems-pending) {
+  align-items: center;
+  justify-content: center;
+}

@@ -5,6 +5,7 @@ import type { Beatgrid } from "../htl/analysis/analyze";
 import type { SnapField } from "../htl/room/snapshotRepair";
 import { padsSnapshotOf, regionArrFromSnapshot } from "../components/useSampler";
 import type { SessionSnapshot } from "../htl/state/session";
+import type { PadMode } from "../htl/audio/Deck";
 
 // Operator, 2026-11-11: session sync audit. The follower's reconcile runs on EVERY newer snapshot now,
 // so it must be idempotent and must not overwrite a field this device is editing.
@@ -45,6 +46,11 @@ class FakeDeck implements SnapshotDeck {
   stemsNeural = false;
   beatgrid: Beatgrid | null = null;
   skipBeats = 4;
+  padMode: PadMode = "cue";
+  setPadMode(m: PadMode) {
+    this.padMode = m;
+    this.calls.push(`padMode:${m}`);
+  }
   cuePoint = 0;
   hotCues: (number | null)[] = new Array(16).fill(null);
   hotLoops: ({ active: boolean; start: number; end: number; beats: number } | null)[] = new Array(16).fill(null);
@@ -199,6 +205,7 @@ function anchorDeck(): FakeDeck {
   d.keylock = true;
   d.quantizing = true;
   d.skipBeats = 8;
+  d.padMode = "fx2"; // the host on FX2 (operator, 2026-11-16: a guest did not reflect it)
   d.cuePoint = 41.2;
   d.hotCues[0] = 10;
   d.hotCues[3] = 77.7;
@@ -223,7 +230,7 @@ describe("reconcileDeck — the follower's repair", () => {
     reconcileDeck(f, snap, never, false);
     const back = JSON.parse(JSON.stringify(deckSnapshot(f, meta, "vid1")));
     // everything but the FX (the caller applies those) and the playhead now matches
-    for (const k of ["tempo", "eqLow", "filter", "pitchSemis", "keylock", "quantize", "skipBeats", "cuePoint", "hotCues", "hotLoops", "loop", "loopInPoint", "stemGains", "stemMutes", "grid"]) {
+    for (const k of ["tempo", "eqLow", "filter", "pitchSemis", "keylock", "quantize", "skipBeats", "padMode", "cuePoint", "hotCues", "hotLoops", "loop", "loopInPoint", "stemGains", "stemMutes", "grid"]) {
       expect(back[k], k).toEqual(snap[k]);
     }
     expect(f.beatgrid!.bpm).toBe(124);

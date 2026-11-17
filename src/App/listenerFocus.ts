@@ -99,10 +99,18 @@ const EQ_DETAIL_PARAMS = new Set(["eqLowFreq", "eqMidFreq", "eqHighFreq", "eqMid
 export function fxKindOf(i: Intent): string | undefined {
   if (i.kind === "board" && i.id === VIEW_BOARD_ID) {
     const a = String(i.arg ?? "");
-    return a.startsWith("fx:") ? a.slice(3) : undefined;
+    return a.startsWith("fx:") ? a.slice(3).split(":")[0] || undefined : undefined;
   }
   if (i.kind === "control" && EQ_DETAIL_PARAMS.has(i.param)) return "eq";
   return undefined;
+}
+
+/** The exact device slot a driver's view names (`fx:<kind>:<slot>`): which of several devices of a
+ *  kind, and so which chain. undefined = the view named only a kind (or none). */
+export function fxSlotOf(i: Intent): number | undefined {
+  if (i.kind !== "board" || i.id !== VIEW_BOARD_ID) return undefined;
+  const n = Number(String(i.arg ?? "").split(":")[2]);
+  return Number.isInteger(n) && n >= 0 ? n : undefined;
 }
 
 export function focusOf(i: Intent): Focus | null {

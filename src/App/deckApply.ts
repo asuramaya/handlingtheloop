@@ -40,6 +40,9 @@ import type { DeckSnapshot } from "../htl/state/session";
 import type { Beatgrid } from "../htl/analysis/analyze";
 import { decodeGrid, encodeGrid, gridMatches } from "../htl/room/gridWire";
 import type { SnapField } from "../htl/room/snapshotRepair";
+/** The pad banks (Deck's PadMode, restated: this module declares its own deck surface and imports
+ *  nothing from the audio layer, see deckSurfaceBound.test.ts). */
+type PadMode = "cue" | "cue2" | "fx" | "fx2" | "loop" | "roll" | "sampler" | "global";
 
 /** Pad a saved cue/loop slot array out to `n` (the deck's own slot count) with empty slots: a save
  *  from before the second cue bank carries only 8. */
@@ -95,6 +98,8 @@ export interface SnapshotDeck {
 
   // Accessor-backed state: read on the way out, written on the way in.
   skipBeats: number;
+  readonly padMode: PadMode;
+  setPadMode(m: PadMode): void;
   cuePoint: DeckSnapshot["cuePoint"];
   hotCues: DeckSnapshot["hotCues"];
   hotLoops: NonNullable<DeckSnapshot["hotLoops"]>;
@@ -176,6 +181,7 @@ export function deckSnapshot(deck: SnapshotDeck, meta: DeckMeta, videoId: string
     pitchSemis: deck.pitch,
     quantize: deck.quantizing,
     skipBeats: deck.skipBeats,
+    padMode: deck.padMode,
     cuePoint: deck.cuePoint,
     hotCues: [...deck.hotCues],
     hotLoops: deck.hotLoops.map((l) => (l ? { ...l } : null)),
@@ -205,6 +211,7 @@ export function deckSnapshot(deck: SnapshotDeck, meta: DeckMeta, videoId: string
 // The FX rack and chains are compared here (fxDiffers) but applied by the caller, which must wait
 // for the FX worklets on a cold boot. Returns the fields it actually wrote, for the trace and tests.
 const EPS = 1e-6;
+const PAD_MODES: ReadonlySet<string> = new Set<PadMode>(["cue", "cue2", "fx", "fx2", "loop", "roll", "sampler", "global"]);
 const same = (a: number | null | undefined, b: number | null | undefined) => (a == null || b == null ? a == b : Math.abs(a - b) <= EPS);
 const sameLoop = (a: { active: boolean; start: number; end: number; beats: number } | null | undefined, b: typeof a) =>
   !a || !b ? !a === !b : a.active === b.active && same(a.start, b.start) && same(a.end, b.end) && same(a.beats, b.beats);
@@ -273,6 +280,10 @@ export function reconcileDeck(deck: SnapshotDeck, d: DeckSnapshot, held: (f: Sna
   if (d.skipBeats != null && !held("skipBeats") && deck.skipBeats !== d.skipBeats) {
     deck.skipBeats = d.skipBeats;
     wrote.push("skipBeats");
+  }
+  if (d.padMode && PAD_MODES.has(d.padMode) && !held("padMode") && deck.padMode !== d.padMode) {
+    deck.setPadMode(d.padMode as PadMode);
+    wrote.push("padMode");
   }
   // Discrete state — absolute, so exact regardless of our own playhead.
   if (!held("cue") && !same(deck.cuePoint, d.cuePoint)) {

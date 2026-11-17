@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Intent } from "@htl/room";
-import { focusOf, fxKindOf, VIEW_BOARD_ID } from "./listenerFocus";
+import { focusOf, fxKindOf, fxSlotOf, VIEW_BOARD_ID } from "./listenerFocus";
 
 // ★ THE DRIVER'S VIEW (operator, 2026-11-16: "when i opened eq it would not load the detailed view on
 // the iphone"). A host opening a device panel, or riding the EQ's detail, opens that panel for a
@@ -13,6 +13,13 @@ describe("focusOf / fxKindOf: what panel the host is looking at", () => {
     expect(fxKindOf(open)).toBe("eq");
     expect(focusOf(closed)).toEqual({ deck: "B", fx: false });
     expect(fxKindOf(closed)).toBeUndefined();
+  });
+  it("a view names the exact device, so the chain comes with it; older views name only a kind", () => {
+    const exact = { kind: "board", deck: "A", id: VIEW_BOARD_ID, arg: "fx:eq:5" } as Intent;
+    expect(fxKindOf(exact)).toBe("eq");
+    expect(fxSlotOf(exact)).toBe(5);
+    expect(fxSlotOf({ kind: "board", deck: "A", id: VIEW_BOARD_ID, arg: "fx:eq" } as Intent)).toBeUndefined();
+    expect(fxSlotOf({ kind: "board", deck: "A", id: VIEW_BOARD_ID, arg: "perform" } as Intent)).toBeUndefined();
   });
   it("the EQ's detail knobs are its panel; its three gains are the board", () => {
     for (const param of ["eqMidFreq", "eqLowQ", "eqHpFreq", "eqHighShape", "eqMix", "eqOut"]) {

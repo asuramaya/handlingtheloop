@@ -56,7 +56,7 @@ interface DeckControlsProps {
   onGridLock: () => void;
   /** A listener following the host (App): show the FX page (and that effect) or the controls. `n`
    *  changes on every follow move, so the same target can be shown again after the listener moved. */
-  follow?: { fx: boolean; kind?: FxKind; n: number } | null;
+  follow?: { fx: boolean; kind?: FxKind; slot?: number; n: number } | null;
   /** SYNC / KEY are BOARD-wide (a role spans both decks): a session device that does not hold both
    *  decks may not press them (the server refuses the intent; audit 2026-11-11). Shown disabled. */
   roleLocked?: boolean;
@@ -132,7 +132,8 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
   useEffect(() => {
     if (!follow) return;
     setPage(follow.fx ? "fx" : "perform");
-    if (follow.fx && follow.kind) fxCtlRef?.current?.selectKind(follow.kind);
+    if (follow.fx && follow.slot != null) fxCtlRef?.current?.selectSlot(follow.slot);
+    else if (follow.fx && follow.kind) fxCtlRef?.current?.selectKind(follow.kind);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [followN]);
   // ★ THE DRIVER'S VIEW CROSSES (operator, 2026-11-16: "when i opened eq it would not load the detailed
@@ -153,8 +154,8 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
     onFxSelect?.(id, i);
     const k = deck.fxDeviceAt(i)?.kind;
     if (!k) return;
-    viewKind.current = k;
-    sendView(`fx:${k}`);
+    viewKind.current = `${k}:${i}`; // the kind, and the slot (which device, so which chain)
+    sendView(`fx:${viewKind.current}`);
   };
   useEffect(() => {
     if (page === "fx") sendView(viewKind.current ? `fx:${viewKind.current}` : "fx:");

@@ -70,6 +70,7 @@ export interface FxStripCtl {
   navSel: (dir: number) => void; // BEAT ◀▶: move the selected effect tab
   moveSel: (dir: number) => void; // SHIFT+BEAT ◀▶: reorder the selected effect left/right
   selectKind: (kind: FxKind) => void; // reveal a device's panel by kind (FX pad right-click)
+  selectSlot: (slot: number) => void; // reveal one exact device (and its chain): a listener following the host
   stepChain: (dir: number) => void; // walk the chain row — this is what AIMS the pad bank
   openMenu: (kind: FxKind, x: number, y: number) => void; // that device's own menu, at a cursor
   cyclePreset: (dir: number) => void; // FX SELECT: step Default → factory bank → wrap, on the selected effect
@@ -858,6 +859,18 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
         setPlusStop(false);
         boardOps.current.aim();
         refresh();
+      },
+      // A following listener lands on the host's exact device: the slot names it, and its chain comes
+      // with it (operator, 2026-11-16: the host changing "effect attention using the arrow, or from
+      // chain to chain" did not reach the guest).
+      selectSlot: (slot) => {
+        const dev = deck.fxDeviceAt(slot);
+        if (!dev) return;
+        const ch = deck.fxChainList.find((c) => c.devices.includes(dev));
+        if (ch) setSelChainId(ch.id);
+        plusStopRef.current = false;
+        setPlusStop(false);
+        select(slot);
       },
       selectKind: (kind) => {
         // ★ There can be several devices of a kind now — one per chain. Reveal the one in the

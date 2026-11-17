@@ -20,7 +20,7 @@ import { quantizedHotCue, quantizedTogglePlay, transportNow } from "./components
 import { cueDown, cueUp } from "./components/cueButton";
 import { deckAccess } from "./App/deckAccess";
 import { pressLight, pressIntent, showPress } from "./components/hwPress";
-import { DEFAULT_POLICY as FOLLOW_POLICY, focusOf, fxKindOf, initialFocus, nextFocus, type Focus } from "./App/listenerFocus";
+import { DEFAULT_POLICY as FOLLOW_POLICY, focusOf, fxKindOf, fxSlotOf, initialFocus, nextFocus, type Focus } from "./App/listenerFocus";
 import type { FxKind } from "@htl/audio";
 /** A phone guest whose stem build found nothing may try again after this long (ensureGuestStems). */
 const GUEST_STEMS_RETRY_MS = 15000;
@@ -3030,16 +3030,18 @@ function AppBody() {
   // and the FOLLOW chip turns it off and on.
   const listening = room.enabled && !room.controlling;
   const [followHost, setFollowHost] = useState(true);
-  const [follow, setFollow] = useState<{ deck: DeckId; fx: boolean; kind?: FxKind; n: number } | null>(null);
+  const [follow, setFollow] = useState<{ deck: DeckId; fx: boolean; kind?: FxKind; slot?: number; n: number } | null>(null);
   const followState = useRef(initialFocus());
   const followPausedUntil = useRef(0);
   const followLastFxAt = useRef(0);
   const followKind = useRef<FxKind | undefined>(undefined);
+  const followSlot = useRef<number | undefined>(undefined);
   const followLive = listening && followHost;
-  const showFollow = useCallback((f: Focus, kind?: FxKind) => {
+  const showFollow = useCallback((f: Focus, kind?: FxKind, slot?: number) => {
     followKind.current = kind;
+    followSlot.current = slot;
     setFocused(f.deck);
-    setFollow((p) => ({ deck: f.deck, fx: f.fx, kind, n: (p?.n ?? 0) + 1 }));
+    setFollow((p) => ({ deck: f.deck, fx: f.fx, kind, slot, n: (p?.n ?? 0) + 1 }));
   }, []);
   remoteIntentRef.current = (i: Intent) => {
     if (!followLive) return;
@@ -3054,8 +3056,15 @@ function AppBody() {
     // the effect the host is working, so the listener sees THAT panel, not just "the FX page"
     // (an fxParam names a slot in the host's rack; a host's view or an EQ detail knob names the kind)
     const kind = i.kind === "fxParam" ? engine.deck(i.deck).fxDeviceAt(i.slot)?.kind : (fxKindOf(i) as FxKind | undefined);
+    // …and which device exactly when it says: the host's arrows or chain change can land on another
+    // device of the same kind, in another chain (operator, 2026-11-16).
+    const slot = i.kind === "fxParam" ? i.slot : fxSlotOf(i);
     const changed = !before || before.deck !== cur.deck || before.fx !== cur.fx;
-    if (changed || (kind && kind !== followKind.current)) showFollow(cur, kind ?? (cur.fx ? followKind.current : undefined));
+    const moved = (kind && kind !== followKind.current) || (slot != null && slot !== followSlot.current);
+    if (changed || moved) {
+      const keep = cur.fx && !kind;
+      showFollow(cur, kind ?? (keep ? followKind.current : undefined), slot ?? (keep ? followSlot.current : undefined));
+    }
   };
   // The FX layer closes on a lag after the host's last FX touch (listenerFocus fxHoldMs), and no
   // intent arrives to say so: a slow tick closes it.
@@ -3074,7 +3083,7 @@ function AppBody() {
     if (!followLive) return;
     followPausedUntil.current = 0;
     const cur = followState.current.current;
-    if (cur) showFollow(cur, followKind.current);
+    if (cur) showFollow(cur, followKind.current, followSlot.current);
   }, [followLive, showFollow]);
   /** A listener's own touch on the board: look around without the follow pulling them back. */
   const pauseFollow = () => {

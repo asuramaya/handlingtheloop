@@ -100,6 +100,10 @@ export interface DeckSnapshot {
   // waveforms ride a separate envelope channel (the host streams them).
   hasStems?: boolean;
   stemsNeural?: boolean; // neural split (4 real lanes) vs DSP/none
+  // ★ THE PAD BANK (operator, 2026-11-16: "if the host currently has fx2 the guest does not reflect
+  // that"). A bank switch crossed as a board intent only, so a device that joined after it showed its
+  // own bank. Optional: older peers omit it and each keeps its own.
+  padMode?: string;
   // ★ THE ANCHOR'S BEAT GRID for this track (operator, 2026-11-11: session sync audit). Every device
   // used to analyse the track itself, so two devices could disagree on where the beats are and
   // quantize / beat loops / beat jump / sync phase landed in different places. A follower adopts

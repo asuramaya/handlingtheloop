@@ -19,6 +19,7 @@ import { jogMode } from "./jogMode";
 import { LevelFader } from "./LevelFader";
 import { hw } from "./hwPress";
 import { VIEW_BOARD_ID } from "../App/listenerFocus";
+import { isBent, useLiveRate } from "./useLiveRate";
 
 // Per-stem cells (under the PITCH foot). Each is a level knob AND the mute toggle:
 // tap = mute / unmute, scroll/drag = level. `kbd` is the global keyboard hint.
@@ -127,6 +128,9 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
   // wired to the FLX4's hardware bank buttons, so folding the page into it would mean a
   // controller press — or another device in the session — silently re-laying-out your phone.
   const [page, setPage] = useState<"perform" | "fx">("perform");
+  // TEMPO and KEY follow a bend from the outer jog ring as it happens (useLiveRate.ts).
+  useLiveRate(deck);
+  const bent = isBent(deck);
   // Following the host: open (or close) this deck's FX page, and on it the effect being worked.
   const followN = follow?.n;
   useEffect(() => {
@@ -861,8 +865,14 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             max={tempoRange}
             step={0.05}
             pivot={0}
+            // While the outer ring bends the deck, the READOUT is the sounding tempo (useLiveRate), lit
+            // like KEY's glide; the knob itself stays on the fader, where the bend returns to.
+            className={bent ? "gliding" : ""}
             onChange={(v) => { if (locked) return; deck.setTempo(v); refresh(); emit({ kind: "control", deck: id, param: "tempo", value: v }); }}
-            format={(v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`}
+            format={(v) => {
+              const t = bent ? deck.liveTempo : v;
+              return `${t > 0 ? "+" : ""}${t.toFixed(bent ? 2 : 1)}`;
+            }}
             onTap={() => { onCycleTempoRange(); refresh(); }}
             kbd="F"
           >

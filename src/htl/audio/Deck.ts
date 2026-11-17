@@ -900,6 +900,16 @@ export class Deck {
   get effectiveBpm(): number | null {
     return this.beatgrid ? this.beatgrid.bpm * this._rate : null;
   }
+  /** The SOUNDING tempo, % — the fader plus a live bend (the outer jog ring, a lane nudge) and the
+   *  sync trim; on a follower, the anchor's streamed rate. Equals `tempo` at rest (operator,
+   *  2026-11-16: "when using the outer jog wheel the tempo and pitch react in real time"). */
+  get liveTempo(): number {
+    return (this.effRate() - 1) * 100;
+  }
+  /** BPM at the sounding rate (see liveTempo). */
+  get liveBpm(): number | null {
+    return this.beatgrid ? this.beatgrid.bpm * this.effRate() : null;
+  }
 
   async loadArrayBuffer(data: ArrayBuffer) {
     this.setBuffer(await decodeAudio(this.ctx, data));

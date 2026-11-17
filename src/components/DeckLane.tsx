@@ -15,6 +15,7 @@ import type { StemBadge, StemStatus } from "../App";
 import { isStemBusy, stemProcText } from "./stemProcText";
 import { MetaChip } from "./MetaChip";
 import { hw } from "./hwPress";
+import { isBent, useLiveRate } from "./useLiveRate";
 
 export interface DeckMeta {
   name: string;
@@ -114,6 +115,21 @@ function LaneTime({ deck, duration }: { deck: Deck; duration: number }) {
     <>
       {fmtTime(deck.visualPosition())} <span className="muted">/ {fmtTime(duration)}</span>
     </>
+  );
+}
+
+// The header tempo. At rest the fader's BPM; while the outer jog ring bends the deck, the BPM it is
+// SOUNDING at, to two places, lit (operator, 2026-11-16: "when using the outer jog wheel the tempo
+// and pitch react in real time"). Its own component so a bend re-renders the chip, not the lane.
+function LaneBpm({ deck }: { deck: Deck }) {
+  useLiveRate(deck);
+  const bent = isBent(deck);
+  const bpm = bent ? deck.liveBpm : deck.effectiveBpm;
+  return (
+    <MetaChip kind="bpm" className={`lane-bpm${bent ? " gliding" : ""}`}>
+      {bpm != null ? bpm.toFixed(bent ? 2 : 1) : "--"}
+      <span className="mchip-unit">BPM</span>
+    </MetaChip>
   );
 }
 
@@ -314,10 +330,7 @@ export function DeckLane({ id, deck, accent, focused, onFocus, background, selec
           <span className="lane-time">
             <LaneTime deck={deck} duration={meta.duration} />
           </span>
-          <MetaChip kind="bpm" className="lane-bpm">
-            {deck.effectiveBpm != null ? deck.effectiveBpm.toFixed(1) : "--"}
-            <span className="mchip-unit">BPM</span>
-          </MetaChip>
+          <LaneBpm deck={deck} />
           {deck.liveKey && (() => {
             // Live sounding key — tracks the keylock-off pitch glide (Smart Fader / vinyl), with the
             // sub-semitone drift shown in cents so the continuous shift `pitch` hides is visible.

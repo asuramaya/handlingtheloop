@@ -3,6 +3,8 @@ import { SpineContext } from "../../App/spine";
 import { activeCount, bpmWindow, compatibleKeys, fmtLength, parseLength, type TrackFilter } from "./trackFilter";
 import { RangeSlider } from "./RangeSlider";
 import { CamelotWheel } from "./CamelotWheel";
+import { createPortal } from "react-dom";
+import { SHEET_QUERY, useMediaQuery } from "../../htl/state/usePhone";
 
 // ★ THE FILTERS BUTTON AND ITS PANEL (operator, 2026-11-16: "at 1600 songs the library becomes
 // impossible to nav … filter by bpm ranges and time ranges and keys … possibly replaces stemmed/cached
@@ -36,6 +38,10 @@ type Props = {
 export function TrackFilterPanel({ filter, onChange, shown, total, deckColors }: Props) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLSpanElement>(null);
+  // ★ On a phone the panel is a full-screen SHEET, rendered at the top of the page: inside the
+  // Library's own stacking layer the app's top bar sat over its head and Done (measured on a 390 px
+  // phone: the sheet's first row hidden under AUTO / Library).
+  const sheet = useMediaQuery(SHEET_QUERY);
   const spine = useContext(SpineContext); // null outside the app (tests): no decks to match
   const n = activeCount(filter);
   const set = (patch: Partial<TrackFilter>) => onChange({ ...filter, ...patch });
@@ -43,7 +49,8 @@ export function TrackFilterPanel({ filter, onChange, shown, total, deckColors }:
   useEffect(() => {
     if (!open) return;
     const down = (e: PointerEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+      const t = e.target as Node;
+      if (!rootRef.current?.contains(t) && !panelRef.current?.contains(t)) setOpen(false);
     };
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -65,6 +72,7 @@ export function TrackFilterPanel({ filter, onChange, shown, total, deckColors }:
     if (!open) return setShift(0);
     const el = panelRef.current;
     if (!el) return;
+    if (getComputedStyle(el).position === "fixed") return setShift(0); // the phone sheet fills the screen
     const r = el.getBoundingClientRect();
     const left = r.left - shift;
     const vw = document.documentElement.clientWidth;
@@ -83,6 +91,19 @@ export function TrackFilterPanel({ filter, onChange, shown, total, deckColors }:
     return bpm || key ? { id, bpm, key, color: deckColors?.[id] ?? "var(--accent)" } : null;
   };
   const decks = [deckInfo("A"), deckInfo("B")].filter((d): d is NonNullable<typeof d> => !!d);
+  // ★ THE TEMPO TRACK ZOOMS TO THE DECKS (operator, 2026-11-17: the marks were "not very useful at close
+  // distances, only at far distances"). Over a fixed 60-200 BPM two decks a few BPM apart sat on one
+  // pixel and a ±6 % window was a sliver. With decks loaded the track spans their tempos -25 % / +25 %
+  // (rounded to 5), widened to hold any window already set; with none, the full 60-200.
+  const tempoDomain = (() => {
+    const bpms = decks.map((d) => d.bpm).filter((b): b is number => !!b);
+    if (!bpms.length) return { min: BPM_MIN, max: BPM_MAX };
+    let lo = Math.floor((Math.min(...bpms) * 0.75) / 5) * 5;
+    let hi = Math.ceil((Math.max(...bpms) * 1.25) / 5) * 5;
+    if (filter.bpmMin != null) lo = Math.min(lo, Math.floor(filter.bpmMin / 5) * 5);
+    if (filter.bpmMax != null) hi = Math.max(hi, Math.ceil(filter.bpmMax / 5) * 5);
+    return { min: Math.max(30, lo), max: Math.min(260, hi) };
+  })();
 
   const keys = new Set(filter.keys ?? []);
   const toggleKey = (k: string) => {
@@ -106,22 +127,7 @@ export function TrackFilterPanel({ filter, onChange, shown, total, deckColors }:
   };
   const matchColor = decks.find((d) => d.id === filter.match)?.color;
 
-  return (
-    <span className="tt-filters" ref={rootRef}>
-      <button
-        className={`tt-chip tt-filters-btn ${n ? "on" : ""}`}
-        aria-expanded={open}
-        aria-label={n ? `Filters, ${n} on` : "Filters"}
-        title="Filter by deck, tempo, length, key and what is cached"
-        onClick={() => setOpen((v) => !v)}
-      >
-        <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-          <path d="M2 3.5h12M4.5 8h7M7 12.5h2" />
-        </svg>
-        <span className="tt-chip-label">Filters</span>
-        {n > 0 && <span className="tt-filters-n">{n}</span>}
-      </button>
-      {open && (
+  const panel = (
         <div
           className="tt-filters-panel"
           role="dialog"
@@ -129,6 +135,13 @@ export function TrackFilterPanel({ filter, onChange, shown, total, deckColors }:
           ref={panelRef}
           style={{ ...(shift ? { transform: `translateX(${shift}px)` } : {}), ...(matchColor ? { ["--match" as string]: matchColor } : {}) } as CSSProperties}
         >
+          {/* On a phone the panel is a full-screen sheet (library.css): it needs its own way out. */}
+          <div className="tf-sheet-head">
+            <span className="tf-sheet-title">Filters</span>
+            <button className="tf-done" onClick={() => setOpen(false)}>
+              Done
+            </button>
+          </div>
           {decks.length > 0 && (
             <div className="tf-row">
               <span className="tf-label">MATCH</span>
@@ -157,8 +170,8 @@ export function TrackFilterPanel({ filter, onChange, shown, total, deckColors }:
             <span className="tf-label">TEMPO</span>
             <RangeSlider
               label="Tempo"
-              min={BPM_MIN}
-              max={BPM_MAX}
+              min={tempoDomain.min}
+              max={tempoDomain.max}
               step={0.5}
               lo={filter.bpmMin}
               hi={filter.bpmMax}
@@ -192,12 +205,6 @@ export function TrackFilterPanel({ filter, onChange, shown, total, deckColors }:
             </span>
             <span className="tf-toggle-spacer" aria-hidden="true" />
           </div>
-          <div className="tf-row tf-row-top">
-            <span className="tf-label">KEY</span>
-            <div className="tf-keys tf-wheel">
-              <CamelotWheel selected={keys} onToggle={toggleKey} onClear={() => set({ keys: [], match: undefined })} decks={decks.map((d) => ({ id: d.id, key: d.key, color: d.color }))} />
-            </div>
-          </div>
           <div className="tf-row">
             <span className="tf-label">POOL</span>
             <span className="tf-pool">
@@ -211,6 +218,12 @@ export function TrackFilterPanel({ filter, onChange, shown, total, deckColors }:
               </button>
             </span>
           </div>
+          <div className="tf-row tf-row-top">
+            <span className="tf-label">KEY</span>
+            <div className="tf-keys tf-wheel">
+              <CamelotWheel selected={keys} onToggle={toggleKey} onClear={() => set({ keys: [], match: undefined })} decks={decks.map((d) => ({ id: d.id, key: d.key, color: d.color }))} />
+            </div>
+          </div>
           <div className="tf-foot">
             <span className="tf-count">{n ? `${shown} of ${total} tracks` : `${total} tracks`}</span>
             <button className="tf-clear" disabled={!n} onClick={() => onChange({})}>
@@ -218,7 +231,24 @@ export function TrackFilterPanel({ filter, onChange, shown, total, deckColors }:
             </button>
           </div>
         </div>
-      )}
+  );
+
+  return (
+    <span className="tt-filters" ref={rootRef}>
+      <button
+        className={`tt-chip tt-filters-btn ${n ? "on" : ""}`}
+        aria-expanded={open}
+        aria-label={n ? `Filters, ${n} on` : "Filters"}
+        title="Filter by deck, tempo, length, key and what is cached"
+        onClick={() => setOpen((v) => !v)}
+      >
+        <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+          <path d="M2 3.5h12M4.5 8h7M7 12.5h2" />
+        </svg>
+        <span className="tt-chip-label">Filters</span>
+        {n > 0 && <span className="tt-filters-n">{n}</span>}
+      </button>
+      {open && (sheet ? createPortal(<div className="tf-sheet-root">{panel}</div>, document.body) : panel)}
     </span>
   );
 }

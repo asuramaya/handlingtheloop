@@ -52,7 +52,11 @@ export const LANDSCAPE_PHONE_QUERY = "(max-height: 560px) and (pointer: coarse)"
  */
 export const ONE_PANEL_QUERY = `(max-width: 768px), ${LANDSCAPE_PHONE_QUERY}`;
 
-function useMediaQuery(query: string): boolean {
+/** The library filter opens as a full-screen sheet here (TrackFilterPanel): a touch screen too narrow
+ *  for the dropdown, or any phone on its side. library.css uses the same two arms. */
+export const SHEET_QUERY = `(pointer: coarse) and (max-width: 760px), ${LANDSCAPE_PHONE_QUERY}`;
+
+export function useMediaQuery(query: string): boolean {
   const [match, setMatch] = useState(
     () => typeof window !== "undefined" && window.matchMedia(query).matches,
   );

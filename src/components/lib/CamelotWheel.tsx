@@ -61,6 +61,11 @@ export function CamelotWheel({ selected, onToggle, onClear, decks }: { selected:
             }}
           >
             <path d={segment(n, r0, r1)} />
+            {/* The key's colour, as a strip along the segment's outer edge: it still says where on the
+                wheel this is (the same hue as the list's key column) without filling the segment, so it
+                never competes with a deck's colour or the picked state (operator, 2026-11-17: "these
+                color combinations are hard to read … it clashes with deck colors"). */}
+            <path className="cw-band" d={segment(n, r1 - 4, r1 - 1)} />
             <text x={lx} y={ly} dominantBaseline="central" textAnchor="middle">
               {key}
             </text>

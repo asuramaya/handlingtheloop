@@ -2124,33 +2124,43 @@ td.col-num {
   cursor: pointer;
   outline: none;
 }
+/* ★ ONE JOB PER COLOUR (operator, 2026-11-17: the key colours "clash with deck colors sometimes" and
+   the selections were hard to read). The segment is neutral; the KEY's hue is only a strip on its outer
+   edge (.cw-band); PICKED is a light neutral fill with dark text, readable whatever the key; and the
+   DECKS' colours appear only as their ring and letter. */
 .cw-seg path {
-  fill: hsl(var(--h) 70% var(--l) / 0.16);
+  fill: var(--panel-2);
   stroke: var(--panel, #101216);
   stroke-width: 1.5;
   transition: fill 0.12s;
 }
-.cw-seg:hover path,
-.cw-seg:focus-visible path {
-  fill: hsl(var(--h) 70% var(--l) / 0.34);
+.cw-seg path.cw-band {
+  fill: hsl(var(--h) 70% var(--l));
+  stroke: none;
+  opacity: 0.85;
+  pointer-events: none;
+}
+.cw-seg:hover path:not(.cw-band),
+.cw-seg:focus-visible path:not(.cw-band) {
+  fill: color-mix(in srgb, var(--text) 12%, var(--panel-2));
 }
 .cw-seg text {
-  fill: color-mix(in srgb, var(--text) 62%, transparent);
+  fill: color-mix(in srgb, var(--text) 72%, transparent);
   font-size: 9px;
   font-weight: 800;
   pointer-events: none;
   font-variant-numeric: tabular-nums;
 }
-.cw-seg.on path {
-  fill: hsl(var(--h) 75% var(--l) / 0.85);
+.cw-seg.on path:not(.cw-band) {
+  fill: color-mix(in srgb, var(--text) 88%, var(--panel-2));
 }
 .cw-seg.on text {
   fill: #06080c;
 }
-/* A deck's own key: the whole segment ringed in the deck's colour. */
-.cw-seg.deck path {
+/* A deck's own key: the whole segment ringed in the deck's colour (the only place a deck colour is). */
+.cw-seg.deck path:not(.cw-band) {
   stroke: var(--deck);
-  stroke-width: 2.5;
+  stroke-width: 3;
   paint-order: stroke;
 }
 .cw-seg.deck text {
@@ -2207,23 +2217,60 @@ td.col-num {
   color: var(--text);
 }
 
-/* ★ THE LIST SAYS WHICH DECK A TRACK MIXES INTO, quietly (TrackTable mixTempo / mixKey): a 2 px bar
-   along the foot of the BPM cell (tempo in the deck's window) or the KEY cell (key that mixes), in the
-   deck's colour; split when it suits both. */
-.track-table td.col-bpm.mixes,
-.track-table td.col-key.mixes {
-  position: relative;
+
+
+/* ★ ON A PHONE THE FILTER IS A SHEET (operator, 2026-11-17: "on mobile this has grown to the point where
+   it makes sense that it takes up the screen temporarily instead of a flyover menu"). Full screen,
+   scrolling inside, with its own head: the title and Done. A desktop keeps the dropdown. */
+.tf-sheet-head {
+  display: none;
 }
-.track-table td.col-bpm.mixes::after,
-.track-table td.col-key.mixes::after {
-  content: "";
-  position: absolute;
-  left: 18%;
-  right: 18%;
-  bottom: 3px;
-  height: 2px;
-  border-radius: 1px;
-  background: linear-gradient(90deg, var(--mix1) 50%, var(--mix2) 50%);
-  opacity: 0.85;
-  pointer-events: none;
+/* Same two arms as usePhone SHEET_QUERY: a narrow touch screen, or any phone on its side. The sheet is
+   portalled to <body> there (TrackFilterPanel), so its z-index is the page's, above the top bar. */
+@media (pointer: coarse) and (max-width: 760px), (max-height: 560px) and (pointer: coarse) {
+  .tt-filters-panel {
+    position: fixed;
+    inset: 0;
+    z-index: 6000; /* over the chin (z 5000): the sheet has its own way out, Done */
+    width: auto;
+    max-width: none;
+    border: 0;
+    border-radius: 0;
+    padding: 0 18px 24px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    transform: none !important;
+    box-shadow: none;
+  }
+  .tf-sheet-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 0 -18px;
+    padding: max(12px, env(safe-area-inset-top)) 18px 12px;
+    background: var(--panel, #101216);
+    border-bottom: 1px solid var(--line);
+  }
+  .tf-sheet-title {
+    font-size: 18px;
+    font-weight: 800;
+  }
+  .tf-done {
+    height: 38px;
+    padding: 0 20px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--accent);
+    color: #06080c;
+    font: inherit;
+    font-size: 15px;
+    font-weight: 800;
+    cursor: pointer;
+  }
+  .tt-filters-panel .cw {
+    max-width: 360px;
+  }
 }

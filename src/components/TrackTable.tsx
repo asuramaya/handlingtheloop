@@ -15,8 +15,6 @@ import { startTouchDrag, moveTouchDrag, endTouchDrag, cancelTouchDrag, type Touc
 import { loadTableState, saveTableState } from "./lib/trackTableState";
 import { activeCount, passes, type TrackFilter } from "./lib/trackFilter";
 import { TrackFilterPanel } from "./lib/TrackFilterPanel";
-import { compatibleKeys } from "./lib/trackFilter";
-import { SpineContext } from "../App/spine";
 import { useDeckPlaying } from "./lib/deckPlaying";
 import { MetaChip } from "./MetaChip";
 import {
@@ -407,26 +405,6 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
   }, [virtualize, recompute, view.length]);
   const vStart = virtualize ? Math.min(range.start, Math.max(0, view.length)) : 0;
   const vEnd = virtualize ? Math.min(range.end, view.length) : view.length;
-
-  // ★ WHICH DECK A TRACK MIXES INTO, IN THE LIST (operator, 2026-11-17: "need some way to tell whether a
-  // or b mix into the track in the list itself, subtle though"). Per loaded deck: its tempo ±6 % (the
-  // filter's MATCH window) and the keys that sit with its key (Camelot neighbours + relative). A row's
-  // BPM cell carries a thin bar in that deck's colour when its tempo is in the window, the KEY cell when
-  // its key mixes; both decks = the bar split in both colours. Read off the engine at render: the list
-  // re-renders on a load, which is when the answer changes most.
-  const spine = useContext(SpineContext);
-  const mixRefs = (["A", "B"] as const)
-    .map((id) => {
-      const d = deckLoaded?.[id] ? spine?.engine.deck(id) : null;
-      if (!d) return null;
-      return { id, bpm: d.effectiveBpm, keys: d.liveKey ? new Set(compatibleKeys(d.liveKey.camelot)) : null, color: deckColors?.[id] ?? "var(--accent)" };
-    })
-    .filter((x): x is NonNullable<typeof x> => !!x);
-  const mixTempo = (t: TrackMeta) => mixRefs.filter((d) => d.bpm && t.bpm != null && Math.abs(t.bpm / d.bpm - 1) <= 0.06);
-  const mixKey = (t: TrackMeta) => mixRefs.filter((d) => d.keys && t.key && d.keys.has(t.key.toUpperCase()));
-  const mixClass = (ds: typeof mixRefs) => (ds.length ? " mixes" : "");
-  const mixStyle = (ds: typeof mixRefs): CSSProperties | undefined =>
-    ds.length ? ({ ["--mix1" as string]: ds[0].color, ["--mix2" as string]: ds[ds.length - 1].color } as CSSProperties) : undefined;
 
   // ----- Hardware browse cursor (FLX4 wheel + LOAD A/B) -----
   // A highlighted row the browse encoder steps through and the LOAD buttons act on. The
@@ -942,8 +920,8 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
                     <Ticker>{displayTrack(t.title, t.artist).artist}</Ticker>
                   </div>
                 </td>
-                <td className={`col-bpm${mixClass(mixTempo(t))}`} style={mixStyle(mixTempo(t))}><MetaChip kind="bpm">{t.bpm != null ? t.bpm.toFixed(1) : null}</MetaChip></td>
-                <td className={`col-key${mixClass(mixKey(t))}`} style={mixStyle(mixKey(t))}><MetaChip kind="key">{t.key || null}</MetaChip></td>
+                <td className="col-bpm"><MetaChip kind="bpm">{t.bpm != null ? t.bpm.toFixed(1) : null}</MetaChip></td>
+                <td className="col-key"><MetaChip kind="key">{t.key || null}</MetaChip></td>
                 <td className="col-time"><MetaChip kind="time">{fmtTime(t.duration)}</MetaChip></td>
                 {extraCol && <td className="col-extra">{extraCol.render(t, i)}</td>}
               </tr>

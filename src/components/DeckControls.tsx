@@ -1052,7 +1052,11 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
           // No stems HERE, but the other deck shows a row: a silent spacer keeps two side-by-side
           // decks aligned. It says nothing (it used to say "loading", falsely) and collapses on a
           // phone, where the other deck is off screen. See stemRowState.ts.
-          <div className="stems-row stems-reserve" aria-hidden="true" />
+          <div className="stems-row stems-reserve" aria-hidden="true">
+            {/* Says what the space is (operator, 2026-11-17: "add a marker placeholder ... that says no
+                stems"), at the stem cells' exact height so the two decks' FX racks line up. */}
+            No stems
+          </div>
         ) : null}
 
         {/* FX strip (bottom third) — the channel-strip device rack. The EQ tab is the

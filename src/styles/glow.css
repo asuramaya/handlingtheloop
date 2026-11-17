@@ -237,3 +237,30 @@ body:not(.no-glow) .eq-tool.on {
 .bank[data-knobs="eq"] .eq-pro.reading::before {
   opacity: 0;
 }
+
+/* ★ THE STEM PLACEHOLDERS ARE THE STEM ROW'S EXACT HEIGHT, AND SAY WHAT THEY ARE (operator, 2026-11-17: "this
+   edge case where stems / no stems leaves a gap at the bottom instead of lining up the fx rack perfectly,
+   possibly add a placeholder that says no stems / stems loading"). On a desk the stem cells are
+   --deck-cell-h (42 px) but the spacer and "Stems loading" were a 50 px minimum, so the deck WITHOUT
+   stems carried its FX rack 8 px lower than the deck with them. Both are now that height exactly, and
+   the spacer reads "No stems" in the loading row's dashed outline. */
+.stems-row.stems-reserve {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed color-mix(in srgb, var(--muted) 35%, transparent);
+  border-radius: 6px;
+  color: color-mix(in srgb, var(--muted) 70%, transparent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+@media (min-width: 769px) and (min-height: 561px), (min-width: 769px) and (pointer: fine) {
+  .stems-row.stems-reserve,
+  .stems-row.stems-pending {
+    box-sizing: border-box;
+    min-height: 0;
+    height: var(--deck-cell-h, 42px);
+  }
+}

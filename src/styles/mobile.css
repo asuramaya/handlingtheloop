@@ -526,3 +526,17 @@
     min-height: 30px;
   }
 }
+
+/* ★ SIDEWAYS, THE SAME PROPORTIONS AS PORTRAIT (operator, 2026-11-17: "mobile horizontal still has
+   disproportionate cue buttons that shrink other key elements", portrait for reference). The pads took a
+   double share and out-grew the rows that matter while playing. Weighted like the portrait deck now: the
+   TEMPO / KEY row and the stem cells tallest, then PLAY / CUE / SHIFT and the pads, then the arrows and
+   the loop row; each still between its floor and ceiling. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .stage .decks-row .bank-main > .pitch-row,
+  .stage .decks-row .bank-main > .stems-row { flex-grow: 1.5; max-height: 56px; }
+  .stage .decks-row .bank-main > .bank-load { flex-grow: 1.15; max-height: 48px; }
+  .stage .decks-row .bank-main > :is(.hotcues, .loop-sizes) { flex-grow: 1.1; max-height: 46px; }
+  .stage .decks-row .bank-main > .jog { flex-grow: 0.9; max-height: 38px; }
+  .stage .decks-row .bank-main > .loops { flex-grow: 0.75; max-height: 32px; }
+}

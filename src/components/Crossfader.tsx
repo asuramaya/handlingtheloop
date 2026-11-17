@@ -34,6 +34,8 @@ interface CrossfaderProps {
 
 /** The handle's width — the transparent thumb's, and the visible pill's. They are one handle. */
 export const HANDLE_W = 38;
+/** Stood on end, the handle stops this far short of each end of the track. */
+const VERT_INSET = 8;
 /** Where the handle's centre sits, measured from the track's left edge. `frac × (w − HANDLE_W) +
  *  HANDLE_W/2` — the same arithmetic the pill's own `left` uses, because it has to be. */
 export function handleCentre(trackW: number, crossfade: number): number {
@@ -76,7 +78,7 @@ export function Crossfader({ deckA, deckB, accentA, accentB, crossfade, onCrossf
   const onHandle = (pos: number) => {
     const r = trackRef.current?.getBoundingClientRect();
     if (!r) return false;
-    return vertical ? isOnHandle(pos - r.top, r.height, crossfade) : isOnHandle(pos - r.left, r.width, crossfade);
+    return vertical ? isOnHandle(pos - r.top - inset, r.height - 2 * inset, crossfade) : isOnHandle(pos - r.left, r.width, crossfade);
   };
   const heldRef = useRef(false); // the long-press fired → swallow the tap that follows it
   // ★ STOOD ON END, THE TRACK IS DRIVEN BY HAND (operator, 2026-11-17: "I cannot slide the a/b fader
@@ -84,10 +86,14 @@ export function Crossfader({ deckA, deckB, accentA, accentB, crossfade, onCrossf
   // does not track a finger dragged along it on a phone, so the vertical bar ignores the input and
   // reads the pointer itself: a press off the handle throws there, a drag follows the finger, and a
   // press that stays on the handle is still the tap (smart) / hold (enable) as before.
+  // ★ AIR AT THE ENDS OF THE TRACK, not between the track and the caps (operator, 2026-11-17: "margin was
+  // added to the wrong place ... need margin in the fader itself"): stood on end, the handle travels
+  // VERT_INSET short of each end, so a full throw still shows track beyond it.
+  const inset = vertical ? VERT_INSET : 0;
   const fromY = (y: number) => {
     const r = trackRef.current?.getBoundingClientRect();
-    if (!r || r.height <= HANDLE_W) return crossfade;
-    const frac = Math.max(0, Math.min(1, (y - r.top - HANDLE_W / 2) / (r.height - HANDLE_W)));
+    if (!r || r.height <= HANDLE_W + 2 * inset) return crossfade;
+    const frac = Math.max(0, Math.min(1, (y - r.top - inset - HANDLE_W / 2) / (r.height - 2 * inset - HANDLE_W)));
     return Math.round((frac * 2 - 1) * 100) / 100;
   };
   const vDrag = useRef(false);
@@ -228,7 +234,7 @@ export function Crossfader({ deckA, deckB, accentA, accentB, crossfade, onCrossf
         <div
           className={`lfader-val xbar-val ${centred ? "at-centre" : ""}`}
           style={{
-            left: `calc(${frac} * (100% - 38px) + 19px)`,
+            left: `calc(${frac} * (100% - 38px - ${2 * inset}px) + ${19 + inset}px)`,
             ["--xpct" as string]: crossfade > 0 ? "100%" : "0%",
           }}
         >

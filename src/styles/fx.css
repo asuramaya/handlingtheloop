@@ -4090,15 +4090,14 @@ body:not(.no-glow) .fx-mix-fill::after {
 }
 
 /* (operator, 2026-11-17) Stood on end, the mic's level line up the cap's left edge read as a stray
-   rectangle beside the square: removed there (the level still shows on the number while you drag it).
-   And the track gets air at both ends, so a fader thrown fully to A or B is not mistaken for a cut-off
-   bar against the caps. */
+   rectangle beside the square: removed there (the level still shows on the number while you drag it). */
 @media (max-height: 560px) and (pointer: coarse) {
   .xrow.vertical .dev-set {
     display: none;
   }
+  /* (the air is inside the track now: Crossfader VERT_INSET, not between the track and the caps) */
   .xrow.vertical {
-    gap: 8px !important;
+    gap: 0 !important;
   }
 }
 /* The mic icon's mass is its filled capsule at the top, so a box-centred icon READS high (operator: "mic is

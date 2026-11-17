@@ -283,7 +283,7 @@ export function BoardIo({
           {/* Two layers, both silent at rest: the LEVEL you set as a fill, the live input as a
               brighter overlay. The number appears only while you are dragging — a value readout
               that is always on would make this button a different width from every other one. */}
-          <span className="dev-set" style={{ width: `${Math.round(micVol * 100)}%` }} />
+          <span className="dev-set" style={vertical ? { height: `${Math.round(micVol * 100)}%` } : { width: `${Math.round(micVol * 100)}%` }} />
           <span className="dev-meter"><span ref={meterRef} /></span>
           {micNudging ? (
             <span className="dev-val">{Math.round(micVol * 100)}</span>

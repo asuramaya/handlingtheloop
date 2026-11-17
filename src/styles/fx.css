@@ -3894,3 +3894,63 @@ body:not(.no-glow) .fx-mix-fill::after {
     min-width: min(260px, calc(100vw - 32px));
   }
 }
+
+/* ★ A MENU THAT TAKES OVER ITS SECTION (ContextMenu cover, on a phone): exactly the deck's box, its rows
+   at finger size, scrolling inside; flyouts stack on it, each with a back arrow in the head. */
+.fx-preset-menu.fx-menu-cover {
+  max-width: none;
+  max-height: none;
+  min-width: 0;
+  overflow-y: auto;
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--line), 0 18px 48px rgba(0, 0, 0, 0.7);
+}
+.fx-preset-menu.fx-menu-cover.fx-menu-fly {
+  margin: 0;
+}
+.fx-menu-cover .fx-preset-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: inherit;
+}
+.fx-menu-back {
+  font-size: 22px;
+  line-height: 1;
+  min-width: 40px;
+  margin-right: 6px;
+}
+
+/* ★ THE MIC CAP, STOOD ON END (operator, 2026-11-17: the mic button "overflows and is not black, it's a gray
+   that stands out, and creates a gap"). Its level fill ran across 85 % of the cap's WIDTH, a grey block
+   once the cap stood upright; it now rises from the bottom (BoardIo, vertical) and is a quiet tint. The
+   caps are dark like the track and sit flush against it, one continuous bar from mic to record. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .xrow.vertical {
+    gap: 0 !important;
+  }
+  .xrow.vertical .dev-btn {
+    background: color-mix(in srgb, var(--bg) 80%, var(--surface));
+    overflow: hidden;
+  }
+  .xrow.vertical .xtail-l .dev-btn:first-child {
+    border-radius: 6px 6px 0 0 !important;
+  }
+  .xrow.vertical .xtail-r .dev-btn:last-child {
+    border-radius: 0 0 6px 6px !important;
+  }
+  .xrow.vertical .dev-set {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    background: color-mix(in srgb, var(--text) 18%, transparent);
+  }
+  .xrow.vertical .dev-btn.dev-mic.live .dev-set {
+    background: color-mix(in srgb, var(--text) 40%, transparent);
+  }
+  .xrow.vertical > .xfader-bar.vertical > .xbar-track {
+    border-radius: 0;
+  }
+}

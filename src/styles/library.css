@@ -2157,27 +2157,20 @@ td.col-num {
 .cw-seg.on text {
   fill: #06080c;
 }
-/* A deck's own key: the whole segment ringed in the deck's colour (the only place a deck colour is). */
-.cw-seg.deck path:not(.cw-band) {
-  stroke: var(--deck);
-  stroke-width: 3;
-  paint-order: stroke;
-}
 .cw-seg.deck text {
   fill: var(--text);
 }
 .cw-seg.deck.on text {
   fill: #06080c;
 }
-.cw-badge rect {
-  fill: var(--deck);
-  stroke: var(--panel, #101216);
-  stroke-width: 1.5;
-}
-.cw-badge text {
-  fill: #06080c;
-  font-size: 10px;
-  font-weight: 900;
+/* A deck's own key: a halo in the deck's colour (the only place a deck colour is on the wheel). */
+.cw-glow {
+  fill: color-mix(in srgb, var(--deck) 14%, transparent);
+  stroke: var(--deck);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  pointer-events: none;
+  filter: drop-shadow(0 0 3px var(--deck)) drop-shadow(0 0 7px color-mix(in srgb, var(--deck) 70%, transparent));
 }
 .cw-hub {
   cursor: pointer;

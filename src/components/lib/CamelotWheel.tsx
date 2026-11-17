@@ -5,7 +5,7 @@ import type { CSSProperties } from "react";
 // round the clock, majors (B) on the outer ring, minors (A) on the inner one, so what mixes is what
 // TOUCHES — the neighbours on the same ring (±1, a fifth) and the one straight across (the relative).
 // Each segment wears the hue the library's key column uses (MetaChip keyHue: 30° per step), a picked
-// key is lit full, and a deck's own key is ringed in the deck's colour with its letter on the rim.
+// key is lit full, and a deck's own key glows in the deck's colour.
 
 type Deck = { id: string; key: string | null; color: string };
 
@@ -72,26 +72,19 @@ export function CamelotWheel({ selected, onToggle, onClear, decks }: { selected:
           </g>
         );
       })}
-      {/* Each deck's letter on the rim of its key's segment (outside for a major, inside the hole for
-          a minor), side by side when both decks sit on one key. */}
+      {/* ★ A deck's own key GLOWS in the deck's colour, no letter (operator, 2026-11-17: "remove the a/b
+          letters, instead add a glow corresponding to the color of the deck"). Drawn over every
+          segment so no neighbour covers the halo; when both decks sit on one key the second glow is
+          inset inside the first, so both colours show. */}
       {decks.flatMap((d, i) => {
         const k = d.key?.toUpperCase();
         const m = k ? /^(\d{1,2})([AB])$/.exec(k) : null;
-        if (!m) return [];
+        if (!m || !d.color) return [];
         const n = Number(m[1]);
         const minor = m[2] === "A";
-        const sameKey = decks.filter((o) => o.key?.toUpperCase() === k);
-        const idx = sameKey.indexOf(d);
-        const spread = sameKey.length > 1 ? (idx - (sameKey.length - 1) / 2) * 0.17 : 0;
-        const [bx, by] = pt(minor ? R_IN - 1 : R_OUT + 1, angle(n) + spread);
-        return [
-          <g key={`badge-${d.id}-${i}`} className="cw-badge" style={{ ["--deck" as string]: d.color } as CSSProperties} aria-hidden="true">
-            <rect x={bx - 8} y={by - 8} width={16} height={16} rx={4} />
-            <text x={bx} y={by} dominantBaseline="central" textAnchor="middle">
-              {d.id}
-            </text>
-          </g>,
-        ];
+        const [r0, r1] = minor ? [R_IN, R_MID] : [R_MID, R_OUT];
+        const inset = decks.filter((o) => o.key?.toUpperCase() === k).indexOf(d) * 4;
+        return [<path key={`glow-${d.id}-${i}`} className="cw-glow" d={segment(n, r0 + inset, r1 - inset)} style={{ ["--deck" as string]: d.color } as CSSProperties} aria-hidden="true" />];
       })}
       <g className={`cw-hub ${selected.size ? "on" : ""}`} role="button" tabIndex={0} aria-label={selected.size ? "Any key (clear)" : "Any key"} onClick={onClear} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onClear())}>
         <circle cx={CX} cy={CY} r={R_IN - 12} />

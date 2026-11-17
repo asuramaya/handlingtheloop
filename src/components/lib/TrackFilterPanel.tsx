@@ -239,7 +239,7 @@ export function TrackFilterPanel({ filter, onChange, shown, total, deckColors }:
           <div className="tf-row tf-row-top">
             <span className="tf-label">KEY</span>
             <div className="tf-keys tf-wheel">
-              <CamelotWheel selected={keys} onToggle={toggleKey} onClear={() => set({ keys: [], match: undefined })} decks={decks.map((d) => ({ id: d.id, key: d.key, color: d.color }))} />
+              <CamelotWheel selected={keys} onToggle={toggleKey} onSet={(ks) => set({ keys: ks, match: undefined })} onClear={() => set({ keys: [], match: undefined })} decks={decks.map((d) => ({ id: d.id, key: d.key, color: d.color }))} />
             </div>
           </div>
           <div className="tf-foot">

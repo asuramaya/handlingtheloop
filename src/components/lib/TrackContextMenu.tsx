@@ -3,6 +3,7 @@ import { Menu } from "../ContextMenu";
 import { versionLabel } from "../../htl/library/songIdentity";
 import { displayArtist, fmtTime } from "../../util/format";
 import type { MenuState } from "./trackTable";
+import { PlayNextGlyph } from "./PlayNextGlyph";
 
 interface TrackContextMenuProps {
   menu: MenuState;
@@ -134,7 +135,7 @@ export function TrackContextMenu({
                   onClose();
                 }}
               >
-                ↑ Play next
+                <PlayNextGlyph /> Play next
               </button>
             )}
             {onQueue && (

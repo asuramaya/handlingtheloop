@@ -2419,3 +2419,8 @@ td.col-num {
     letter-spacing: 0.02em;
   }
 }
+
+/* A finger dragged across the wheel paints keys (CamelotWheel); it must not scroll the sheet instead. */
+.cw {
+  touch-action: none;
+}

@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { useRef, type CSSProperties } from "react";
 
 // ★ THE CAMELOT WHEEL, FOR PICKING KEYS (operator, 2026-11-17: "for key selection, i wonder if we could
 // pull off a camelot wheel and the camelot system"). The system a DJ already reads: twelve positions
@@ -30,14 +30,47 @@ function segment(n: number, r0: number, r1: number): string {
   return `M${x0} ${y0} A${r1} ${r1} 0 0 1 ${x1} ${y1} L${x2} ${y2} A${r0} ${r0} 0 0 0 ${x3} ${y3}Z`;
 }
 
-export function CamelotWheel({ selected, onToggle, onClear, decks }: { selected: ReadonlySet<string>; onToggle: (key: string) => void; onClear: () => void; decks: Deck[] }) {
+export function CamelotWheel({ selected, onToggle, onSet, onClear, decks }: { selected: ReadonlySet<string>; onToggle: (key: string) => void; onSet?: (keys: string[]) => void; onClear: () => void; decks: Deck[] }) {
   const cells: { key: string; n: number; minor: boolean }[] = [];
   for (let n = 1; n <= 12; n++) {
     cells.push({ key: `${n}B`, n, minor: false });
     cells.push({ key: `${n}A`, n, minor: true });
   }
+  // ★ PAINT TO PICK (operator, 2026-11-17: "let me tap and drag to multi select multiple keys at a time").
+  // The first key touched decides the stroke: if it was off, the drag turns every key it crosses ON; if it
+  // was on, OFF. Each key is set once per stroke, so wobbling over a key does not flicker it. A plain tap
+  // is a one-key stroke, i.e. the old toggle. Pointer-captured on the wheel, so the finger can leave a
+  // segment's edge without losing the stroke; the key under it is found by hit-testing.
+  const selRef = useRef(selected);
+  selRef.current = selected;
+  const stroke = useRef<{ on: boolean; seen: Set<string>; cur: Set<string> } | null>(null);
+  const keyAt = (x: number, y: number) => (document.elementFromPoint(x, y)?.closest("[data-key]") as SVGElement | null)?.dataset.key ?? null;
+  const paint = (key: string) => {
+    const st = stroke.current;
+    if (!st || st.seen.has(key)) return;
+    st.seen.add(key);
+    if (st.cur.has(key) === st.on) return;
+    // The stroke carries its own running set: several keys can land between two renders, and a
+    // toggle against the last render's selection would drop all but the last of them.
+    if (st.on) st.cur.add(key);
+    else st.cur.delete(key);
+    if (onSet) onSet([...st.cur]);
+    else onToggle(key);
+  };
   return (
-    <svg className="cw" viewBox="-8 -8 216 216" role="group" aria-label="Keys, Camelot wheel">
+    <svg
+      className="cw"
+      viewBox="-8 -8 216 216"
+      role="group"
+      aria-label="Keys, Camelot wheel"
+      onPointerMove={(e) => {
+        if (!stroke.current) return;
+        const k = keyAt(e.clientX, e.clientY);
+        if (k) paint(k);
+      }}
+      onPointerUp={() => (stroke.current = null)}
+      onPointerCancel={() => (stroke.current = null)}
+    >
       {cells.map(({ key, n, minor }) => {
         const on = selected.has(key);
         const owners = decks.filter((d) => d.key?.toUpperCase() === key);
@@ -52,7 +85,14 @@ export function CamelotWheel({ selected, onToggle, onClear, decks }: { selected:
             tabIndex={0}
             aria-pressed={on}
             aria-label={`${key}${owners.length ? `, deck ${owners.map((o) => o.id).join(" and ")}` : ""}`}
-            onClick={() => onToggle(key)}
+            data-key={key}
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              e.preventDefault();
+              (e.currentTarget.ownerSVGElement ?? (e.currentTarget as unknown as SVGSVGElement)).setPointerCapture?.(e.pointerId);
+              stroke.current = { on: !selRef.current.has(key), seen: new Set(), cur: new Set(selRef.current) };
+              paint(key);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();

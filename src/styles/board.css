@@ -2751,3 +2751,41 @@ body.no-glow .hw-btn.shift.on {
     display: flex;
   }
 }
+
+/* ★ KEY LOCK, CALMER (operator, 2026-11-17: the key sync visual "needs rework, it's not very pleasing").
+   The open and riding states were a bright border, an outer glow and two bars sticking out of the
+   button; with a light shift colour it read as a white blob. Now the state is a TINT, not a light:
+   - unlocked: the shackle swings open in the shift colour on a faint wash, no glow;
+   - riding (the pitch is following the tempo): the icon becomes two joined links, on a soft wash
+     with a hairline border in the shift colour. No glow, no bars.
+   The KEY cell's two-beat pulse on SYNC still says "this moved". */
+.keylock-btn.unlocked {
+  filter: none;
+  border-color: color-mix(in srgb, var(--shift, #fc6) 35%, var(--line));
+  background: color-mix(in srgb, var(--shift, #fc6) 7%, var(--panel-2));
+}
+.keylock-btn.riding {
+  color: var(--shift, #fc6);
+  border-color: color-mix(in srgb, var(--shift, #fc6) 55%, transparent);
+  background: color-mix(in srgb, var(--shift, #fc6) 14%, var(--panel-2));
+  box-shadow: none;
+  filter: none;
+}
+.keylock-btn.riding::before,
+.keylock-btn.riding::after {
+  content: none;
+}
+.keylock-icon.keylock-link rect {
+  stroke-width: 1.8;
+}
+/* the second link drawn over the first: knock out where they cross so they read as interlocked */
+.keylock-icon.keylock-link rect + rect {
+  paint-order: stroke;
+}
+
+/* The drawn Play next arrow (PlayNextGlyph) sits on the text's baseline like ＋ and ▶ beside it. */
+.ctx-glyph {
+  display: inline-block;
+  vertical-align: -0.12em;
+  margin-right: 0.15em;
+}

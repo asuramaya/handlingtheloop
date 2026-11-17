@@ -933,10 +933,19 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               refresh();
             }}
           >
-            <svg className="keylock-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-              <rect x="3" y="7" width="10" height="7" rx="1.5" />
-              <path className="keylock-shackle" d="M5.5 7 V5.5 a2.5 2.5 0 0 1 5 0 V7" />
-            </svg>
+            {riding ? (
+              // The key is riding the tempo: the lock becomes a LINK, two joined links between
+              // the two cells it chains (operator, 2026-11-17: the glow "is not very pleasing").
+              <svg className="keylock-icon keylock-link" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                <rect x="1.2" y="5.2" width="7.6" height="5.6" rx="2.8" />
+                <rect x="7.2" y="5.2" width="7.6" height="5.6" rx="2.8" />
+              </svg>
+            ) : (
+              <svg className="keylock-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                <rect x="3" y="7" width="10" height="7" rx="1.5" />
+                <path className="keylock-shackle" d="M5.5 7 V5.5 a2.5 2.5 0 0 1 5 0 V7" />
+              </svg>
+            )}
             <span className="kbd">Z</span>
           </button>
           <ValueCell

@@ -1,5 +1,6 @@
 import type { TrackMeta } from "@htl/library";
 import { Menu } from "../ContextMenu";
+import { PlayNextGlyph } from "../lib/PlayNextGlyph";
 
 // What you can do with a song anywhere outside the library tables: load it, queue it, keep it.
 // (Operator, 2026-11-12: tapping a profile's song should open "a normal song menu, maybe just
@@ -32,7 +33,7 @@ export function SongMenu({ x, y, track, actions, onClose }: { x: number; y: numb
       {(onQueue || onQueueNext) && <div className="ctx-sep" />}
       {onQueueNext && (
         <button className="fx-palette-item" role="menuitem" onClick={act(() => onQueueNext(track))}>
-          ↑ Play next
+          <PlayNextGlyph /> Play next
         </button>
       )}
       {onQueue && (

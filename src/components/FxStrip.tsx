@@ -988,7 +988,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
   // and then nothing appeared, and chain sections had no rename and no remove at all while every
   // effect bank had both. A row menu belongs to the bank whose row was clicked, not to whichever
   // menu happens to be open.
-  const [rowMenu, setRowMenu] = useState<{ x: number; y: number; kind: string; path: FxPath; group: boolean; name: string; factory: boolean } | null>(null);
+  const [rowMenu, setRowMenu] = useState<{ x: number; y: number; kind: string; path: FxPath; group: boolean; name: string; factory: boolean; pick?: boolean } | null>(null);
   const openRowMenu = (kind: string, x: number, y: number, path: FxPath, group: boolean, name: string, factory: boolean) => setRowMenu({ x, y, kind, path, group, name, factory });
   const longRow = useLongPress<{ kind: string; path: FxPath; group: boolean; name: string; factory: boolean }>((d, x, y) => openRowMenu(d.kind, x, y, d.path, d.group, d.name, d.factory));
   // Which second window a bank's edits have to close, and which tick re-reads it.
@@ -1950,10 +1950,33 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
           } else deleteFxRow(r0.kind, r0.path);
           bumpBank(r0.kind);
         };
-        // ★ A ROW'S MENU IS A PAGE OF THE SAME BOX (operator, 2026-11-17: the "Move to" list "technically works
-        // but it's ugly", and on a desk "it spawns a new huge card"). The verbs that are one tap stay rows;
-        // the sections to move into are a compact grid of chips with their counts; the destructive verb
-        // sits in the foot beside back, out of the list you are reading.
+        const moveTo = (gi: number) => {
+          if (r0.path.length === 2) moveBetweenGroups(r0.kind, r0.path[0], r0.path[1] as number, gi);
+          else fileIntoGroup(r0.kind, r0.path[0], gi);
+          setRowMenu(null);
+          closeBankFly(r0.kind);
+          bumpBank(r0.kind);
+        };
+        // ★ MOVING IS ONE MORE PAGE, NOT A WALL OF SECTIONS (operator, 2026-11-17: listing every group "breaks
+        // the visual flow and it's hard to navigate, does not scale to a lot of groups"). A row's page keeps
+        // its few verbs and one "Move to section ›"; that opens a page of the sections drawn exactly like the
+        // menu's own section list (count, name), scrolling however many there are, and back returns to the
+        // row. Same pattern as every other page in this menu: drill in, pick, done.
+        if (r0.pick)
+          return (
+            <Menu cover={coverSel} x={r0.x} y={r0.y} head={`Move ${r0.name} to`} onClose={() => setRowMenu({ ...r0, pick: false })} layer={r0.kind === CHAIN_KIND ? 4 : 3}>
+              {sections.map(({ g, gi }) => (
+                <div key={`mv:${gi}`} className="fx-preset-row fx-section-row">
+                  <button className="fx-palette-item fx-section-name" role="menuitem" title={`Move ${r0.name} into ${g.name}`} onClick={() => moveTo(gi)}>
+                    <i className="fx-section-n">{g.items.length}</i>
+                    <span className="fx-section-label">{g.name}</span>
+                  </button>
+                </div>
+              ))}
+            </Menu>
+          );
+        // A row's menu is a page of the same box (operator: on a desk it "spawned a new huge card"); the
+        // destructive verb sits in the foot beside back, out of the list you are reading.
         return (
           <Menu
             cover={coverSel}
@@ -1991,29 +2014,10 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
               </button>
             )}
             {sections.length > 0 && (
-              <>
-                <div className="fx-move-head">Move to</div>
-                <div className="fx-move-grid">
-                  {sections.map(({ g, gi }) => (
-                    <button
-                      key={`mv:${gi}`}
-                      className="fx-move-chip"
-                      role="menuitem"
-                      title={`Move ${r0.name} into ${g.name}`}
-                      onClick={() => {
-                        if (r0.path.length === 2) moveBetweenGroups(r0.kind, r0.path[0], r0.path[1] as number, gi);
-                        else fileIntoGroup(r0.kind, r0.path[0], gi);
-                        setRowMenu(null);
-                        closeBankFly(r0.kind);
-                        bumpBank(r0.kind);
-                      }}
-                    >
-                      <i className="fx-section-n">{g.items.length}</i>
-                      <span className="fx-move-name">{g.name}</span>
-                    </button>
-                  ))}
-                </div>
-              </>
+              <button className="fx-palette-item fx-move-to" role="menuitem" onClick={() => setRowMenu({ ...r0, pick: true })}>
+                <span>Move to section</span>
+                <span className="fx-add-more" aria-hidden="true">›</span>
+              </button>
             )}
           </Menu>
         );

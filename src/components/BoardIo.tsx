@@ -288,7 +288,7 @@ export function BoardIo({
           {micNudging ? (
             <span className="dev-val">{Math.round(micVol * 100)}</span>
           ) : (
-            <span className="dev-mark" aria-hidden="true">🎙</span>
+            <span className="dev-mark" aria-hidden="true"><DevIcon kind="mic" /></span>
           )}
         </button>
       )}
@@ -309,7 +309,7 @@ export function BoardIo({
         {/* ★ GLYPH ONLY, so the source is the DOT'S COLOUR rather than a word beside it: master is
             neutral, a deck takes that deck's accent, the mic takes the lit tint. Same information,
             no text, and every button stays exactly one slot wide. */}
-        <span className={`dev-mark dev-src-${recSrc}`} aria-hidden="true">{recording ? "■" : "●"}</span>
+        <span className={`dev-mark dev-src-${recSrc}`} aria-hidden="true"><DevIcon kind={recording ? "stop" : "rec"} /></span>
       </button>
       {phones && (
         <button
@@ -318,7 +318,7 @@ export function BoardIo({
           aria-label="Headphone cue"
           {...holdBind("cue")}
         >
-          <span className="dev-mark" aria-hidden="true">🎧</span>
+          <span className="dev-mark" aria-hidden="true"><DevIcon kind="phones" /></span>
         </button>
       )}
       </div>
@@ -386,5 +386,30 @@ export function BoardIo({
         </Menu>
       )}
     </div>
+  );
+}
+
+// ★ DRAWN, NOT TYPED (operator, 2026-11-17: "the mic glyph is also off center vertically"). 🎙, ● and 🎧
+// were text, so where they sat depended on the font: an emoji's ascent, a bullet on its baseline, each
+// platform's metrics. Drawn in a 16-unit box they centre the same in every cap on every device.
+function DevIcon({ kind }: { kind: "mic" | "rec" | "stop" | "phones" }) {
+  return (
+    <svg className="dev-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+      {kind === "mic" && (
+        <g fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+          <rect x="5.5" y="1.5" width="5" height="8.5" rx="2.5" fill="currentColor" stroke="none" />
+          <path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5M5.5 14.5h5" />
+        </g>
+      )}
+      {kind === "rec" && <circle cx="8" cy="8" r="4.5" fill="currentColor" />}
+      {kind === "stop" && <rect x="4" y="4" width="8" height="8" rx="1.2" fill="currentColor" />}
+      {kind === "phones" && (
+        <g fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+          <path d="M2.5 10V8a5.5 5.5 0 0 1 11 0v2" />
+          <rect x="2" y="9.5" width="3" height="4.5" rx="1" fill="currentColor" stroke="none" />
+          <rect x="11" y="9.5" width="3" height="4.5" rx="1" fill="currentColor" stroke="none" />
+        </g>
+      )}
+    </svg>
   );
 }

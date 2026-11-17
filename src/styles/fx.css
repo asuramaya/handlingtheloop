@@ -3982,3 +3982,43 @@ body:not(.no-glow) .fx-mix-fill::after {
     width: auto;
   }
 }
+
+/* ★ THE MIC LEVEL IS A LINE, NOT A FILL (operator, 2026-11-17: "fix background color of that element" and
+   "this weird gap on desktop and mobile portrait"). The level you set was a translucent block across
+   85 % of the cap: it greyed the cap's background, and the unfilled 15 % at its end read as a dark gap
+   between the mic and the crossfader. It is a 3 px bar along the cap's bottom edge now (up its left
+   edge when the strip stands on end), so the cap is the same dark as its neighbours, edge to edge. */
+.dev-set {
+  top: auto;
+  bottom: 0;
+  height: 3px;
+  background: color-mix(in srgb, var(--text) 45%, transparent);
+}
+.dev-btn.dev-mic.live .dev-set {
+  background: color-mix(in srgb, var(--text) 80%, transparent);
+}
+@media (max-height: 560px) and (pointer: coarse) {
+  .xrow.vertical .dev-set {
+    top: auto;
+    bottom: 0;
+    left: 0;
+    right: auto;
+    width: 3px !important;
+    background: color-mix(in srgb, var(--text) 45%, transparent);
+  }
+  .xrow.vertical .dev-btn.dev-mic.live .dev-set {
+    background: color-mix(in srgb, var(--text) 80%, transparent);
+  }
+}
+
+/* The device caps' drawn icons (BoardIo DevIcon): a block of exactly the icon's size, centred by the cap's
+   own flex centring, no line box under it to push it off centre. */
+.dev-mark:has(> .dev-icon) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+}
+.dev-icon {
+  display: block;
+}

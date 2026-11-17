@@ -692,3 +692,75 @@
 .mixq-card-artist .ticker-box {
   display: block;
 }
+
+/* ★ THE QUEUE'S SOURCE AND ENERGY IN THE LIBRARY'S TITLE ROW (MixQueuePanel portals them into the row's
+   tools slot): centred between the title and − / ＋. On a narrow screen they go to icons, so the row fits. */
+.lib-head-tools:has(> .mixq-head-source) {
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+}
+.mixq-head-source {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-inline: auto; /* the tools slot is display: contents, so this centres it in the title row itself */
+}
+@media (max-width: 600px) {
+  .mixq-head-source .mixq-chip-label,
+  .mixq-head-source .mixq-chip-caret {
+    display: none;
+  }
+  .mixq-head-source .mixq-chip {
+    padding: 0 8px;
+  }
+  .mixq-head-source {
+    gap: 6px;
+  }
+}
+
+/* ★ NOW AND NEXT, BIG ON A PHONE (operator, 2026-11-17: "give [them] more space to be big and shine on
+   mobile"). Stacked one above the other, each card takes the room the moved controls gave back: larger
+   art, a title that reads from across the booth, the numbers as real chips. */
+@container (max-width: 680px) {
+  .mixq-card {
+    gap: 12px;
+    padding: 12px 14px 12px 12px;
+    border-radius: 14px;
+  }
+  .mixq-card-art {
+    display: block;
+    width: 64px;
+    height: 64px;
+    border-radius: 10px;
+  }
+  .mixq-card-title {
+    font-size: 18px;
+  }
+  .mixq-card-artist {
+    font-size: 14px;
+  }
+  .mixq-card-kicker {
+    font-size: 11px;
+  }
+  .mixq-card-stats {
+    grid-template-columns: 3.4em 3.4em;
+  }
+  .mixq-card-stats .mchip {
+    font-size: 14px;
+  }
+  .mixq-stat.stat-key {
+    display: flex;
+  }
+  .mixq-stat dt {
+    font-size: 10px;
+  }
+  .mixq-bridge {
+    min-height: 40px;
+  }
+  .mixq-pill {
+    font-size: 14px;
+    padding: 5px 12px;
+  }
+}

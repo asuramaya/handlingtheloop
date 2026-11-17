@@ -1,6 +1,8 @@
 import { displayTrack } from "../util/format";
 import { Ticker } from "./lib/Ticker";
-import { useMemo, useState, type DragEvent } from "react";
+import { useContext, useMemo, useState, type DragEvent } from "react";
+import { createPortal } from "react-dom";
+import { ToolbarHostContext } from "./lib/toolbarHost";
 import type { Library } from "@htl";
 import { trackKey } from "@htl/library";
 import {
@@ -67,6 +69,7 @@ interface Props {
   onAddToCollection?: (track: TrackMeta) => void;
   inCollection?: (videoId: string) => boolean;
 }
+
 
 
 // The energy shapes, each drawn as the curve it means (flat, rising, up-and-down) — a picture says
@@ -277,83 +280,96 @@ export function MixQueuePanel({ queue, status, library, mirror, edit, canEdit, c
       </button>
     </span>
   );
+  // ★ THE SOURCE SWITCH AND THE ENERGY ARC SIT IN THE LIBRARY'S TITLE ROW, centred between the title and − / ＋ (operator,
+  // 2026-11-17: "move radio/playlist selector to the same row where the + - buttons are, middle centered").
+  // The row already hosts a table's toolbar (ToolbarHostContext); the queue's table has none, so the slot
+  // is free. Without a host (the queue outside the Library) it stays in the panel's own bar.
+  // The energy arc (Steady / Rising / Peak) goes up there too, beside it (operator: "keep them, just move it
+  // to the same place").
+  const headHost = useContext(ToolbarHostContext);
+  const sourceSwitch = (
+    <>
+          {ownsSeed && (
+        <span className="mixq-group mixq-source" role="group" aria-label="Where the next tracks come from">
+          <button
+            className={`mixq-chip${mode !== "playlist" ? " on" : ""}`}
+            aria-label="Suggestions"
+            aria-pressed={mode !== "playlist"}
+            title="Tracks that fit what is playing, picked again as each one starts"
+            onClick={() => {
+              if (mode === "playlist") queue.loadTracks([], { mode: "radio" });
+            }}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 9.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM4.5 4.5a5 5 0 0 0 0 7M11.5 4.5a5 5 0 0 1 0 7M2.5 2.5a8 8 0 0 0 0 11M13.5 2.5a8 8 0 0 1 0 11" /></svg>
+            <span className="mixq-chip-label">Suggestions</span>
+          </button>
+          <button
+            className={`mixq-chip${mode === "playlist" || plMenu ? " on" : ""}`}
+            aria-label={seededName && mode === "playlist" ? `Playlist: ${seededName}` : "Playlist"}
+            aria-pressed={mode === "playlist"}
+            aria-haspopup="menu"
+            aria-expanded={!!plMenu}
+            disabled={!library.playlists.length}
+            title={library.playlists.length ? playlistHint : "Make a playlist in the Library first"}
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              setPlMenu(plMenu ? null : { x: r.left, y: r.bottom + 4 });
+            }}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h9M2 8h9M2 12h6M13 9v5M11 12.5a2 2 0 1 0 2 0" /></svg>
+            <span className="mixq-chip-label">{mode === "playlist" && seededName ? seededName : "Playlist"}</span>
+            <svg className="mixq-chip-caret" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" /></svg>
+          </button>
+        </span>
+      )}
+      {plMenu && (
+        <Menu sheet x={plMenu.x} y={plMenu.y} head="PLAY FROM" onClose={() => setPlMenu(null)}>
+          {library.playlists.map((p) => (
+            <button
+              key={p.id}
+              className={`fx-palette-item mixq-pl-item ${mode === "playlist" && seededFrom === p.id ? "sel" : ""}`}
+              role="menuitem"
+              title={`Play “${p.name}” in order${queue.augment ? ", then keep going with suggestions" : ""}. Tracks you added stay.`}
+              onClick={() => {
+                seedPlaylist(p.id);
+                setSeededFrom(p.id);
+                setPlMenu(null);
+              }}
+            >
+              <span className="mixq-pl-name">{p.name}</span>
+              <span className="mixq-pl-count">{p.trackKeys.length}</span>
+            </button>
+          ))}
+        </Menu>
+      )}
+      {ownsSeed && mode !== "playlist" && (
+        <span className="mixq-group mixq-energy" role="group" aria-label="How the energy moves across the set">
+          {ARCS.map((a) => (
+            <button key={a.v} className={`mixq-chip${queue.arc === a.v ? " on" : ""}`} aria-label={a.label} aria-pressed={queue.arc === a.v} title={`${a.label}: ${a.says}`} onClick={() => queue.setArc(a.v)}>
+              <svg className="mixq-arc-ico" viewBox="0 0 22 12" aria-hidden="true">
+                <path d={a.path} />
+              </svg>
+              <span className="mixq-chip-label">{a.label}</span>
+            </button>
+          ))}
+        </span>
+      )}
+    </>
+  );
   const topSlot = (
     <div className={`mixq-top tone-${tone}${enabled ? " is-auto" : ""}${progress != null ? " is-mixing" : ""}`} style={stageStyle} aria-live="polite">
-      {(ownsSeed || enabled) && (
+      {headHost && ownsSeed && createPortal(<div className="mixq-head-source">{sourceSwitch}</div>, headHost)}
+      {(enabled || (ownsSeed && !headHost)) && (
         // LEFT · MIDDLE · RIGHT (operator, 2026-11-05: "it should be left middle right layout.
         // hold/mix now/skip should be in the middle"): where tracks come from, what AUTO does next,
         // and how the energy moves. Three fixed cells, so each control keeps its place whether or
         // not the others are showing.
         <div className="mixq-bar">
           <div className="mixq-bar-left">
-          {ownsSeed && (
-            <span className="mixq-group mixq-source" role="group" aria-label="Where the next tracks come from">
-              <button
-                className={`mixq-chip${mode !== "playlist" ? " on" : ""}`}
-                aria-label="Suggestions"
-                aria-pressed={mode !== "playlist"}
-                title="Tracks that fit what is playing, picked again as each one starts"
-                onClick={() => {
-                  if (mode === "playlist") queue.loadTracks([], { mode: "radio" });
-                }}
-              >
-                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 9.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM4.5 4.5a5 5 0 0 0 0 7M11.5 4.5a5 5 0 0 1 0 7M2.5 2.5a8 8 0 0 0 0 11M13.5 2.5a8 8 0 0 1 0 11" /></svg>
-                <span className="mixq-chip-label">Suggestions</span>
-              </button>
-              <button
-                className={`mixq-chip${mode === "playlist" || plMenu ? " on" : ""}`}
-                aria-label={seededName && mode === "playlist" ? `Playlist: ${seededName}` : "Playlist"}
-                aria-pressed={mode === "playlist"}
-                aria-haspopup="menu"
-                aria-expanded={!!plMenu}
-                disabled={!library.playlists.length}
-                title={library.playlists.length ? playlistHint : "Make a playlist in the Library first"}
-                onClick={(e) => {
-                  const r = e.currentTarget.getBoundingClientRect();
-                  setPlMenu(plMenu ? null : { x: r.left, y: r.bottom + 4 });
-                }}
-              >
-                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h9M2 8h9M2 12h6M13 9v5M11 12.5a2 2 0 1 0 2 0" /></svg>
-                <span className="mixq-chip-label">{mode === "playlist" && seededName ? seededName : "Playlist"}</span>
-                <svg className="mixq-chip-caret" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" /></svg>
-              </button>
-            </span>
-          )}
-          {plMenu && (
-            <Menu sheet x={plMenu.x} y={plMenu.y} head="PLAY FROM" onClose={() => setPlMenu(null)}>
-              {library.playlists.map((p) => (
-                <button
-                  key={p.id}
-                  className={`fx-palette-item mixq-pl-item ${mode === "playlist" && seededFrom === p.id ? "sel" : ""}`}
-                  role="menuitem"
-                  title={`Play “${p.name}” in order${queue.augment ? ", then keep going with suggestions" : ""}. Tracks you added stay.`}
-                  onClick={() => {
-                    seedPlaylist(p.id);
-                    setSeededFrom(p.id);
-                    setPlMenu(null);
-                  }}
-                >
-                  <span className="mixq-pl-name">{p.name}</span>
-                  <span className="mixq-pl-count">{p.trackKeys.length}</span>
-                </button>
-              ))}
-            </Menu>
-          )}
+          {!headHost && sourceSwitch}
           </div>
           <div className="mixq-bar-mid">{autoBtns}</div>
           <div className="mixq-bar-right">
-          {ownsSeed && mode !== "playlist" && (
-            <span className="mixq-group mixq-energy" role="group" aria-label="How the energy moves across the set">
-              {ARCS.map((a) => (
-                <button key={a.v} className={`mixq-chip${queue.arc === a.v ? " on" : ""}`} aria-label={a.label} aria-pressed={queue.arc === a.v} title={`${a.label}: ${a.says}`} onClick={() => queue.setArc(a.v)}>
-                  <svg className="mixq-arc-ico" viewBox="0 0 22 12" aria-hidden="true">
-                    <path d={a.path} />
-                  </svg>
-                  <span className="mixq-chip-label">{a.label}</span>
-                </button>
-              ))}
-            </span>
-          )}
           </div>
         </div>
       )}

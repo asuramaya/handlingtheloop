@@ -342,3 +342,49 @@
     display: none;
   }
 }
+
+/* ★ SIDEWAYS, THE CHAIN STRIP LIVES AT THE BOTTOM TOO (operator, 2026-11-17: "on mobile horizontal the
+   chains strip lands on the wrong place, it should be at the bottom"). Portrait anchors the EQ/FX row
+   to the deck's foot and puts the chain bar under the effect panel (fx.css, THE FX STRIP IS ANCHORED
+   TO THE BOTTOM OF THE DECK), but only below 768 px wide, so on a phone on its side the bar sat on top
+   of the effect, under the level fader. Same two rules here. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .decks-row .bank-main > .eq-row {
+    margin-top: auto;
+  }
+  .fx-strip > .fx-rack-bar {
+    order: 1;
+    min-height: var(--fx-exit-h);
+  }
+  /* (operator: "stems spacing applies even when there is no stems … stems on one deck, no stems on the
+     other results in dead space"). The reserve only aligns two decks side by side; sideways one deck's
+     controls show at a time, so it is space with nothing beside it to align with. Portrait already
+     collapses it. */
+  .stems-row.stems-reserve {
+    display: none;
+  }
+}
+
+/* ★ SIDEWAYS, A DECK WITH STEMS STILL FITS (operator, 2026-11-17: "in horizontal mode the right side is
+   scrollable, that is also a bug"). Measured at 844x390: the MIX page's rows fill .bank-main's 281 px
+   exactly, and the stem row (34 px + a gap) pushed the chain bar 33 px below the deck's foot, so the
+   controls scrolled. Only when stems are showing, the rows tighten: tighter gaps, PLAY/CUE/SHIFT 30 px,
+   the pads 32 px, the pitch and stem cells 30 px. That is ~40 px back, so nothing scrolls. A deck
+   without stems keeps the roomier rows. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .stage .decks-row .bank-main:has(> .stems-row:not(.stems-reserve)) {
+    gap: 2px;
+  }
+  .stage .decks-row .bank-main:has(> .stems-row:not(.stems-reserve)) .bank-load :is(.hw-btn, .skip-btn, .vcell) {
+    height: 30px;
+  }
+  .stage .decks-row .bank-main:has(> .stems-row:not(.stems-reserve)) .hotcues .pad {
+    height: 32px;
+  }
+  .stage .decks-row .bank-main:has(> .stems-row:not(.stems-reserve)) :is(.pitch-row, .stems-row) :is(.vcell, .hw-btn) {
+    height: 30px;
+  }
+  .stage .decks-row .bank-main:has(> .stems-row:not(.stems-reserve)) .pitch-row .keylock-btn {
+    height: 28px;
+  }
+}

@@ -38,6 +38,7 @@ export function BoardBar({
   phones,
   hasMic,
   onMicRoute,
+  vertical = false,
 }: {
   master?: { value: number; canControl: boolean; onChange: (v: number) => void };
   sampler: SamplerApi;
@@ -47,21 +48,24 @@ export function BoardBar({
   phones?: { mix: number; level: number; onMix: (v: number) => void; onLevel: (v: number) => void } | null;
   hasMic?: boolean;
   onMicRoute?: (dest: "master" | "A" | "B") => void;
+  // A phone on its side: the strip stands as a column between the waveforms and the controls.
+  vertical?: boolean;
   xfader: {
     deckA: Deck; deckB: Deck; accentA: string; accentB: string; crossfade: number;
     onCrossfade: (v: number) => void; locked?: boolean; smart?: boolean; enabled?: boolean;
     canControl?: boolean; kbd?: string; onToggleSmart?: () => void; onToggleEnabled?: () => void;
+    vertical?: boolean;
   };
 }) {
   const engine = useEngine();
   return (
-    <div className="board-bar">
+    <div className={`board-bar ${vertical ? "vertical" : ""}`}>
       {master && (
-        <MasterBand engine={engine} value={master.value} onChange={master.onChange} disabled={!master.canControl} />
+        <MasterBand engine={engine} value={master.value} onChange={master.onChange} disabled={!master.canControl} vertical={vertical} />
       )}
       {/* BoardIo owns the row: [tail] crossfader [tail]. It has to, because the tails' width is a
           function of which devices exist, and only it knows that. */}
-      <BoardIo sampler={sampler} ctlRef={ctlRef} micSetRef={micSetRef} micToggleRef={micToggleRef} phones={phones} hasMic={hasMic} onMicRoute={onMicRoute}>
+      <BoardIo sampler={sampler} ctlRef={ctlRef} micSetRef={micSetRef} micToggleRef={micToggleRef} phones={phones} hasMic={hasMic} onMicRoute={onMicRoute} vertical={vertical}>
         <Crossfader {...xfader} />
       </BoardIo>
     </div>

@@ -79,6 +79,18 @@ export function Crossfader({ deckA, deckB, accentA, accentB, crossfade, onCrossf
     return vertical ? isOnHandle(pos - r.top, r.height, crossfade) : isOnHandle(pos - r.left, r.width, crossfade);
   };
   const heldRef = useRef(false); // the long-press fired → swallow the tap that follows it
+  // ★ STOOD ON END, THE TRACK IS DRIVEN BY HAND (operator, 2026-11-17: "I cannot slide the a/b fader
+  // vertically, it steps and I can only tap to place it"). A native range turned by a CSS transform
+  // does not track a finger dragged along it on a phone, so the vertical bar ignores the input and
+  // reads the pointer itself: a press off the handle throws there, a drag follows the finger, and a
+  // press that stays on the handle is still the tap (smart) / hold (enable) as before.
+  const fromY = (y: number) => {
+    const r = trackRef.current?.getBoundingClientRect();
+    if (!r || r.height <= HANDLE_W) return crossfade;
+    const frac = Math.max(0, Math.min(1, (y - r.top - HANDLE_W / 2) / (r.height - HANDLE_W)));
+    return Math.round((frac * 2 - 1) * 100) / 100;
+  };
+  const vDrag = useRef(false);
   const toggleEnabled = () => { if (canControl) onToggleEnabled?.(); };
   // Live crossfade attenuation per side, read each frame without re-running the rAF.
   const gains = useRef({ a: 0, b: 0 });
@@ -119,7 +131,44 @@ export function Crossfader({ deckA, deckB, accentA, accentB, crossfade, onCrossf
       {/* NO STATE LABELS. Smart-armed turns the whole track into a breathing A↔B gradient and
           disabled greys it out — both are pictures that already say it, and a pill spelling the
           same thing beside them is a caption on a photograph. */}
-      <div className="xbar-track" ref={trackRef}>
+      <div
+        className="xbar-track"
+        ref={trackRef}
+        {...(vertical
+          ? {
+              style: { touchAction: "none" },
+              onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
+                if (e.button !== 0 || locked) return;
+                e.preventDefault();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                heldRef.current = false;
+                press.current = { x: e.clientY, v: crossfade };
+                vDrag.current = true;
+                if (onHandle(e.clientY)) {
+                  clearTimeout(hold.current);
+                  if (e.pointerType === "touch") hold.current = window.setTimeout(() => { heldRef.current = true; navigator.vibrate?.(8); toggleEnabled(); }, 480);
+                } else if (enabled) onCrossfade(fromY(e.clientY));
+              },
+              onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
+                if (!vDrag.current) return;
+                const p = press.current;
+                if (p && Math.abs(e.clientY - p.x) > 4) clearTimeout(hold.current);
+                if (p && Math.abs(e.clientY - p.x) > 4 && enabled) onCrossfade(fromY(e.clientY));
+              },
+              onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => {
+                vDrag.current = false;
+                clearTimeout(hold.current);
+                const p = press.current;
+                press.current = null;
+                if (!p || heldRef.current || !canControl) return;
+                if (Math.abs(e.clientY - p.x) < 4 && crossfade === p.v) onToggleSmart?.();
+              },
+              onPointerCancel: () => { vDrag.current = false; clearTimeout(hold.current); press.current = null; },
+              onDoubleClick: () => { if (enabled) onCrossfade(0); },
+              onContextMenu: (e: React.MouseEvent) => { e.preventDefault(); toggleEnabled(); },
+            }
+          : {})}
+      >
         {/* Per-side level glow — opacity tracks --a-lvl / --b-lvl (set by the rAF above). */}
         <span className="xglow xglow-a" />
         <span className="xglow xglow-b" />

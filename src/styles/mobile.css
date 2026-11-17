@@ -416,41 +416,158 @@
   }
 }
 
-/* ★ SIDEWAYS, THE CROSSFADER STANDS BETWEEN THE HALVES (operator, 2026-11-17: "on mobile horizontal,
-   possibly we can place the mix a/b slider in the middle between the viewport and the controls, lets
-   try it"). App renders a second Crossfader in .xfader-col, between the lanes and the controls, on a
-   phone on its side only; the top strip's bar is hidden there. It is the same bar turned a quarter
-   clockwise (deck A at the top, B at the bottom, matching the lanes beside it): the column is a size
-   container, so the bar's length is the column's height (100cqh) before it is turned. The value inside
-   the handle is turned back upright. */
+/* ★ SIDEWAYS, THE BOARD STRIP STANDS BETWEEN THE HALVES (operator, 2026-11-17: "on mobile horizontal,
+   possibly we can place the mix a/b slider in the middle between the viewport and the controls"; then
+   "the mic/record boxes and the master fader didn't move with the a/b fader, and the box came out
+   rectangular instead of square"). On a phone on its side App renders the whole BoardBar (master,
+   mic, crossfader, record, phones) in .xfader-col between the lanes and the controls, as a column:
+     - the MASTER band runs up the left edge, turned a quarter anticlockwise so its level fills from
+       the bottom up (MasterBand reads the drag up the screen);
+     - the mic sits at the top, record and phones at the bottom, upright, one above the other;
+     - the CROSSFADER fills the middle, its track turned a quarter clockwise (A at the top, B at the
+       bottom, beside their lanes); the bar is a size container so the track's length is its height;
+     - the handle is square, the value upright.
+   Nothing that opens a menu is transformed: the mic / record / phones menus are fixed-position and
+   would follow a rotated ancestor. */
 @media (max-height: 560px) and (pointer: coarse) {
-  .board-bar .xfader-bar {
-    display: none;
-  }
   .stage > .xfader-col {
-    flex: 0 0 34px;
+    flex: 0 0 52px;
     position: relative;
     min-height: 0;
-    container-type: size;
+    display: flex;
   }
-  .xfader-col .xfader-bar.vertical {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: 100cqh;
-    height: 34px;
+  .board-bar.vertical {
+    position: relative;
+    flex: 1 1 auto;
+    width: auto;
+    height: 100%;
+    flex-direction: row;
     padding: 0;
     border: 0;
     background: transparent;
-    transform: translate(-50%, -50%) rotate(90deg);
+    container-type: size;
   }
-  .xfader-col .xfader-bar.vertical .xbar-track {
+  .board-bar.vertical > .mband {
+    position: absolute;
+    top: 50%;
+    left: 5px;
+    width: 100cqh;
+    transform: translate(-50%, -50%) rotate(-90deg);
+    margin: 0;
+  }
+  .board-bar.vertical > .xrow.vertical {
+    position: absolute;
+    inset: 0 0 0 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+  .xrow.vertical > .xtail {
+    width: auto !important;
+    flex: none;
+  }
+  .xrow.vertical .xtail-in {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .xrow.vertical .dev-btn {
+    width: 100%;
     height: 34px;
+  }
+  .xrow.vertical > .xfader-bar.vertical {
+    position: relative;
+    flex: 1 1 0;
+    min-height: 0;
+    width: auto;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    container-type: size;
+  }
+  .xfader-bar.vertical > .xbar-track {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    flex: none;
+    width: 100cqh;
+    height: 40px;
     border-top: 0;
     border-radius: 6px;
+    transform: translate(-50%, -50%) rotate(90deg);
   }
-  .xfader-col .xfader-bar.vertical .xbar-val > span {
+  .xfader-bar.vertical .xbar-val {
+    width: 34px;
+    height: 34px;
+  }
+  .xfader-bar.vertical .xbar-val > span {
     display: inline-block;
     transform: rotate(-90deg);
+  }
+}
+
+/* The device buttons split their tail's WIDTH (flex 1 1 0); stood on end that basis is a height of
+   0, so record measured 0 px tall. In the column each is a fixed 34 px cap, rounded at both ends. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .xrow.vertical .dev-btn {
+    flex: 0 0 34px;
+    border-radius: 5px !important;
+  }
+  .xrow.vertical .xtail-in > .dev-btn + .dev-btn {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  .xrow.vertical > .xtail-l,
+  .xrow.vertical > .xtail-r {
+    border: 0;
+  }
+}
+
+/* ★ THE SPARE HEIGHT IS SHARED, AND CAPPED (operator, 2026-11-17: "pad heights went out of control").
+   Giving the pads ALL of it made 90-100 px towers on a 430 px phone, more so with the strip moved out of
+   the controls. Now the pads grow to at most 72 px and the PLAY / CUE / SHIFT row to at most 56 px,
+   sharing what the fixed rows leave; anything past both caps is left to the anchored chain bar. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .stage .decks-row .bank-main > :is(.hotcues, .loop-sizes) {
+    max-height: 72px;
+  }
+  .stage .decks-row .bank-main > .bank-load {
+    flex: 1 1 0;
+    min-height: 30px;
+    max-height: 56px;
+    align-items: stretch;
+  }
+  .stage .decks-row .bank-main > .bank-load > :is(.hw-btn, .skip-btn, .vcell) {
+    height: auto;
+  }
+  /* "Stems loading" holds the stem row's place: at the stem row's height here, not the 50 px desk one. */
+  .stems-row.stems-pending {
+    min-height: 30px;
+  }
+}
+
+/* The rest of the spare height goes to the button rows too (each capped), so on a 430 px phone the pads
+   and PLAY row reaching their caps do not leave a band above the chain bar: the jog arrows and the loop
+   row up to 40 px, the pitch row up to 44. Each still starts from its own height on a short screen. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .stage .decks-row .bank-main > :is(.jog, .loops) {
+    flex: 1 1 auto;
+    max-height: 40px;
+    align-items: stretch;
+  }
+  .stage .decks-row .bank-main > :is(.jog, .loops) > * {
+    height: auto;
+  }
+  .stage .decks-row .bank-main > .pitch-row {
+    flex: 1 1 auto;
+    max-height: 44px;
+    align-items: stretch;
+  }
+  .stage .decks-row .bank-main > .pitch-row > :is(.vcell, .hw-btn) {
+    height: auto;
+  }
+  .stage .decks-row .bank-main > .pitch-row > .keylock-btn {
+    align-self: center;
   }
 }

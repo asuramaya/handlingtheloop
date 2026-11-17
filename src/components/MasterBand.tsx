@@ -39,7 +39,12 @@ const GR_FULL_DB = 12;
 // 16%. The mapping is pinned by masterGrMeter.test.ts, because "looks better" is not a measurement.
 export const grMeterFraction = (grDb: number): number => Math.sqrt(Math.max(0, Math.min(1, grDb / GR_FULL_DB)));
 
-export function MasterBand({ engine, value, onChange, disabled }: { engine: AudioEngine; value: number; onChange: (v: number) => void; disabled?: boolean }) {
+export function MasterBand({ engine, value, onChange, disabled, vertical = false }: { engine: AudioEngine; value: number; onChange: (v: number) => void; disabled?: boolean; vertical?: boolean }) {
+  // Turned a quarter ANTI-clockwise on a phone on its side (the level fills from the bottom up), so
+  // "along the band" is UP the screen: minus clientY, and its length is the box's height.
+  const along = (e: { clientX: number; clientY: number }) => (vertical ? -e.clientY : e.clientX);
+  const verticalRef = useRef(vertical);
+  verticalRef.current = vertical;
   const lvlRef = useRef<HTMLSpanElement>(null);
   const grRef = useRef<HTMLSpanElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -89,7 +94,8 @@ export function MasterBand({ engine, value, onChange, disabled }: { engine: Audi
       const d = drag.current;
       if (!d) return;
       e.preventDefault();
-      const next = Math.max(0, Math.min(1, d.v + (e.clientX - d.x) / d.w));
+      const pos = verticalRef.current ? -e.clientY : e.clientX;
+      const next = Math.max(0, Math.min(1, d.v + (pos - d.x) / d.w));
       live.current.onChange(next);
     };
     const up = () => { drag.current = null; };
@@ -117,10 +123,11 @@ export function MasterBand({ engine, value, onChange, disabled }: { engine: Audi
       title={`Master ${Math.round(value * 100)} — drag to set, double-click for unity. Red from the right is the limiter working.`}
       onPointerDown={(e) => {
         if (disabled || e.button !== 0) return;
-        const w = boxRef.current?.getBoundingClientRect().width ?? 1;
+        const r = boxRef.current?.getBoundingClientRect();
+        const w = (vertical ? r?.height : r?.width) ?? 1;
         // A full board-width throw would make the master hair-trigger, so the drag is geared to a
         // fraction of it: the whole range is a comfortable arm's move, not a twitch.
-        drag.current = { x: e.clientX, v: value, w: Math.max(120, w * 0.5) };
+        drag.current = { x: along(e), v: value, w: Math.max(120, w * 0.5) };
       }}
       onDoubleClick={() => { if (!disabled) onChange(1); }}
       // Right-click resets to unity, as it does on every ValueCell on this board.

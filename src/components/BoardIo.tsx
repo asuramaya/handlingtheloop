@@ -50,6 +50,7 @@ export function BoardIo({
   hasMic = false,
   onMicRoute,
   children,
+  vertical = false,
 }: {
   sampler: SamplerApi;
   ctlRef?: MutableRefObject<{ trigger: (i: number) => void; release: (i: number) => void } | null>;
@@ -61,7 +62,11 @@ export function BoardIo({
   // (offered once, sticky) is settings-shaped and lives with settings; this row only reports.
   onMicRoute?: (dest: "master" | "A" | "B") => void;
   children?: ReactNode; // the crossfader itself — it sits BETWEEN the two tails
+  vertical?: boolean; // stood on end (a phone on its side): the mic level drags UP the screen
 }) {
+  const verticalRef = useRef(vertical);
+  verticalRef.current = vertical;
+  const along = (e: { clientX: number; clientY: number }) => (verticalRef.current ? -e.clientY : e.clientX);
   const s = sampler;
   const engine = useEngine();
 
@@ -193,9 +198,9 @@ export function BoardIo({
     const move = (e: PointerEvent) => {
       const d = micDrag.current;
       if (!d) return;
-      if (!d.moved && Math.abs(e.clientX - d.x) < SLOP) return;
+      if (!d.moved && Math.abs(along(e) - d.x) < SLOP) return;
       d.moved = true;
-      const next = Math.max(0, Math.min(1, d.v + (e.clientX - d.x) / 140));
+      const next = Math.max(0, Math.min(1, d.v + (along(e) - d.x) / 140));
       setMicVol(next);
       engine.setMicLevel(next);
       flashVal();
@@ -217,7 +222,7 @@ export function BoardIo({
   // those two apart), so nothing about the off state's primary gesture changes.
   const micDown = (e: ReactPointerEvent) => {
     if (e.button !== 0) return;
-    micDrag.current = { x: e.clientX, v: micLive.current.micVol, moved: false };
+    micDrag.current = { x: along(e), v: micLive.current.micVol, moved: false };
   };
   /** ★ RESTORED. As a ValueCell the mic had a wheel handler and arrow keys; as a plain button it
    *  had neither, which was a straight regression with no design behind it — a desktop DJ scrolls
@@ -256,7 +261,7 @@ export function BoardIo({
   const tail = Math.max(leftSlots, rightSlots) * SLOT;
 
   return (
-    <div className="xrow">
+    <div className={`xrow ${vertical ? "vertical" : ""}`}>
       <div className="xtail xtail-l" style={{ width: tail }}>
       <div className="xtail-in">
       {hasMic && (

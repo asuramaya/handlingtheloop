@@ -13,7 +13,7 @@ import { DeckLane, type DeckMeta } from "./components/DeckLane";
 import { SongOverview } from "./components/SongOverview";
 import { DeckControls } from "./components/DeckControls";
 import type { FxStripCtl } from "./components/FxStrip";
-import { Crossfader, crossfadeGainsDb } from "./components/Crossfader";
+import { crossfadeGainsDb } from "./components/Crossfader";
 import { useLandscapePhone } from "./htl/state/usePhone";
 import { BoardBar } from "./components/BoardBar";
 import { useSampler, deckPadBase } from "./components/useSampler";
@@ -4556,6 +4556,43 @@ function AppBody() {
     onToggleSmart: () => handlersRef.current.smartFaderToggle?.(engine.deckA, "A", false),
     onToggleEnabled: () => handlersRef.current.xfaderToggle?.(engine.deckA, "A", false),
   };
+  const boardBar = (vertical: boolean) => (
+          <BoardBar
+            master={{
+              value: masterVol,
+              canControl: !boardLocked,
+              onChange: (v: number) => { engine.setMasterVolume(v); setMasterVolSt(v); },
+            }}
+            sampler={sampler}
+            ctlRef={samplerCtl}
+            micSetRef={micVolSetRef}
+            micToggleRef={micToggleRef}
+            hasMic={engine.canMic && settings.audioInputId !== MIC_NONE}
+            // ★ THE MIC CHAIN APPEARS ON DEMAND, exactly as AUTO's does (operator, 0708130a): the
+            // first time the mic is pointed INTO a deck's rack, that deck is offered a MIC chain.
+            // "master" is the PA talkover and touches no rack, so it seeds nothing. Sticky, so
+            // deleting the chain declines the offer for good. The policy lives here because
+            // `micFxSeeded` is settings; the seeding itself is seedMicChain, beside the rack.
+            onMicRoute={(dest) => {
+              if (dest === "master") return;
+              if (!seedMicChain(engine.deck(dest), settings.micFxSeeded)) return;
+              setSettings((cur) => ({ ...cur, micFxSeeded: true }));
+              refresh(); // the strip reads the rack directly — nothing else tells it a chain arrived
+            }}
+            phones={
+              !!settings.audioCueOutputId && engine.canCueDevice
+                ? {
+                    mix: cueMix,
+                    level: cueLevel,
+                    onMix: (v) => { engine.setCueMix(v); setCueMixSt(v); },
+                    onLevel: (v) => { engine.setCueLevel(v); setCueLevelSt(v); },
+                  }
+                : null
+            }
+            xfader={{ ...xfaderProps, vertical }}
+            vertical={vertical}
+          />
+  );
 
   return (
     <div className="app">
@@ -4778,9 +4815,7 @@ function AppBody() {
             horizontal, possibly we can place the mix a/b slider in the middle between the viewport and
             the controls"). A on top, B below, as the lanes beside it; the top strip's bar hides there. */}
         {landscapePhone && (
-          <div className="xfader-col">
-            <Crossfader {...xfaderProps} vertical />
-          </div>
+          <div className="xfader-col">{boardBar(true)}</div>
         )}
         <div className={`decks-third ${room.enabled && !room.controlling ? "listening" : ""}`}>
           {listening && (
@@ -4793,40 +4828,7 @@ function AppBody() {
               {followHost ? "● FOLLOWING HOST" : "○ FOLLOW HOST"}
             </button>
           )}
-          <BoardBar
-            master={{
-              value: masterVol,
-              canControl: !boardLocked,
-              onChange: (v: number) => { engine.setMasterVolume(v); setMasterVolSt(v); },
-            }}
-            sampler={sampler}
-            ctlRef={samplerCtl}
-            micSetRef={micVolSetRef}
-            micToggleRef={micToggleRef}
-            hasMic={engine.canMic && settings.audioInputId !== MIC_NONE}
-            // ★ THE MIC CHAIN APPEARS ON DEMAND, exactly as AUTO's does (operator, 0708130a): the
-            // first time the mic is pointed INTO a deck's rack, that deck is offered a MIC chain.
-            // "master" is the PA talkover and touches no rack, so it seeds nothing. Sticky, so
-            // deleting the chain declines the offer for good. The policy lives here because
-            // `micFxSeeded` is settings; the seeding itself is seedMicChain, beside the rack.
-            onMicRoute={(dest) => {
-              if (dest === "master") return;
-              if (!seedMicChain(engine.deck(dest), settings.micFxSeeded)) return;
-              setSettings((cur) => ({ ...cur, micFxSeeded: true }));
-              refresh(); // the strip reads the rack directly — nothing else tells it a chain arrived
-            }}
-            phones={
-              !!settings.audioCueOutputId && engine.canCueDevice
-                ? {
-                    mix: cueMix,
-                    level: cueLevel,
-                    onMix: (v) => { engine.setCueMix(v); setCueMixSt(v); },
-                    onLevel: (v) => { engine.setCueLevel(v); setCueLevelSt(v); },
-                  }
-                : null
-            }
-            xfader={xfaderProps}
-          />
+          {!landscapePhone && boardBar(false)}
           <div className="decks-row">
           <DeckControls
             id="A"

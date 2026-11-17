@@ -811,9 +811,12 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               reset channel), scroll / drag = TRIM gain, shown as a percentage. Double-
               click resets trim to unity. The board's TRIM knob drives the same value. */}
           <ValueCell
-            className={`play ${deck.playing ? "playing" : ""}`}
+            className={`play ${deck.playing ? "playing" : ""} ${shift ? "resetting" : ""}`}
             hw={hw(id, "play")}
-            label={shift ? "RESET" : "" /* no "TRIM": the glyphs and the number say what it is (operator) */}
+            // ★ UNDER SHIFT THE CELL SAYS WHAT IT DOES, WHOLE (operator, 2026-11-17: "replace the number and
+            // glyphs with reset instead of making it a little illegible thing on top"): RESET in place of the
+            // trim and the play / pause glyphs, not a tiny label over them.
+            label="" /* no "TRIM": the glyphs and the number say what it is (operator) */
             value={deck.trim}
             min={0}
             max={2}
@@ -837,7 +840,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               refresh();
             }}
             onChange={(v) => { if (locked) return; deck.setTrim(v); refresh(); emit({ kind: "control", deck: id, param: "trim", value: v }); }}
-            format={(v) => `${Math.round(v * 100)}`}
+            format={(v) => (shift ? "RESET" : `${Math.round(v * 100)}`)}
           />
           <button
             className={`hw-btn shift ${shift ? "on" : ""}`}

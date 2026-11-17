@@ -2531,3 +2531,44 @@ td.col-num {
     box-shadow: none;
   }
 }
+
+/* ★ THE LIBRARY'S SIDE MENU AT FINGER SIZE (operator, 2026-11-17: "scale this up a bit on mobile, it's too
+   small"). 13 px rows with 8 px padding were a mouse's menu; on touch the sources and playlists take
+   16 px text in 46 px rows, the counts and section heads follow, and the section's + gets a real target. */
+@media (pointer: coarse) {
+  .lib-nav {
+    font-size: 16px;
+    min-height: 46px;
+    padding: 10px 12px;
+    gap: 12px;
+  }
+  .lib-nav.small {
+    font-size: 15px;
+    min-height: 44px;
+    padding: 9px 12px;
+  }
+  .lib-nav-ico {
+    font-size: 17px;
+    width: 1.3em;
+    text-align: center;
+  }
+  .lib-count,
+  .lib-pl-src {
+    font-size: 13px;
+  }
+  .lib-section {
+    margin: 18px 8px 4px;
+    font-size: 12px;
+  }
+  .lib-section button {
+    min-width: 36px;
+    min-height: 36px;
+    font-size: 18px;
+  }
+}
+
+/* The vertical crossfader reads the pointer itself (Crossfader, vertical): the turned native range
+   underneath must not also take the touch and step the value. */
+.xfader-bar.vertical .xbar-input {
+  pointer-events: none;
+}

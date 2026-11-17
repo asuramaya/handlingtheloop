@@ -2803,3 +2803,31 @@ body.no-glow .hw-btn.shift.on {
 .bank.shifted .hotcues .pad.set {
   border-color: color-mix(in srgb, #ff6b6b 70%, var(--accent));
 }
+
+/* ★ SHIFT, READABLE (operator, 2026-11-17).
+   - PLAY under SHIFT reads RESET in its value's place (DeckControls), in the shift colour; the play /
+     pause glyphs step aside while it does.
+   - CLR on a set cue pad was red on the pad's own bright colour ("hard to read"): it takes the pad's
+     dark ink, heavier and larger, so it reads on any cue colour.
+   - The loop row's buttons share the row in equal parts, not by their text: EXIT -> CLEAR -> RELOOP
+     under SHIFT no longer resizes the row ("clear loop / reloop changes size when I press shift"). */
+.vcell.play.resetting .vcell-value::before,
+.vcell.play.resetting .vcell-value::after {
+  display: none;
+}
+.bank-load .vcell.play.resetting .vcell-value {
+  color: var(--shift, #fc6);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+.hotcues .pad.set .pad-clr {
+  color: #06080c;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+}
+.loops .loop-btn {
+  flex: 1 1 0;
+  min-width: 0;
+}

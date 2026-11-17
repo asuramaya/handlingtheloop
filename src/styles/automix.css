@@ -764,3 +764,53 @@
     padding: 5px 12px;
   }
 }
+
+/* The title row's − / ＋ were hidden whenever the tools slot held anything (a table's field carries its
+   own − / ＋ inside it); the queue's source / energy group has no stepper of its own, so they stay
+   (operator, 2026-11-17: "fix plus minus buttons disappeared here, fix spacing between elements"). */
+.lib-head-tools:has(> .mixq-head-source) + .lib-head-rows {
+  display: inline-flex;
+  margin-left: 12px;
+}
+.mixq-head-source {
+  padding: 0 12px;
+}
+
+/* ★ BPM AND KEY ARE THE CARD'S BIG NUMBERS (operator, 2026-11-17: "make key and bpm larger and more colorful,
+   let the color take over and cover a larger square / section"). Each is a filled tile in its own colour
+   (KEY in its Camelot hue, BPM in the card's deck colour), not a thin outlined pill. */
+.mixq-card-stats .mixq-stat:not(.stat-time) dd .mchip {
+  display: grid;
+  place-items: center;
+  min-width: 3.4em;
+  min-height: 2em;
+  padding: 0.3em 0.55em;
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 800;
+  box-shadow: none;
+  color: color-mix(in srgb, var(--mc) 35%, #fff);
+  background: color-mix(in srgb, var(--mc) 32%, var(--panel));
+}
+.mixq-card-stats .mixq-stat.stat-bpm dd .mchip,
+.mixq-card-stats .mixq-stat dd .mchip-bpm {
+  --mc: var(--col);
+}
+.mixq-card-stats .mixq-stat dd .mchip.empty {
+  color: var(--muted);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+.mixq-card-stats {
+  column-gap: 8px;
+}
+@container (max-width: 680px) {
+  .mixq-card-stats .mixq-stat:not(.stat-time) dd .mchip {
+    font-size: 17px;
+    min-width: 3.6em;
+    min-height: 2.1em;
+  }
+  .mixq-card-stats {
+    grid-template-columns: auto auto;
+    column-gap: 8px;
+  }
+}

@@ -1336,11 +1336,16 @@ function AppBody() {
         // ★ WHILE LOOPING, IN / OUT PICK THAT EDGE UP FOR THE JOG (the FLX4 under rekordbox;
         // operator, 2026-11-15). It used to re-set the edge at the playhead, which inside a loop
         // only ever shortened it from wherever you happened to be. Deck.pressIn/pressOut.
-        if (s) return void deck.toggleAdjust("in");
+        // ★ SHIFT MOVES THE EDGE, A PLAIN PRESS PICKS IT UP (operator, 2026-11-17: "in/out now behave the same
+        // as shift in/out; let shift in/out move the beginning / end, while a normal press just flags it
+        // for moving with the jog or arrows"). SHIFT+IN / SHIFT+OUT put that edge AT THE PLAYHEAD (Deck
+        // loopIn / loopOut: inside a loop they move its start / end here, outside one they set in / close
+        // out); the plain press keeps the pick-up for the jog and arrows.
+        if (s) return void deck.loopIn();
         deck.pressIn();
       },
       loopOut: (deck, _id, s) => {
-        if (s) return void deck.toggleAdjust("out");
+        if (s) return void deck.loopOut();
         deck.pressOut();
       },
       loopExit: (deck, _id, s) => {

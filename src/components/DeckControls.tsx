@@ -423,17 +423,17 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
 
         {/* Manual loop strip — ALWAYS visible (IN / OUT / EXIT), constant across pad modes. */}
         <div className="loops">
-          {/* IN / OUT drop the loop boundaries; SHIFT-IN / SHIFT-OUT instead arm a
-              fine-adjust mode where the waveform (drag / scroll) and arrow keys nudge
-              that boundary. RELOOP/EXIT toggles the loop; SHIFT clears it outright. */}
+          {/* IN / OUT drop the loop boundaries; while looping a plain press picks that edge up for
+              the jog / a drag / the arrows, and SHIFT-IN / SHIFT-OUT move it to the playhead.
+              RELOOP/EXIT toggles the loop; SHIFT clears it outright. */}
           <button
             className={`loop-btn ${deck.loopInPoint != null ? "armed" : ""} ${deck.adjusting === "in" ? "adjust" : ""}`}
             data-hw={hw(id, "loopIn")}
-            title={deck.adjusting === "in" ? "Tap to put the loop-in edge down" : deck.loop?.active ? "Pick up the loop-in edge: the jog, a drag or the arrows move it (snaps to grid when ⌗ is on)" : "Loop in"}
+            title={deck.adjusting === "in" ? "Tap to put the loop-in edge down" : deck.loop?.active ? "Pick up the loop-in edge: the jog, a drag or the arrows move it (snaps to grid when ⌗ is on) · SHIFT: move it to the playhead" : "Loop in"}
             onClick={(e) => {
               // Already armed → a plain tap disarms (no need to re-hold Shift to release).
               if (locked) return; // watch-only: a loop is the host's to place
-              if (shift || e.shiftKey) deck.toggleAdjust("in");
+              if (shift || e.shiftKey) deck.loopIn(); // SHIFT: move the in edge to the playhead
               else deck.pressIn(); // while looping: pick the edge up for the jog (rekordbox / FLX4)
               refresh();
             }}
@@ -443,12 +443,12 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
           <button
             className={`loop-btn ${deck.adjusting === "out" ? "adjust" : ""}`}
             data-hw={hw(id, "loopOut")}
-            title={deck.adjusting === "out" ? "Tap to put the loop-out edge down" : deck.loop?.active ? "Pick up the loop-out edge: the jog, a drag or the arrows move it (snaps to grid when ⌗ is on)" : "Loop out"}
+            title={deck.adjusting === "out" ? "Tap to put the loop-out edge down" : deck.loop?.active ? "Pick up the loop-out edge: the jog, a drag or the arrows move it (snaps to grid when ⌗ is on) · SHIFT: move it to the playhead" : "Loop out"}
             onClick={(e) => {
               // Already armed → a plain tap disarms (no need to re-hold Shift to release).
               if (locked) return; // watch-only
-              if (shift || e.shiftKey) deck.toggleAdjust("out");
-              else deck.pressOut();
+              if (shift || e.shiftKey) deck.loopOut(); // SHIFT: move the out edge to the playhead
+              else deck.pressOut(); // while looping: pick the edge up for the jog
               refresh();
             }}
           >

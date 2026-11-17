@@ -3954,3 +3954,31 @@ body:not(.no-glow) .fx-mix-fill::after {
     border-radius: 0;
   }
 }
+
+/* The tails keep `min-width: max-content` (base.css) so a horizontal cap never clips its glyph; stood on
+   end that floor made the mic cap 52 px wide in a 40 px column, sticking out past the track (operator,
+   2026-11-17: "mic button, height bug"). In the column the tails and their caps are exactly the column. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .xrow.vertical > .xtail {
+    min-width: 0;
+    width: 100% !important;
+    align-self: stretch;
+  }
+  .xrow.vertical .xtail-in {
+    width: 100%;
+  }
+  .xrow.vertical .dev-btn {
+    width: 100%;
+    min-width: 0;
+    height: 40px;
+    flex: 0 0 40px;
+  }
+}
+
+/* The row carries `width: 100%` from base.css, which beat the column's `right: 0` inset: 52 px wide from
+   12 px in, so it hung 12 px past the column and the mic cap stuck out (measured). Width from the inset. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .board-bar.vertical > .xrow.vertical {
+    width: auto;
+  }
+}

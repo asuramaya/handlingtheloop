@@ -365,56 +365,9 @@
   }
 }
 
-/* ★ SIDEWAYS, A DECK WITH STEMS STILL FITS (operator, 2026-11-17: "in horizontal mode the right side is
-   scrollable, that is also a bug"). Measured at 844x390: the MIX page's rows fill .bank-main's 281 px
-   exactly, and the stem row (34 px + a gap) pushed the chain bar 33 px below the deck's foot, so the
-   controls scrolled. Only when stems are showing, the rows tighten: tighter gaps, PLAY/CUE/SHIFT 30 px,
-   the pads 32 px, the pitch and stem cells 30 px. That is ~40 px back, so nothing scrolls. A deck
-   without stems keeps the roomier rows. */
-@media (max-height: 560px) and (pointer: coarse) {
-  .stage .decks-row .bank-main:has(> .stems-row:not(.stems-reserve)) {
-    gap: 2px;
-  }
-  .stage .decks-row .bank-main:has(> .stems-row:not(.stems-reserve)) .bank-load :is(.hw-btn, .skip-btn, .vcell) {
-    height: 30px;
-  }
-  .stage .decks-row .bank-main:has(> .stems-row:not(.stems-reserve)) .hotcues .pad {
-    height: 32px;
-  }
-  .stage .decks-row .bank-main:has(> .stems-row:not(.stems-reserve)) :is(.pitch-row, .stems-row) :is(.vcell, .hw-btn) {
-    height: 30px;
-  }
-  .stage .decks-row .bank-main:has(> .stems-row:not(.stems-reserve)) .pitch-row .keylock-btn {
-    height: 28px;
-  }
-}
 
-/* ★ SIDEWAYS, THE PADS TAKE THE SPARE HEIGHT (operator, 2026-11-17, a phone on its side: "still getting this
-   dead vertical space bug"). The chain bar is anchored to the deck's foot, so on a taller landscape
-   phone (430 px) whatever the rows did not use opened as an empty band above it. The pad row now
-   absorbs it: its basis is 0 and it grows into what is left, its pads stretching to fill (taller pads,
-   easier hits), and it gives back down to a 30 px floor on a short screen or with stems showing, so
-   nothing overflows either. Every pad bank (cue, loop sizes, samples, FX) is one of these two rows. */
-@media (max-height: 560px) and (pointer: coarse) {
-  .stage .decks-row .bank-main > :is(.hotcues, .loop-sizes) {
-    flex: 1 1 0;
-    min-height: 30px;
-    grid-auto-rows: 1fr;
-    align-content: stretch;
-    align-items: stretch;
-    justify-items: stretch;
-  }
-  .stage .decks-row .bank-main > :is(.hotcues, .loop-sizes) :is(.pad, .loop-btn) {
-    height: auto;
-    min-height: 0;
-    width: 100%;
-    max-width: none;
-    aspect-ratio: auto;
-  }
-  .stage .decks-row .bank-main:has(> .stems-row:not(.stems-reserve)) .hotcues .pad {
-    height: auto;
-  }
-}
+
+
 
 /* ★ SIDEWAYS, THE BOARD STRIP STANDS BETWEEN THE HALVES (operator, 2026-11-17: "on mobile horizontal,
    possibly we can place the mix a/b slider in the middle between the viewport and the controls"; then
@@ -524,50 +477,52 @@
   }
 }
 
-/* ★ THE SPARE HEIGHT IS SHARED, AND CAPPED (operator, 2026-11-17: "pad heights went out of control").
-   Giving the pads ALL of it made 90-100 px towers on a 430 px phone, more so with the strip moved out of
-   the controls. Now the pads grow to at most 72 px and the PLAY / CUE / SHIFT row to at most 56 px,
-   sharing what the fixed rows leave; anything past both caps is left to the anchored chain bar. */
+/* ★ SIDEWAYS, EVERY ROW TAKES ITS SHARE (operator, 2026-11-17, a phone on its side: "still getting this dead
+   vertical space"; then "pad heights went out of control"; then, with stems on the deck, "cues too tall,
+   key strip and stems too short" and "an unnecessary gap between the play strip and the arrows strip,
+   wasted space and bad proportions"). Earlier passes handed the spare height to one or two rows and, when
+   stems showed, pinned PLAY / CUE / SHIFT, the pitch row and the stems at 30 px; that pin out-ranked the
+   rows' own stretch, so the PLAY row's box grew while its buttons did not (the gap). Now every button row
+   starts from nothing (basis 0) and shares what the deck has between its own floor and ceiling, the pads
+   taking a double share; the buttons fill their row. Whatever fits, fits; whatever does not, each row
+   gives back to its floor, so a 390 px phone with stems still does not scroll. */
 @media (max-height: 560px) and (pointer: coarse) {
-  .stage .decks-row .bank-main > :is(.hotcues, .loop-sizes) {
-    max-height: 72px;
+  .stage .decks-row .bank-main {
+    gap: 3px;
   }
-  .stage .decks-row .bank-main > .bank-load {
+  .stage .decks-row .bank-main > :is(.jog, .loops, .bank-load, .pitch-row, .stems-row, .hotcues, .loop-sizes) {
     flex: 1 1 0;
+    align-items: stretch;
+  }
+  .stage .decks-row .bank-main > .jog { min-height: 26px; max-height: 42px; }
+  .stage .decks-row .bank-main > .loops { min-height: 24px; max-height: 40px; }
+  .stage .decks-row .bank-main > .bank-load { min-height: 30px; max-height: 54px; }
+  .stage .decks-row .bank-main > .pitch-row { min-height: 30px; max-height: 52px; }
+  .stage .decks-row .bank-main > .stems-row { min-height: 30px; max-height: 52px; }
+  .stage .decks-row .bank-main > :is(.hotcues, .loop-sizes) {
+    flex-grow: 2;
     min-height: 30px;
-    max-height: 56px;
-    align-items: stretch;
+    max-height: 66px;
+    grid-auto-rows: 1fr;
+    align-content: stretch;
+    justify-items: stretch;
   }
-  .stage .decks-row .bank-main > .bank-load > :is(.hw-btn, .skip-btn, .vcell) {
+  .stage .decks-row .bank-main > :is(.jog, .loops, .bank-load, .pitch-row, .stems-row) > :is(.hw-btn, .skip-btn, .vcell, .loop-btn, .jog-btn, button) {
     height: auto;
-  }
-  /* "Stems loading" holds the stem row's place: at the stem row's height here, not the 50 px desk one. */
-  .stems-row.stems-pending {
-    min-height: 30px;
-  }
-}
-
-/* The rest of the spare height goes to the button rows too (each capped), so on a 430 px phone the pads
-   and PLAY row reaching their caps do not leave a band above the chain bar: the jog arrows and the loop
-   row up to 40 px, the pitch row up to 44. Each still starts from its own height on a short screen. */
-@media (max-height: 560px) and (pointer: coarse) {
-  .stage .decks-row .bank-main > :is(.jog, .loops) {
-    flex: 1 1 auto;
-    max-height: 40px;
-    align-items: stretch;
-  }
-  .stage .decks-row .bank-main > :is(.jog, .loops) > * {
-    height: auto;
-  }
-  .stage .decks-row .bank-main > .pitch-row {
-    flex: 1 1 auto;
-    max-height: 44px;
-    align-items: stretch;
-  }
-  .stage .decks-row .bank-main > .pitch-row > :is(.vcell, .hw-btn) {
-    height: auto;
+    min-height: 0;
   }
   .stage .decks-row .bank-main > .pitch-row > .keylock-btn {
     align-self: center;
+    height: 30px;
+  }
+  .stage .decks-row .bank-main > :is(.hotcues, .loop-sizes) :is(.pad, .loop-btn) {
+    height: auto;
+    min-height: 0;
+    width: 100%;
+    max-width: none;
+    aspect-ratio: auto;
+  }
+  .stems-row.stems-pending {
+    min-height: 30px;
   }
 }

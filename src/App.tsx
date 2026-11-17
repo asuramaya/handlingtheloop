@@ -1,5 +1,6 @@
 import { separationForces, type SeparatePurpose } from "./App/separatePurpose";
 import { canArmAutoMix } from "./htl/automix/autoMixAuthority";
+import { installEdgeSwipeGuard } from "./htl/state/edgeSwipeGuard";
 import { DeckPlayingContext } from "./components/lib/deckPlaying";
 import { setBeatlockMax, BEATLOCK_ANY, beatPhase, commonPhaseError } from "./htl/analysis";
 import { canDriveDeck as canDriveDeckFor, canDriveBoard as canDriveBoardFor } from "./App/drivePermission";
@@ -507,6 +508,9 @@ function AppBody() {
   // The public profile (/@handle) shares the right dock — mutually exclusive with the
   // three above. URL-driven (not persisted): the path opens it, popstate follows it.
   const [publicHandle, setPublicHandle] = useState<string | null>(handleFromPath);
+  // A phone's edge swipe neither steals a drag at the screen's edge nor navigates off the board
+  // (edgeSwipeGuard.ts).
+  useEffect(() => installEdgeSwipeGuard(), []);
   useEffect(() => {
     const onPop = () => setPublicHandle(handleFromPath());
     window.addEventListener("popstate", onPop);

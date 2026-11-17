@@ -961,3 +961,11 @@ body {
   font: 700 12px ui-monospace, monospace;
   cursor: pointer;
 }
+
+/* A horizontal overscroll is never a navigation (operator, 2026-11-17: the swipe back "reverts the page
+   and interferes with drags at the edge"). This stops Chrome's swipe-to-go-back; iOS Safari's edge
+   swipe is handled in JS (edgeSwipeGuard.ts), since no CSS reaches it. */
+html,
+body {
+  overscroll-behavior-x: none;
+}

@@ -18,6 +18,7 @@ import { cueDown, cueUp } from "./cueButton";
 import { jogMode } from "./jogMode";
 import { LevelFader } from "./LevelFader";
 import { hw } from "./hwPress";
+import { VIEW_BOARD_ID } from "../App/listenerFocus";
 
 // Per-stem cells (under the PITCH foot). Each is a level knob AND the mute toggle:
 // tap = mute / unmute, scroll/drag = level. `kbd` is the global keyboard hint.
@@ -134,6 +135,32 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
     if (follow.fx && follow.kind) fxCtlRef?.current?.selectKind(follow.kind);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [followN]);
+  // ★ THE DRIVER'S VIEW CROSSES (operator, 2026-11-16: "when i opened eq it would not load the detailed
+  // view on the iphone, so that transport needs work"). Opening a device's panel sent nothing, so a
+  // following listener only learned of it from the knobs, and the EQ's main gains are board knobs, not
+  // its panel. A driver now announces its view as a board `view` (App/listenerFocus.ts): `fx:<kind>`
+  // when it picks a device or opens the FX page on one, `perform` when the page closes. Not sent on
+  // mount (a board coming up is not a look), nor from a watch-only screen (that one is the follower).
+  const viewSent = useRef<string | null>(null);
+  const viewKind = useRef<string | null>(null);
+  const sendView = (v: string) => {
+    if (locked || viewSent.current === v) return;
+    const first = viewSent.current === null;
+    viewSent.current = v;
+    if (!first) emit({ kind: "board", deck: id, id: VIEW_BOARD_ID, arg: v });
+  };
+  const onDeviceSelect = (i: number) => {
+    onFxSelect?.(id, i);
+    const k = deck.fxDeviceAt(i)?.kind;
+    if (!k) return;
+    viewKind.current = k;
+    sendView(`fx:${k}`);
+  };
+  useEffect(() => {
+    if (page === "fx") sendView(viewKind.current ? `fx:${viewKind.current}` : "fx:");
+    else if (viewSent.current !== null) sendView("perform");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page]);
   // The stem-mixer row: cells / this deck loading / a silent alignment spacer / nothing.
   // "Marked" covers a mirror still waiting for the host's envelopes — see stemRowState.ts.
   const stemRow = stemRowState({
@@ -984,7 +1011,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             up/down = gain; mid wheel = bell width; right-click / double-click = reset).
             Further tabs are stacked effects (delay…); + adds one. */}
         <div className="eq-row">
-          <FxStrip deck={deck} id={id} accent={accent} otherDeck={otherDeck} otherAccent={otherAccent} emitControls={emitControls} onSelect={(i) => onFxSelect?.(id, i)} onOpenFx={() => setPage("fx")} fxPageOpen={page === "fx"} onCloseFx={() => setPage("perform")} ctlRef={fxCtlRef} locked={locked} />
+          <FxStrip deck={deck} id={id} accent={accent} otherDeck={otherDeck} otherAccent={otherAccent} emitControls={emitControls} onSelect={onDeviceSelect} onOpenFx={() => setPage("fx")} fxPageOpen={page === "fx"} onCloseFx={() => setPage("perform")} ctlRef={fxCtlRef} locked={locked} />
         </div>
 
         {/* Channel volume — a horizontal level fader (rendered at the bank TOP via

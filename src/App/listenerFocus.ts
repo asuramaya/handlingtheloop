@@ -89,6 +89,22 @@ export const DEFAULT_POLICY: FocusPolicy = { dwellMs: 1200, cooldownMs: 2500, wi
 /** Which pane an intent is EVIDENCE FOR, or null when it says nothing about where the host is
  *  looking. A crossfade or a tempo-range change is global — attributing it to a deck would invent
  *  attention the host never showed. */
+/** The `board` intent id a driver's view travels under: arg `fx:<FxKind>` or `perform`. */
+export const VIEW_BOARD_ID = "view";
+
+const EQ_DETAIL_PARAMS = new Set(["eqLowFreq", "eqMidFreq", "eqHighFreq", "eqMidQ", "eqLowQ", "eqHighQ", "eqLowShape", "eqMidShape", "eqHighShape", "eqHpFreq", "eqHpQ", "eqLpFreq", "eqLpQ", "eqMix", "eqOut"]);
+
+/** Which effect panel an intent is about, when it names one without a slot lookup: a driver's view
+ *  and the EQ's detail knobs. (An fxParam's kind needs the deck's rack: App reads it there.) */
+export function fxKindOf(i: Intent): string | undefined {
+  if (i.kind === "board" && i.id === VIEW_BOARD_ID) {
+    const a = String(i.arg ?? "");
+    return a.startsWith("fx:") ? a.slice(3) : undefined;
+  }
+  if (i.kind === "control" && EQ_DETAIL_PARAMS.has(i.param)) return "eq";
+  return undefined;
+}
+
 export function focusOf(i: Intent): Focus | null {
   switch (i.kind) {
     case "fxParam":
@@ -101,8 +117,15 @@ export function focusOf(i: Intent): Focus | null {
     // looking at that deck as surely as one turning its EQ. An FX pad throw is the FX layer; an FX2
     // move or any other board gesture is the deck.
     case "board":
+      // The host's own VIEW (DeckControls, operator 2026-11-16: "when i opened eq it would not load
+      // the detailed view on the iphone"): `fx:<kind>` = a device panel open, `perform` = closed.
+      if (i.id === VIEW_BOARD_ID) return { deck: i.deck, fx: String(i.arg ?? "").startsWith("fx:") };
       return { deck: i.deck, fx: i.id === "fxPad" && !String(i.arg ?? "").startsWith("@moves") };
     case "control":
+      // The EQ's detail (band frequency, Q, shape, HP/LP, mix, out) lives on its FX panel; only the
+      // three gains are on the board.
+      if (EQ_DETAIL_PARAMS.has(i.param)) return { deck: i.deck, fx: true };
+      return { deck: i.deck, fx: false };
     case "toggle":
     case "stemGain":
     case "stem":

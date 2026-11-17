@@ -20,7 +20,7 @@ import { quantizedHotCue, quantizedTogglePlay, transportNow } from "./components
 import { cueDown, cueUp } from "./components/cueButton";
 import { deckAccess } from "./App/deckAccess";
 import { pressLight, pressIntent, showPress } from "./components/hwPress";
-import { DEFAULT_POLICY as FOLLOW_POLICY, focusOf, initialFocus, nextFocus, type Focus } from "./App/listenerFocus";
+import { DEFAULT_POLICY as FOLLOW_POLICY, focusOf, fxKindOf, initialFocus, nextFocus, type Focus } from "./App/listenerFocus";
 import type { FxKind } from "@htl/audio";
 /** A phone guest whose stem build found nothing may try again after this long (ensureGuestStems). */
 const GUEST_STEMS_RETRY_MS = 15000;
@@ -3052,7 +3052,8 @@ function AppBody() {
     const cur = next.current;
     if (!cur || now < followPausedUntil.current) return;
     // the effect the host is working, so the listener sees THAT panel, not just "the FX page"
-    const kind = i.kind === "fxParam" ? engine.deck(i.deck).fxDeviceAt(i.slot)?.kind : undefined;
+    // (an fxParam names a slot in the host's rack; a host's view or an EQ detail knob names the kind)
+    const kind = i.kind === "fxParam" ? engine.deck(i.deck).fxDeviceAt(i.slot)?.kind : (fxKindOf(i) as FxKind | undefined);
     const changed = !before || before.deck !== cur.deck || before.fx !== cur.fx;
     if (changed || (kind && kind !== followKind.current)) showFollow(cur, kind ?? (cur.fx ? followKind.current : undefined));
   };

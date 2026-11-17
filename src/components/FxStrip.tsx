@@ -1939,76 +1939,85 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
           it needs its own layer: the preset menu sits at z-index 41 and its flyout at 43, so a menu
           opened FROM the flyout has to sit above both or it opens underneath the thing that spawned
           it. Closing it must not close the menu behind it, which is why the backdrop is its own. */}
-      {rowMenu && (
-        <Menu cover={coverSel} x={rowMenu.x} y={rowMenu.y} head={rowMenu.name} onClose={() => setRowMenu(null)} layer={rowMenu.kind === CHAIN_KIND ? 4 : 3}>
-          <button
-            className="fx-palette-item"
-            role="menuitem"
-            onClick={() => {
-              const r = rowMenu;
-              setRowMenu(null);
-              if (r.group) setDialog({ mode: "section", kind: r.kind, at: r.path[0], name: r.name });
-              else setDialog({ mode: "renameRow", kind: r.kind as FxKind, path: r.path, name: r.name });
-            }}
+      {rowMenu && (() => {
+        const r0 = rowMenu;
+        const sections = r0.group ? [] : (r0.kind === CHAIN_KIND ? bankChainRows() : resolveFxRows(r0.kind)).flatMap((g, gi) => (isGroup(g) && gi !== (r0.path.length === 2 ? r0.path[0] : -1) ? [{ g, gi }] : []));
+        const remove = () => {
+          setRowMenu(null);
+          if (r0.group) {
+            deleteFxSection(r0.kind, r0.path[0]);
+            closeBankFly(r0.kind);
+          } else deleteFxRow(r0.kind, r0.path);
+          bumpBank(r0.kind);
+        };
+        // ★ A ROW'S MENU IS A PAGE OF THE SAME BOX (operator, 2026-11-17: the "Move to" list "technically works
+        // but it's ugly", and on a desk "it spawns a new huge card"). The verbs that are one tap stay rows;
+        // the sections to move into are a compact grid of chips with their counts; the destructive verb
+        // sits in the foot beside back, out of the list you are reading.
+        return (
+          <Menu
+            cover={coverSel}
+            x={r0.x}
+            y={r0.y}
+            head={r0.name}
+            onClose={() => setRowMenu(null)}
+            layer={r0.kind === CHAIN_KIND ? 4 : 3}
+            chin={
+              <button className="fx-palette-item danger fx-foot-danger" role="menuitem" title={r0.group ? "The presets inside it are kept" : r0.factory ? "Restore it from Settings ▸ Audio" : undefined} onClick={remove}>
+                {r0.group ? "Remove section" : "Delete"}
+              </button>
+            }
           >
-            Rename
-          </button>
-          {/* Only a preset that HAS a factory original behind it can go back to one — an untouched
-              reference has nothing to revert, and something you wrote yourself never had a shipped
-              version to return to. */}
-          {!rowMenu.group && !rowMenu.factory && factoryFxPresets(rowMenu.kind).some((f) => f.name === rowMenu.name) && (
-            <button className="fx-palette-item" role="menuitem" onClick={() => { revertFxRow(rowMenu.kind, rowMenu.path); setRowMenu(null); bumpPresets(); }}>
-              Revert to factory
+            <button
+              className="fx-palette-item"
+              role="menuitem"
+              onClick={() => {
+                setRowMenu(null);
+                if (r0.group) setDialog({ mode: "section", kind: r0.kind, at: r0.path[0], name: r0.name });
+                else setDialog({ mode: "renameRow", kind: r0.kind as FxKind, path: r0.path, name: r0.name });
+              }}
+            >
+              Rename
             </button>
-          )}
-          {!rowMenu.group && rowMenu.path.length === 2 && (
-            <button className="fx-palette-item" role="menuitem" onClick={() => { moveOutOfGroup(rowMenu.kind, rowMenu.path[0], rowMenu.path[1] as number); setRowMenu(null); closeBankFly(rowMenu.kind); bumpBank(rowMenu.kind); }}>
-              Move out of section
-            </button>
-          )}
-          {/* ★ MOVE TO A SECTION, BY NAME (operator, 2026-11-17: "adding and removing from sections breaks in this
-              mode and mobile"). Filing a preset meant dragging it from one window onto a section's heading
-              in another; the menus now drill down, one page in one box, so there is no second window to drag
-              to (and a phone never had the room for two). Every other section is offered here instead. */}
-          {!rowMenu.group &&
-            (rowMenu.kind === CHAIN_KIND ? bankChainRows() : resolveFxRows(rowMenu.kind)).map((g, gi) =>
-              isGroup(g) && gi !== (rowMenu.path.length === 2 ? rowMenu.path[0] : -1) ? (
-                <button
-                  key={`mv:${gi}`}
-                  className="fx-palette-item"
-                  role="menuitem"
-                  onClick={() => {
-                    const r = rowMenu;
-                    if (r.path.length === 2) moveBetweenGroups(r.kind, r.path[0], r.path[1] as number, gi);
-                    else fileIntoGroup(r.kind, r.path[0], gi);
-                    setRowMenu(null);
-                    closeBankFly(r.kind);
-                    bumpBank(r.kind);
-                  }}
-                >
-                  Move to {g.name}
-                </button>
-              ) : null,
+            {/* Only a preset that HAS a factory original behind it can go back to one. */}
+            {!r0.group && !r0.factory && factoryFxPresets(r0.kind).some((f) => f.name === r0.name) && (
+              <button className="fx-palette-item" role="menuitem" onClick={() => { revertFxRow(r0.kind, r0.path); setRowMenu(null); bumpPresets(); }}>
+                Revert to factory
+              </button>
             )}
-          <div className="fx-preset-sep" />
-          <button
-            className="fx-palette-item danger"
-            role="menuitem"
-            title={rowMenu.group ? "The presets inside it are kept" : rowMenu.factory ? "Restore it from Settings ▸ Audio" : undefined}
-            onClick={() => {
-              const r = rowMenu;
-              setRowMenu(null);
-              if (r.group) {
-                deleteFxSection(r.kind, r.path[0]);
-                closeBankFly(r.kind);
-              } else deleteFxRow(r.kind, r.path);
-              bumpBank(r.kind);
-            }}
-          >
-            {rowMenu.group ? "Remove section" : "Delete"}
-          </button>
-        </Menu>
-      )}
+            {!r0.group && r0.path.length === 2 && (
+              <button className="fx-palette-item" role="menuitem" onClick={() => { moveOutOfGroup(r0.kind, r0.path[0], r0.path[1] as number); setRowMenu(null); closeBankFly(r0.kind); bumpBank(r0.kind); }}>
+                Move out of section
+              </button>
+            )}
+            {sections.length > 0 && (
+              <>
+                <div className="fx-move-head">Move to</div>
+                <div className="fx-move-grid">
+                  {sections.map(({ g, gi }) => (
+                    <button
+                      key={`mv:${gi}`}
+                      className="fx-move-chip"
+                      role="menuitem"
+                      title={`Move ${r0.name} into ${g.name}`}
+                      onClick={() => {
+                        if (r0.path.length === 2) moveBetweenGroups(r0.kind, r0.path[0], r0.path[1] as number, gi);
+                        else fileIntoGroup(r0.kind, r0.path[0], gi);
+                        setRowMenu(null);
+                        closeBankFly(r0.kind);
+                        bumpBank(r0.kind);
+                      }}
+                    >
+                      <i className="fx-section-n">{g.items.length}</i>
+                      <span className="fx-move-name">{g.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </Menu>
+        );
+      })()}
 
       {/* ★ THE SECTION'S CHAINS — the second window, exactly the preset menu's. The window that
           used to live here showed one chain's CONTENTS on hover; that manifest is in the row menu

@@ -4174,3 +4174,88 @@ body:not(.no-glow) .fx-mix-fill::after {
     padding: 0 8px;
   }
 }
+
+/* ★ A ROW'S PAGE: "Move to" as a grid of section chips (with their counts), Delete in the foot. */
+.fx-move-head {
+  margin: 8px 10px 4px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.fx-move-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 0 6px 6px;
+}
+.fx-move-chip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-align: left;
+  cursor: pointer;
+}
+.fx-move-chip:hover,
+.fx-move-chip:focus-visible {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.fx-move-chip .fx-section-n {
+  flex: none;
+}
+.fx-move-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (pointer: coarse) {
+  .fx-move-chip {
+    min-height: 44px;
+    font-size: 14px;
+  }
+  .fx-move-head {
+    font-size: 12px;
+  }
+}
+/* The destructive verb in the foot: a red outlined button, not a red row in the list. */
+.fx-menu-foot > .fx-menu-chin > .fx-foot-danger {
+  border-color: color-mix(in srgb, #ff5470 55%, var(--line));
+  background: color-mix(in srgb, #ff5470 12%, var(--panel-2, #15171c));
+  color: #ff8095;
+}
+.fx-menu-foot > .fx-menu-chin > .fx-foot-danger:hover {
+  background: color-mix(in srgb, #ff5470 24%, var(--panel-2, #15171c));
+  color: #fff;
+}
+
+/* In the 240 px desk popover two chips a row leave ~90 px each: the name is the point, so there the count
+   steps aside and the text tightens ("TONE M..." was the name losing to its own badge). */
+@media (pointer: fine) {
+  .fx-menu-cover .fx-move-chip .fx-section-n {
+    display: none;
+  }
+  .fx-menu-cover .fx-move-chip {
+    justify-content: center;
+    padding: 4px 6px;
+    font-size: 11px;
+    letter-spacing: 0.02em;
+  }
+  .fx-menu-cover .fx-move-grid {
+    gap: 5px;
+  }
+}

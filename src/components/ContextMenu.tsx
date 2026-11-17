@@ -86,6 +86,8 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
     if (!el) return;
     const sec = covering && phone ? coverRect(cover) : null;
     if (sec) return setPos({ left: sec.left, top: sec.top, flipped: false, w: sec.width, h: sec.height });
+    // On a desk a row's own menu (layer 3/4) is a page of the open box, not a second card at the cursor.
+    if (covering && !phone && layer && drillBox) return setPos({ left: drillBox.left, top: drillBox.top, flipped: false, w: drillBox.w, h: drillBox.h });
     const vw = window.innerWidth, vh = window.innerHeight;
     const M = 6; // never touch the edge
     const drill = covering && !phone;

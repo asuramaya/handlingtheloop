@@ -311,3 +311,34 @@
     display: none;
   }
 }
+
+/* ★ THE DECK FILLS ITS HALF ON EVERY PAGE, SIDEWAYS (operator, 2026-11-17: "effects focus mode is
+   bugged out"). The control half is a column (crossfader strip, then the decks row), but the row kept
+   its desktop `flex: 0 1 auto`, content height: on the MIX page the content happened to fill it, on
+   the FX page (eight rows hidden) the deck shrank to 213 of 345 px and left a dead band below the
+   effect. The portrait block gives the row `flex: 1 1 auto`; this is the same for this shape, and the
+   FX stage then grows into it (the page rules above). */
+@media (max-height: 560px) and (pointer: coarse) {
+  .stage > .decks-third {
+    display: flex;
+    flex-direction: column;
+  }
+  .stage .decks-row {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+}
+
+/* ★ THE DECK'S SCROLL TAKES NO WIDTH ON A PHONE (operator, 2026-11-17, an iPhone 12 Pro sideways: the
+   control rows cut off at the right edge, where a 14 Pro fitted). At 390 px tall a deck with stems
+   is taller than its half, so .bank-main scrolls; a classic scrollbar (desktop browsers emulating a
+   phone) took ~15 px from rows that need their full width, and overflow-x: hidden cut them. The
+   scroll still works by touch and wheel; it just draws no gutter. */
+@media (max-width: 768px), (max-height: 560px) and (pointer: coarse) {
+  .stage .decks-row .bank-main {
+    scrollbar-width: none;
+  }
+  .stage .decks-row .bank-main::-webkit-scrollbar {
+    display: none;
+  }
+}

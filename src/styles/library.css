@@ -2390,3 +2390,32 @@ td.col-num {
     padding-bottom: max(8px, env(safe-area-inset-bottom));
   }
 }
+
+/* ★ KEY AND TIME TAKE ONLY THEIR TEXT ON A NARROW TABLE (operator, 2026-11-17: "key and time on mobile
+   waste precious horizontal space"). The cell-filling chips carried 12 px gutters a side (chips.css,
+   THE CELL IS THE CHIP) and the numeric cells a 12 px right pad, a later rule that out-ranked the
+   narrow tiers' own tighter padding; TIME also kept its 4em inline width there. Under 680 px of
+   table: KEY 2.4em ("10B"), TIME 2.9em ("11:38"), BPM 3.1em ("126.1"), 3 px gutters; Title gets the rest. */
+@container (max-width: 680px) {
+  .track-table col.col-bpm {
+    width: 3.1em !important;
+  }
+  .track-table col.col-key {
+    width: 2.4em !important;
+  }
+  .track-table col.col-time {
+    width: 2.9em !important;
+  }
+  .track-table :is(th, td):is(.col-bpm, .col-key, .col-time) {
+    padding-left: 2px;
+    padding-right: 2px;
+  }
+  /* tbody: one step above chips.css, which loads last */
+  .track-table tbody td:is(.col-bpm, .col-key, .col-time) .mchip {
+    justify-content: center;
+    padding: 0 3px;
+  }
+  .track-table th:is(.col-bpm, .col-key, .col-time) {
+    letter-spacing: 0.02em;
+  }
+}

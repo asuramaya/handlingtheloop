@@ -20,6 +20,7 @@ import { LevelFader } from "./LevelFader";
 import { hw } from "./hwPress";
 import { VIEW_BOARD_ID } from "../App/listenerFocus";
 import { isBent, useLiveRate } from "./useLiveRate";
+import { harmonicDistance } from "@htl/analysis";
 
 // Per-stem cells (under the PITCH foot). Each is a level knob AND the mute toggle:
 // tap = mute / unmute, scroll/drag = level. `kbd` is the global keyboard hint.
@@ -131,6 +132,27 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
   // TEMPO and KEY follow a bend from the outer jog ring as it happens (useLiveRate.ts).
   useLiveRate(deck);
   const bent = isBent(deck);
+  // ★ THE CHAIN, SHOWN (operator, 2026-11-16: "when syncing tempo/pitch in z chained mode, revisit the
+  // ui feedback of such an action"). Key lock off (Z) chains pitch to tempo, so a SYNC that moves the
+  // tempo moves the key with it, and the board said so only as a KEY number creeping. Now:
+  //   riding: the lock between TEMPO and KEY lights as a link while the pitch is riding the tempo;
+  //   chainPulse: the KEY readout pulses when a SYNC engages and drags the pitch with it;
+  //   clash: if that leaves the two decks' keys incompatible (Camelot distance > 1), KEY is offered.
+  const riding = !deck.keylock && Math.abs(deck.livePitchSemis - deck.pitch) > 0.05;
+  const otherLiveKey = otherDeck.liveKey;
+  const clash = riding && deck.keyRole === "off" && !!deck.liveKey && !!otherLiveKey && harmonicDistance(deck.liveKey, otherLiveKey) > 1;
+  const [chainPulse, setChainPulse] = useState(false);
+  const prevSync = useRef(deck.syncRole);
+  useEffect(() => {
+    const was = prevSync.current;
+    prevSync.current = deck.syncRole;
+    if (was !== "slave" && deck.syncRole === "slave" && !deck.keylock) {
+      setChainPulse(true);
+      const t = window.setTimeout(() => setChainPulse(false), 900);
+      return () => window.clearTimeout(t);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deck.syncRole]);
   // Following the host: open (or close) this deck's FX page, and on it the effect being worked.
   const followN = follow?.n;
   useEffect(() => {
@@ -832,9 +854,11 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
         <div className="pitch-row">
           <button
             data-hw={hw(id, "keyMatch")}
-            className={`hw-btn key ${deck.keyRole !== "off" || deck.pitch !== 0 ? "on" : ""} ${deck.keyRole === "master" ? "master" : ""}`}
+            className={`hw-btn key ${deck.keyRole !== "off" || deck.pitch !== 0 ? "on" : ""} ${deck.keyRole === "master" ? "master" : ""} ${clash ? "suggest" : ""}`}
             title={
-              deck.keyRole === "master"
+              clash
+                ? `Key lock is off, so the key rides the tempo: this deck sounds in ${deck.liveKey?.camelot}, which clashes with ${otherLiveKey?.camelot} on the other deck. KEY matches them`
+                : deck.keyRole === "master"
                 ? "KEY MASTER — the other deck matches this one's key (tap to follow it instead)"
                 : deck.keyRole === "slave"
                   ? "Key-locked — harmonically matched to the other deck (tap to release)"
@@ -893,9 +917,11 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               picks up the board's shift-tint/glow language. */}
           <button
             data-hw={hw(id, "keylock")}
-            className={`keylock-btn ${deck.keylock ? "locked" : "unlocked"}`}
+            className={`keylock-btn ${deck.keylock ? "locked" : "unlocked"} ${riding ? "riding" : ""}`}
             title={
-              deck.keylock
+              riding
+                ? `Key lock OFF — the pitch is riding the tempo: ${deck.livePitchSemis - deck.pitch >= 0 ? "+" : ""}${(deck.livePitchSemis - deck.pitch).toFixed(2)} st. Tap to lock the key (or Z).`
+                : deck.keylock
                 ? "Key lock ON — pitch holds steady as tempo changes. Tap to decouple (or Z)."
                 : "Key lock OFF — pitch rides with tempo, vinyl-style. Tap to relock (or Z)."
             }
@@ -922,7 +948,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             pivot={0}
             // Tap/scroll still set the integer manual shift, but the READOUT shows the LIVE sounding
             // pitch (incl. the keylock-off Smart-Fader glide), so the cell isn't dead during a blend.
-            className={Math.abs(deck.livePitchSemis - deck.pitch) > 0.05 ? "gliding" : ""}
+            className={`${Math.abs(deck.livePitchSemis - deck.pitch) > 0.05 ? "gliding" : ""} ${chainPulse ? "chain-pulse" : ""}`}
             onChange={(v) => { if (locked) return; deck.setPitch(Math.round(v)); refresh(); emit({ kind: "control", deck: id, param: "pitch", value: Math.round(v) }); }}
             format={() => {
               const live = deck.livePitchSemis;

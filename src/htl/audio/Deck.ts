@@ -888,8 +888,17 @@ export class Deck {
    *  tempo-induced shift when key-lock is OFF (the Smart-Fader / vinyl glide). Equals `pitch`
    *  when key-locked. Lets the UI surface the sub-semitone drift that `pitch` alone hides. */
   get livePitchSemis(): number {
-    const r = this.effRate();
+    const r = this.shownRate();
     return this._pitchSemis + (this._keylock || r <= 0 ? 0 : 12 * Math.log2(r));
+  }
+  /** The rate the READOUTS show: the fader and a live bend, not the SYNC phase-lock's trim. The trim
+   *  is the lock pulling the beat into place (measured: +2.4 % for a second after a SYNC), so counting
+   *  it made a freshly synced deck read 156.18 BPM against a 152.8 master and its key drift by cents
+   *  (operator, 2026-11-16: "revisit the ui feedback" of a sync with key lock off). A follower shows
+   *  the anchor's streamed rate, which is what the anchor shows plus its own trim. */
+  private shownRate(): number {
+    if (this._followRate != null && this._followRate > 0) return clampEngineRate(this._followRate);
+    return clampEngineRate(this._rate * (1 + this._bend));
   }
   /** The track's key at the LIVE sounding pitch (nearest semitone) — tracks the glide, unlike
    *  `effectiveKey` which counts only the integer manual shift. */
@@ -900,15 +909,15 @@ export class Deck {
   get effectiveBpm(): number | null {
     return this.beatgrid ? this.beatgrid.bpm * this._rate : null;
   }
-  /** The SOUNDING tempo, % — the fader plus a live bend (the outer jog ring, a lane nudge) and the
-   *  sync trim; on a follower, the anchor's streamed rate. Equals `tempo` at rest (operator,
+  /** The SOUNDING tempo, % — the fader plus a live bend (the outer jog ring, a lane nudge), without the
+   *  sync phase-lock's momentary trim (shownRate); on a follower, the anchor's streamed rate. Equals `tempo` at rest (operator,
    *  2026-11-16: "when using the outer jog wheel the tempo and pitch react in real time"). */
   get liveTempo(): number {
-    return (this.effRate() - 1) * 100;
+    return (this.shownRate() - 1) * 100;
   }
   /** BPM at the sounding rate (see liveTempo). */
   get liveBpm(): number | null {
-    return this.beatgrid ? this.beatgrid.bpm * this.effRate() : null;
+    return this.beatgrid ? this.beatgrid.bpm * this.shownRate() : null;
   }
 
   async loadArrayBuffer(data: ArrayBuffer) {

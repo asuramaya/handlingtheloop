@@ -2678,3 +2678,61 @@ body.no-glow .hw-btn.shift.on {
   filter: brightness(1.35);
   transition: none !important;
 }
+
+/* ★ THE CHAIN, SHOWN (DeckControls, operator 2026-11-16: "when syncing tempo/pitch in z chained mode,
+   revisit the ui feedback"). Key lock off chains pitch to tempo; these make that relationship visible
+   at the moment it matters instead of as a number creeping in the KEY cell.
+   RIDING: the open lock sits BETWEEN TEMPO and KEY, so it becomes the link: while the pitch is riding
+   the tempo, two short shift-tinted bars run out from it toward the two cells it joins. */
+.keylock-btn.riding {
+  border-color: var(--shift, #fc6);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--shift, #fc6) 45%, transparent);
+}
+.keylock-btn.riding::before,
+.keylock-btn.riding::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 7px;
+  height: 2px;
+  margin-top: -5px; /* level with the icon, which sits above the kbd badge */
+  border-radius: 1px;
+  background: var(--shift, #fc6);
+  pointer-events: none;
+}
+.keylock-btn.riding::before {
+  right: 100%;
+}
+.keylock-btn.riding::after {
+  left: 100%;
+}
+/* CHAIN PULSE: a SYNC just engaged and dragged the key with the tempo — the KEY readout flashes in the
+   shift tint, twice, so the eye goes to the thing that moved without being asked to. */
+.vcell.chain-pulse {
+  animation: chain-pulse 0.45s ease-in-out 2;
+}
+@keyframes chain-pulse {
+  50% {
+    box-shadow:
+      inset 0 0 0 1px var(--shift, #fc6),
+      0 0 12px color-mix(in srgb, var(--shift, #fc6) 55%, transparent);
+  }
+}
+/* CLASH: the key the tempo carried this deck to does not sit with the other deck's (Camelot distance
+   over 1). KEY breathes in the shift tint as the suggestion; one press matches them. */
+.hw-btn.key.suggest {
+  border-color: var(--shift, #fc6);
+  color: var(--shift, #fc6);
+  animation: key-suggest 1.4s ease-in-out infinite;
+}
+@keyframes key-suggest {
+  50% {
+    box-shadow: 0 0 12px color-mix(in srgb, var(--shift, #fc6) 50%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vcell.chain-pulse,
+  .hw-btn.key.suggest {
+    animation: none;
+  }
+}

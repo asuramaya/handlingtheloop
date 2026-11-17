@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
 import { RowsStepper } from "./lib/RowsStepper";
+import { useLandscapePhone } from "../htl/state/usePhone";
 import { ToolbarHostContext } from "./lib/toolbarHost";
 import { canonicalVideoId, trackKey, type Library, type Playlist, type TrackMeta } from "@htl/library";
 import { fetchMyPlaylists, type MyPlaylist } from "@htl/media";
@@ -105,6 +106,7 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
   const panelRef = useRef<HTMLDivElement>(null);
   const dragOutside = useDragOutside(panelRef);
   const passthrough = dockMode === "center" && dragOutside;
+  const landscapePhone = useLandscapePhone();
   // The TrackTable that's the active main view (Collection / Community / a playlist) — a
   // single ref because they're mutually exclusive, so only the mounted one holds it. The
   // Explorer/Queue views don't forward a cursor yet, so the wheel no-ops there.
@@ -978,7 +980,9 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
           was a 5px-wide, 987px-tall strip sitting in the middle of the screen — an invisible
           full-height touch target on a device with no cursor to see it with. On a phone the
           sidebar is a drawer you open with ☰, not a split you drag. */}
-      {isResizable(dockMode) && (
+      {/* Sideways a phone has the width for a split, so the sidebar resizes there too (operator, 2026-11-17:
+          "let the hamburger be resizable on mobile horizontal"); its grip is finger-sized (library.css). */}
+      {(isResizable(dockMode) || landscapePhone) && (
         <DockResizer varName="--lib-side-w" measure="prev" min={150} max={340} rangeVars={["--lib-side-min", "--lib-side-max"]} />
       )}
       </>

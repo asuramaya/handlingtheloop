@@ -2572,3 +2572,29 @@ td.col-num {
 .xfader-bar.vertical .xbar-input {
   pointer-events: none;
 }
+
+/* ★ THE LIBRARY SIDEBAR RESIZES ON A PHONE ON ITS SIDE (operator, 2026-11-17: "let the hamburger be resizable
+   on mobile horizontal"). The inline splitter is a 5 px strip lit on hover, which a finger can neither see
+   nor hit: here it is a 16 px target with a visible grip in its middle, dragged like the desk's. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .library > .dock-resizer.dock-resizer-inline {
+    position: relative;
+    flex: 0 0 16px;
+    margin: 0 -6px;
+    background: transparent;
+  }
+  .library > .dock-resizer.dock-resizer-inline::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 4px;
+    height: 36px;
+    border-radius: 999px;
+    transform: translate(-50%, -50%);
+    background: color-mix(in srgb, var(--text) 32%, transparent);
+  }
+  .library > .dock-resizer.dock-resizer-inline:active::after {
+    background: var(--accent, #36c2ff);
+  }
+}

@@ -1,7 +1,8 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { SpineContext } from "../../App/spine";
-import { activeCount, bpmWindow, CAMELOT_KEYS, compatibleKeys, fmtLength, parseLength, type TrackFilter } from "./trackFilter";
+import { activeCount, bpmWindow, compatibleKeys, fmtLength, parseLength, type TrackFilter } from "./trackFilter";
 import { RangeSlider } from "./RangeSlider";
+import { CamelotWheel } from "./CamelotWheel";
 
 // ★ THE FILTERS BUTTON AND ITS PANEL (operator, 2026-11-16: "at 1600 songs the library becomes
 // impossible to nav … filter by bpm ranges and time ranges and keys … possibly replaces stemmed/cached
@@ -193,21 +194,8 @@ export function TrackFilterPanel({ filter, onChange, shown, total, deckColors }:
           </div>
           <div className="tf-row tf-row-top">
             <span className="tf-label">KEY</span>
-            <div className="tf-keys" role="group" aria-label="Keys">
-              {CAMELOT_KEYS.map((k) => {
-                const on = keys.has(k);
-                const owners = decks.filter((d) => d.key === k);
-                return (
-                  <button key={k} className={`tf-key ${on ? "on" : ""}`} aria-pressed={on} onClick={() => toggleKey(k)} title={owners.length ? `${k} — deck ${owners.map((o) => o.id).join(" & ")}` : k}>
-                    {k}
-                    {owners.map((o, i) => (
-                      <span key={o.id} className="tf-key-deck" style={{ background: o.color, right: `${2 + i * 9}px` } as CSSProperties}>
-                        {o.id}
-                      </span>
-                    ))}
-                  </button>
-                );
-              })}
+            <div className="tf-keys tf-wheel">
+              <CamelotWheel selected={keys} onToggle={toggleKey} onClear={() => set({ keys: [], match: undefined })} decks={decks.map((d) => ({ id: d.id, key: d.key, color: d.color }))} />
             </div>
           </div>
           <div className="tf-row">

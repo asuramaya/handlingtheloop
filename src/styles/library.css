@@ -2104,3 +2104,126 @@ td.col-num {
 .rs.rs-lo-top .rs-lo {
   z-index: 3;
 }
+
+/* ★ THE CAMELOT WHEEL in the filter (CamelotWheel.tsx). Each segment is tinted with its key's hue at a
+   whisper and lit full when picked; a deck's key is ringed in the deck's colour and carries the deck's
+   letter on the rim; the hub says what is picked and clears it. */
+.tf-keys.tf-wheel {
+  display: flex;
+  justify-content: center;
+}
+.cw {
+  display: block;
+  width: 100%;
+  max-width: 270px;
+  height: auto;
+  overflow: visible;
+  user-select: none;
+}
+.cw-seg {
+  cursor: pointer;
+  outline: none;
+}
+.cw-seg path {
+  fill: hsl(var(--h) 70% var(--l) / 0.16);
+  stroke: var(--panel, #101216);
+  stroke-width: 1.5;
+  transition: fill 0.12s;
+}
+.cw-seg:hover path,
+.cw-seg:focus-visible path {
+  fill: hsl(var(--h) 70% var(--l) / 0.34);
+}
+.cw-seg text {
+  fill: color-mix(in srgb, var(--text) 62%, transparent);
+  font-size: 9px;
+  font-weight: 800;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+.cw-seg.on path {
+  fill: hsl(var(--h) 75% var(--l) / 0.85);
+}
+.cw-seg.on text {
+  fill: #06080c;
+}
+/* A deck's own key: the whole segment ringed in the deck's colour. */
+.cw-seg.deck path {
+  stroke: var(--deck);
+  stroke-width: 2.5;
+  paint-order: stroke;
+}
+.cw-seg.deck text {
+  fill: var(--text);
+}
+.cw-seg.deck.on text {
+  fill: #06080c;
+}
+.cw-badge rect {
+  fill: var(--deck);
+  stroke: var(--panel, #101216);
+  stroke-width: 1.5;
+}
+.cw-badge text {
+  fill: #06080c;
+  font-size: 10px;
+  font-weight: 900;
+}
+.cw-hub {
+  cursor: pointer;
+  outline: none;
+}
+.cw-hub circle {
+  fill: var(--panel-2);
+  stroke: var(--line);
+}
+.cw-hub text {
+  fill: var(--muted);
+  font-size: 8.5px;
+  font-weight: 700;
+}
+.cw-hub.on text {
+  fill: var(--text);
+}
+.cw-hub .cw-hub-sub {
+  font-size: 7px;
+  fill: var(--muted);
+}
+.cw-hub:hover circle,
+.cw-hub:focus-visible circle {
+  stroke: var(--accent);
+}
+@media (pointer: coarse) {
+  .cw {
+    max-width: 320px;
+  }
+}
+
+/* Two decks at one tempo: ONE tick, split in both colours, labelled "A·B". */
+.rs-mark.merged {
+  background: linear-gradient(var(--mark) 50%, var(--mark2) 50%);
+}
+.rs-mark.merged .rs-mark-label {
+  color: var(--text);
+}
+
+/* ★ THE LIST SAYS WHICH DECK A TRACK MIXES INTO, quietly (TrackTable mixTempo / mixKey): a 2 px bar
+   along the foot of the BPM cell (tempo in the deck's window) or the KEY cell (key that mixes), in the
+   deck's colour; split when it suits both. */
+.track-table td.col-bpm.mixes,
+.track-table td.col-key.mixes {
+  position: relative;
+}
+.track-table td.col-bpm.mixes::after,
+.track-table td.col-key.mixes::after {
+  content: "";
+  position: absolute;
+  left: 18%;
+  right: 18%;
+  bottom: 3px;
+  height: 2px;
+  border-radius: 1px;
+  background: linear-gradient(90deg, var(--mix1) 50%, var(--mix2) 50%);
+  opacity: 0.85;
+  pointer-events: none;
+}

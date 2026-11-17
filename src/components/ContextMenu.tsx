@@ -7,6 +7,13 @@ import { SHEET_QUERY, useMediaQuery } from "../htl/state/usePhone";
 // deck's bank) gets, on a phone, a menu laid exactly over that section instead of one hung off the cursor,
 // and every flyout from it laid over the same box, one on top of the next, with a back arrow in its head
 // that closes it. Drill-down, not cascade: there is no room beside a phone's menu for a second one.
+// ★ ON A DESK, THE SAME PAGES IN A POPOVER (operator, 2026-11-17: "make desktop effect menu look and feel
+// more like mobile but as a flyover, makes way more sense"). A covering menu on a desk opens at the cursor
+// as one box of fixed size, and every page drilled into from it (a section, an effect's presets) lands in
+// that same box with the same foot: back, Default, the verbs. No second window hung beside the first.
+const DRILL_W = 280;
+const DRILL_H = 380;
+let drillBox: { left: number; top: number; w: number; h: number } | null = null;
 const coverRect = (sel: string | undefined) => {
   if (!sel) return null;
   const el = document.querySelector(sel);
@@ -37,7 +44,7 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
   const box = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number; flipped: boolean; w?: number; h?: number } | null>(null);
   const phone = useMediaQuery(SHEET_QUERY);
-  const covering = phone && !!cover;
+  const covering = !!cover; // a phone covers the section; a desk drills in a fixed popover
   // ★ FLIP, THEN CLAMP. A menu opens at the cursor, and a cursor near the right edge of a deck
   // column (or near the bottom of the viewport) puts most of the menu somewhere it cannot be
   // read — the COMP bank ran off the screen with half its presets past the edge. So: measure
@@ -77,11 +84,13 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
-    const sec = covering ? coverRect(cover) : null;
+    const sec = covering && phone ? coverRect(cover) : null;
     if (sec) return setPos({ left: sec.left, top: sec.top, flipped: false, w: sec.width, h: sec.height });
-    const r = el.getBoundingClientRect();
     const vw = window.innerWidth, vh = window.innerHeight;
     const M = 6; // never touch the edge
+    const drill = covering && !phone;
+    const measured = el.getBoundingClientRect();
+    const r = drill ? { width: Math.min(DRILL_W, vw - 2 * M), height: Math.min(DRILL_H, vh - 2 * M) } : measured;
     let left = x;
     const flipped = x + r.width > vw - M;
     if (flipped) left = x - r.width; // flip to the cursor's left
@@ -89,8 +98,12 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
     let top = y;
     if (y + r.height > vh - M) top = y - r.height; // flip above the cursor
     top = Math.max(M, Math.min(top, vh - r.height - M));
+    if (drill) {
+      drillBox = { left, top, w: r.width, h: r.height };
+      return setPos({ left, top, flipped, w: r.width, h: r.height });
+    }
     setPos({ left, top, flipped });
-  }, [x, y, children, covering, cover]);
+  }, [x, y, children, covering, cover, phone]);
   return (
     <>
       <div className={`fx-menu-backdrop ${layer ? `layer-${layer}` : ""}`} onClick={onClose} onContextMenu={(e) => { e.preventDefault(); onClose(); }} />
@@ -130,8 +143,13 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
             <div className="fx-menu-body">{children}</div>
             {/* ★ THE FOOT HOLDS THE VERBS (operator, 2026-11-17: "move the top row of 4 buttons to the footer
                 and let the default button take half the space on the left, spread the rest equally"). */}
-            {(chin != null || (acts && acts.length > 0)) && (
+            {/* ★ THE FOOT IS ON EVERY PAGE, back arrow first (operator, 2026-11-17: "back arrow and footer strip
+                need to be global"): on the first page back closes the menu, on a drilled page it returns. */}
+            {(
               <div className="fx-menu-foot">
+                <button className="fx-act fx-menu-back" aria-label="Back" title="Back" onClick={onClose}>
+                  ‹
+                </button>
                 {chin != null && <div className="fx-menu-chin">{chin}</div>}
                 {acts && acts.length > 0 && (
                   <span className="fx-menu-acts">
@@ -207,7 +225,7 @@ export function MenuFly({
   const box = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number; leftward: boolean; w?: number; h?: number } | null>(null);
   const phone = useMediaQuery(SHEET_QUERY);
-  const covering = phone && !!cover;
+  const covering = !!cover;
   // Same flip-then-clamp as Menu, for the same reason: a deck column is ~450 px and there are two
   // of them, so the side with room is frequently the LEFT one. ★ The PREFERRED side is the one the
   // parent window went (anchor.dir): a cascade that has turned left keeps fanning left, away from
@@ -215,8 +233,10 @@ export function MenuFly({
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
-    const sec = covering ? coverRect(cover) : null;
+    const sec = covering && phone ? coverRect(cover) : null;
     if (sec) return setPos({ left: sec.left, top: sec.top, leftward: false, w: sec.width, h: sec.height });
+    // On a desk, a covering page lands in the box its menu opened (drillBox).
+    if (covering && !phone && drillBox) return setPos({ left: drillBox.left, top: drillBox.top, leftward: false, w: drillBox.w, h: drillBox.h });
     const r = el.getBoundingClientRect();
     const vw = window.innerWidth, vh = window.innerHeight;
     const M = 6, GAP = 4;
@@ -227,14 +247,14 @@ export function MenuFly({
     left = Math.max(M, Math.min(left, vw - r.width - M));
     const top = Math.max(M, Math.min(anchor.top - 6, vh - r.height - M));
     setPos({ left, top, leftward });
-  }, [anchor.left, anchor.right, anchor.top, anchor.dir, children, covering, cover]);
+  }, [anchor.left, anchor.right, anchor.top, anchor.dir, children, covering, cover, phone]);
   return (
     <div
       ref={box}
       className={`fx-palette fx-preset-menu fx-menu-fly ${layer ? `layer-${layer}` : ""} ${inert ? "inert" : ""} ${pos?.leftward ? "fly-left" : ""} ${covering ? "fx-menu-cover" : ""}`}
       role="menu"
       onMouseEnter={onEnter}
-      onMouseLeave={onLeave}
+      onMouseLeave={covering ? undefined : onLeave}
       style={
         // ★ IT SIZES TO ITS OWN CONTENT. It used to carry `minWidth: <the opening menu's measured
         // width>` so the pair "read as one object at two sizes" — but a window of three short chain

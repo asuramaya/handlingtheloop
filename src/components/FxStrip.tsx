@@ -106,6 +106,10 @@ function flyFrom(el: HTMLElement): { anchor: FlyAnchor } {
   return { anchor: { left: menu?.left ?? r.left, right: menu?.right ?? r.right, top: r.top, dir } };
 }
 
+// The effect menus DRILL DOWN on every device (ContextMenu, cover): a section or an effect's presets opens
+// as a page in the menu's own box, by a click / tap, never by hovering past a row.
+const DRILL_MENUS = true;
+
 export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls, onSelect, onOpenFx, fxPageOpen, onCloseFx, ctlRef, locked = false }: FxStripProps) {
   // On a phone this strip's menus take over the deck's controls (ContextMenu, cover).
   const coverSel = `.bank[data-deck="${id}"]`;
@@ -1402,22 +1406,22 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
   // closes them at all in that case. The peek is a KEEP for the chain one: it opens from a row
   // inside that window, and closing its parent out from under it is the same bug inverted.
   useHoverDismiss(
-    presetFly && !board && !rowMenu && presetDrag.from == null && sectionDrag.from == null ? `pfly:${presetFly.at}` : null,
+    !DRILL_MENUS && presetFly && !board && !rowMenu && presetDrag.from == null && sectionDrag.from == null ? `pfly:${presetFly.at}` : null,
     [".fx-menu-fly", `[data-fly-row="fx:${presetFly?.at ?? -1}"]`],
     () => setPresetFly(null),
   );
   useHoverDismiss(
-    chainFly && !chainRowMenu && !rowMenu && chainTopDrag.from == null && chainSectionDrag.from == null ? `cfly:${chainFly.at}` : null,
+    !DRILL_MENUS && chainFly && !chainRowMenu && !rowMenu && chainTopDrag.from == null && chainSectionDrag.from == null ? `cfly:${chainFly.at}` : null,
     [".fx-menu-fly", `[data-fly-row="chain:${chainFly?.at ?? -1}"]`],
     () => setChainFly(null),
   );
   useHoverDismiss(
-    addHover && !addFly && !board ? `add:${addHover.kind}` : null,
+    !DRILL_MENUS && addHover && !addFly && !board ? `add:${addHover.kind}` : null,
     [".fx-menu-fly", `[data-add-row="${addHover?.kind ?? ""}"]`],
     () => setAddHover(null),
   );
   useHoverDismiss(
-    addFly && !board ? `addfly:${addFly.at}` : null,
+    !DRILL_MENUS && addFly && !board ? `addfly:${addFly.at}` : null,
     [".fx-menu-fly", `[data-addfly-row="add:${addFly?.at ?? -1}"]`],
     () => setAddFly(null),
   );
@@ -1771,7 +1775,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
                   // …and not while EITHER drag runs: a heading that re-targets the open flyout
                   // mid-drag would also re-target the source group a flyout drop reads from, so
                   // the row would be taken out of whichever section you last passed over.
-                  onMouseEnter={(e) => { const el = e.currentTarget; aimEnter(el, () => { if (!rowMenu && presetDrag.from == null && sectionDrag.from == null) setPresetFly({ at: i, name: r.name, ...flyFrom(el) }); }); }}
+                  onMouseEnter={(e) => { if (DRILL_MENUS) return; const el = e.currentTarget; aimEnter(el, () => { if (!rowMenu && presetDrag.from == null && sectionDrag.from == null) setPresetFly({ at: i, name: r.name, ...flyFrom(el) }); }); }}
                   {...presetDrag.bind(i)}
                   {...presetDrag.foreign(String(i))}
                   {...longRow.bind({ kind: menuDev.kind, path: [i] as FxPath, group: true, name: r.name, factory: false })}
@@ -1861,7 +1865,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
                     <div
                       data-fly-row={`chain:${i}`}
                       className={`fx-preset-row fx-section-row ${chainFly?.at === i ? "hot" : ""} ${chainTopDrag.onto === String(i) || (chainSectionDrag.onto === String(i) && chainFly?.at !== i) ? "drop" : ""} ${chainTopDrag.from === i ? "reorder-source" : ""}`}
-                      onMouseEnter={(e) => { if (chainRowMenu || chainTopDrag.from != null || chainSectionDrag.from != null) return; const el = e.currentTarget; aimEnter(el, () => { dropPeek(true); setChainFly({ at: i, name: r.name, ...flyFrom(el) }); }); }}
+                      onMouseEnter={(e) => { if (DRILL_MENUS || chainRowMenu || chainTopDrag.from != null || chainSectionDrag.from != null) return; const el = e.currentTarget; aimEnter(el, () => { dropPeek(true); setChainFly({ at: i, name: r.name, ...flyFrom(el) }); }); }}
                       {...chainTopDrag.bind(i)}
                       {...chainTopDrag.foreign(String(i))}
                       {...longRow.bind({ kind: CHAIN_KIND, path: [i] as FxPath, group: true, name: r.name, factory: false })}
@@ -2016,7 +2020,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
           stems are shown always, unlike the picker on the chip: this is a description, not a
           control, and a manifest may state a fact the deck cannot act on yet. */}
       {chainMenu && chainPeek && chainRowMenu == null && (
-        <MenuFly cover={coverSel} layer={3} anchor={chainPeek.anchor} head={chainPeek.preset.name} onEnter={() => { holdPeek(); setChainPeek(chainPeek); }} onLeave={() => dropPeek(true)}>
+        <MenuFly layer={3} anchor={chainPeek.anchor} head={chainPeek.preset.name} onEnter={() => { holdPeek(); setChainPeek(chainPeek); }} onLeave={() => dropPeek(true)}>
           <div className="fly-stems">
             <span className="fly-key">Stems</span>
             <span className="fx-chain-src">
@@ -2087,7 +2091,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
                 data-add-row={k}
                 className={`fx-palette-item ${addHover?.kind === k ? "hot" : ""} ${bc("a", others.indexOf(k))}`}
                 role="menuitem"
-                onMouseEnter={(e) => { const el = e.currentTarget; aimEnter(el, () => { if (has) openFly(el); else { setAddHover(null); setAddFly(null); } }); }}
+                onMouseEnter={(e) => { if (DRILL_MENUS) return; const el = e.currentTarget; aimEnter(el, () => { if (has) openFly(el); else { setAddHover(null); setAddFly(null); } }); }}
                 onClick={() => { addDeviceToChain(k); setAddMenu(null); setAddHover(null); setAddFly(null); }}
               >
                 {KIND_LABEL[k] ?? k.toUpperCase()}
@@ -2142,7 +2146,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
                 key={`as:${i}:${r.name}`}
                 data-addfly-row={`add:${i}`}
                 className={`fx-preset-row fx-section-row ${addFly?.at === i ? "hot" : ""}`}
-                onMouseEnter={(e) => { const el = e.currentTarget; aimEnter(el, () => setAddFly({ at: i, name: r.name, ...flyFrom(el) })); }}
+                onMouseEnter={(e) => { if (DRILL_MENUS) return; const el = e.currentTarget; aimEnter(el, () => setAddFly({ at: i, name: r.name, ...flyFrom(el) })); }}
               >
                 <button className={`fx-palette-item fx-section-name ${bc("af", i)}`} role="menuitem" title={`${r.name} — ${r.items.length} preset${r.items.length === 1 ? "" : "s"}`} onClick={(e) => setAddFly({ at: i, name: r.name, ...flyFrom(e.currentTarget.parentElement as HTMLElement) })}>
                   <i className="fx-section-n">{r.items.length}</i>

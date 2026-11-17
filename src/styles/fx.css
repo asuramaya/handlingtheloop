@@ -4105,3 +4105,29 @@ body:not(.no-glow) .fx-mix-fill::after {
 .dev-mic .dev-icon {
   transform: translateY(1px);
 }
+
+/* Default in the foot is a BUTTON, not a row (operator, 2026-11-17: "make default look more like a button"):
+   outlined, filled, centred, the verbs' height. */
+.fx-menu-foot > .fx-menu-chin > :is(button, .fx-palette-item) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel-2, #15171c));
+  color: var(--text);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.fx-menu-foot > .fx-menu-chin > :is(button, .fx-palette-item):hover {
+  background: color-mix(in srgb, var(--accent) 22%, var(--panel-2, #15171c));
+}
+/* "Stems loading" stays centred in its row when the sideways row rules stretch the stem row's items. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .stage .decks-row .bank-main > .stems-row.stems-pending {
+    align-items: center;
+    justify-content: center;
+  }
+}

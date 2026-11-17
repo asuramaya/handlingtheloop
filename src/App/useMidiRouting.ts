@@ -777,11 +777,11 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
           libRef.current?.toggleSourceNav();
           break;
         case "selectorHold":
-          // HOLD the browse encoder → close the library and hand the board back to the decks. The
-          // press that started the hold already flipped tracks↔sources; reset that so the library
-          // reopens on the track list, where the next spin is expected to land.
-          libRef.current?.setSourceNav(false);
-          closeLibrary();
+          // HOLD the browse encoder → close the library and hand the board back to the decks. The press
+          // that started the hold is undone first (its flip, or its opening), so the library reopens on
+          // the side you were on (operator, 2026-11-17: it "does not remember whether I was in the
+          // hamburger or the list screen").
+          if (libRef.current?.holdSelector() ?? true) closeLibrary();
           break;
         case "browse":
           // Browse encoder → step the library row cursor (opens the panel if it was shut).

@@ -77,6 +77,9 @@ export interface LibraryHandle {
   load: (deck: "A" | "B") => void; // load the cursor row onto a deck
   toggleSourceNav: () => void; // encoder PRESS: jump the cursor between track list and sources
   setSourceNav: (on: boolean) => void; // keyboard ← / →: put the cursor on the sources / the tracks
+  /** The encoder was HELD: undo what its press did (the flip, or the opening) and say whether the
+   *  library should now close. */
+  holdSelector: () => boolean;
 }
 
 export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(function LibraryPanel({
@@ -116,6 +119,7 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
   // Browse cursor target: the track list, or the source list (Collection / Community /
   // playlists) in the sidebar. The encoder PRESS flips between them (rekordbox tree/list).
   const [sourceNav, setSourceNav] = useState(false);
+  const pressDid = useRef<"opened" | "flipped" | null>(null); // what the last select-button press did
   // ＋ Queue / ↑ Play next on every track row — the obvious "play later" alongside Load A/B.
   // ALWAYS exposed; queueEdit self-gates the BEHAVIOUR (host/co-DJ → real edit, anon listener →
   // gated song request, otherwise no-op), so the action is never silently missing for a role.
@@ -474,16 +478,34 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
         }
       },
       load: (deck: "A" | "B") => activeTableRef.current?.loadCursor(deck),
+      // ★ THE SELECT BUTTON REMEMBERS WHERE YOU WERE (operator, 2026-11-17: "opening and closing the library
+      // using the flx select button does not remember whether I was in the hamburger or the list screen
+      // ... the long press breaks the flow"). A press on a CLOSED library only opens it, on whichever
+      // side you left it; a press on an open one flips tracks <-> sources. A hold starts with a press, so
+      // holdSelector undoes exactly what that press did before the hold closes the library: the side you
+      // were on is kept for next time instead of being reset to the track list.
       toggleSourceNav: () => {
-        onOpenChange(true);
+        if (!open) {
+          pressDid.current = "opened";
+          onOpenChange(true);
+          return;
+        }
+        pressDid.current = "flipped";
         setSourceNav((v) => !v);
+      },
+      holdSelector: () => {
+        const did = pressDid.current;
+        pressDid.current = null;
+        if (did === "opened") return false; // the press opened it: a hold from closed leaves it open
+        if (did === "flipped") setSourceNav((v) => !v);
+        return true;
       },
       setSourceNav: (on: boolean) => {
         onOpenChange(true);
         setSourceNav(on);
       },
     }),
-    [onOpenChange, sourceNav, browseSources, view, auto, searchView],
+    [onOpenChange, open, sourceNav, browseSources, view, auto, searchView],
   );
 
   const [dialog, setDialog] = useState<DialogState>(null);

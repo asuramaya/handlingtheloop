@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { stepBend, type BendState } from "./bendPhysics";
+import { RING_BEND, stepBend, type BendState } from "./bendPhysics";
 
 const P = { gain: 6, decay: 0.18, max: 0.6 }; // Deck's BEND_GAIN / BEND_DECAY / BEND_MAX
 const DT = 1 / 60;
@@ -56,6 +56,39 @@ describe("stepBend: the ring bends the tempo like a turning flywheel, not a tick
     const fwd = run(new Array(30).fill(0.1 * DT)).at(-1)!;
     const back = run(new Array(12).fill(-0.1 * DT), fwd).at(-1)!;
     expect(back.bend).toBeLessThan(0);
+  });
+
+  // ★ THE DECK'S OWN TUNING, AT THE DEFAULT ±8 % RANGE (operator, 2026-11-17: the ring "immediately goes
+  // to max slow/speed, no … room for nudging or in-between states"). One FLX4 tick is 2.5 ms of roll.
+  it("at the deck's tuning, slow, medium and fast turns give three different bends, and only a spin nears the range", () => {
+    const deckP = { ...RING_BEND, max: 0.08 };
+    const settle = (rateSecPerSec: number) => {
+      let s: BendState = { bend: 0, ringVel: 0 };
+      for (let i = 0; i < 120; i++) s = stepBend(s, rateSecPerSec * DT, DT, deckP);
+      return s.bend;
+    };
+    const slow = settle(0.1); // a drift: ~1/18 turn a second
+    const nudge = settle(0.45); // an unhurried eighth-turn over half a second
+    const spin = settle(3.6); // two turns a second
+    expect(slow).toBeGreaterThan(0.005);
+    expect(slow).toBeLessThan(0.02);
+    expect(nudge).toBeGreaterThan(slow * 2);
+    expect(nudge).toBeLessThan(0.08 * 0.75); // an in-between state, not the wall (was clamped at 0.08)
+    expect(spin).toBeGreaterThan(0.08 * 0.9);
+    expect(spin).toBeLessThan(0.08);
+  });
+  it("at the deck's tuning, an eighth-turn nudge moves the track tens of milliseconds, not a beat", () => {
+    const deckP = { ...RING_BEND, max: 0.08 };
+    const roll = 0.225; // an eighth of a turn: 90 ticks
+    const frames = 30; // over half a second
+    let s: BendState = { bend: 0, ringVel: 0 };
+    let travel = 0;
+    for (let i = 0; i < 600; i++) {
+      s = stepBend(s, i < frames ? roll / frames : 0, DT, deckP);
+      travel += s.bend * DT;
+    }
+    expect(travel).toBeGreaterThan(0.015);
+    expect(travel).toBeLessThan(0.045); // was ~0.12 s at gain 3
   });
 
   it("CONTROL: never exceeds the clamp, and comes fully to rest (zero) when left alone", () => {

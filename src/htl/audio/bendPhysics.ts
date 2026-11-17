@@ -38,13 +38,32 @@ export interface BendParams {
 // of roll) pushed the track ~2.7 ms: a slow eighth-turn nudge moved it ~243 ms, half a beat at 128
 // bpm, which is a correction you overshoot. At 3 a tick is ~1.35 ms, an eighth turn ~120 ms and a
 // full turn ~1 s. Settings ▸ Turntable ▸ Ring bend (0.25–2×) still scales it either way.
-export const RING_BEND = { gain: 3, decay: 0.18, max: 0.6 } as const;
+// ★ GAIN 3 → 0.4, DECAY 0.18 → 0.3, A SOFT CEILING (operator, 2026-11-17: "the outer jog wheel is super
+// sensitive so it immediately goes to max slow/speed, no momentum or room for nudging or in-between
+// states"). The steady push is gain × decay × ring speed: at 3 × 0.18 an unhurried eighth-turn nudge
+// (~0.45 rate-s/s) asked for ~24 % of tempo, and the clamp — the deck's TEMPO RANGE, ±8 % by default —
+// cut it flat, so nearly every turn was the wall and nothing lived between "off" and "max". Now the
+// product is 0.12: the same nudge pushes ~5 %, a slow drift ~1-2 %, and only a fast spin nears the
+// range; an eighth turn moves the track ~27 ms (was ~120 ms), a correction you can land. The longer
+// decay and the slower ring inertia below (60 ms, was 35) are the momentum: the push builds as the ring gets going and
+// eases home over ~0.3 s. The range is approached through a knee (softLimit), never slammed into.
+export const RING_BEND = { gain: 0.4, decay: 0.3, max: 0.6 } as const;
 
 /** The ring's inertia: how quickly a change in turning speed shows up in the velocity estimate.
- *  Long enough to absorb a 1 ms-clock tick burst, short enough to feel immediate. */
-export const RING_TAU = 0.035;
+ *  Long enough to absorb a tick burst and give the push a build-up you can feel, short enough that a
+ *  turn still answers inside a few frames. (Was 35 ms: the push arrived all at once.) */
+export const RING_TAU = 0.06;
 
-const clamp = (v: number, m: number) => (v > m ? m : v < -m ? -m : v);
+/** Linear up to KNEE of the limit, then easing into it: in-between bends stay exactly proportional,
+ *  and a hard turn approaches the limit instead of hitting it. */
+const KNEE = 0.5;
+function softLimit(v: number, m: number): number {
+  const a = Math.abs(v);
+  const k = KNEE * m;
+  if (a <= k) return v;
+  const room = m - k;
+  return Math.sign(v) * (k + room * Math.tanh((a - k) / room));
+}
 
 /** One frame of ring physics. `rolled` = normalised roll distance accumulated since the last step
  *  (track-seconds ÷ rate), `dt` = frame time in seconds. */
@@ -52,9 +71,12 @@ export function stepBend(s: BendState, rolled: number, dt: number, p: BendParams
   if (dt <= 0) return s;
   const inst = rolled / dt;
   const ringVel = s.ringVel + (inst - s.ringVel) * (1 - Math.exp(-dt / RING_TAU));
-  // Exact step of d(bend)/dt = gain·ringVel − bend/decay with ringVel held over the frame.
+  // Exact step of d(bend)/dt = (target − bend)/decay with ringVel held over the frame, where the target
+  // is the linear model's steady state, gain·decay·ringVel, through the soft ceiling. Below the knee
+  // this is exactly the old d(bend)/dt = gain·ringVel − bend/decay.
   const e = Math.exp(-dt / p.decay);
-  let bend = clamp(s.bend * e + p.gain * ringVel * p.decay * (1 - e), p.max);
+  const target = softLimit(p.gain * ringVel * p.decay, p.max);
+  let bend = target + (s.bend - target) * e;
   let rv = ringVel;
   if (Math.abs(bend) < 1e-4 && Math.abs(rv) < 1e-4) {
     bend = 0;

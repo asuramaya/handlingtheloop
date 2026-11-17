@@ -1703,9 +1703,10 @@ td.col-num {
   opacity: 0.7;
 }
 
-/* ★ THE ADVANCED FILTER (TrackFilterPanel, operator 2026-11-16: "filter by bpm ranges and time ranges
-   and keys … possibly replaces stemmed/cached standalone buttons"). One chip in the filter field where
-   Cached / Stemmed were, with the count of conditions on it; the panel drops from it. */
+/* ★ THE ADVANCED FILTER (TrackFilterPanel; operator 2026-11-16 / 2026-11-17: "a perfectly balanced
+   feng shui menu", "the spill into a second line doesn't look good"). Every row is the same four
+   columns — label · control · values · toggle — so labels, sliders, numbers and the ½·2× all sit on
+   their own verticals and nothing wraps. On a touch screen everything grows to finger size. */
 .tt-filters {
   position: relative;
   display: inline-flex;
@@ -1728,103 +1729,258 @@ td.col-num {
   line-height: 1.4;
 }
 .tt-filters-panel {
+  --tf-label: 56px;
+  --tf-vals: 104px;
+  --tf-toggle: 40px;
+  --tf-gap: 10px;
+  --tf-font: 12px;
+  --tf-h: 26px;
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
   z-index: 8;
-  width: min(380px, calc(100vw - 32px));
-  padding: 10px 12px;
+  width: min(440px, calc(100vw - 24px));
+  padding: 14px 14px 12px;
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 12px;
   background: var(--panel, #101216);
   border: 1px solid var(--line);
-  border-radius: 10px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
-  font-size: 12px;
+  border-radius: 12px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
+  font-size: var(--tf-font);
   color: var(--text);
   text-transform: none;
   letter-spacing: normal;
 }
 .tf-row {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: var(--tf-label) minmax(0, 1fr) var(--tf-vals) var(--tf-toggle);
   align-items: center;
-  gap: 6px;
+  column-gap: var(--tf-gap);
+}
+/* MATCH, KEY and POOL span the control, values and toggle columns as one. */
+.tf-row > .tf-match,
+.tf-row > .tf-keys,
+.tf-row > .tf-pool {
+  grid-column: 2 / -1;
+}
+.tf-row-top {
+  align-items: start;
+}
+.tf-row-top > .tf-label {
+  padding-top: 6px;
 }
 .tf-label {
-  flex: 0 0 54px;
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.09em;
   color: var(--muted);
 }
-.tf-num {
-  width: 4.6em;
-  padding: 4px 6px;
-  border: 1px solid var(--line);
+
+/* MATCH — the primaries: one button per deck, in the deck's colour when on. */
+.tf-match {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.tf-deck {
+  --deck: var(--accent);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: calc(var(--tf-h) + 8px);
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--deck) 45%, var(--line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--deck) 8%, var(--panel-2));
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.tf-deck:hover {
+  border-color: var(--deck);
+}
+.tf-deck.on {
+  border-color: var(--deck);
+  background: color-mix(in srgb, var(--deck) 26%, var(--panel-2));
+  box-shadow: 0 0 10px color-mix(in srgb, var(--deck) 35%, transparent);
+}
+.tf-deck-id {
+  display: grid;
+  place-items: center;
+  width: 1.7em;
+  height: 1.7em;
+  border-radius: 5px;
+  background: var(--deck);
+  color: #06080c;
+  font-weight: 800;
+}
+.tf-deck-info {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tf-deck-sep {
+  margin: 0 5px;
+  color: var(--muted);
+}
+
+/* TEMPO / LENGTH — the two-handle slider (RangeSlider). */
+.rs {
+  position: relative;
+  display: block;
+  height: var(--tf-h);
+}
+.rs-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text) 14%, transparent);
+}
+.rs-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--lo);
+  right: calc(100% - var(--hi));
+  border-radius: 2px;
+  background: var(--match, var(--accent));
+}
+.rs-mark {
+  position: absolute;
+  top: -5px;
+  width: 2px;
+  height: 14px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--mark);
+}
+.rs-mark-label {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--mark);
+}
+.rs-in {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  background: none;
+  pointer-events: none; /* only the handles take the pointer, so the two inputs can share the track */
+  -webkit-appearance: none;
+  appearance: none;
+}
+.rs-in::-webkit-slider-runnable-track {
+  background: none;
+  height: 100%;
+}
+.rs-in::-moz-range-track {
+  background: none;
+}
+.rs-in::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  pointer-events: auto;
+  width: 16px;
+  height: 16px;
+  margin-top: calc((var(--tf-h) - 16px) / 2);
+  border-radius: 50%;
+  border: 2px solid var(--match, var(--accent));
+  background: var(--panel, #101216);
+  cursor: grab;
+}
+.rs-in::-moz-range-thumb {
+  pointer-events: auto;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--match, var(--accent));
+  background: var(--panel, #101216);
+  cursor: grab;
+}
+.rs-in:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.tf-vals {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.tf-val {
+  width: 0;
+  flex: 1;
+  height: var(--tf-h);
+  padding: 0 4px;
+  border: 1px solid transparent;
   border-radius: 6px;
   background: var(--panel-2);
   color: var(--text);
   font: inherit;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
-.tf-num:focus {
+.tf-val::placeholder {
+  color: var(--muted);
+  font-weight: 500;
+}
+.tf-val:focus {
   outline: none;
   border-color: var(--accent);
 }
-.tf-num.bad {
+.tf-val.bad {
   border-color: #ff6b6b;
 }
-.tf-dash,
-.tf-unit {
+.tf-dash {
   color: var(--muted);
 }
-.tf-unit {
-  font-size: 10px;
-  margin-right: 2px;
-}
-.tf-preset {
-  padding: 3px 8px;
+.tf-toggle {
+  height: var(--tf-h);
+  padding: 0;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: 6px;
   background: none;
-  color: var(--text);
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.tf-preset:hover:not(:disabled) {
-  border-color: var(--accent);
-}
-.tf-preset:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-.tf-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
   color: var(--muted);
-  font-size: 11px;
+  font: inherit;
+  font-size: 0.92em;
+  font-weight: 700;
   cursor: pointer;
 }
-/* The Camelot wheel, flat: minor (A) across the top, major (B) under it, same number in one column. */
+.tf-toggle.on {
+  border-color: var(--accent);
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+/* KEY — the Camelot wheel, flat: minor (A) above major (B), one number per column. A deck's own key
+   wears that deck's letter in its colour, top right. */
 .tf-keys {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
   gap: 3px;
 }
 .tf-key {
-  padding: 4px 0;
+  position: relative;
+  height: var(--tf-h);
+  padding: 0;
   border: 1px solid var(--line);
   border-radius: 5px;
   background: var(--panel-2);
   color: var(--muted);
   font: inherit;
-  font-size: 10px;
+  font-size: 0.85em;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
@@ -1833,20 +1989,93 @@ td.col-num {
   color: var(--text);
 }
 .tf-key.on {
-  background: color-mix(in srgb, var(--accent) 22%, var(--panel-2));
-  border-color: var(--accent);
+  background: color-mix(in srgb, var(--match, var(--accent)) 24%, var(--panel-2));
+  border-color: var(--match, var(--accent));
   color: var(--text);
+}
+.tf-key-deck {
+  position: absolute;
+  top: -5px;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  color: #06080c;
+  font-size: 7px;
+  font-weight: 900;
+  line-height: 9px;
+  text-align: center;
+}
+
+.tf-pool {
+  display: flex;
+  gap: 8px;
 }
 .tf-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-top: 7px;
+  padding-top: 10px;
   border-top: 1px solid var(--line);
 }
 .tf-count {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+}
+.tf-clear {
+  height: var(--tf-h);
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.tf-clear:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* A FINGER, NOT A CURSOR: on touch every target grows (operator: "work on the scale and size of the
+   filter menu on mobile"). The panel takes nearly the whole width; the grid keeps its verticals. */
+@media (pointer: coarse) {
+  .tt-filters-panel {
+    --tf-label: 52px;
+    --tf-vals: 112px;
+    --tf-toggle: 46px;
+    --tf-font: 14px;
+    --tf-h: 36px;
+    width: calc(100vw - 24px);
+    max-width: 480px;
+    padding: 16px;
+    gap: 16px;
+  }
+  /* The 24 keys need the whole width on a phone (beside their label "10A 11A 12A" ran together): the
+     label goes above, the grid spans the row. */
+  .tf-row-top > .tf-label {
+    grid-column: 1 / -1;
+    padding: 0 0 6px;
+  }
+  .tf-row > .tf-keys {
+    grid-column: 1 / -1;
+    gap: 4px;
+  }
+  .tf-key {
+    font-size: 12px;
+  }
+  .rs-in::-webkit-slider-thumb {
+    width: 26px;
+    height: 26px;
+    margin-top: calc((var(--tf-h) - 26px) / 2);
+  }
+  .rs-in::-moz-range-thumb {
+    width: 24px;
+    height: 24px;
+  }
+  .tf-pool .tt-chip {
+    padding: 8px 12px;
+    font-size: 13px;
+  }
 }
 
 /* ★ THE INLINE COVER IS RESIZABLE (operator, 2026-11-17: "let the art be resizable in this mode too").
@@ -1866,4 +2095,12 @@ td.col-num {
     width: var(--tt-thumb-w, 50px);
     max-width: 45%;
   }
+}
+
+/* RangeSlider: the handle that can still move sits on top when the two overlap. */
+.rs .rs-hi {
+  z-index: 2;
+}
+.rs.rs-lo-top .rs-lo {
+  z-index: 3;
 }

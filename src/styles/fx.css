@@ -3865,3 +3865,32 @@ body:not(.no-glow) .fx-mix-fill::after {
     background: color-mix(in srgb, #ff5d73 40%, transparent);
   }
 }
+
+/* ★ MENUS AT FINGER SIZE (operator, 2026-11-17: "the tap/click menus on mobile they read too small").
+   The shared menu (ContextMenu.tsx: the track Load menu, the file menu, the playlist menu, the FX preset
+   menus) was sized for a cursor: 11 px rows ~25 px tall and 20 × 18 px ✎ / ✕ verbs. On a touch screen
+   every row is ≥ 44 px (the platform's minimum target), the text 15 px, the verbs 40 px squares. */
+@media (pointer: coarse) {
+  .fx-preset-menu .fx-palette-item {
+    min-height: 44px;
+    padding: 11px 14px;
+    font-size: 15px;
+  }
+  .fx-preset-menu .fx-preset-head {
+    min-height: 40px;
+    font-size: 14px;
+  }
+  .fx-preset-menu .fx-act {
+    width: 40px;
+    height: 40px;
+    font-size: 16px;
+    border-radius: 8px;
+  }
+  .fx-preset-menu .ctx-label {
+    font-size: 12px;
+    padding-top: 6px;
+  }
+  .fx-preset-menu {
+    min-width: min(260px, calc(100vw - 32px));
+  }
+}

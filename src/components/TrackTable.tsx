@@ -652,7 +652,7 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
                 </span>
               )}
               {/* The Cached / Stemmed chips live inside the advanced filter now (TrackFilterPanel). */}
-              {cacheFilter && !onReorder && <TrackFilterPanel filter={filter} onChange={setFilter} shown={view.length} total={shownRows.length} />}
+              {cacheFilter && !onReorder && <TrackFilterPanel filter={filter} onChange={setFilter} shown={view.length} total={shownRows.length} deckColors={deckColors ?? undefined} />}
               {grouped && grouped.hidden > 0 && !hideVersionsChip && (
                 <button
                   className={`tt-chip tt-chip-versions ${allVersions ? "on" : ""}`}

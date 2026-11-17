@@ -78,6 +78,7 @@ function readFilter(f: unknown): TrackFilter | undefined {
     keys: Array.isArray(o.keys) ? o.keys.filter((k): k is string => typeof k === "string") : undefined,
     cached: o.cached === true || undefined,
     stemmed: o.stemmed === true || undefined,
+    match: o.match === "A" || o.match === "B" ? o.match : undefined,
   };
   return out;
 }

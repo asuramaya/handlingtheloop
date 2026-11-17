@@ -18,6 +18,9 @@ export interface TrackFilter {
   /** Only tracks whose audio is cached / whose stems are cached (the old chips). */
   cached?: boolean;
   stemmed?: boolean;
+  /** Which deck's MATCH set the tempo window and keys (lit on the panel); cleared by a hand edit of
+   *  either. Cosmetic: the conditions themselves are the fields above. */
+  match?: "A" | "B";
 }
 
 export interface FilterableTrack {

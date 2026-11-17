@@ -2484,3 +2484,50 @@ td.col-num {
   box-shadow: none;
   background: color-mix(in srgb, var(--mc) 20%, transparent);
 }
+
+/* ★ NO EDGE BAR ON A LOADED ROW (operator, 2026-11-17: "remove the rectangle from here too"). The # cell
+   (and, narrow, the cover slot) already carries the deck's colour whole, so the row's 3-4 px deck-colour
+   bar on its left edge repeated it. A playing row keeps its hairline outline; the CURSOR row keeps its
+   lime bar, which is the cursor, not the deck. */
+.track-table tbody tr.loaded:not(.tt-cursor) {
+  box-shadow: none;
+}
+.track-table tbody tr.loaded.playing:not(.tt-cursor) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--row-deck, #6ee7a8) 50%, transparent);
+}
+.track-table tbody tr:not(.tt-cursor) .col-num > .tt-decks {
+  left: 0;
+}
+
+/* ★ NARROW, THE DECK LETTER TAKES THE COVER'S PLACE (operator: "the a/b marker breaks on mobile, possibly
+   draw it in place of the album art"). Where the # column is dropped the badge rode beside the cover as
+   a small box crowding it; now a loaded row's cover slot shows the deck letter instead, the same size,
+   filled in the deck's colour, two decks side by side. Only where the # column is dropped (440 px). */
+@container (max-width: 440px) {
+  .track-table td.col-title .tt-cell:has(> .tt-deck-inline) > .tt-thumb-inline {
+    display: none;
+  }
+  .track-table td.col-title .tt-deck-inline {
+    display: flex;
+    align-items: stretch;
+    gap: 1px;
+    flex: none;
+    width: var(--tt-thumb-w, 50px);
+    max-width: 45%;
+    height: 1.9em;
+    margin: -0.25em 0.45em -0.25em 0;
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .track-table td.col-title .tt-deck-inline .tt-deck {
+    flex: 1 1 0;
+    min-width: 0;
+    height: auto;
+    margin: 0;
+    padding: 0;
+    border-radius: 0;
+    font-size: 1em;
+    font-weight: 900;
+    box-shadow: none;
+  }
+}

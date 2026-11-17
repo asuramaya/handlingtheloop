@@ -892,6 +892,9 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
                       {badges}
                     </span>
                   )}
+                  {/* The artwork column is dropped when the table is narrow (the sidebar open, a
+                      phone): the cover rides in the title cell there instead (library.css). */}
+                  {t.thumbnail && <img className="tt-thumb-inline" src={t.thumbnail} alt="" loading="lazy" />}
                   <span className="tt-marks">
                     <CachePips videoId={t.videoId} />
                   </span>

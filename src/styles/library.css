@@ -1659,3 +1659,23 @@ td.col-num {
     display: block;
   }
 }
+
+/* ★ THE COVER STAYS WHEN THE ARTWORK COLUMN GOES (operator, 2026-11-16: "mobile and desktop with
+   hamburger expanded does not show album art, make it do that"). Under 680px of table (the sidebar
+   open on a desktop dock, any phone) the two container tiers above drop .col-thumb so Title keeps
+   its width. The cover moves into the title cell instead: a square the height of the text line, no
+   column of its own, so the title loses ~2em and not a column's worth. */
+.track-table .tt-thumb-inline {
+  display: none;
+}
+@container (max-width: 680px) {
+  .track-table td.col-title .tt-thumb-inline {
+    display: block;
+    flex: none;
+    width: 1.9em;
+    height: 1.9em;
+    margin: -0.25em 0.45em -0.25em 0;
+    object-fit: cover;
+    border-radius: 3px;
+  }
+}

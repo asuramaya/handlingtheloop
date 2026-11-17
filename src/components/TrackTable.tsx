@@ -579,6 +579,11 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
         onClick={() => toggleSort(id)}
         title={`Sort by ${label || "track #"}`}
       >
+        {/* ★ The artwork's width grip, when the artwork rides in the title cell (operator, 2026-11-17:
+            "let the art be resizable in this mode too"). The artwork column and its own grip are
+            dropped under 680 px of table (library.css); this one shows only there, on Title's left
+            edge where the art now sits, and drags the same width. */}
+        {id === "title" && <span className="col-resize tt-thumb-grip" title="Drag to resize the artwork" onClick={(e) => e.stopPropagation()} onPointerDown={startThumbResize} />}
         <span className="tt-th-label">
           {label}
           {sortKey === id && <span className="tt-caret">{sortDir === 1 ? "▲" : "▼"}</span>}
@@ -698,7 +703,7 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
           // `user-cols`: the Title|Artist divider has been dragged, so the narrow tiers' default
           // Artist width yields to it (library.css, the 441–680 px tier).
           className={`track-table ${widths.artist != null ? "user-cols" : ""}`}
-          style={{ fontSize: `${13 * scale}px`, ["--tt-row-pad" as string]: `${Math.round(7 * scale)}px`, ["--tt-head-h" as string]: `${headH}px` }}
+          style={{ fontSize: `${13 * scale}px`, ["--tt-row-pad" as string]: `${Math.round(7 * scale)}px`, ["--tt-head-h" as string]: `${headH}px`, ["--tt-thumb-w" as string]: `${thumbW}px` }}
         >
           {/* Column widths live here (one place) so table-layout:fixed resizing is
               stable — the resizable columns carry the dragged width, Title (auto)

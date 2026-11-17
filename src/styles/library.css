@@ -1848,3 +1848,22 @@ td.col-num {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+
+/* ★ THE INLINE COVER IS RESIZABLE (operator, 2026-11-17: "let the art be resizable in this mode too").
+   It takes the artwork column's own width (--tt-thumb-w, set on the table from the same stored value)
+   and keeps the row's height, exactly as the column's image does; the grip on Title's left edge sits at
+   the cover's right edge and drags that width. Both only where the cover is inline (≤ 680 px of table). */
+.track-table .tt-thumb-grip {
+  display: none;
+  right: auto;
+  left: calc(var(--tt-thumb-w, 50px) + 4px);
+}
+@container (max-width: 680px) {
+  .track-table th.col-title .tt-thumb-grip {
+    display: block;
+  }
+  .track-table td.col-title .tt-thumb-inline {
+    width: var(--tt-thumb-w, 50px);
+    max-width: 45%;
+  }
+}

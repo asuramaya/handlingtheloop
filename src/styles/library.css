@@ -2466,3 +2466,21 @@ td.col-num {
     width: min(46vw, calc(100dvh - var(--sheet-top, 0px) - var(--sheet-bottom, 0px) - 84px));
   }
 }
+
+/* ★ THE # CELL, FULL HEIGHT AND UNDER THE ROW'S MARKS (operator, 2026-11-17: the B marker "needs to be
+   taller to take up the whole row, and it should be drawn behind the green selector, not over it where
+   it clips"). The fill box spanned the row (41 px) but the earlier `.col-num .tt-decks` rule centred its
+   items, so the coloured letter was a 14 px band; it now stretches. And the row's own marks (the 3-4 px
+   left bar and the 1 px cursor outline) are inset box-shadows on the <tr>, which a cell's content always
+   paints over, so the fill stops short of them instead of covering them. */
+.col-num > .tt-decks {
+  align-items: stretch;
+  inset: 1px 0 1px 4px;
+}
+
+/* ★ THE KEY CELL IS ITS COLOUR, NO EDGE (operator, 2026-11-17: "the colored rectangle to the left of the
+   key is not necessary, just fill the background, it will look cleaner without it"). */
+.track-table tbody td.col-key .mchip-key.keyed {
+  box-shadow: none;
+  background: color-mix(in srgb, var(--mc) 20%, transparent);
+}

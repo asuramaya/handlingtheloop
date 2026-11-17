@@ -895,6 +895,14 @@ export class MidiEngine {
       const quiet = down != null || !!fb.padBlink?.[i]; // blink flips stay out of the Debug log
       this.send([padStatus, base + f.hotcues[i], v[i]], !quiet);
       if (alt != null) this.send([padStatus, alt + f.hotcues[i], v[i]], !quiet);
+      // ★ THE SAME LIGHTS UNDER SHIFT (operator, 2026-11-17: "in cue 1/2 when I press shift the lights
+      // turn off so I cannot target the pads that I want to remove"). While SHIFT is held a Pioneer
+      // pad shows its SHIFTED layer's lamp, which is the pad status + 1 (0x97 -> 0x98, 0x99 -> 0x9a,
+      // the same layer buildIndex reads presses from), and nothing ever lit it, so every pad went
+      // dark. Mirroring the bank there keeps the board as it was: a lit cue pad under SHIFT is the
+      // cue SHIFT+press clears.
+      this.send([padStatus + 1, base + f.hotcues[i], v[i]], false);
+      if (alt != null) this.send([padStatus + 1, alt + f.hotcues[i], v[i]], false);
     }
     this.padSent[deck] = { bank, v };
   }

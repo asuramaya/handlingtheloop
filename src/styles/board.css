@@ -2789,3 +2789,17 @@ body.no-glow .hw-btn.shift.on {
   vertical-align: -0.12em;
   margin-right: 0.15em;
 }
+
+/* ★ UNDER SHIFT THE SET CUES STAY THE LIT ONES (operator, 2026-11-17: "keep lights on so I can look at the
+   board at a glance and remove the pads that are lit that I don't want"). SHIFT turned every EMPTY cue
+   pad shift-coloured and glowing, so the pads with nothing to clear looked as lit as the ones with a
+   cue. Now an empty cue pad dims under SHIFT and a set one keeps its light with CLR on it. */
+.bank.shifted .hotcues .pad:not(.set) {
+  border-color: var(--btn-border, var(--line));
+  color: color-mix(in srgb, var(--muted) 60%, transparent);
+  box-shadow: none;
+  opacity: 0.55;
+}
+.bank.shifted .hotcues .pad.set {
+  border-color: color-mix(in srgb, #ff6b6b 70%, var(--accent));
+}

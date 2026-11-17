@@ -1679,3 +1679,26 @@ td.col-num {
     border-radius: 3px;
   }
 }
+
+/* The Library's own menus (the sidebar playlist menu) ride one layer above the Library dock, whose
+   z-index moves with the dock order (LibraryPanel, panelZIndex). The layer is a fixed, click-through
+   sheet carrying that z; the menu and its backdrop inside it take clicks as usual. */
+.lib-menu-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+.lib-menu-layer > * {
+  pointer-events: auto;
+}
+
+/* A synced playlist whose service is disconnected (LibraryPanel `orphaned`): the ⚠ that replaces its
+   re-sync arrow reads as a warning, always visible, and the row's name dims a step — a saved copy,
+   not a live mirror. */
+.lib-pl-src.orphan {
+  color: var(--shift, #fc6);
+  opacity: 1;
+}
+.lib-nav:has(.lib-pl-src.orphan) .lib-pl-name {
+  opacity: 0.7;
+}

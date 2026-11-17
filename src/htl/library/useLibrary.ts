@@ -49,6 +49,8 @@ export interface Library {
   renamePlaylist: (id: string, name: string) => void;
   deletePlaylist: (id: string) => void;
   linkSource: (id: string, sourceListId: string, sourceService?: string) => void;
+  /** Keep a synced playlist as a plain local one: forget its source list (no re-sync, no service). */
+  unlinkSource: (id: string) => void;
   addToPlaylist: (playlistId: string, track: TrackMeta) => void;
   /** `key` is a trackKey (identity.ts), NOT a videoId. */
   removeFromPlaylist: (playlistId: string, key: string) => void;
@@ -151,6 +153,21 @@ export function useLibrary(): Library {
     }));
   }, []);
 
+  // ★ A SYNCED PLAYLIST CAN BE KEPT AS YOUR OWN (operator, 2026-11-16: playlists "linger even after the
+  // oauth connections to spotify and tidal have been severed … nothing warns degradation"). Its tracks
+  // stay; the link to the service list, the re-sync stamp and the source-match map go, so it moves to
+  // PLAYLISTS and nothing tries to re-sync it.
+  const unlinkSource = useCallback((id: string) => {
+    setData((d) => ({
+      ...d,
+      playlists: d.playlists.map((p) => {
+        if (p.id !== id) return p;
+        const { sourceListId: _l, sourceService: _s, lastSynced: _t, sourceMatch: _m, ...rest } = p;
+        return rest;
+      }),
+    }));
+  }, []);
+
   // Adding to a playlist also ensures the track exists in the collection.
   const addToPlaylist = useCallback((playlistId: string, track: TrackMeta) => {
     const t = canonicalizeTrack(track);
@@ -210,6 +227,7 @@ export function useLibrary(): Library {
     renamePlaylist,
     deletePlaylist,
     linkSource,
+    unlinkSource,
     addToPlaylist,
     removeFromPlaylist,
     markSynced,

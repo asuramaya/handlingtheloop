@@ -292,6 +292,24 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
   const ytConnected = !!me?.connections.includes("google");
   const spotifyConnected = !!me?.connections.includes("spotify");
   const tidalConnected = !!me?.connections.includes("tidal");
+  // ★ A SYNCED PLAYLIST WHOSE SERVICE IS GONE SAYS SO (operator, 2026-11-16: synced playlists "linger
+  // even after the oauth connections to spotify and tidal have been severed … nothing warns
+  // degradation"). They are local data and stay, by design; what was missing is the warning. An
+  // orphan shows ⚠ where its re-sync was (re-sync cannot work without the connection), its section
+  // says DISCONNECTED, and the row menu offers to keep it as a plain local playlist.
+  const serviceName = (p: Playlist) => (p.sourceService === "spotify" ? "Spotify" : p.sourceService === "tidal" ? "TIDAL" : "YouTube");
+  const serviceUp = (p: Playlist) => (p.sourceService === "spotify" ? spotifyConnected : p.sourceService === "tidal" ? tidalConnected : ytConnected);
+  // `me` unknown (signed out / still loading) is not "disconnected": no warning without an answer.
+  const orphaned = (p: Playlist) => !!p.sourceListId && !!me?.user && !serviceUp(p);
+  function keepLocal(p: Playlist) {
+    setDialog({
+      kind: "confirm",
+      title: "Keep as a local playlist?",
+      message: `“${cleanPlaylistName(p.name) || p.name}” stops syncing with ${serviceName(p)} and moves to PLAYLISTS. Its ${p.trackKeys.length} track${p.trackKeys.length === 1 ? "" : "s"} stay.`,
+      confirmLabel: "Keep local",
+      onConfirm: () => library.unlinkSource(p.id),
+    });
+  }
 
   // First sign-in with an empty library: auto-open the Sync tab (import lives there now —
   // pick a connected service as the source, Library as the destination). Openable any time
@@ -611,7 +629,29 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
       >
         {cleanPlaylistName(p.name) || p.name}
       </span>
-      {p.sourceListId && (
+      {p.sourceListId && orphaned(p) && (
+        <span
+          className="lib-pl-src orphan"
+          role="button"
+          tabIndex={0}
+          aria-label={`${serviceName(p)} disconnected`}
+          title={`${serviceName(p)} is disconnected: this is the copy saved when it last synced${p.lastSynced ? ` (${new Date(p.lastSynced).toLocaleString()})` : ""}. Reconnect ${serviceName(p)} in your Profile to re-sync, or tap to keep it as a local playlist.`}
+          onClick={(e) => {
+            e.stopPropagation();
+            keepLocal(p);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              e.stopPropagation();
+              keepLocal(p);
+            }
+          }}
+        >
+          ⚠
+        </span>
+      )}
+      {p.sourceListId && !orphaned(p) && (
         <span
           className="lib-pl-src"
           role="button"
@@ -841,7 +881,7 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
           <>
             {sectionHead(
               "youtube",
-              "MY YOUTUBE",
+              !ytConnected && me?.user && youtubePlaylists.length > 0 ? "MY YOUTUBE · DISCONNECTED" : "MY YOUTUBE",
               ytConnected && (
                 <button className="lib-add" onClick={loadMine} disabled={mineState === "loading"}>
                   ⟳
@@ -889,7 +929,7 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
           <>
             {sectionHead(
               "spotify",
-              "MY SPOTIFY",
+              !spotifyConnected && me?.user && spotifyPlaylists.length > 0 ? "MY SPOTIFY · DISCONNECTED" : "MY SPOTIFY",
               spotifyConnected && (
                 <button className="lib-add" onClick={loadSpotify} disabled={spotState === "loading"}>
                   ⟳
@@ -913,7 +953,7 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
           <>
             {sectionHead(
               "tidal",
-              "MY TIDAL",
+              !tidalConnected && me?.user && tidalPlaylists.length > 0 ? "MY TIDAL · DISCONNECTED" : "MY TIDAL",
               tidalConnected && (
                 <button className="lib-add" onClick={loadTidal} disabled={tidalState === "loading"}>
                   ⟳
@@ -1106,7 +1146,13 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
       {/* The playlist menu speaks the fleet-wide glyph grammar: the head NAMES what you
           right-clicked and the acts are the same two verbs they are everywhere else — ✎ rename,
           ✕ delete. Spelled out as rows they were wider than the menu holding them. */}
+      {/* ★ ABOVE THE LIBRARY IT WAS OPENED FROM (operator, 2026-11-16: playlists "cannot be removed or
+          edited"). The menu's own tier is z 41 and the Library dock is 61 and up (panelZIndex), so the
+          menu opened BEHIND the panel: invisible, unclickable, rename and delete unreachable (measured:
+          the element on top at the menu's centre was the sidebar). The layer takes the Library's own
+          z + 1, whatever order the docks are in. */}
       {plMenu && (
+        <div className="lib-menu-layer" style={{ zIndex: (zIndex ?? 50) + 1 /* 50: .modal-backdrop's own default */ }}>
         <Menu
           x={plMenu.x}
           y={plMenu.y}
@@ -1121,6 +1167,21 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
                 setPlMenu(null);
               },
             },
+            ...(() => {
+              const pl = library.playlists.find((x) => x.id === plMenu.id);
+              return pl?.sourceListId
+                ? [
+                    {
+                      glyph: "⤓",
+                      title: `Keep as a local playlist (stop syncing with ${serviceName(pl)})`,
+                      onClick: () => {
+                        keepLocal(pl);
+                        setPlMenu(null);
+                      },
+                    },
+                  ]
+                : [];
+            })(),
             {
               glyph: "✕",
               title: "Delete playlist",
@@ -1134,24 +1195,33 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
         >
           {null}
         </Menu>
+        </div>
       )}
-      {dialog?.kind === "prompt" && (
-        <PromptModal
-          title={dialog.title}
-          initial={dialog.initial}
-          submitLabel={dialog.submitLabel}
-          onSubmit={dialog.onSubmit}
-          onClose={() => setDialog(null)}
-        />
-      )}
-      {dialog?.kind === "confirm" && (
-        <ConfirmModal
-          title={dialog.title}
-          message={dialog.message}
-          confirmLabel={dialog.confirmLabel}
-          onConfirm={dialog.onConfirm}
-          onClose={() => setDialog(null)}
-        />
+      {/* The rename / new-playlist prompt and the delete / keep-local confirm ride the same layer: a
+          dialog's own backdrop is z 50, under the Library, so a ✕ on a playlist opened its "Delete
+          playlist?" BEHIND the panel, where it could be neither seen nor answered (operator,
+          2026-11-16: playlists "cannot be removed or edited"). */}
+      {dialog && (
+        <div className="lib-menu-layer" style={{ zIndex: (zIndex ?? 50) + 2 }}>
+          {dialog.kind === "prompt" && (
+            <PromptModal
+              title={dialog.title}
+              initial={dialog.initial}
+              submitLabel={dialog.submitLabel}
+              onSubmit={dialog.onSubmit}
+              onClose={() => setDialog(null)}
+            />
+          )}
+          {dialog.kind === "confirm" && (
+            <ConfirmModal
+              title={dialog.title}
+              message={dialog.message}
+              confirmLabel={dialog.confirmLabel}
+              onConfirm={dialog.onConfirm}
+              onClose={() => setDialog(null)}
+            />
+          )}
+        </div>
       )}
     </ToolbarHostContext.Provider>
   );

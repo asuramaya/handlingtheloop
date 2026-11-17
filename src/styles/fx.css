@@ -4022,3 +4022,87 @@ body:not(.no-glow) .fx-mix-fill::after {
 .dev-icon {
   display: block;
 }
+
+/* ★ A COVERING MENU'S FOOT (ContextMenu, cover on a phone). The list scrolls; the foot stays: ‹ back (in a
+   flyout), Default on the left half, the verbs (swap / save / rename / delete) sharing the other half in
+   equal parts. A menu with verbs and no Default gives them the whole width. */
+.fx-preset-menu.fx-menu-cover {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.fx-preset-menu.fx-menu-cover > .fx-menu-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.fx-preset-menu.fx-menu-cover > .fx-menu-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.fx-menu-foot > .fx-menu-chin {
+  flex: 1 1 50%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.fx-menu-foot > .fx-menu-chin > * {
+  flex: 1 1 auto;
+}
+.fx-menu-foot > .fx-menu-acts {
+  flex: 1 1 50%;
+  min-width: 0;
+  display: flex;
+  gap: 6px;
+}
+.fx-menu-foot > .fx-menu-acts > .fx-act {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 44px;
+  font-size: 18px;
+}
+.fx-menu-foot > .fx-menu-back {
+  flex: 0 0 48px;
+  min-height: 44px;
+  margin: 0;
+  font-size: 24px;
+}
+/* ★ THE SECTION COUNTS READ AT A GLANCE (operator, 2026-11-17: "make these count indicators larger and more
+   prominent inside the row"): on touch they are a real chip, the size of the name beside them. */
+@media (pointer: coarse) {
+  .fx-section-n {
+    min-width: 26px;
+    font-size: 13px;
+    padding: 3px 6px;
+    border-radius: 6px;
+    color: var(--text);
+    background: color-mix(in srgb, var(--text) 16%, transparent);
+  }
+}
+
+/* (operator, 2026-11-17) Stood on end, the mic's level line up the cap's left edge read as a stray
+   rectangle beside the square: removed there (the level still shows on the number while you drag it).
+   And the track gets air at both ends, so a fader thrown fully to A or B is not mistaken for a cut-off
+   bar against the caps. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .xrow.vertical .dev-set {
+    display: none;
+  }
+  .xrow.vertical {
+    gap: 8px !important;
+  }
+}
+/* The mic icon's mass is its filled capsule at the top, so a box-centred icon READS high (operator: "mic is
+   off center vertically on portrait and desktop"). Nudged down by its optical weight. */
+.dev-mic .dev-icon {
+  transform: translateY(1px);
+}

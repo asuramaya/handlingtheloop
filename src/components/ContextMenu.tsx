@@ -111,10 +111,10 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
             chip you just clicked, which is lit. So the title is optional and mostly absent — the
             glyph row is the head. It survives where it carries something you cannot see anywhere
             else (the flyout names the preset it is previewing). */}
-        {(head || (acts && acts.length > 0)) && (
+        {(head || (!covering && acts && acts.length > 0)) && (
         <div className={`fx-preset-head ${head ? "" : "no-title"}`}>
           {head && <span className="fx-preset-title">{head}</span>}
-          {acts && acts.length > 0 && (
+          {!covering && acts && acts.length > 0 && (
             <span className="fx-menu-acts">
               {acts.map((a) => (
                 <button key={a.glyph + a.title} className={`fx-act ${a.danger ? "danger" : ""}`} title={a.title} aria-label={a.title} role="menuitem" onClick={a.onClick}>
@@ -125,8 +125,32 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
           )}
         </div>
         )}
-        {chin == null ? children : <div className="fx-menu-body">{children}</div>}
-        {chin != null && <div className="fx-menu-chin">{chin}</div>}
+        {covering ? (
+          <>
+            <div className="fx-menu-body">{children}</div>
+            {/* ★ THE FOOT HOLDS THE VERBS (operator, 2026-11-17: "move the top row of 4 buttons to the footer
+                and let the default button take half the space on the left, spread the rest equally"). */}
+            {(chin != null || (acts && acts.length > 0)) && (
+              <div className="fx-menu-foot">
+                {chin != null && <div className="fx-menu-chin">{chin}</div>}
+                {acts && acts.length > 0 && (
+                  <span className="fx-menu-acts">
+                    {acts.map((a) => (
+                      <button key={a.glyph + a.title} className={`fx-act ${a.danger ? "danger" : ""}`} title={a.title} aria-label={a.title} role="menuitem" onClick={a.onClick}>
+                        {a.glyph}
+                      </button>
+                    ))}
+                  </span>
+                )}
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            {chin == null ? children : <div className="fx-menu-body">{children}</div>}
+            {chin != null && <div className="fx-menu-chin">{chin}</div>}
+          </>
+        )}
       </div>
     </>
   );
@@ -221,15 +245,28 @@ export function MenuFly({
       }
     >
       <div className="fx-preset-head">
-        {covering && onLeave && (
-          <button className="fx-act fx-menu-back" aria-label="Back" title="Back" onClick={onLeave}>
-            ‹
-          </button>
-        )}
         <span className="fx-preset-title">{head}</span>
       </div>
-      {chin == null ? children : <div className="fx-menu-body">{children}</div>}
-      {chin != null && <div className="fx-menu-chin">{chin}</div>}
+      {covering ? (
+        <>
+          <div className="fx-menu-body">{children}</div>
+          {/* ★ BACK LIVES IN THE FOOT, left of Default, always in reach (operator, 2026-11-17: "make the back
+              return arrow persistent on the footer too, to the left of default"). */}
+          <div className="fx-menu-foot">
+            {onLeave && (
+              <button className="fx-act fx-menu-back" aria-label="Back" title="Back" onClick={onLeave}>
+                ‹
+              </button>
+            )}
+            {chin != null && <div className="fx-menu-chin">{chin}</div>}
+          </div>
+        </>
+      ) : (
+        <>
+          {chin == null ? children : <div className="fx-menu-body">{children}</div>}
+          {chin != null && <div className="fx-menu-chin">{chin}</div>}
+        </>
+      )}
     </div>
   );
 }

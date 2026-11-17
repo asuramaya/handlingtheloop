@@ -454,6 +454,18 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
   };
   // Save the cursor's track as it moves (cheap: one small localStorage write per step).
   const persistCursor = () => persist();
+  // ★ A CLICK MARKS THE SPOT (operator, 2026-11-16: "i am unable to mark a spot by clicking on a song
+  // then resuming from that selected spot using the wheel"). The browse cursor only moved with the
+  // knob, so after clicking a row the next detent stepped from wherever the knob had left it, often
+  // hundreds of rows away. A clicked row is now where the knob carries on from (and is remembered
+  // for this list like any knob step). No scroll: the row is under the pointer already.
+  const markCursor = (idx: number) => {
+    if (idx < 0 || idx >= view.length) return;
+    cursorRef.current = idx;
+    setCursor(idx);
+    cursorKeyRef.current = trackKey(view[idx]);
+    persistCursor();
+  };
   // Put the cursor back on its track once the list has rows, after the scroll position is restored.
   const cursorRestored = useRef(false);
   useLayoutEffect(() => {
@@ -780,6 +792,7 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
                     suppressClick.current = false;
                     return;
                   }
+                  markCursor(i);
                   if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) {
                     selectOnClick(e, i, rowKey);
                     return;
@@ -789,6 +802,7 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
                 onContextMenu={(e) => {
                   // Right click → the file menu (add to playlist / collection, remove).
                   e.preventDefault();
+                  markCursor(i);
                   openMenu("add", e.clientX, e.clientY, i, rowKey);
                 }}
                 onTouchStart={(e) => {

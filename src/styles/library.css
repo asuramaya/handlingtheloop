@@ -2274,3 +2274,50 @@ td.col-num {
     max-width: 360px;
   }
 }
+
+/* ★ THE # CELL IS THE BADGE (operator, 2026-11-17: a small B box inside a tinted cell, "fix this").
+   A loaded row's whole # cell lights in its deck's colour with the letter large and dark, the way
+   the key wheel lights a whole segment; two decks split the cell side by side. Playing breathes the
+   whole cell, not a ring around a chip. */
+.track-table td.col-num:has(> .tt-decks) {
+  position: relative;
+  padding: 0;
+}
+.col-num > .tt-decks {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 1px;
+  max-width: none;
+}
+.col-num > .tt-decks .tt-deck,
+.col-num > .tt-decks .tt-deck + .tt-deck {
+  flex: 1 1 0;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  margin: 0;
+  border-radius: 0;
+  font-size: 1.15em;
+  font-weight: 900;
+  letter-spacing: 0;
+  box-shadow: none;
+}
+.col-num > .tt-decks .tt-deck:not(:only-child) {
+  font-size: 0.95em;
+}
+.col-num > .tt-decks .tt-deck.live {
+  box-shadow: none;
+  animation: tt-num-live 1.1s ease-in-out infinite alternate;
+}
+@keyframes tt-num-live {
+  to {
+    filter: brightness(1.25) saturate(1.1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .col-num > .tt-decks .tt-deck.live {
+    animation: none;
+  }
+}

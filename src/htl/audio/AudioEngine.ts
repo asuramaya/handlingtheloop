@@ -21,6 +21,7 @@ import { RING_REC_WORKLET_SRC, RING_SECONDS } from "./ringRecorderWorklet";
 import { bufferToWav } from "./encodeWav";
 import { nextReserve, primedFloor, reserveCfg, ZERO_RESERVE, POLL_MS, type ReserveState } from "./wirelessGuard";
 import { watchProcessor } from "./workletWatch";
+import { ModuleLoader } from "./workletLoad";
 import { isRoleEcho, SYNC_ECHO_TEMPO_EPS, type AutoRoleCause } from "../room/syncRoles";
 
 type DeckId = "A" | "B";
@@ -452,9 +453,33 @@ export class AudioEngine {
     }
   }
 
-  // Modules we've successfully addModule()'d — so a re-run never double-registers (which
-  // throws), but still re-creates any NODE that failed to attach.
-  private modulesAdded = new Set<string>();
+  // Modules registered so far — so a re-run never double-registers, but still re-creates any NODE
+  // that failed to attach. ★ A module that misses its deadline no longer hangs ensureWorklets() (see
+  // workletLoad.ts: one addModule() that never settles used to wedge the shared promise, and with it
+  // the unlock gesture's retry). If it lands later, the nodes it gates are attached then.
+  private modules = new ModuleLoader(
+    async (_name, src) => {
+      const url = URL.createObjectURL(new Blob([src], { type: "application/javascript" }));
+      try {
+        await this.ctx.audioWorklet.addModule(url);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    },
+    event,
+    () => {
+      void this.ensureWorklets()
+        .then(() => {
+          this.deckA.ensurePadFx();
+          this.deckB.ensurePadFx();
+          this.repairDegradedFx("late");
+        })
+        .catch(() => {});
+    },
+  );
+
+  /** Fired after every ensureWorklets() pass settles — the unlock gate re-evaluates on it. */
+  onWorkletsChanged?: () => void;
 
   /** The FX devices' worklets (reverb, crush, mod delay, comp, tape) are all registered, so a rack
    *  built now gets real devices, not pass-throughs. Callers that RESTORE a rack (a stored room
@@ -462,26 +487,20 @@ export class AudioEngine {
    *  building every device degraded and leaning on the repair (operator console, 2026-11-04: two
    *  "worklet unavailable" warnings per boot, then "fx repaired… 4 device(s) rebuilt"). */
   get fxWorkletsReady(): boolean {
-    return ["reverb", "crush", "moddelay", "comp", "tape"].every((m) => this.modulesAdded.has(m));
+    return this.modules.hasAll(["reverb", "crush", "moddelay", "comp", "tape"]);
+  }
+
+  /** Both decks can make sound: each has its playback (stretch) and scratch node attached. False is
+   *  the "waveform scrolls, nothing comes out" state — the unlock gate keeps listening for a gesture
+   *  until this is true, instead of stopping at the first running context. */
+  get playbackReady(): boolean {
+    return this.deckA.stretchAttached && this.deckB.stretchAttached && this.deckA.scratchAttached && this.deckB.scratchAttached;
   }
 
   /** addModule() a worklet source exactly once. Records the failure (surfaced in Settings ▸
    *  Debug) and returns false so the caller skips node creation this round. */
-  private async addModuleOnce(name: string, src: string): Promise<boolean> {
-    if (this.modulesAdded.has(name)) return true;
-    try {
-      const url = URL.createObjectURL(new Blob([src], { type: "application/javascript" }));
-      await this.ctx.audioWorklet.addModule(url);
-      URL.revokeObjectURL(url);
-      this.modulesAdded.add(name);
-      return true;
-    } catch (e) {
-      // Warn AND record: an addModule failure is why every device of that kind will degrade, so
-      // it is the cause line a reader needs next to the effect lines.
-      console.warn(`[htl] ${name} worklet addModule failed:`, e);
-      event("worklet-fail", { name });
-      return false;
-    }
+  private addModuleOnce(name: string, src: string): Promise<boolean> {
+    return this.modules.load(name, src);
   }
 
   /** Load + attach the per-deck worklets (scratch resampler, time-stretch playback engine,
@@ -502,13 +521,27 @@ export class AudioEngine {
     if (this.workletsReady) return this.workletsReady;
     this.workletsReady = this.loadWorklets().finally(() => {
       this.workletsReady = null;
+      this.onWorkletsChanged?.();
     });
     return this.workletsReady;
   }
   private workletsReady: Promise<void> | null = null;
 
   private async loadWorklets(): Promise<void> {
-    if (await this.addModuleOnce("scratch", SCRATCH_WORKLET_SRC)) {
+    // ★ ALL MODULES START AT ONCE. Each one's wait is capped (workletLoad.ts), and awaited one after
+    // another eight caps would add up to forty seconds of "the engine is still loading" on a device
+    // where addModule() stalls; started together, a stall costs one deadline for the whole pass.
+    const mod = {
+      scratch: this.addModuleOnce("scratch", SCRATCH_WORKLET_SRC),
+      stretch: this.addModuleOnce("stretch", STRETCH_WORKLET_SRC),
+      reverb: this.addModuleOnce("reverb", REVERB_WORKLET_SRC),
+      crush: this.addModuleOnce("crush", CRUSH_WORKLET_SRC),
+      moddelay: this.addModuleOnce("moddelay", MOD_DELAY_WORKLET_SRC),
+      comp: this.addModuleOnce("comp", COMP_WORKLET_SRC),
+      tape: this.addModuleOnce("tape", TAPE_WORKLET_SRC),
+      ringrec: this.addModuleOnce("ringrec", RING_REC_WORKLET_SRC),
+    };
+    if (await mod.scratch) {
       try {
         // deckId (shared with the stretch node below) keys the PCM registry both
         // worklets read/write in their common AudioWorkletGlobalScope — see
@@ -527,7 +560,7 @@ export class AudioEngine {
         console.warn("[htl] scratch node attach failed (will retry):", e);
       }
     }
-    if (await this.addModuleOnce("stretch", STRETCH_WORKLET_SRC)) {
+    if (await mod.stretch) {
       try {
         if (!this.deckA.stretchAttached) {
           // FIVE outputs: [0] the mix (what has always been here) and [1..4] the per-stem taps
@@ -554,12 +587,12 @@ export class AudioEngine {
         console.warn("[htl] stretch node attach failed (will retry on next gesture):", e);
       }
     }
-    await this.addModuleOnce("reverb", REVERB_WORKLET_SRC); // ReverbFx creates nodes on demand
-    await this.addModuleOnce("crush", CRUSH_WORKLET_SRC); // CrushFx creates nodes on demand
-    await this.addModuleOnce("moddelay", MOD_DELAY_WORKLET_SRC); // ModFx chorus/flanger
-    await this.addModuleOnce("comp", COMP_WORKLET_SRC); // CompFx (deck dynamics + the master brickwall)
-    await this.addModuleOnce("tape", TAPE_WORKLET_SRC); // SaturatorFx's TAPE style (hysteresis); other styles stay native
-    if (!this.ringNode && (await this.addModuleOnce("ringrec", RING_REC_WORKLET_SRC))) {
+    await mod.reverb; // ReverbFx creates nodes on demand
+    await mod.crush; // CrushFx creates nodes on demand
+    await mod.moddelay; // ModFx chorus/flanger
+    await mod.comp; // CompFx (deck dynamics + the master brickwall)
+    await mod.tape; // SaturatorFx's TAPE style (hysteresis); other styles stay native
+    if (!this.ringNode && (await mod.ringrec)) {
       try {
         const size = Math.floor(RING_SECONDS * this.ctx.sampleRate);
         const node = new AudioWorkletNode(this.ctx, "ringrec", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 2, channelCountMode: "explicit", processorOptions: { size } });
@@ -602,7 +635,9 @@ export class AudioEngine {
   // playback is audible. Runs the primer once (idempotent after the first unlock).
   private unlocked = false;
   unlock() {
-    if (this.ctx.state === "suspended") void this.ctx.resume();
+    // Any state but running or closed: iOS parks the context in a non-standard "interrupted" state (a
+    // call, Siri, another app), and a tap is the moment resume() is most likely to be honoured.
+    if (this.ctx.state !== "running" && this.ctx.state !== "closed") void this.ctx.resume().catch(() => {});
     if (this.unlocked) return;
     this.unlocked = true;
     try {

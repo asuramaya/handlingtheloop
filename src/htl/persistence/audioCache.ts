@@ -12,11 +12,58 @@ const DB_VERSION = 3;
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 
+// ★ THE CACHE MUST NOT HANG A LOAD, AND MUST NOT STAY BROKEN. "Fail soft" above covered errors, not
+// silence: WebKit has shipped IndexedDB bugs where open() never fires success or error on a fresh
+// page load, and where a backgrounded tab's connection is dropped ("Connection to Indexed Database
+// server lost"). The first left every getAudio() pending forever, so the boot restore of a cached
+// track sat on "loading" with no status and no end. The second was worse in the other direction:
+// the dead connection was cached in dbPromise, so every later read threw InvalidStateError, was
+// caught as a miss, and the device re-downloaded (or, offline, failed) every cached track for the
+// rest of the tab's life. Both now end: open() and each request have a deadline, and a failed or
+// closed connection is forgotten so the next call reopens. Each is written to the flight recorder.
+const OPEN_DEADLINE_MS = 4000;
+const OP_DEADLINE_MS = 8000;
+type CacheLog = (ch: string, data: Record<string, unknown>) => void;
+let log: CacheLog = () => {};
+/** Wire the flight recorder (kept as an injected hook so this module stays dependency-free). */
+export function setAudioCacheLog(fn: CacheLog): void {
+  log = fn;
+}
+
+function forgetDb(why: string, db?: IDBDatabase | null): void {
+  log("idb.reset", { why });
+  dbPromise = null;
+  try {
+    db?.close();
+  } catch {
+    /* already gone */
+  }
+}
+
 function openDb(): Promise<IDBDatabase | null> {
   if (dbPromise) return dbPromise;
-  dbPromise = new Promise((resolve) => {
+  const p = new Promise<IDBDatabase | null>((resolve) => {
+    let settled = false;
+    const done = (db: IDBDatabase | null) => {
+      if (settled) {
+        // open() answered after we gave up on it: keep it if nothing newer took its place.
+        if (db && dbPromise === null) dbPromise = Promise.resolve(db);
+        return;
+      }
+      settled = true;
+      resolve(db);
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      log("idb.open-timeout", { ms: OPEN_DEADLINE_MS });
+      if (dbPromise === p) dbPromise = null; // the next call tries a fresh open
+      done(null);
+    }, OPEN_DEADLINE_MS);
     try {
-      if (typeof indexedDB === "undefined") return resolve(null);
+      if (typeof indexedDB === "undefined") {
+        clearTimeout(timer);
+        return done(null);
+      }
       const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
@@ -24,13 +71,73 @@ function openDb(): Promise<IDBDatabase | null> {
         if (!db.objectStoreNames.contains(STEM_STORE)) db.createObjectStore(STEM_STORE);
         if (!db.objectStoreNames.contains(LYRICS_STORE)) db.createObjectStore(LYRICS_STORE);
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
+      req.onsuccess = () => {
+        clearTimeout(timer);
+        const db = req.result;
+        // The browser closed it under us (storage pressure, a backgrounded iOS tab): reopen next time.
+        db.onclose = () => {
+          if (dbPromise && settled) forgetDb("closed");
+        };
+        db.onversionchange = () => forgetDb("versionchange", db);
+        done(db);
+      };
+      req.onerror = () => {
+        clearTimeout(timer);
+        log("idb.open-error", { err: String(req.error?.message ?? req.error ?? "") });
+        if (dbPromise === p) dbPromise = null;
+        done(null);
+      };
+      req.onblocked = () => log("idb.open-blocked", {});
+    } catch (e) {
+      clearTimeout(timer);
+      log("idb.open-error", { err: String((e as Error)?.message ?? e) });
+      if (dbPromise === p) dbPromise = null;
+      done(null);
     }
   });
-  return dbPromise;
+  dbPromise = p;
+  return p;
+}
+
+/** One request against an open db, with a deadline. A thrown transaction() (InvalidStateError on a
+ *  connection the browser closed) forgets the connection so the next call reopens. */
+function request<T>(db: IDBDatabase, store: string, mode: IDBTransactionMode, op: string, run: (s: IDBObjectStore) => IDBRequest, map: (r: unknown) => T, miss: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    const done = (v: T) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(v);
+    };
+    const timer = setTimeout(() => {
+      log("idb.op-timeout", { op, ms: OP_DEADLINE_MS });
+      done(miss);
+    }, OP_DEADLINE_MS);
+    try {
+      const tx = db.transaction(store, mode);
+      const req = run(tx.objectStore(store));
+      if (mode === "readonly") {
+        req.onsuccess = () => done(map(req.result));
+        req.onerror = () => done(miss);
+      } else {
+        tx.oncomplete = () => done(map(undefined));
+        tx.onerror = () => done(miss);
+        tx.onabort = () => done(miss);
+      }
+    } catch (e) {
+      if ((e as { name?: string })?.name === "InvalidStateError") forgetDb(`${op}: ${String((e as Error).message ?? e).slice(0, 80)}`, db);
+      done(miss);
+    }
+  });
+}
+
+/** Remove one cached track — a record that is present but cannot be decoded must not be served
+ *  again on every refresh. */
+export async function deleteAudio(videoId: string): Promise<void> {
+  const db = await openDb();
+  if (!db) return;
+  await request(db, STORE, "readwrite", "deleteAudio", (s) => s.delete(videoId), () => undefined, undefined);
 }
 
 interface AudioRecord {
@@ -42,36 +149,26 @@ interface AudioRecord {
 export async function getAudio(videoId: string): Promise<{ bytes: ArrayBuffer; contentType: string } | null> {
   const db = await openDb();
   if (!db) return null;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(STORE, "readonly");
-      const req = tx.objectStore(STORE).get(videoId);
-      req.onsuccess = () => {
-        const rec = req.result as AudioRecord | undefined;
-        resolve(rec ? { bytes: rec.bytes, contentType: rec.contentType } : null);
-      };
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
+  return request(
+    db,
+    STORE,
+    "readonly",
+    "getAudio",
+    (s) => s.get(videoId),
+    (r) => {
+      const rec = r as AudioRecord | undefined;
+      // A record without bytes (a half-written put, an old shape) is a miss, not a crash downstream.
+      return rec && rec.bytes && rec.bytes.byteLength > 0 ? { bytes: rec.bytes, contentType: rec.contentType } : null;
+    },
+    null,
+  );
 }
 
 export async function putAudio(videoId: string, bytes: ArrayBuffer, contentType = "audio/mp4"): Promise<void> {
   const db = await openDb();
   if (!db) return;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(STORE, "readwrite");
-      const rec: AudioRecord = { bytes, contentType, savedAt: Date.now() };
-      tx.objectStore(STORE).put(rec, videoId);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-      tx.onabort = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
+  const rec: AudioRecord = { bytes, contentType, savedAt: Date.now() };
+  await request(db, STORE, "readwrite", "putAudio", (s) => s.put(rec, videoId), () => undefined, undefined);
 }
 
 export async function hasAudio(videoId: string): Promise<boolean> {
@@ -88,35 +185,25 @@ interface StemRecord {
 export async function getStemBlobs(key: string): Promise<ArrayBuffer[] | null> {
   const db = await openDb();
   if (!db) return null;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(STEM_STORE, "readonly");
-      const req = tx.objectStore(STEM_STORE).get(key);
-      req.onsuccess = () => {
-        const rec = req.result as StemRecord | undefined;
-        resolve(rec?.blobs && rec.blobs.length ? rec.blobs : null);
-      };
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
+  return request(
+    db,
+    STEM_STORE,
+    "readonly",
+    "getStemBlobs",
+    (s) => s.get(key),
+    (r) => {
+      const rec = r as StemRecord | undefined;
+      return rec?.blobs && rec.blobs.length ? rec.blobs : null;
+    },
+    null,
+  );
 }
 
 export async function putStemBlobs(key: string, blobs: ArrayBuffer[]): Promise<void> {
   const db = await openDb();
   if (!db) return;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(STEM_STORE, "readwrite");
-      tx.objectStore(STEM_STORE).put({ blobs, savedAt: Date.now() } as StemRecord, key);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve(); // fail soft (quota, etc.) — R2 remains the fallback
-      tx.onabort = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
+  // fail soft (quota, etc.) — R2 remains the fallback
+  await request(db, STEM_STORE, "readwrite", "putStemBlobs", (s) => s.put({ blobs, savedAt: Date.now() } as StemRecord, key), () => undefined, undefined);
 }
 
 // --- lyric-transcript cache. A Whisper decode is expensive (GPU + model download), so its

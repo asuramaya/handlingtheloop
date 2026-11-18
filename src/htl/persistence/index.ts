@@ -1,6 +1,8 @@
 export { Store, migrateLegacyKey } from "./Store";
 export {
   getAudio,
+  deleteAudio,
+  setAudioCacheLog,
   putAudio,
   hasAudio,
   getStemBlobs,

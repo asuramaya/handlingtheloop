@@ -8,7 +8,7 @@ import type { StemAckState } from "./htl/room/protocol";
 // The requester's stall limit and the host's heartbeat are one invariant with two owners, so both
 // live in protocol.ts — a local copy here could drift from the heartbeat that keeps it alive.
 import { STEM_ACK_STALL_MS } from "./htl/room/protocol";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { DeckLane, type DeckMeta } from "./components/DeckLane";
 import { SongOverview } from "./components/SongOverview";
 import { DeckControls } from "./components/DeckControls";
@@ -120,6 +120,9 @@ import {
   loadSession,
   saveSession,
   getAudio,
+  deleteAudio,
+  setAudioCacheLog,
+  setStemCacheLog,
   putAudio,
   loadStems,
   setSeparationAuthority,
@@ -172,6 +175,13 @@ import { publishedDeckId } from "./App/publishedDeckId";
 import { useStemViewSync } from "./App/useStemViewSync";
 import { useLyricsSync } from "./App/useLyricsSync";
 import { useReplay } from "./App/useReplay";
+import { autoRetryDecks, classifyLoadError, initialRestore, restoreNotices, restoreReducer, type LoadOutcome, type NoticeAction } from "./App/restoreState";
+import { AudioUnlockGate } from "@htl/audio/audioUnlock";
+import { RestoreNotices } from "./components/RestoreNotices";
+// The caches' failures (an IndexedDB open that never answers, a connection the browser closed, a
+// stem set that no longer decodes) go to the flight recorder like everything else.
+setAudioCacheLog(event);
+setStemCacheLog(event);
 import { useMidiRouting } from "./App/useMidiRouting";
 import { SpineContext, useSpine, type Spine } from "./App/spine";
 import { fxBypassIntent, fxRackIntent } from "@htl/room/fxWire";
@@ -1986,7 +1996,28 @@ function AppBody() {
   // STEM PIPELINE — deriveStems + its promote/cache helpers live in ./App/useStemPipeline so a
   // stems-agent owns that file instead of contending on App.tsx. The App spine (refs/engine/
   // session) is handed in; deriveStems comes back out and feeds the load + session + mobile paths.
-  const { deriveStems, warmStems } = useStemPipeline({
+  // The boot restore's outcome per deck (App/restoreState.ts) — what the restore notices read.
+  const [restoreState, dispatchRestore] = useReducer(restoreReducer, undefined, initialRestore);
+  const restoreRef = useRef(restoreState);
+  restoreRef.current = restoreState;
+  // Did a restored deck's stems come back? Asked only once no derive is running on that deck (a load's
+  // derive, a stems-lost re-derive and a retry can overlap), and only for a deck the restore landed.
+  const stemPipeRef = useRef<{ running: (id: DeckId) => number; note: (id: DeckId) => string } | null>(null);
+  const settleRestoreStems = useCallback(
+    (id: DeckId) => {
+      const r = restoreRef.current.decks[id];
+      if (r.phase !== "landed" || r.stems !== "pending") return;
+      const pipe = stemPipeRef.current;
+      if (pipe && pipe.running(id) > 0) return; // the last derive to finish asks again
+      if (latest.current.loaded[id] !== r.vid) return;
+      const ok = engine.deck(id).ownStems;
+      const note = pipe?.note(id) ?? "";
+      event("restore.stems", { deck: id, vid: r.vid, ok, ...(note ? { note } : {}) });
+      dispatchRestore({ type: "stems", deck: id, ok, detail: note || undefined });
+    },
+    [engine],
+  );
+  const { deriveStems, warmStems, deriveRunning, stemNote } = useStemPipeline({
     setStatusFor,
     requestStemsFromHost,
     maySeparate,
@@ -1999,7 +2030,9 @@ function AppBody() {
     stemJobs,
     snapFollowRef,
     lastSnapshotRef,
+    onDeriveSettled: (id) => settleRestoreStems(id),
   });
+  stemPipeRef.current = { running: deriveRunning, note: stemNote };
 
   // Periodic session save. The write is a SYNCHRONOUS localStorage.setItem of the
   // serialized snapshot — on the main thread it's a classic frame-jank source, and
@@ -2068,12 +2101,23 @@ function AppBody() {
   // durable IndexedDB cache (survives refresh, offline) → network resolver. A
   // `restore` snapshot re-applies saved deck controls after the buffer loads.
   const loadTrackToDeck = useCallback(
-    async (id: DeckId, track: TrackMeta, restore?: DeckSnapshot) => {
+    async (id: DeckId, track: TrackMeta, restore?: DeckSnapshot, opts?: { boot?: boolean }): Promise<LoadOutcome> => {
       engine.resume();
       loadAbort.current[id]?.abort();
       const ctrl = new AbortController();
       loadAbort.current[id] = ctrl;
       const seq = (loadSeq.current[id] += 1);
+      // Any other load on this deck (a pick, a session, a seed) ends the restore's claim on it, and
+      // with it any restore notice still standing for the deck.
+      if (!opts?.boot) dispatchRestore({ type: "superseded", deck: id });
+      // What this load tells its caller (the boot restore turns it into a notice with a Retry).
+      const STALE: LoadOutcome = { landed: false, why: "stale" };
+      const failOutcome = (e: unknown): LoadOutcome => {
+        const kind = classifyLoadError(e, typeof navigator === "undefined" || navigator.onLine !== false);
+        const detail = String((e as Error)?.message ?? e).slice(0, 160);
+        event("load.fail", { deck: id, vid: track.videoId ?? null, seq, kind, err: detail });
+        return { landed: false, why: "failed", kind, detail };
+      };
       const stale = () => seq !== loadSeq.current[id];
       // ★ "IS THIS LOAD STUCK?" IS ASKED OF ITS LAST SIGN OF LIFE, NOT ITS START. The tick resync
       // force-restarts a load in flight for RESYNC_STUCK_MS, and measured from the claim that killed
@@ -2137,7 +2181,7 @@ function AppBody() {
             },
             ctrl.signal,
           );
-          if (stale()) return;
+          if (stale()) return STALE;
           vid = playable.videoId;
         }
         // No resolved id → BAIL. Everything downstream (audio/stem/analysis caches, setBuffer)
@@ -2146,7 +2190,7 @@ function AppBody() {
         // last song"). Fail cleanly instead of corrupting the cache under "".
         if (!vid) {
           setStatusFor(id, { phase: "failed", detail: "Couldn't find a playable source for this track." });
-          return;
+          return { landed: false, why: "failed", kind: "no-source", detail: "no playable source" };
         }
         // Claim this deck's in-flight load so a concurrent room snapshot won't double-load it.
         loadingVid.current[id] = vid;
@@ -2177,7 +2221,7 @@ function AppBody() {
           sampleRate: engine.ctx.sampleRate,
           stale,
           onCues: (cues, source) => {
-            if (stale()) return;
+            if (stale()) return STALE;
             captionVidRef.current[id] = vid; // these lines belong to THIS track
             setCaptions((c) => ({ ...c, [id]: cues }));
             setCaptionSource((s) => ({ ...s, [id]: source }));
@@ -2200,13 +2244,9 @@ function AppBody() {
         let storedPaletteStr: string | null = null; // stored art palette from the shared dataset (if any)
         if (!cached) {
           let data: ArrayBuffer;
-          const stored = await getAudio(vid);
-          if (stale()) return;
-          if (stored) {
-            data = stored.bytes;
-          } else {
-            data = await fetchYouTubeAudio(
-              vid,
+          const download = async (): Promise<ArrayBuffer> => {
+            const bytes = await fetchYouTubeAudio(
+              vid!,
               (p) => {
                 if (stale()) return;
                 alive();
@@ -2216,13 +2256,35 @@ function AppBody() {
               },
               ctrl.signal,
             );
-            void putAudio(vid, data.slice(0)); // cache for next refresh
-          }
-          if (stale()) return;
+            void putAudio(vid!, bytes.slice(0)); // cache for next refresh
+            return bytes;
+          };
+          const stored = await getAudio(vid);
+          if (stale()) return STALE;
+          if (stored) event("load.cache-hit", { deck: id, vid, kb: Math.round(stored.bytes.byteLength / 1024) });
+          data = stored ? stored.bytes : await download();
+          if (stale()) return STALE;
           alive();
           setStatusFor(id, { phase: "downloading", of: "track", detail: "Decoding…" });
-          const buffer = await decodeAudio(engine.ctx, data);
-          if (stale()) return;
+          let buffer: AudioBuffer;
+          try {
+            buffer = await decodeAudio(engine.ctx, data);
+          } catch (e) {
+            // ★ A SAVED TRACK THAT NO LONGER DECODES IS EVICTED AND FETCHED AGAIN. Before, the load
+            // failed with the decoder's message and the bad bytes stayed in IndexedDB, so the next
+            // refresh read them, failed the same way, and so on forever: a deck that could never come
+            // back by refreshing, which is the one remedy a user has. A network copy that fails to
+            // decode is a real failure and goes to the catch below as before.
+            if (!stored || stale()) throw e;
+            event("load.cache-corrupt", { deck: id, vid, err: String((e as Error)?.message ?? e).slice(0, 120) });
+            await deleteAudio(vid);
+            if (stale()) return STALE;
+            data = await download();
+            if (stale()) return STALE;
+            setStatusFor(id, { phase: "downloading", of: "track", detail: "Decoding…" });
+            buffer = await decodeAudio(engine.ctx, data);
+          }
+          if (stale()) return STALE;
           // Cache-first (Metadata B): reuse a persisted beatgrid from the shared dataset instead of
           // re-running the expensive detector — but ONLY when the stored grid is a shape this build
           // can read (deserializeGrid is epoch-gated), at least as new as what we'd produce, AND
@@ -2237,7 +2299,7 @@ function AppBody() {
           let suppliedGrid: Beatgrid | null = null;
           if (track.videoId) {
             const stored = await fetchAnalysisFull(track.videoId, ctrl.signal);
-            if (stale()) return;
+            if (stale()) return STALE;
             const verdict = mayReuseGrid(stored, buffer.duration, ANALYSIS_VERSION);
             if (verdict.ok) suppliedGrid = deserializeGrid(stored!.grid);
             // The verdict also decides whether we may contribute — see mayContributeAnalysis.
@@ -2267,11 +2329,11 @@ function AppBody() {
           reusedGrid = suppliedGrid != null;
           alive();
           const analysis = await analyzeTrackAsync(buffer, suppliedGrid);
-          if (stale()) return;
+          if (stale()) return STALE;
           cached = { buffer, analysis };
           setCachedTrack(vid, cached);
         }
-        if (stale()) return;
+        if (stale()) return STALE;
         engine.deck(id).setBuffer(cached.buffer, cached.analysis.beatgrid);
         // The resident audio bill, written next to the decode-crash guard's record so an iOS OOM
         // has a measured number before it rather than arithmetic after it.
@@ -2279,7 +2341,16 @@ function AppBody() {
         engine.deck(id).key = cached.analysis.key;
         if (restore) {
           applyDeckControls(engine.deck(id), restore);
-          event("load.restore", { deck: id, playing: !!restore.playing, pos: +restore.position.toFixed(2) });
+          // ★ A BOOT RESTORE IS NOT A SESSION MIRROR. applyDeckControls was written for a snapshot that
+          // came from ANOTHER device, so on a phone it marks the snapshot's stems as the host's remote
+          // stems. Restoring this phone's OWN board, that claimed a remote host that does not exist: the
+          // deck reported stems it did not hold until the derive below replaced them (or, if the derive
+          // came back empty, kept the flag). Its own stems come from its own derive; nothing to mirror.
+          if (opts?.boot && !snapFollowRef.current) {
+            const d = engine.deck(id);
+            if (d.remoteStems && !d.ownStems) d.markRemoteStems(false);
+          }
+          event("load.restore", { deck: id, playing: !!restore.playing, pos: +restore.position.toFixed(2), boot: !!opts?.boot });
         }
         engine.reassertSync(id); // re-lock if this deck is in a sync pair
         engine.reassertKey(id);
@@ -2362,12 +2433,13 @@ function AppBody() {
         // on-device separation where supported), then swaps in. There is no instant "DSP split"
         // to light the buttons with — f2004f2 deleted it on 2026-07-01. stale() guards re-loads.
         // Keyed by the resolved id so the R2 stem cache lines up with the stream.
-        void deriveStems(id, vid, cached!.buffer, stale);
+        const stemsDone = deriveStems(id, vid, cached!.buffer, stale);
+        return { landed: true, stems: stemsDone };
       } catch (e) {
         endLoad((e as Error).name === "AbortError" ? "aborted" : stale() ? "superseded" : "failed");
-        if ((e as Error).name === "AbortError" || stale()) return;
+        if ((e as Error).name === "AbortError" || stale()) return { landed: false, why: (e as Error).name === "AbortError" ? "aborted" : "superseded" };
         setStatusFor(id, { phase: "failed", detail: (e as Error).message ?? String(e) });
-        return;
+        return failOutcome(e);
       } finally {
         if (!stale()) setLoading((l) => ({ ...l, [id]: false }));
         // Release the in-flight claim whenever it never landed AND it's still OURS — the
@@ -2605,17 +2677,49 @@ function AppBody() {
   // Restore the previous session once on startup: mixer + zoom immediately, then
   // re-hydrate each deck's track (IndexedDB-cached → instant) with its controls.
   const didRestore = useRef(false);
+  // What each deck is being restored TO, kept so a Retry (or coming back online) can run it again.
+  const bootDeckRef = useRef<Record<DeckId, { track: TrackMeta; snap: DeckSnapshot } | null>>({ A: null, B: null });
+  // One deck's restore, start to outcome. Every exit dispatches: landed (then its stems are judged
+  // when the last derive settles), failed (a reason and a Retry), or superseded (something else took
+  // the deck — not a failure, so no notice).
+  const restoreDeck = useCallback(
+    async (id: DeckId) => {
+      const b = bootDeckRef.current[id];
+      if (!b || !b.track.videoId) return;
+      dispatchRestore({ type: "start", deck: id, vid: b.track.videoId, title: b.track.title, wantStems: !!b.snap.hasStems });
+      event("restore.start", { deck: id, vid: b.track.videoId, wantStems: !!b.snap.hasStems, attempt: restoreRef.current.decks[id].attempt + 1 });
+      const out = await loadTrackToDeck(id, b.track, b.snap, { boot: true });
+      if (out.landed) {
+        dispatchRestore({ type: "landed", deck: id });
+        event("restore.landed", { deck: id, vid: b.track.videoId });
+        await out.stems.catch(() => {});
+        // Re-read through the ref after the reducer has run (the dispatch above is not yet in it).
+        setTimeout(() => settleRestoreStems(id), 0);
+      } else if (out.why === "failed") {
+        dispatchRestore({ type: "failed", deck: id, kind: out.kind ?? "fetch", detail: out.detail });
+        event("restore.failed", { deck: id, vid: b.track.videoId, kind: out.kind ?? "fetch" });
+      } else {
+        dispatchRestore({ type: "superseded", deck: id });
+        event("restore.superseded", { deck: id, vid: b.track.videoId, why: out.why });
+      }
+    },
+    [loadTrackToDeck, settleRestoreStems],
+  );
   useEffect(() => {
     if (didRestore.current) return;
     didRestore.current = true;
     if (launchingSetRef.current) return; // a /set/ deep link owns the decks → don't flash the old board
     const snap = loadSession();
     if (!snap) return;
+    event("restore.boot", { A: snap.decks.A.videoId ?? null, B: snap.decks.B.videoId ?? null, online: typeof navigator === "undefined" || navigator.onLine !== false, ctx: engine.ctx.state });
     setCrossfade(snap.crossfade);
     engine.setCrossfade(snap.crossfade);
     setZoom(snap.zoom);
     (["A", "B"] as DeckId[]).forEach((id) => {
       const d = snap.decks[id];
+      // The deck's load sequence as the restore left it: if it has moved by the time the worklets
+      // answer, a session or a pick owns the deck now, and its rack must not be stomped by this one.
+      const ownSeq = loadSeq.current[id] + (d.videoId ? 1 : 0); // the restore's own load, below
       // ★ THE CHANNEL COMES BACK EVEN WITH NO TRACK ON IT. This restore only ever ran inside the
       // track load below, behind `if (!d.videoId) return` — so an empty deck restored nothing, and
       // the FX chains a DJ had built were silently gone on every refresh. The rack belongs to the
@@ -2628,7 +2732,13 @@ function AppBody() {
         void engine
           .ensureWorklets()
           .catch(() => {}) // modules failed: apply anyway — degrade + repair is the fallback
-          .then(() => applyDeckRack(engine.deck(id), d));
+          .then(() => {
+            if (loadSeq.current[id] > ownSeq || snapFollowRef.current) {
+              event("restore.rack-skip", { deck: id, why: snapFollowRef.current ? "session" : "newer-load" });
+              return;
+            }
+            applyDeckRack(engine.deck(id), d);
+          });
       if (!d.videoId) return;
       const track: TrackMeta = {
         videoId: d.videoId,
@@ -2639,9 +2749,43 @@ function AppBody() {
         views: null,
         bpm: d.bpm,
       };
-      void loadTrackToDeck(id, track, d);
+      bootDeckRef.current[id] = { track, snap: d };
+      void restoreDeck(id);
     });
-  }, [engine, loadTrackToDeck]);
+  }, [engine, restoreDeck]);
+
+  // A restore that is still loading after RESTORE_STALL_MS of VISIBLE time is called stalled (hidden
+  // time does not count: iOS freezes a backgrounded tab, and that is not the load's fault).
+  const restoreLoading = restoreState.decks.A.phase === "loading" || restoreState.decks.B.phase === "loading";
+  useEffect(() => {
+    if (!restoreLoading) return;
+    const t = window.setInterval(() => dispatchRestore({ type: "tick", dtMs: 1000, visible: document.visibilityState === "visible" }), 1000);
+    return () => window.clearInterval(t);
+  }, [restoreLoading]);
+  useEffect(() => {
+    for (const id of ["A", "B"] as DeckId[]) if (restoreState.decks[id].phase === "stalled") event("restore.stalled", { deck: id, vid: restoreState.decks[id].vid });
+  }, [restoreState.decks.A.phase, restoreState.decks.B.phase]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Offline failures retry by themselves when the connection comes back.
+  useEffect(() => {
+    const onOnline = () => {
+      const ids = autoRetryDecks(restoreRef.current);
+      if (ids.length) event("restore.auto-retry", { decks: ids.join("") });
+      for (const id of ids) void restoreDeck(id);
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [restoreDeck]);
+  const retryRestoreStems = (id: DeckId) => {
+    const r = restoreRef.current.decks[id];
+    const deck = engine.deck(id);
+    const vid = latest.current.loaded[id];
+    event("restore.retry-stems", { deck: id, vid: r.vid });
+    if (!vid || vid !== r.vid || !deck.buffer) return void restoreDeck(id); // nothing to derive from: reload
+    dispatchRestore({ type: "stemsRetry", deck: id });
+    deriveGuard.current[id] = "";
+    stemLoadedKey.current[id] = "";
+    void deriveStems(id, vid, deck.buffer, () => latest.current.loaded[id] !== vid);
+  };
 
   // --- Shared session (rooms) ------------------------------------------------
   // The inbound session-sync engine — applies a host's snapshot / control intents / playhead ticks
@@ -2950,7 +3094,16 @@ function AppBody() {
     const stemsLost = (id: DeckId) => (lostVideoId: string | null) => {
       const vid = latest.current.loaded[id];
       const deck = engine.deck(id);
-      if (!lostVideoId || vid !== lostVideoId || !deck.buffer) return;
+      if (!lostVideoId || vid !== lostVideoId) return;
+      if (!deck.buffer) {
+        // Nothing to derive FROM: the mix was released when the stems landed. Silent until reloaded,
+        // so say so rather than return quietly (this used to be part of the guard above).
+        event("stems.lost-no-mix", { deck: id, vid });
+        setStatusFor(id, { phase: "failed", detail: "This deck's stems were lost and its mix was already freed — load the track again." });
+        return;
+      }
+      event("stems.lost-rederive", { deck: id, vid });
+      dispatchRestore({ type: "stemsRetry", deck: id }); // a restored deck's stems are judged again when this settles
       deriveGuard.current[id] = "";
       stemLoadedKey.current[id] = "";
       refresh();
@@ -4375,24 +4528,100 @@ function AppBody() {
   // on EVERY gesture (idempotent: the primer + bg-bridge self-guard) and only detach once
   // the output is confirmed `running`. One tap is enough for sound; cleanup just waits for
   // the resume to land. Covers solo + session + broadcast-listen uniformly.
+  //
+  // ★ NOW A GATE THAT RE-ARMS (htl/audio/audioUnlock.ts). The listener used to arm once at mount and
+  // detach at the first "running" — so a context running with the PLAYBACK node still missing lost
+  // its retry, and one that later dropped out of running (iOS "interrupted", a bfcache restore) had no
+  // gesture listener left. The gate stays armed until the context runs AND both decks' playback nodes
+  // are attached, and re-arms whenever either stops being true.
+  const unlockGateRef = useRef<AudioUnlockGate | null>(null);
   useEffect(() => {
-    if (engine.running) return;
-    const evs = ["pointerdown", "touchend", "keydown"] as const;
-    const detach = () => evs.forEach((e) => window.removeEventListener(e, unlock));
-    const unlock = () => {
-      engine.unlock();
-      // Re-attach any worklet that lost the init race at construction (iOS "scrub works,
-      // Play silent"): now the context is running, so the stretch node attaches reliably and
-      // reloads the current track's PCM. Idempotent — only re-creates missing nodes.
-      void engine.ensureWorklets();
-      // iOS: bridge output through a media element so playback survives lock / app-switch
-      // / Bluetooth / CarPlay handoffs (see AudioEngine). Idempotent + self-reverting.
-      if (isIOSDevice()) engine.enableBackgroundAudio();
-      if (engine.running) detach(); // confirmed flowing → stop retrying
+    const gate = new AudioUnlockGate(
+      {
+        get ctxState() {
+          return engine.ctx.state as string;
+        },
+        get playbackReady() {
+          return engine.playbackReady;
+        },
+        unlock: () => engine.unlock(),
+        // Re-attach any worklet that lost the init race at construction (iOS "scrub works, Play
+        // silent"); idempotent — only re-creates missing nodes, which reload the deck's PCM.
+        ensureWorklets: () => engine.ensureWorklets(),
+        // iOS: bridge output through a media element so playback survives lock / app-switch /
+        // Bluetooth / CarPlay handoffs (see AudioEngine). Idempotent + self-reverting.
+        onGesture: () => {
+          if (isIOSDevice()) engine.enableBackgroundAudio();
+        },
+      },
+      window,
+      event,
+    );
+    unlockGateRef.current = gate;
+    const onState = () => gate.evaluate("ctx-state");
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) event("page.bfcache-restore", { ctx: engine.ctx.state, playback: engine.playbackReady });
+      gate.evaluate(e.persisted ? "bfcache" : "pageshow");
     };
-    evs.forEach((e) => window.addEventListener(e, unlock));
-    return detach;
+    const onVis = () => {
+      if (document.visibilityState === "visible") gate.evaluate("visible");
+    };
+    engine.ctx.addEventListener("statechange", onState);
+    window.addEventListener("pageshow", onShow);
+    document.addEventListener("visibilitychange", onVis);
+    engine.onWorkletsChanged = () => gate.evaluate("worklets");
+    gate.evaluate("mount");
+    return () => {
+      engine.ctx.removeEventListener("statechange", onState);
+      window.removeEventListener("pageshow", onShow);
+      document.removeEventListener("visibilitychange", onVis);
+      engine.onWorkletsChanged = undefined;
+      gate.dispose();
+      unlockGateRef.current = null;
+    };
   }, [engine]);
+
+  // What the restore notices need to know about the audio path, polled once a second (cheap reads)
+  // and stored only when it changes, so it costs no renders while nothing is wrong.
+  const [audioHealth, setAudioHealth] = useState({ ctxState: "running", playbackReady: true, anyPlaying: false, anyLoaded: false });
+  useEffect(() => {
+    const read = () => {
+      const next = {
+        ctxState: engine.ctx.state as string,
+        playbackReady: engine.playbackReady,
+        anyPlaying: engine.deckA.playing || engine.deckB.playing,
+        anyLoaded: engine.deckA.isLoaded || engine.deckB.isLoaded,
+      };
+      setAudioHealth((h) =>
+        h.ctxState === next.ctxState && h.playbackReady === next.playbackReady && h.anyPlaying === next.anyPlaying && h.anyLoaded === next.anyLoaded ? h : next,
+      );
+    };
+    read();
+    const t = window.setInterval(read, 1000);
+    engine.ctx.addEventListener("statechange", read);
+    return () => {
+      window.clearInterval(t);
+      engine.ctx.removeEventListener("statechange", read);
+    };
+  }, [engine]);
+  const restoreNoticeList = restoreNotices(restoreState, audioHealth);
+  const onRestoreAction = (a: NoticeAction) => {
+    if (a.kind === "unlock") {
+      event("restore.unlock-tap", { ctx: engine.ctx.state, playback: engine.playbackReady });
+      if (unlockGateRef.current) unlockGateRef.current.onGesture();
+      else {
+        engine.unlock();
+        void engine.ensureWorklets();
+      }
+      return;
+    }
+    if (a.kind === "retry-load") {
+      event("restore.retry", { deck: a.deck });
+      void restoreDeck(a.deck);
+      return;
+    }
+    retryRestoreStems(a.deck);
+  };
 
   // Keep the sound alive across handoffs. (1) RESUME the output whenever we return to
   // the foreground or the audio route changes — iOS pauses the context / keep-alive
@@ -5196,6 +5425,7 @@ function AppBody() {
       )}
 
       <CrashGuardPrompt prompts={crashAsks} onAnswer={answerCrash} />
+      <RestoreNotices notices={restoreNoticeList} onAction={onRestoreAction} onDismiss={(id) => dispatchRestore({ type: "dismiss", deck: id })} />
       <PerfRecChip />
     </div>
   );

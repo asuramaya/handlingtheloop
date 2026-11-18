@@ -797,6 +797,13 @@ body {
   cursor: pointer;
 }
 .crash-prompt-accept { border-color: color-mix(in srgb, var(--text) 35%, var(--line)); font-weight: 700; }
+/* Restore notices (components/RestoreNotices.tsx): the crash prompt's card in amber — something did
+   not come back, nothing crashed. Stacked below a crash prompt when both show, never under it. */
+.crash-prompts + .restore-notices { top: auto; bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
+.restore-notice {
+  border-color: color-mix(in srgb, #ffb340 55%, var(--line));
+  background: color-mix(in srgb, #ffb340 12%, var(--panel));
+}
 /* A cluster popover holds its amounts side by side, inside the shared menu's width cap. */
 .io-pop-row {
   display: flex;

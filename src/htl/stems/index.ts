@@ -9,7 +9,7 @@
 //
 // So the heavy compute happens once, on whoever can do it, and is shared via R2.
 import { decodeAudio } from "../audio/decode";
-import { getStemBlobs, putStemBlobs, hasStemBlobs } from "../persistence";
+import { getStemBlobs, putStemBlobs, hasStemBlobs, deleteStemBlobs } from "../persistence";
 import { separateNeural } from "./separate";
 export { setDemucsQuality } from "./separate";
 import { getStemModel, deviceSupportsModel, isChromium, LEGACY_STEM_IDS, type StemModel } from "./models";
@@ -132,14 +132,70 @@ async function downloadStemBytes(videoId: string, name: StemName, model: string)
 // re-separates — it decodes the four WAVs straight from disk. Keyed per model id.
 const localKey = (videoId: string, modelId: string) => `${videoId}:${modelId}`;
 
+// ★ A LOCAL SET THAT CANNOT BE READ IS EVICTED, AND SAYS SO. Both readers used to turn every failure
+// into a quiet null: a partial record (fewer than four blobs — a put cut short by a tab kill) or a
+// blob that no longer decodes stayed on disk and was read, failed and ignored on every refresh,
+// paying the read and the decode each time before falling through to the network. Offline, that
+// fall-through is the end of the stems, with no trace of why. Now a bad record is deleted (the next
+// successful download re-saves a good one) and the flight recorder gets a line.
+type StemCacheLog = (ch: string, data: Record<string, unknown>) => void;
+let stemCacheLog: StemCacheLog = () => {};
+export function setStemCacheLog(fn: StemCacheLog): void {
+  stemCacheLog = fn;
+}
+async function evictLocal(videoId: string, modelId: string, why: string, n?: number): Promise<void> {
+  stemCacheLog("stems.local-evict", { vid: videoId, model: modelId, why, ...(n != null ? { blobs: n } : {}) });
+  await deleteStemBlobs(localKey(videoId, modelId));
+}
+
 export async function loadStemsLocal(ctx: BaseAudioContext, videoId: string, modelId: string): Promise<Stems | null> {
+  const blobs = await getStemBlobs(localKey(videoId, modelId));
+  if (!blobs) return null;
+  if (blobs.length !== STEM_NAMES.length) {
+    await evictLocal(videoId, modelId, "partial", blobs.length);
+    return null;
+  }
   try {
-    const blobs = await getStemBlobs(localKey(videoId, modelId));
-    if (!blobs || blobs.length !== STEM_NAMES.length) return null;
     const out = {} as Stems;
     for (let i = 0; i < STEM_NAMES.length; i++) out[STEM_NAMES[i]] = await decodeStemBlob(ctx, blobs[i].slice(0));
     return out;
-  } catch {
+  } catch (e) {
+    await evictLocal(videoId, modelId, `decode: ${String((e as Error)?.message ?? e).slice(0, 80)}`);
+    return null;
+  }
+}
+
+/** The phone's refresh path: this device's OWN saved set, decoded and packed one stem at a time
+ *  (the OOM-safe shape of loadStemsPackedInt16, minus the network). Without it a phone never read
+ *  back the set it had saved — every refresh re-downloaded all four stems from R2, and a refresh
+ *  offline (or with R2 slow or down) came back as "No shared stems for this track yet" even with
+ *  the whole set sitting on disk. */
+export async function loadStemsLocalPacked(ctx: BaseAudioContext, videoId: string, modelId: string): Promise<PackedStems | null> {
+  const blobs = await getStemBlobs(localKey(videoId, modelId));
+  if (!blobs) return null;
+  if (blobs.length !== STEM_NAMES.length) {
+    await evictLocal(videoId, modelId, "partial", blobs.length);
+    return null;
+  }
+  try {
+    let sr = 0;
+    let N = 0;
+    const gL: Int16Array[] = [];
+    const gR: Int16Array[] = [];
+    const base = {} as PackedStems["base"];
+    for (let gi = 0; gi < STEM_NAMES.length; gi++) {
+      const one = await decodePackStem(ctx, blobs[gi].slice(0), gi === 0 ? undefined : N);
+      if (gi === 0) {
+        sr = one.sampleRate;
+        N = one.length;
+      }
+      gL.push(one.L);
+      gR.push(one.R);
+      base[STEM_NAMES[gi]] = one.base;
+    }
+    return { gL, gR, length: N, sampleRate: sr, base };
+  } catch (e) {
+    await evictLocal(videoId, modelId, `decode: ${String((e as Error)?.message ?? e).slice(0, 80)}`);
     return null;
   }
 }

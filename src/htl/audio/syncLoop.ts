@@ -5,7 +5,8 @@
 // the setting does with the SAME step function and the SAME constants (operator, 2026-11-03: explain
 // item 7 → "explain this after you work on the first few"; then "lets keep working on the
 // remainder"). A graph that re-derived the controller would be a second copy free to drift.
-import { piTrim } from "../analysis/analyze";
+import { piTrim, type Beatgrid } from "../analysis/analyze";
+import { beatIndexAt } from "./gridSnap";
 
 /** Phase-lock poll period. */
 export const SYNC_TICK_MS = 80;
@@ -48,4 +49,28 @@ export function simulateSyncRecovery(kp: number, err0 = 0.25, bpm = 128, seconds
   for (let i = 0; i < err.length; i++) if (Math.abs(err[i]) > settleBeats) last = i;
   const settleS = last === err.length - 1 ? Infinity : (last + 1) * dt;
   return { err, trim, settleS, peakTrim: Math.max(...trim.map(Math.abs)) };
+}
+
+/** ★ A LOOP THAT KEEPS THE BEAT DOES NOT STOP THE LOCK (operator, 2026-11-18: "lock and sync fails
+ *  on edge cases"). The phase lock used to stand down whenever EITHER deck looped, and standing down
+ *  meant returning early with the trim left exactly where the last tick put it. A pair catching up
+ *  rides a trim of a percent or more; held through an 8-beat loop at 128 BPM (3.75 s) that is
+ *  2.4 % × 3.75 s = 90 ms, 0.19 of a beat, walked off in a straight line while nothing watched, then
+ *  ~8 s of pull to undo it. But a loop a whole number of beats long is phase-continuous across its
+ *  wrap — position() wraps, and the beat phase at the end equals the phase at the start — so the
+ *  lock can simply carry on through it. Only a loop that is NOT whole beats (a half-beat roll, a
+ *  hand-set IN/OUT off the grid) breaks the phase every wrap; through one of those the trim goes
+ *  to zero, i.e. the matched tempo, which is the one setting that does not walk.
+ *  `tol` is in beats. */
+export function loopKeepsPhase(grid: Beatgrid, loop: { start: number; end: number; active: boolean } | null | undefined, tol = 0.03): boolean {
+  if (!loop?.active) return true;
+  if (!(loop.end > loop.start)) return false;
+  const n = beatIndexAt(grid, loop.end) - beatIndexAt(grid, loop.start);
+  const whole = Math.round(n);
+  return whole >= 1 && Math.abs(n - whole) <= tol;
+}
+
+/** How far (seconds of track) a trim left in place walks a deck during `seconds` of a hold. */
+export function heldTrimDrift(trim: number, seconds: number): number {
+  return trim * seconds;
 }

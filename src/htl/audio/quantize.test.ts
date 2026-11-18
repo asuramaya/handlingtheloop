@@ -69,6 +69,21 @@ describe("jumpInPhase — 'jump' mode: fire now, land so the beat does not slip 
     // cue at 9.1 (0.2 beat in); reference 0.5 beat in → land 0.3 beat after the cue
     expect(jumpInPhase(g, 9.1, { grid: g, pos: 3.25, rate: 1 })).toBeCloseTo(9.25, 6);
   });
+  it("a half-time grid against a double-time one lines up at the AUDIBLE beat (was off by up to half its beat)", () => {
+    // self: 87 BPM, the reference: 174 BPM, both at rate 1 (one of self's beats = two of the ref's).
+    const slow: Beatgrid = { bpm: 87, firstBeat: 0, interval: 60 / 87 } as Beatgrid;
+    const fast: Beatgrid = { bpm: 174, firstBeat: 0, interval: 60 / 174 } as Beatgrid;
+    const fb = 60 / 174;
+    // the reference a quarter of ITS beat in; the cue on a beat of self → land a quarter of an
+    // audible (174) beat in, not a quarter of an 87 beat
+    const at = jumpInPhase(slow, 60 / 87 * 10, { grid: fast, pos: fb * 31 + fb / 4, rate: 1 }, 1);
+    expect(at - (60 / 87) * 10).toBeCloseTo(fb / 4, 6);
+    // and the other way round: self 174 against an 87 reference a quarter of ITS beat in = half an
+    // audible beat in
+    const sb = 60 / 87;
+    const at2 = jumpInPhase(fast, fb * 20, { grid: slow, pos: sb * 7 + sb / 4, rate: 1 }, 1);
+    expect(at2 - fb * 20).toBeCloseTo(fb / 2, 6);
+  });
   it("lines up against the OTHER deck's grid at a different tempo", () => {
     const other: Beatgrid = { bpm: 128, firstBeat: 0, interval: 60 / 128, beatsPerBar: 4 } as Beatgrid;
     const half = 60 / 128 / 2; // half a beat into the other track

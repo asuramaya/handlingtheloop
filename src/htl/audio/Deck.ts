@@ -2224,7 +2224,7 @@ export class Deck {
         // never restarts from it. Grid lock exists to stay in time with the MIX; with nothing else
         // playing a hot cue lands exactly on its mark, as CUE does.
         if (!other) return run(target);
-        const pos = Math.max(0, Math.min(this.duration, jumpInPhase(g, target, ref)));
+        const pos = Math.max(0, Math.min(this.duration, jumpInPhase(g, target, ref, this.rate)));
         event("quantize.fire", { target: +target.toFixed(3), pos: +pos.toFixed(3), waitedMs: 0, mode: "jump", ref: other ? "other" : "self" });
         return run(pos);
       }

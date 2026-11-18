@@ -1,7 +1,7 @@
 import { barAnchor, barPhase, beatPhase, beatTimeOffset, commonPhaseError, localTempoDev, nearestBeat, piTrim, slaveFoldTarget, smartKeyShift } from "../analysis/analyze";
 import { crossfadeGains } from "./crossfadeCurve";
 import { phaseAlignedStart } from "./syncAlign";
-import { SYNC_INTEGRAL_K, SYNC_PHASE_K, SYNC_TICK_MS } from "./syncLoop";
+import { SYNC_INTEGRAL_K, SYNC_PHASE_K, SYNC_TICK_MS, loopKeepsPhase } from "./syncLoop";
 import { trace, event } from "../debug/trace";
 import { Deck, type SyncRole, type StretchEngineConfig } from "./Deck";
 import { cachedBytes } from "./trackCache";
@@ -1228,6 +1228,12 @@ export class AudioEngine {
     const sg = slave.beatgrid;
     const mg = master.beatgrid;
     if (!sg || !mg) {
+      // ★ No grid to lock to (a deck mid-load, a track not analysed yet): the follower plays at the
+      // matched tempo. Returning with the last trim still applied walked it off by that trim for as
+      // long as the analysis took (operator, 2026-11-18: "lock and sync fails on edge cases").
+      slave.setSyncTrim(0);
+      this.syncIntegral = 0;
+      this.syncFF = 0;
       this.syncDiagState = this.idleSyncDiag(sid);
       return;
     }
@@ -1266,8 +1272,25 @@ export class AudioEngine {
       this.writeRoles();
       event("sync.phaseFree", { deck: sid });
     }
-    if (slave.jogging || master.jogging || slave.bending || master.bending) return; // keep last diag + integral
-    if (slave.loop?.active || master.loop?.active) return; // a loop intentionally breaks phase
+    // The MASTER under a hand (scratch, platter, nudge) has no phase worth following, and the trim
+    // the follower last had would walk it the whole time; it holds the matched tempo instead and the
+    // lock picks up from wherever the master lands. The follower under a hand keeps its trim: the
+    // hand owns its sound, and phaseFree above has already handed the phase to it.
+    if (master.jogging || master.bending) {
+      slave.setSyncTrim(0);
+      this.syncIntegral = 0;
+      return;
+    }
+    if (slave.jogging || slave.bending) return; // keep last diag + integral
+    // A loop of whole beats keeps the phase across its wrap and the lock carries on through it; one
+    // that does not (a roll of a fraction of a beat, an IN/OUT off the grid) holds the matched tempo
+    // with no trim, instead of the stale trim it used to keep (syncLoop.loopKeepsPhase).
+    if (!loopKeepsPhase(sg, slave.loop) || !loopKeepsPhase(mg, master.loop)) {
+      slave.setSyncTrim(0);
+      this.syncIntegral = 0;
+      this.syncFF = 0;
+      return;
+    }
     // fold = ratio of the two grids' beat frequencies (effRate·bpm). ~1 = locked; ~2 / ~0.5 = a
     // half/double DENSITY gap. commonPhaseError folds the phase onto the audible beat so the gap
     // can't make the error cycle at 2× (the chase that never settled).

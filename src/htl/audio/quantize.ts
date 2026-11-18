@@ -84,10 +84,26 @@ export type QuantizeMode = "jump" | "wait";
 /** "jump" mode: where to land NOW so `target`'s place in its beat matches the reference's place in
  *  its beat. Always forward of the target by less than one beat, so a hot cue lands just after its
  *  cue point exactly as far into the beat as the music already is. */
-export function jumpInPhase(self: Beatgrid, target: number, ref: QuantizeRef): number {
+export function jumpInPhase(self: Beatgrid, target: number, ref: QuantizeRef, selfRate = 1): number {
   if (!(self.interval > 0) || !(ref.grid.interval > 0)) return target;
-  const pT = beatPhase(self, target);
-  const pR = beatPhase(ref.grid, ref.pos);
-  const off = (((pR - pT) % 1) + 1) % 1; // beats the reference is past the target's place in a beat
-  return target + off * beatLen(self, target);
+  // ★ HALF / DOUBLE TIME (operator, 2026-11-18: "lock and sync fails on edge cases"). An 87 BPM grid
+  // against a 174 one at the same audible tempo: one of its beats is two of the other's. Comparing
+  // the two phases as if beats were beats landed the jump anywhere within the coarser beat — up to
+  // half of it off. Phase is compared at the AUDIBLE (finer) beat, as SYNC does (commonPhaseError):
+  // the coarser grid's phase is lifted by the octave between them.
+  let lift = 1; // finer beats per coarser beat
+  let selfCoarser = false;
+  if (ref.rate > 0 && selfRate > 0 && self.bpm > 0 && ref.grid.bpm > 0) {
+    const fold = (selfRate * self.bpm) / (ref.rate * ref.grid.bpm);
+    const ratio = Math.pow(2, Math.round(Math.log2(fold)));
+    if (ratio >= 2) lift = Math.min(8, ratio); // self is the finer grid: lift the reference
+    else if (ratio <= 0.5) {
+      lift = Math.min(8, Math.round(1 / ratio)); // self is the coarser grid: lift self
+      selfCoarser = true;
+    }
+  }
+  const pT = beatPhase(self, target) * (selfCoarser ? lift : 1);
+  const pR = beatPhase(ref.grid, ref.pos) * (selfCoarser ? 1 : lift);
+  const off = (((pR - pT) % 1) + 1) % 1; // audible beats the reference is past the target's place in one
+  return target + (off * beatLen(self, target)) / (selfCoarser ? lift : 1);
 }

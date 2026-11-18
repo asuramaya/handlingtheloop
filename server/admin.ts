@@ -33,15 +33,21 @@ import {
   listAdminActions,
   latestReport,
   usageAnomalies,
+  isrcsMissingLabel,
+  upsertRecordingMeta,
+  countLabelCoverage,
   listClosedReports,
   insertReport,
   reportKey,
 } from "./db";
-import { aggregateUsage, dsrfReport, listenersByCountry, usageCsv } from "./usageReport";
+import { aggregateUsage, dsrfReport, forLabel, listenersByCountry, listenersByCountryFromRecordings, usageByLabel, usageCsv, type RecordingUsage } from "./usageReport";
+import { deezerRecordingFacts } from "./identify/sources";
+import { cleanIsrcCode } from "./identify/consensus";
 import { type AccessEnv, verifyAccess } from "./access";
 import { json } from "./http";
 import { adminCsp, adminHtml } from "./adminPage";
 import { handleIdentifyRoutes } from "./adminIdentify";
+import { handleRightsRoutes } from "./adminRights";
 
 interface R2Listed {
   objects: { key: string; size: number; customMetadata?: Record<string, string> }[];
@@ -113,6 +119,28 @@ async function storageStats(r2: AdminR2): Promise<{ audio: Tally; meta: Tally; s
     } while (cursor);
   }
   return { ...out, stemModels };
+}
+
+/** One rights holder's slice of a month, as CSV or DSRF. */
+function labelExport(period: string, recordings: RecordingUsage[], label: string, format: "csv" | "dsrf", version: number | null): Response {
+  const safe = label.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 60) || "label";
+  const v = version ? `-v${version}` : "";
+  if (format === "csv") {
+    return new Response(usageCsv(recordings), {
+      headers: { "content-type": "text/csv;charset=utf-8", "content-disposition": `attachment; filename="htl-usage-${period}${v}-${safe}.csv"`, "cache-control": "no-store" },
+    });
+  }
+  const created = new Date();
+  const body = dsrfReport(recordings, listenersByCountryFromRecordings(recordings), {
+    period,
+    messageId: `HTL-${period}${v}-${safe}-${created.getTime()}`,
+    createdAt: created,
+    senderName: "Handling The Loop",
+    recipientName: label,
+  });
+  return new Response(body, {
+    headers: { "content-type": "text/tab-separated-values;charset=utf-8", "content-disposition": `attachment; filename="HTL_DSRF-shaped_${period}${v}_${safe}.tsv"`, "cache-control": "no-store" },
+  });
 }
 
 async function sha256(text: string): Promise<string> {
@@ -254,6 +282,30 @@ async function reindexFromR2(env: AdminEnv): Promise<number> {
   return indexed;
 }
 
+/** ★ A TAKEDOWN, by upload or by RECORDING. A notice names a song, not one upload of it: by ISRC,
+ *  every source video fingerprinted as (or resolved to) it goes, each logged under the recording;
+ *  with no upload known yet the recording is still logged so stay-down catches the first one
+ *  identified as it. Shared by the DMCA box and by rights notices. */
+async function takedown(
+  env: AdminEnv,
+  email: string,
+  t: { videoId?: string; isrc?: string; reason: string; purge: boolean },
+): Promise<{ videos: string[]; purgedObjects: number }> {
+  const isrc = t.isrc ? cleanIsrc(t.isrc) : null;
+  const vids = isrc ? await videosForIsrc(env.DB, isrc) : t.videoId && isVideoId(t.videoId) ? [t.videoId] : [];
+  let purgedObjects = 0;
+  const reason = isrc ? `ISRC ${isrc}: ${t.reason}`.trim() : t.reason || null;
+  for (const v of vids) {
+    await deleteCommunityTrack(env.DB, v);
+    await deleteLyrics(env.DB, v).catch(() => {}); // pooled transcripts are derivative: purge them too
+    if (t.purge) purgedObjects += await purgeTrack(env.AUDIO, v);
+    await logTakedown(env.DB, { videoId: v, reason, byEmail: email, purged: t.purge, isrc });
+  }
+  if (isrc && !vids.length) await logTakedown(env.DB, { videoId: "-", reason, byEmail: email, purged: false, isrc });
+  await logAdminAction(env.DB, email, isrc ? "takedown.isrc" : "takedown", isrc ?? t.videoId ?? null, { videos: vids, purge: t.purge, purgedObjects, reason: t.reason || null });
+  return { videos: vids, purgedObjects };
+}
+
 export async function handleAdmin(req: Request, env: AdminEnv, _ctx: ExecutionContext): Promise<Response> {
   const url = new URL(req.url);
   const p = url.pathname;
@@ -280,6 +332,8 @@ export async function handleAdmin(req: Request, env: AdminEnv, _ctx: ExecutionCo
 
   const ident = await handleIdentifyRoutes(req, url, env as never, admin.email);
   if (ident) return ident;
+  const rights = await handleRightsRoutes(req, url, env.DB, admin.email, (t) => takedown(env, admin.email, t));
+  if (rights) return rights;
 
   if (req.method === "GET" && p === "/api/stats") {
     const tracks = await countCommunityTracks(env.DB);
@@ -317,31 +371,10 @@ export async function handleAdmin(req: Request, env: AdminEnv, _ctx: ExecutionCo
   }
   if (req.method === "POST" && p === "/api/takedown") {
     const b = (await req.json().catch(() => ({}))) as { videoId?: string; isrc?: string; reason?: string; purge?: boolean };
-    // ★ A TAKEDOWN BY RECORDING. A notice names a song, not one upload of it; every source video
-    // fingerprinted as (or resolved to) that ISRC goes, each audit-logged under the recording.
     const isrc = cleanIsrc(b.isrc);
-    if (isrc) {
-      const vids = await videosForIsrc(env.DB, isrc);
-      let purgedObjects = 0;
-      for (const v of vids) {
-        await deleteCommunityTrack(env.DB, v);
-        await deleteLyrics(env.DB, v).catch(() => {});
-        if (b.purge) purgedObjects += await purgeTrack(env.AUDIO, v);
-        await logTakedown(env.DB, { videoId: v, reason: `ISRC ${isrc}: ${b.reason ?? ""}`.trim(), byEmail: admin.email, purged: !!b.purge, isrc });
-      }
-      // No upload known yet: still log the recording, so stay-down catches the first one that is
-      // fingerprinted as it.
-      if (!vids.length) await logTakedown(env.DB, { videoId: "-", reason: `ISRC ${isrc}: ${b.reason ?? ""}`.trim(), byEmail: admin.email, purged: false, isrc });
-      await logAdminAction(env.DB, admin.email, "takedown.isrc", isrc, { videos: vids, purge: !!b.purge, purgedObjects, reason: b.reason ?? null });
-      return json(200, { ok: true, isrc, videos: vids, purgedObjects });
-    }
-    if (!isVideoId(b.videoId)) return json(400, { error: "bad videoId or isrc" });
-    await deleteCommunityTrack(env.DB, b.videoId);
-    await deleteLyrics(env.DB, b.videoId).catch(() => {}); // pooled transcripts are derivative — purge them too
-    const purgedObjects = b.purge ? await purgeTrack(env.AUDIO, b.videoId) : 0;
-    await logTakedown(env.DB, { videoId: b.videoId, reason: b.reason ?? null, byEmail: admin.email, purged: !!b.purge });
-    await logAdminAction(env.DB, admin.email, "takedown", b.videoId, { purge: !!b.purge, purgedObjects, reason: b.reason ?? null });
-    return json(200, { ok: true, purgedObjects });
+    if (!isrc && !isVideoId(b.videoId)) return json(400, { error: "bad videoId or isrc" });
+    const r = await takedown(env, admin.email, { videoId: isrc ? undefined : b.videoId, isrc: isrc ?? undefined, reason: b.reason ?? "", purge: !!b.purge });
+    return json(200, { ok: true, ...(isrc ? { isrc } : {}), videos: r.videos, purgedObjects: r.purgedObjects });
   }
   if (req.method === "POST" && p === "/api/reindex") {
     const indexed = await reindexFromR2(env);
@@ -371,18 +404,28 @@ export async function handleAdmin(req: Request, env: AdminEnv, _ctx: ExecutionCo
     const period = url.searchParams.get("period") || new Date().toISOString().slice(0, 7);
     if (!isPeriod(period)) return json(400, { error: "period is YYYY-MM" });
     const live = url.searchParams.get("live") === "1";
+    const labelQ = (url.searchParams.get("label") || "").trim().slice(0, 200) || null;
     const closed = live ? null : await latestReport(env.DB, period);
     const format = url.searchParams.get("format");
     if (closed) {
       const meta = { version: closed.version, closedAt: closed.closed_at, by: closed.by_email, reason: closed.reason, sha256: { json: closed.sha_json, csv: closed.sha_csv, dsrf: closed.sha_dsrf } };
       const ext = p === "/api/usage" ? "json" : format === "csv" ? "csv" : format === "dsrf" ? "tsv" : null;
       if (!ext) return json(400, { error: "format is csv or dsrf" });
+      // One rights holder's slice of a closed month is cut from the frozen JSON, so it can never
+      // disagree with the report of record.
+      if (labelQ && ext !== "json") {
+        const jobj = await env.AUDIO.get(reportKey(period, closed.version, "json"));
+        if (!jobj) return json(500, { error: `closed report v${closed.version} is missing its json file` });
+        const frozen = JSON.parse(await jobj.text()) as { recordings: RecordingUsage[] };
+        return labelExport(period, forLabel(frozen.recordings, labelQ), labelQ, ext === "csv" ? "csv" : "dsrf", closed.version);
+      }
       const obj = await env.AUDIO.get(reportKey(period, closed.version, ext));
       if (!obj) return json(500, { error: `closed report v${closed.version} is missing its ${ext} file` });
       const text = await obj.text();
       if (ext === "json") {
-        const frozen = JSON.parse(text) as { totals: unknown; recordings: unknown[] };
-        return json(200, { totals: frozen.totals, recordings: frozen.recordings.slice(0, 1000), closed: meta });
+        const frozen = JSON.parse(text) as { totals: unknown; recordings: RecordingUsage[] };
+        const recs = labelQ ? forLabel(frozen.recordings, labelQ) : frozen.recordings;
+        return json(200, { totals: frozen.totals, recordings: recs.slice(0, 1000), labels: usageByLabel(frozen.recordings), closed: meta });
       }
       return new Response(text, {
         headers: {
@@ -394,7 +437,11 @@ export async function handleAdmin(req: Request, env: AdminEnv, _ctx: ExecutionCo
       });
     }
     const built = await buildUsageReport(env, period, new Date());
-    if (p === "/api/usage") return json(200, { totals: built.totals, recordings: built.recordings.slice(0, 1000), closed: null });
+    if (p === "/api/usage") {
+      const recs = labelQ ? forLabel(built.recordings, labelQ) : built.recordings;
+      return json(200, { totals: built.totals, recordings: recs.slice(0, 1000), labels: usageByLabel(built.recordings), closed: null });
+    }
+    if (labelQ && (format === "csv" || format === "dsrf")) return labelExport(period, forLabel(built.recordings, labelQ), labelQ, format, null);
     if (format === "csv") {
       return new Response(built.csv, {
         headers: { "content-type": "text/csv;charset=utf-8", "content-disposition": `attachment; filename="htl-usage-${period}.csv"`, "cache-control": "no-store" },
@@ -416,6 +463,32 @@ export async function handleAdmin(req: Request, env: AdminEnv, _ctx: ExecutionCo
     const period = url.searchParams.get("period") || new Date().toISOString().slice(0, 7);
     if (!isPeriod(period)) return json(400, { error: "period is YYYY-MM" });
     return json(200, await usageAnomalies(env.DB, period));
+  }
+  // ★ RIGHTS HOLDERS (0036). Labels are per recording (ISRC); fill the missing ones from Deezer's
+  // ISRC lookup (two requests each, most heard first), or set one by hand.
+  if (req.method === "GET" && p === "/api/labels/coverage") {
+    return json(200, await countLabelCoverage(env.DB));
+  }
+  if (req.method === "POST" && p === "/api/labels/enrich") {
+    const b = (await req.json().catch(() => ({}))) as { limit?: number };
+    const isrcs = await isrcsMissingLabel(env.DB, Math.max(1, Math.min(Number(b.limit) || 15, 25)));
+    let filled = 0;
+    for (const isrc of isrcs) {
+      const f = await deezerRecordingFacts(fetch, isrc).catch(() => null);
+      await upsertRecordingMeta(env.DB, { isrc, label: f?.label ?? null, release_title: f?.release ?? null, release_year: f?.year ?? null, artist: f?.artist ?? null, title: f?.title ?? null, source: "deezer" });
+      if (f?.label) filled++;
+    }
+    await logAdminAction(env.DB, admin.email, "labels.enrich", null, { checked: isrcs.length, filled });
+    return json(200, { checked: isrcs.length, filled });
+  }
+  if (req.method === "POST" && p === "/api/labels/set") {
+    const b = (await req.json().catch(() => ({}))) as { isrc?: string; label?: string };
+    const isrc = cleanIsrcCode(b.isrc);
+    const label = (b.label ?? "").trim().slice(0, 200);
+    if (!isrc || !label) return json(400, { error: "isrc and label required" });
+    await upsertRecordingMeta(env.DB, { isrc, label, source: "manual" });
+    await logAdminAction(env.DB, admin.email, "labels.set", isrc, { label });
+    return json(200, { ok: true });
   }
   if (req.method === "GET" && p === "/api/usage/closed") {
     return json(200, { reports: await listClosedReports(env.DB) });

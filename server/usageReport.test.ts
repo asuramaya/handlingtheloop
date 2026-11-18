@@ -3,7 +3,7 @@ import { MAX_DELTA_SECONDS, parseUsageBatch, periodOf, type UsagePlay } from "./
 import { aggregateUsage, dsrfReport, isoDuration, listenersByCountry, usageCsv } from "./usageReport";
 
 const play = (o: Partial<UsagePlay>): UsagePlay => ({
-  playId: "p1", videoId: "aaaaaaaaaaa", isrc: null, mbid: null, title: "Song", artist: "Artist", duration: 200,
+  playId: "p1", videoId: "aaaaaaaaaaa", isrc: null, mbid: null, title: "Song", artist: "Artist", duration: 200, label: null,
   listener: "u1", role: "solo", country: "US", source: "youtube", stems: false, seconds: 60, ...o,
 });
 
@@ -64,7 +64,7 @@ describe("aggregateUsage", () => {
     expect(r.shortPlays).toBe(1);
     expect(r.seconds).toBe(175);
     expect(r.listeners).toBe(2);
-    expect(r.countries).toEqual({ US: { plays: 1, seconds: 130 }, GB: { plays: 1, seconds: 45 } });
+    expect(r.countries).toEqual({ US: { plays: 1, seconds: 130, listeners: 1 }, GB: { plays: 1, seconds: 45, listeners: 1 } });
     expect(r.roles.audience).toEqual({ plays: 1, seconds: 45 });
     expect(recordings[1].stemsSeconds).toBe(90);
     expect(totals).toMatchObject({ plays: 3, shortPlays: 1, seconds: 265, listeners: 3, recordings: 2, identifiedSeconds: 175, countries: 2 });
@@ -130,5 +130,23 @@ describe("isoDuration", () => {
     expect(isoDuration(333)).toBe("PT0H5M33S");
     expect(isoDuration(3725)).toBe("PT1H2M5S");
     expect(isoDuration(null)).toBe("");
+  });
+});
+
+describe("rights holders", () => {
+  it("sums usage per label, with the unlabelled grouped honestly, and filters one label's recordings", async () => {
+    const { usageByLabel, forLabel, UNKNOWN_LABEL } = await import("./usageReport");
+    const { recordings } = aggregateUsage("2026-11", [
+      play({ playId: "a", isrc: "GBCFB1700229", label: "Ninja Tune", seconds: 100 }),
+      play({ playId: "b", isrc: "GBCFB1700230", label: "Ninja Tune", seconds: 50, listener: "u2" }),
+      play({ playId: "c", isrc: "USRC17607839", label: null, seconds: 40 }),
+    ]);
+    expect(usageByLabel(recordings)).toEqual([
+      { label: "Ninja Tune", plays: 2, seconds: 150, recordings: 2, listeners: 2 },
+      { label: UNKNOWN_LABEL, plays: 1, seconds: 40, recordings: 1, listeners: 1 },
+    ]);
+    expect(forLabel(recordings, "Ninja Tune").map((r) => r.isrc)).toEqual(["GBCFB1700229", "GBCFB1700230"]);
+    expect(forLabel(recordings, UNKNOWN_LABEL).map((r) => r.isrc)).toEqual(["USRC17607839"]);
+    expect(usageCsv(recordings).split("\n")[0]).toContain(",label,");
   });
 });

@@ -9,26 +9,31 @@ export interface Takedown {
   by_email: string;
   purged: number;
   ts: number;
+  isrc?: string | null;
+  notice_id?: number | null;
+  lifted_at?: number | null; // a counter-notice restore lifted it: stay-down no longer applies
 }
 
-/** The `isrc` column (0031) on DBs that predate it. Idempotent. */
+/** The `isrc` (0031), `notice_id` and `lifted_at` (0037) columns on DBs that predate them. */
 async function ensureTakedownIsrc(db: D1Database): Promise<void> {
-  try {
-    await db.prepare("ALTER TABLE takedowns ADD COLUMN isrc TEXT").run();
-  } catch {
-    /* column exists */
+  for (const col of ["isrc TEXT", "notice_id INTEGER", "lifted_at INTEGER"]) {
+    try {
+      await db.prepare(`ALTER TABLE takedowns ADD COLUMN ${col}`).run();
+    } catch {
+      /* column exists */
+    }
   }
 }
 
 /** Record a DMCA/moderation takedown for the audit trail. `isrc` = taken down as a RECORDING. */
 export async function logTakedown(
   db: D1Database,
-  t: { videoId: string; reason: string | null; byEmail: string; purged: boolean; isrc?: string | null },
+  t: { videoId: string; reason: string | null; byEmail: string; purged: boolean; isrc?: string | null; noticeId?: number | null },
 ): Promise<void> {
   await ensureTakedownIsrc(db);
   await db
-    .prepare("INSERT INTO takedowns (video_id, reason, by_email, purged, ts, isrc) VALUES (?,?,?,?,?,?)")
-    .bind(t.videoId, t.reason ?? null, t.byEmail, t.purged ? 1 : 0, now(), t.isrc ?? null)
+    .prepare("INSERT INTO takedowns (video_id, reason, by_email, purged, ts, isrc, notice_id) VALUES (?,?,?,?,?,?,?)")
+    .bind(t.videoId, t.reason ?? null, t.byEmail, t.purged ? 1 : 0, now(), t.isrc ?? null, t.noticeId ?? null)
     .run();
 }
 
@@ -38,11 +43,12 @@ export async function logTakedown(
  *  a DB error (a broken check must not take playback down); the admin log is still the record. */
 export async function isTakenDown(db: D1Database, videoId: string): Promise<boolean> {
   try {
+    // A takedown lifted by a counter-notice restore (0037) no longer keeps anything down.
     const r = await db
       .prepare(
         `SELECT 1 AS x FROM takedowns
-         WHERE video_id = ?
-            OR (isrc IS NOT NULL AND isrc = (SELECT isrc FROM track_identity WHERE video_id = ?))
+         WHERE lifted_at IS NULL
+           AND (video_id = ? OR (isrc IS NOT NULL AND isrc = (SELECT isrc FROM track_identity WHERE video_id = ?)))
          LIMIT 1`,
       )
       .bind(videoId, videoId)
@@ -164,8 +170,9 @@ export async function videosForIsrc(db: D1Database, isrc: string): Promise<strin
 
 /** Recent takedowns, newest first. */
 export async function listTakedowns(db: D1Database, limit = 100): Promise<Takedown[]> {
+  await ensureTakedownIsrc(db);
   const r = await db
-    .prepare("SELECT id, video_id, reason, by_email, purged, ts FROM takedowns ORDER BY ts DESC, id DESC LIMIT ?")
+    .prepare("SELECT id, video_id, reason, by_email, purged, ts, isrc, notice_id, lifted_at FROM takedowns ORDER BY ts DESC, id DESC LIMIT ?")
     .bind(Math.max(1, Math.min(limit, 500)))
     .all<Takedown>();
   return r.results ?? [];

@@ -473,6 +473,16 @@ describe("every paged read resolves over a set proven unique", () => {
   // reads where it is not, each with the reason — an exemption has to say why, not just appear.
   const EXEMPT: { file: string; orderBy: RegExp; why: string }[] = [
     {
+      file: "server/db/notices.ts",
+      orderBy: /^removed DESC, plays DESC, u\.room$/,
+      why: "Rows are GROUP BY u.room, so the room handle is unique per row and ends the order totally.",
+    },
+    {
+      file: "server/db/recordingMeta.ts",
+      orderBy: /^SUM\(k\.heard\) DESC, k\.isrc$/,
+      why: "Rows are GROUP BY k.isrc, so isrc is unique per row and ends the order totally.",
+    },
+    {
       file: "server/db/usageAnomalies.ts",
       orderBy: /^seconds DESC, listener, day$/,
       why:

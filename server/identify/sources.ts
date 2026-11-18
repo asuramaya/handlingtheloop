@@ -186,6 +186,26 @@ export async function fromDeezer(f: Fetch, hint: IdHint, opts: { labels?: number
   return cands.map(({ albumId: _a, s: _s, ...c }) => c);
 }
 
+/** Rights-holder facts for a known ISRC (Deezer looks tracks up by ISRC directly; the album read
+ *  gives the label as the release credits it). */
+export async function deezerRecordingFacts(
+  f: Fetch,
+  isrc: string,
+): Promise<{ label: string | null; release: string | null; year: number | null; title: string | null; artist: string | null } | null> {
+  const t = await getJson(f, `${DEEZER}/track/isrc:${encodeURIComponent(isrc)}`);
+  if (!t || t.error || !t.id) return null;
+  const album = t.album as { id?: number; title?: string } | undefined;
+  const a = album?.id ? await getJson(f, `${DEEZER}/album/${album.id}`) : null;
+  const rd = ((a?.release_date as string) ?? (t.release_date as string) ?? "") as string;
+  return {
+    label: ((a?.label as string) || null) ?? null,
+    release: album?.title ?? null,
+    year: /^\d{4}/.test(rd) ? Number(rd.slice(0, 4)) : null,
+    title: (t.title as string) ?? null,
+    artist: ((t.artist as { name?: string } | undefined)?.name ?? null) || null,
+  };
+}
+
 /** TIDAL catalogue search (JSON:API) with an app client-credentials token. */
 export async function fromTidal(f: Fetch, token: string | null, hint: IdHint, country = "US"): Promise<IdCandidate[]> {
   if (!token || !hint.title) return [];

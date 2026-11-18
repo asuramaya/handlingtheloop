@@ -22,3 +22,5 @@ export * from "./db/adminLog";
 export * from "./db/trackId";
 export * from "./db/usageReports";
 export * from "./db/usageAnomalies";
+export * from "./db/recordingMeta";
+export * from "./db/notices";

@@ -6,6 +6,8 @@
 // the write path is strict about shape and lenient about nothing.
 import { type D1Database, now } from "./core";
 import { getIdentitiesByIds } from "./analysis";
+import { ensureRecordingMeta } from "./recordingMeta";
+import { ensureTrackIdColumns } from "./trackId";
 
 export const USAGE_ROLES = ["solo", "host", "performer", "audience", "replay"] as const;
 export type UsageRole = (typeof USAGE_ROLES)[number];
@@ -261,6 +263,7 @@ export interface UsagePlay {
   title: string | null;
   artist: string | null;
   duration: number | null;
+  label: string | null; // the rights holder as the catalogue credits it (recording_meta)
   listener: string;
   role: string;
   country: string | null;
@@ -272,25 +275,31 @@ export interface UsagePlay {
 /** Every play in a period (summed per play id), identity re-joined so late identifications count. */
 export async function playsForPeriod(db: D1Database, period: string, limit = 200_000): Promise<UsagePlay[]> {
   await ensureUsageTable(db);
+  // The join below names recording_meta and track_identity.label: make sure both exist, or a DB
+  // that predates them would fall through to the unidentified fallback and lose every ISRC.
+  await ensureRecordingMeta(db).catch(() => {});
+  await ensureTrackIdColumns(db).catch(() => {});
   const inner = `SELECT play_id, MIN(video_id) AS video_id, MAX(isrc) AS isrc, MIN(listener) AS listener,
                         MIN(role) AS role, MIN(country) AS country, MIN(source) AS source,
                         MAX(stems) AS stems, SUM(seconds) AS secs
                  FROM usage_events WHERE period = ? GROUP BY play_id`;
   type Row = {
     play_id: string; video_id: string; isrc: string | null; mbid?: string | null; title?: string | null;
-    artist?: string | null; duration?: number | null; listener: string; role: string; country: string | null;
+    artist?: string | null; duration?: number | null; label?: string | null; listener: string; role: string; country: string | null;
     source: string; stems: number; secs: number;
   };
   let rows: Row[];
   try {
     const r = await db
       .prepare(
-        `SELECT p.play_id, p.video_id, COALESCE(p.isrc, ti.isrc) AS isrc, ti.mbid AS mbid,
-                COALESCE(ti.title, ct.title) AS title, COALESCE(ti.artist, ct.artist) AS artist,
-                ct.duration AS duration, p.listener, p.role, p.country, p.source, p.stems, p.secs
-         FROM (${inner}) p
-         LEFT JOIN track_identity ti ON ti.video_id = p.video_id
-         LEFT JOIN community_tracks ct ON ct.video_id = p.video_id
+        `SELECT q.*, COALESCE(rm.label, q.ti_label) AS label FROM (
+           SELECT p.play_id, p.video_id, COALESCE(p.isrc, ti.isrc) AS isrc, ti.mbid AS mbid,
+                  COALESCE(ti.title, ct.title) AS title, COALESCE(ti.artist, ct.artist) AS artist,
+                  ct.duration AS duration, ti.label AS ti_label, p.listener, p.role, p.country, p.source, p.stems, p.secs
+           FROM (${inner}) p
+           LEFT JOIN track_identity ti ON ti.video_id = p.video_id
+           LEFT JOIN community_tracks ct ON ct.video_id = p.video_id
+         ) q LEFT JOIN recording_meta rm ON rm.isrc = q.isrc
          LIMIT ?`,
       )
       .bind(period, limit)
@@ -309,6 +318,7 @@ export async function playsForPeriod(db: D1Database, period: string, limit = 200
     title: r.title || null,
     artist: r.artist || null,
     duration: r.duration ? Number(r.duration) : null,
+    label: r.label ?? null,
     listener: r.listener,
     role: r.role,
     country: r.country ?? null,

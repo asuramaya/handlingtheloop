@@ -55,7 +55,23 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}.sub{display:bl
     <div id=storageout class=muted style=margin-bottom:10px></div>
     <table><thead><tr><th></th><th>Recording</th><th>Artist</th><th>ISRC</th><th>Source video</th><th class=num>Plays</th><th></th></tr></thead><tbody id=ctbody></tbody></table>
   </section>
-  <section id=takedowns class=hide><table><thead><tr><th>When</th><th>Video id</th><th>Reason</th><th>By</th><th>Purged</th></tr></thead><tbody id=ttbody></tbody></table></section>
+  <section id=takedowns class=hide>
+    <details id=newnotice style=margin-bottom:12px><summary><b>Record a rights notice</b></summary>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
+        <input id=nclaimant placeholder="Claimant (rights holder or agent)"><input id=ncontact placeholder="Their contact (email / address)">
+        <input id=nwork placeholder="Work identified (song / recording)" style=grid-column:1/3>
+        <input id=nisrc placeholder="ISRC (removes every upload of the recording)"><input id=nurl placeholder="Reference (notice URL / ticket)">
+        <input id=nvideos placeholder="Uploads named (YouTube URLs or ids, comma separated)" style=grid-column:1/3>
+      </div>
+      <div class=bar style=margin-top:8px><label><input type=checkbox id=naction checked> take down now</label><button class="act danger" id=nsave>Record notice</button></div>
+    </details>
+    <b>Notices</b>
+    <table style=margin-bottom:16px><thead><tr><th>#</th><th>Received</th><th>Claimant</th><th>Work</th><th>Status</th><th></th></tr></thead><tbody id=nbody></tbody></table>
+    <b>Repeat offenders</b> <span class=muted>(hosts whose sessions played recordings that are taken down)</span>
+    <table style=margin-bottom:16px><thead><tr><th>Host</th><th class=num>Removed recordings</th><th class=num>Plays</th><th class=num>Heard</th><th>Last</th></tr></thead><tbody id=obody></tbody></table>
+    <b>Takedown log</b>
+    <table><thead><tr><th>When</th><th>Video id</th><th>Recording</th><th>Reason</th><th>By</th><th>Purged</th><th>Lifted</th></tr></thead><tbody id=ttbody></tbody></table>
+  </section>
   <section id=reports class=hide><table><thead><tr><th>When</th><th>Kind</th><th>Room</th><th>Reported</th><th>Reporter</th><th></th></tr></thead><tbody id=rtbody></tbody></table></section>
   <section id=usage class=hide>
     <div class=bar>
@@ -67,6 +83,10 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}.sub{display:bl
     </div>
     <div id=uclosed class=muted style=margin-bottom:6px></div>
     <div id=utotals class=muted style=margin-bottom:10px></div>
+    <details id=rights style=margin-bottom:8px><summary>Rights holders (one report per label)</summary>
+      <div class=bar style=margin-top:8px><button class=act id=lenrich>Fill missing labels</button><span id=lcov class=muted></span></div>
+      <table><thead><tr><th>Label</th><th class=num>Plays</th><th class=num>Heard</th><th class=num>Recordings</th><th></th></tr></thead><tbody id=lbody></tbody></table>
+    </details>
     <details id=anom style=margin-bottom:12px><summary>Anomalies (what to look at before closing this month)</summary>
       <div id=anomdaily class=muted style="margin:8px 0;font-family:ui-monospace,monospace;font-size:12px;white-space:pre"></div>
       <div id=anombody></div>
@@ -128,7 +148,11 @@ async function loadPeriods(){const {periods}=await api('/api/usage/periods');con
   const cur=new Date().toISOString().slice(0,7);const list=periods.includes(cur)?periods:[cur,...periods];
   for(const p of list){const o=document.createElement('option');o.value=p;o.textContent=p;sel.appendChild(o);}loadUsage();}
 async function loadUsage(){const period=$('#period').value;if($('#anom').open)loadAnomalies();const lv=$('#ulive').checked?'&live=1':'';$('#csv').href='/api/usage/export?format=csv&period='+period+lv;$('#dsrf').href='/api/usage/export?format=dsrf&period='+period+lv;
-  const {totals,recordings,closed}=await api('/api/usage?period='+period+lv);const t=totals;
+  const {totals,recordings,closed,labels}=await api('/api/usage?period='+period+lv);const t=totals;
+  const lb=$('#lbody');clear(lb);for(const l of (labels||[])){const tr=document.createElement('tr');tr.appendChild(cell(l.label));tr.appendChild(cell(l.plays,'num'));tr.appendChild(cell(hms(l.seconds),'num'));tr.appendChild(cell(l.recordings,'num'));
+    const td=document.createElement('td');td.style.whiteSpace='nowrap';for(const [f,n] of [['csv','CSV'],['dsrf','DSRF']]){const a=document.createElement('a');a.className='act';a.textContent=n;a.href='/api/usage/export?format='+f+'&period='+period+lv+'&label='+encodeURIComponent(l.label);td.appendChild(a);td.appendChild(document.createTextNode(' '));}tr.appendChild(td);lb.appendChild(tr);}
+  if(!(labels||[]).length)lb.appendChild(emptyRow('No usage this month.'));
+  api('/api/labels/coverage').then(c=>{$('#lcov').textContent=c.labelled+' of '+c.isrcs+' identified recordings have a label';});
   const ended=period<new Date().toISOString().slice(0,7);
   $('#uclose').textContent=closed?'Reissue…':'Close month';$('#uclose').disabled=!ended&&!closed;
   $('#uclosed').textContent=closed?('Closed v'+closed.version+' on '+fmt(closed.closedAt)+' by '+closed.by+(closed.reason?' ('+closed.reason+')':'')+' · frozen: these numbers and downloads are the report of record · sha256 '+closed.sha256.json.slice(0,16)+'…'):(ended?'Open: computed live from the ledger. Close it to freeze the report of record.':'Current month: open until it ends.');
@@ -142,7 +166,24 @@ async function loadUsage(){const period=$('#period').value;if($('#anom').open)lo
     tr.appendChild(cell(Object.entries(r.roles).map(([k,v])=>k+' '+hms(v.seconds)).join(', ')+(r.stemsSeconds?' · stems '+hms(r.stemsSeconds):''),'muted'));tb.appendChild(tr);}}
 async function loadTakedowns(){const {takedowns}=await api('/api/takedowns');const tb=$('#ttbody');clear(tb);
   if(!takedowns.length){tb.appendChild(emptyRow('None.'));return;}
-  for(const t of takedowns){const tr=document.createElement('tr');tr.appendChild(cell(fmt(t.ts)));tr.appendChild(cell(t.video_id,'id'));tr.appendChild(cell(t.reason||''));tr.appendChild(cell(t.by_email,'muted'));tr.appendChild(cell(t.purged?'yes':'no'));tb.appendChild(tr);}}
+  for(const t of takedowns){const tr=document.createElement('tr');tr.appendChild(cell(fmt(t.ts)));tr.appendChild(cell(t.video_id,'id'));tr.appendChild(cell(t.isrc||'','rec'));tr.appendChild(cell((t.notice_id?'#'+t.notice_id+' ':'')+(t.reason||'')));tr.appendChild(cell(t.by_email,'muted'));tr.appendChild(cell(t.purged?'yes':'no'));tr.appendChild(cell(t.lifted_at?fmt(t.lifted_at):'','muted'));tb.appendChild(tr);}
+  loadNotices();loadOffenders();}
+async function loadNotices(){const {notices}=await api('/api/notices');const tb=$('#nbody');clear(tb);if(!notices.length){tb.appendChild(emptyRow('No notices recorded.'));return;}
+  for(const n of notices){const tr=document.createElement('tr');tr.appendChild(cell('#'+n.id));tr.appendChild(cell(fmt(n.received_at),'muted'));
+    const tc=cell(n.claimant);if(n.contact){const s=document.createElement('span');s.className='sub';s.textContent=n.contact;tc.appendChild(s);}tr.appendChild(tc);
+    const tw=cell(n.work);const s2=document.createElement('span');s2.className='sub';s2.textContent=[n.isrc,(JSON.parse(n.video_ids||'[]')).join(' ')].filter(Boolean).join(' · ');tw.appendChild(s2);tr.appendChild(tw);
+    tr.appendChild(cell(n.status+(n.status==='countered'&&n.restore_after?' · restore after '+new Date(n.restore_after).toLocaleDateString():'')+(n.counter_contact?' · '+n.counter_contact:''),'muted'));
+    const td=document.createElement('td');td.style.whiteSpace='nowrap';
+    const act=(label,path,body,ask,cls)=>td.appendChild(btn(label,cls||'act',async()=>{const b=typeof body==='function'?body():body;if(b===null)return;if(ask&&!confirm(ask))return;const r=await post('/api/notices/'+n.id+'/'+path,b);if(r.ok){loadTakedowns();stats();}else alert('Failed: '+(r.error||''));}));
+    if(n.status==='open'){act('Take down','action',{},'Take down everything notice #'+n.id+' names?','act danger');act('Reject','reject',()=>{const r=prompt('Why is notice #'+n.id+' rejected?','');return r===null?null:{reason:r};});}
+    if(n.status==='actioned'){act('Counter-notice','counter',()=>{const c=prompt('Counter-notice from (contact):','');if(c===null)return null;const t=prompt('Their statement (summary):','');return {contact:c,text:t||''};});act('Restore','restore',{},'Lift the takedowns of notice #'+n.id+' now, without a counter-notice?');}
+    if(n.status==='countered')act('Restore','restore',{},n.restore_after&&Date.now()<n.restore_after?'The restore window ends '+new Date(n.restore_after).toLocaleDateString()+'. Restore early anyway?':'Lift the takedowns of notice #'+n.id+'?');
+    tr.appendChild(td);tb.appendChild(tr);}}
+async function loadOffenders(){const {offenders}=await api('/api/offenders');const tb=$('#obody');clear(tb);if(!offenders.length){tb.appendChild(emptyRow('None.'));return;}
+  for(const o of offenders){const tr=document.createElement('tr');tr.appendChild(cell('@'+o.host));tr.appendChild(cell(o.removedRecordings,'num'));tr.appendChild(cell(o.plays,'num'));tr.appendChild(cell(hms(o.seconds),'num'));tr.appendChild(cell(fmt(o.lastHeard),'muted'));tb.appendChild(tr);}}
+$('#nsave').onclick=async()=>{const b={claimant:$('#nclaimant').value,contact:$('#ncontact').value,work:$('#nwork').value,isrc:$('#nisrc').value,url:$('#nurl').value,videos:$('#nvideos').value,action:$('#naction').checked};
+  if(b.action&&!confirm('Record the notice and take down what it names now?'))return;const r=await post('/api/notices',b);
+  if(r.ok){for(const k of ['nclaimant','ncontact','nwork','nisrc','nurl','nvideos'])$('#'+k).value='';alert('Notice #'+r.id+' recorded'+(r.removed?': removed '+r.removed.length+' upload(s)':''));loadTakedowns();stats();}else alert('Failed: '+(r.error||''));};
 async function loadReports(){const {reports}=await api('/api/reports');const tb=$('#rtbody');clear(tb);
   if(!reports.length){tb.appendChild(emptyRow('No open reports.'));return;}
   for(const r of reports){const tr=document.createElement('tr');tr.appendChild(cell(fmt(r.ts)));tr.appendChild(cell(r.kind));tr.appendChild(cell(r.room||'','muted'));tr.appendChild(cell(r.target_text||r.target_dev||''));tr.appendChild(cell(r.reporter,'muted'));
@@ -166,6 +207,7 @@ document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{document.que
   if(b.dataset.t==='takedowns')loadTakedowns();if(b.dataset.t==='reports')loadReports();if(b.dataset.t==='users')loadUsers();if(b.dataset.t==='usage')loadPeriods();});
 $('#period').onchange=loadUsage;
 $('#ulive').onchange=loadUsage;
+$('#lenrich').onclick=async()=>{$('#lenrich').disabled=true;$('#lcov').textContent='Looking up labels…';const r=await post('/api/labels/enrich',{limit:15});$('#lenrich').disabled=false;$('#lcov').textContent='Checked '+r.checked+', found '+r.filled+' labels';loadUsage();};
 async function loadAnomalies(){const period=$('#period').value;const a=await api('/api/usage/anomalies?period='+period);
   // A text sparkline of heard time per day: a spike is the first thing a fake stream looks like.
   const max=Math.max(1,...a.daily.map(d=>d.seconds));const bars='▁▂▃▄▅▆▇█';

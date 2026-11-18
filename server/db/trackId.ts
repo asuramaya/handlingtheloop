@@ -11,6 +11,7 @@
 // (an admin marked it as having no catalogue recording: an original upload or a DJ mix).
 import { type D1Database, now } from "./core";
 import type { IdentifyResult } from "../identify/engine";
+import { upsertRecordingMeta } from "./recordingMeta";
 
 export const NO_RECORDING_KINDS = ["original", "mix"] as const;
 
@@ -111,6 +112,10 @@ export async function saveIdentification(db: D1Database, videoId: string, r: Ide
       accepted ? year : null,
     )
     .run();
+  // The label and release belong to the RECORDING: keep them per ISRC for rights-holder reports.
+  if (accepted && (label || release || year)) {
+    await upsertRecordingMeta(db, { isrc: g.isrc, label, release_title: release, release_year: year, artist: best!.artist || null, title: best!.title || null, source: "engine" }).catch(() => {});
+  }
   return "saved";
 }
 
@@ -144,6 +149,7 @@ export async function setManualIdentity(
     )
     .bind(videoId, v.isrc, v.mbid ?? null, v.artist ?? null, v.title ?? null, t, t, v.label ?? null)
     .run();
+  if (v.label) await upsertRecordingMeta(db, { isrc: v.isrc, label: v.label, artist: v.artist ?? null, title: v.title ?? null, source: "engine" }).catch(() => {});
 }
 
 /** Undo a manual decision: the row returns to "never checked" so the engine can run again. */

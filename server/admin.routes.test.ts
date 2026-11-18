@@ -137,6 +137,93 @@ describe("anomalies", () => {
   });
 });
 
+describe("rights holders", () => {
+  it("fills labels from Deezer by ISRC, splits usage per label, and exports one label's slice", async () => {
+    const period = new Date().toISOString().slice(0, 7);
+    await call("POST", "/api/ident/set", { videoId: "vidAAAAAAAA", isrc: "GBCFB1700229", title: "Glue", artist: "Bicep" });
+    await call("POST", "/api/ident/set", { videoId: "vidBBBBBBBB", isrc: "USRC17607839", title: "Other", artist: "Someone" });
+    for (const [play, video, s] of [["l-1", "vidAAAAAAAA", 200], ["l-2", "vidBBBBBBBB", 100]] as const) {
+      await db
+        .prepare("INSERT INTO usage_events (ts, period, play_id, video_id, listener, role, seconds, country) VALUES (?,?,?,?,?,?,?,?)")
+        .bind(Date.now(), period, play, video, "u1", "solo", s, "GB")
+        .run();
+    }
+    vi.stubGlobal("fetch", async (u: string) => {
+      const url = String(u);
+      if (url.includes("/track/isrc:GBCFB1700229")) return new Response(JSON.stringify({ id: 1, title: "Glue", artist: { name: "Bicep" }, album: { id: 9, title: "Bicep" } }));
+      if (url.includes("/album/9")) return new Response(JSON.stringify({ label: "Ninja Tune", release_date: "2017-09-01" }));
+      return new Response(JSON.stringify({ error: { type: "DataException" } }));
+    });
+    try {
+      const e = await call("POST", "/api/labels/enrich", {});
+      expect(e.body).toEqual({ checked: 2, filled: 1 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect((await call("GET", "/api/labels/coverage")).body).toEqual({ isrcs: 2, labelled: 1 });
+    const u = (await call("GET", `/api/usage?period=${period}`)).body;
+    expect(u.labels.map((l: { label: string; plays: number }) => [l.label, l.plays])).toEqual([["Ninja Tune", 1], ["(unknown rights holder)", 1]]);
+    const only = (await call("GET", `/api/usage?period=${period}&label=Ninja%20Tune`)).body.recordings;
+    expect(only.map((r: { isrc: string; label: string }) => [r.isrc, r.label])).toEqual([["GBCFB1700229", "Ninja Tune"]]);
+    const csv = await call("GET", `/api/usage/export?period=${period}&format=csv&label=Ninja%20Tune`);
+    expect(csv.text.trim().split("\n")).toHaveLength(2);
+    expect(csv.text).toContain("Ninja Tune");
+    const dsrf = await call("GET", `/api/usage/export?period=${period}&format=dsrf&label=Ninja%20Tune`);
+    const head = dsrf.text.split("\n")[0].split("\t");
+    expect(head[head.length - 1]).toBe("Ninja Tune"); // addressed to the rights holder
+    expect(dsrf.text.split("\n").filter((l: string) => l.startsWith("AS02"))).toHaveLength(1);
+    expect(dsrf.text.split("\n").find((l: string) => l.startsWith("SY02"))!.split("\t")[9]).toBe("1"); // GB listeners
+
+    // A label set by hand is not overwritten by a later automatic fill.
+    await call("POST", "/api/labels/set", { isrc: "GBCFB1700229", label: "Ninja Tune Ltd (manual)" });
+    expect((await call("GET", `/api/usage?period=${period}`)).body.labels[0].label).toBe("Ninja Tune Ltd (manual)");
+  });
+});
+
+describe("rights notices", () => {
+  it("records a notice, actions it, counters it, restores it, and stay-down follows", async () => {
+    const { isTakenDown } = await import("./db/admin");
+    expect((await call("POST", "/api/notices", { claimant: "X", work: "" })).status).toBe(400);
+    expect((await call("POST", "/api/notices", { claimant: "X", work: "Y" })).status).toBe(400); // names nothing
+    const n = await call("POST", "/api/notices", {
+      claimant: "Label Ltd",
+      contact: "rights@label.example",
+      work: "Glue (Bicep)",
+      videos: "https://www.youtube.com/watch?v=vidAAAAAAAA, junk",
+      action: true,
+    });
+    expect(n.body).toMatchObject({ ok: true, removed: ["vidAAAAAAAA"] });
+    expect(r2.objects.has("a/vidAAAAAAAA")).toBe(false);
+    expect(await isTakenDown(db, "vidAAAAAAAA")).toBe(true);
+    const id = n.body.id;
+    const log = (await call("GET", "/api/takedowns")).body.takedowns;
+    expect(log[0]).toMatchObject({ video_id: "vidAAAAAAAA", notice_id: id, lifted_at: null });
+
+    expect((await call("POST", `/api/notices/${id}/reject`, { reason: "late" })).status).toBe(400); // not open any more
+    const c = await call("POST", `/api/notices/${id}/counter`, { contact: "uploader@example", text: "I own it" });
+    expect(c.body.restoreAfter).toBeGreaterThan(Date.now() + 13 * 86_400_000);
+    const r = await call("POST", `/api/notices/${id}/restore`, {});
+    expect(r.body).toEqual({ ok: true, lifted: 1 });
+    expect(await isTakenDown(db, "vidAAAAAAAA")).toBe(false); // stay-down lifted for exactly this notice
+    expect((await call("GET", "/api/notices")).body.notices[0]).toMatchObject({ status: "restored", counter_contact: "uploader@example" });
+    const actions = (await call("GET", "/api/audit")).body.actions.map((a: { action: string }) => a.action);
+    expect(actions).toEqual(expect.arrayContaining(["notice.create", "notice.action", "notice.counter", "notice.restore", "takedown"]));
+  });
+
+  it("names hosts whose sessions played removed recordings", async () => {
+    await call("POST", "/api/takedown", { videoId: "vidBBBBBBBB", reason: "dmca", purge: false });
+    const t = Date.now();
+    for (const [play, room, video] of [["o1", "djbad", "vidBBBBBBBB"], ["o2", "djbad", "vidBBBBBBBB"], ["o3", "djgood", "vidAAAAAAAA"]] as const) {
+      await db
+        .prepare("INSERT INTO usage_events (ts, period, play_id, video_id, listener, role, room, seconds) VALUES (?,?,?,?,?,?,?,?)")
+        .bind(t, new Date().toISOString().slice(0, 7), play, video, "u-host", "host", room, 60)
+        .run();
+    }
+    const o = (await call("GET", "/api/offenders")).body.offenders;
+    expect(o).toEqual([expect.objectContaining({ host: "djbad", removedRecordings: 1, plays: 2, seconds: 120 })]);
+  });
+});
+
 describe("audit coverage", () => {
   it("logs bans, report resolutions and takedowns", async () => {
     await call("POST", "/api/takedown", { videoId: "vidBBBBBBBB", reason: "dmca", purge: true });

@@ -27,13 +27,14 @@ export interface RecordingUsage {
   title: string | null;
   artist: string | null;
   durationSec: number | null;
+  label: string | null;
   videoIds: string[];
   plays: number; // plays heard for ≥ PLAY_THRESHOLD_SECONDS
   shortPlays: number; // heard, but less than the threshold
   seconds: number;
   listeners: number;
   stemsSeconds: number;
-  countries: Record<string, { plays: number; seconds: number }>;
+  countries: Record<string, { plays: number; seconds: number; listeners?: number }>;
   roles: Record<string, { plays: number; seconds: number }>;
   sources: Record<string, number>; // seconds by audio source
 }
@@ -52,7 +53,7 @@ export interface UsageTotals {
 const r1 = (n: number) => Math.round(n * 10) / 10;
 
 export function aggregateUsage(period: string, plays: UsagePlay[]): { totals: UsageTotals; recordings: RecordingUsage[] } {
-  const by = new Map<string, RecordingUsage & { _listeners: Set<string> }>();
+  const by = new Map<string, RecordingUsage & { _listeners: Set<string>; _ccListeners: Map<string, Set<string>> }>();
   const allListeners = new Set<string>();
   const allCountries = new Set<string>();
   let identifiedSeconds = 0;
@@ -62,9 +63,9 @@ export function aggregateUsage(period: string, plays: UsagePlay[]): { totals: Us
     let rec = by.get(key);
     if (!rec) {
       rec = {
-        key, isrc: p.isrc, mbid: p.mbid, title: p.title, artist: p.artist, durationSec: p.duration,
+        key, isrc: p.isrc, mbid: p.mbid, title: p.title, artist: p.artist, durationSec: p.duration, label: p.label ?? null,
         videoIds: [], plays: 0, shortPlays: 0, seconds: 0, listeners: 0, stemsSeconds: 0,
-        countries: {}, roles: {}, sources: {}, _listeners: new Set(),
+        countries: {}, roles: {}, sources: {}, _listeners: new Set(), _ccListeners: new Map(),
       };
       by.set(key, rec);
     }
@@ -73,6 +74,7 @@ export function aggregateUsage(period: string, plays: UsagePlay[]): { totals: Us
     rec.title ??= p.title;
     rec.artist ??= p.artist;
     rec.durationSec ??= p.duration;
+    rec.label ??= p.label ?? null;
     if (!rec.videoIds.includes(p.videoId)) rec.videoIds.push(p.videoId);
     const full = p.seconds >= PLAY_THRESHOLD_SECONDS;
     if (full) rec.plays++;
@@ -83,6 +85,8 @@ export function aggregateUsage(period: string, plays: UsagePlay[]): { totals: Us
     allListeners.add(p.listener);
     const cc = p.country || "ZZ"; // ZZ: unknown territory (ISO 3166 user-assigned)
     allCountries.add(cc);
+    if (!rec._ccListeners.has(cc)) rec._ccListeners.set(cc, new Set());
+    rec._ccListeners.get(cc)!.add(p.listener);
     const c = (rec.countries[cc] ??= { plays: 0, seconds: 0 });
     c.seconds += p.seconds;
     if (full) c.plays++;
@@ -93,12 +97,14 @@ export function aggregateUsage(period: string, plays: UsagePlay[]): { totals: Us
     if (p.isrc) identifiedSeconds += p.seconds;
   }
   const recordings: RecordingUsage[] = [...by.values()]
-    .map(({ _listeners, ...r }) => ({
+    .map(({ _listeners, _ccListeners, ...r }) => ({
       ...r,
       listeners: _listeners.size,
       seconds: r1(r.seconds),
       stemsSeconds: r1(r.stemsSeconds),
-      countries: Object.fromEntries(Object.entries(r.countries).map(([k, v]) => [k, { plays: v.plays, seconds: r1(v.seconds) }])),
+      countries: Object.fromEntries(
+        Object.entries(r.countries).map(([k, v]) => [k, { plays: v.plays, seconds: r1(v.seconds), listeners: _ccListeners.get(k)?.size ?? 0 }]),
+      ),
       roles: Object.fromEntries(Object.entries(r.roles).map(([k, v]) => [k, { plays: v.plays, seconds: r1(v.seconds) }])),
       sources: Object.fromEntries(Object.entries(r.sources).map(([k, v]) => [k, r1(v)])),
     }))
@@ -127,20 +133,55 @@ function csvCell(v: unknown): string {
 
 /** One row per recording × territory: the shape a royalty spreadsheet wants. */
 export function usageCsv(recordings: RecordingUsage[]): string {
-  const head = ["isrc", "mbid", "title", "artist", "territory", "plays", "short_plays_total", "seconds", "listeners_total", "stems_seconds_total", "roles", "sources", "video_ids"];
+  const head = ["isrc", "mbid", "title", "artist", "label", "territory", "plays", "short_plays_total", "seconds", "listeners_total", "stems_seconds_total", "roles", "sources", "video_ids"];
   const lines = [head.join(",")];
   for (const r of recordings) {
     const roles = Object.entries(r.roles).map(([k, v]) => `${k}:${v.plays}/${v.seconds}s`).join("|");
     const sources = Object.entries(r.sources).map(([k, v]) => `${k}:${v}s`).join("|");
     for (const [cc, c] of Object.entries(r.countries).sort((a, b) => b[1].seconds - a[1].seconds)) {
       lines.push(
-        [r.isrc, r.mbid, r.title, r.artist, cc, c.plays, r.shortPlays, c.seconds, r.listeners, r.stemsSeconds, roles, sources, r.videoIds.join("|")]
+        [r.isrc, r.mbid, r.title, r.artist, r.label, cc, c.plays, r.shortPlays, c.seconds, r.listeners, r.stemsSeconds, roles, sources, r.videoIds.join("|")]
           .map(csvCell)
           .join(","),
       );
     }
   }
   return lines.join("\n") + "\n";
+}
+
+// --- rights holders ---------------------------------------------------------------------------
+
+/** The label a recording's usage is reported to; recordings with none are grouped honestly. */
+export const UNKNOWN_LABEL = "(unknown rights holder)";
+
+export interface LabelUsage {
+  label: string;
+  plays: number;
+  seconds: number;
+  recordings: number;
+  listeners: number; // summed per recording (an upper bound: one person can hear several)
+}
+
+/** One row per rights holder, biggest first: who each month's usage is owed to. */
+export function usageByLabel(recordings: RecordingUsage[]): LabelUsage[] {
+  const m = new Map<string, LabelUsage>();
+  for (const r of recordings) {
+    const label = r.label || UNKNOWN_LABEL;
+    const x = m.get(label) ?? { label, plays: 0, seconds: 0, recordings: 0, listeners: 0 };
+    x.plays += r.plays;
+    x.seconds += r.seconds;
+    x.recordings += 1;
+    x.listeners += r.listeners;
+    m.set(label, x);
+  }
+  return [...m.values()]
+    .map((x) => ({ ...x, seconds: r1(x.seconds) }))
+    .sort((a, b) => b.seconds - a.seconds || a.label.localeCompare(b.label));
+}
+
+/** The recordings reported to one rights holder (UNKNOWN_LABEL selects the unlabelled ones). */
+export function forLabel(recordings: RecordingUsage[], label: string): RecordingUsage[] {
+  return recordings.filter((r) => (r.label || UNKNOWN_LABEL) === label);
 }
 
 // --- DDEX DSRF-shaped flat file ---------------------------------------------------------------
@@ -221,6 +262,15 @@ export function dsrfReport(recordings: RecordingUsage[], listenersByCountry: Rec
   const total = lines.length + 1; // + FOOT
   lines.push(row(["FOOT", total, total, territories.length, blocks, blocks]));
   return lines.join("\n") + "\n";
+}
+
+/** Listeners per territory summed over a SET of recordings (one rights holder's): an upper bound,
+ *  since one person may hear several of them. Used where the plays themselves are not at hand
+ *  (a frozen month, one label's slice). */
+export function listenersByCountryFromRecordings(recordings: RecordingUsage[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const r of recordings) for (const [cc, c] of Object.entries(r.countries)) out[cc] = (out[cc] ?? 0) + (c.listeners ?? 0);
+  return out;
 }
 
 /** Distinct listeners per territory, for SY02's user count. */

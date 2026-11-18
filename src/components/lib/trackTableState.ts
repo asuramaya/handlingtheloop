@@ -33,6 +33,9 @@ export interface TrackTableState {
   /** The browse cursor's track (trackKey), so coming back to a list puts the cursor where it was —
    *  by identity, not index, so a re-sort or a moved queue row cannot strand it on another track. */
   cursorKey?: string | null;
+  /** The cursor's ROW at the time, the fallback when its track has since gone (removed, or no
+   *  longer in the list): the cursor lands on the row now at that index, the one that followed it. */
+  cursorIdx?: number;
   /** Show every upload of a song as its own row instead of one row per recording (TrackTable's
    *  `collapseVersions`). Off = collapsed, the default. */
   allVersions?: boolean;
@@ -56,6 +59,7 @@ export function loadTableState(key: string | undefined): Partial<TrackTableState
       stemOnly: typeof v.stemOnly === "boolean" ? v.stemOnly : undefined,
       scrollTop: typeof v.scrollTop === "number" && v.scrollTop >= 0 ? v.scrollTop : undefined,
       cursorKey: typeof v.cursorKey === "string" ? v.cursorKey : undefined,
+      cursorIdx: typeof v.cursorIdx === "number" && Number.isInteger(v.cursorIdx) && v.cursorIdx >= 0 ? v.cursorIdx : undefined,
       allVersions: typeof v.allVersions === "boolean" ? v.allVersions : undefined,
       filter: readFilter(v.filter),
     };

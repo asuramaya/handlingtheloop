@@ -23,7 +23,7 @@ import { describe, expect, it } from "vitest";
 // htl:wizardSeen, which had been sitting in the file the whole time. The comment written to cure
 // stale closed-world claims was itself a stale closed-world claim within minutes.
 
-const FILES = ["../LibraryPanel.tsx", "trackTableState.ts"];
+const FILES = ["../LibraryPanel.tsx", "trackTableState.ts", "libraryResume.ts"];
 
 /** Every key the library's persistence is EXPECTED to use. Adding one here without adding it to
  *  LibraryPanel's roster comment (or vice versa) is the thing this file exists to catch. */
@@ -31,6 +31,7 @@ const ROSTER = [
   "htl:libView", // the open tab { view, search, sync }
   "htl:libNav", // sidebar open/closed
   "htl:libSections", // which sidebar sections are expanded
+  "htl:libSide", // the browse cursor's side, tracks / sources (sessionStorage, libraryResume.ts)
   "htl:wizardSeen", // first-run wizard
   "htl:tt:", // per-LIST find-controls; the list name is appended (trackTableState.ts)
 ].sort();

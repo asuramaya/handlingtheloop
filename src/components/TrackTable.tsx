@@ -12,6 +12,7 @@ import { useAnalysisStatus } from "./useAnalysisStatus";
 import { TrackContextMenu } from "./lib/TrackContextMenu";
 import { useColumnLayout } from "./lib/useColumnLayout";
 import { startTouchDrag, moveTouchDrag, endTouchDrag, cancelTouchDrag, type TouchDragPayload } from "../htl/state/touchDrag";
+import { resolveCursor, scrollToShow } from "./lib/libraryResume";
 import { loadTableState, saveTableState } from "./lib/trackTableState";
 import { activeCount, passes, type TrackFilter } from "./lib/trackFilter";
 import { TrackFilterPanel } from "./lib/TrackFilterPanel";
@@ -93,6 +94,9 @@ export interface TrackTableHandle {
   moveCursor: (delta: number) => void; // step the highlight (encoder detents); opens nothing
   loadCursor: (deck: "A" | "B") => void; // load the cursor row onto a deck
   hasRows: () => boolean;
+  /** Scroll the cursor row on screen if it is not (no-op without a cursor): the library calls it
+   *  when the sources drawer closes off the list, which changes the list's geometry under it. */
+  revealCursor: () => void;
 }
 
 // rekordbox-style track list with desktop-grade interaction: click selects,
@@ -145,6 +149,12 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
   // lists make it remember the position of the selector so i dont have to scroll all the way down to
   // the last position"). Held by track identity; saved with the rest of the table's state.
   const cursorKeyRef = useRef<string | null>(saved.cursorKey ?? null);
+  // ----- Hardware browse cursor (FLX4 wheel + LOAD A/B) -----
+  // A highlighted row the browse encoder steps through and the LOAD buttons act on. The
+  // ref is the source of truth so a burst of encoder detents in one frame accumulates
+  // correctly (state would read stale); `cursor` only drives the highlight render.
+  const cursorRef = useRef(-1);
+  const [cursor, setCursor] = useState(-1);
   const [sortKey, setSortKey] = useState<SortKey>(saved.sortKey ?? "index");
   const [sortDir, setSortDir] = useState<1 | -1>(saved.sortDir ?? 1);
   // `initialQuery` still wins: a SEARCH table's text belongs to whoever ran the search, and this
@@ -176,6 +186,8 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
   // The pinned head's height (toolbar + topSlot) = the column headings' sticky offset.
   const headRef = useRef<HTMLDivElement>(null);
   const [headH, setHeadH] = useState(0);
+  const headHRef = useRef(0);
+  headHRef.current = headH;
   useLayoutEffect(() => {
     const el = headRef.current;
     if (!el) return;
@@ -293,7 +305,10 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
   const firstRowRef = useRef<HTMLTableRowElement>(null);
   const scrollerRef = useRef<HTMLElement | null>(null);
   // The scroll container is the nearest scrollable ancestor (.lib-main in the library).
-  useEffect(() => {
+  // ★ A LAYOUT EFFECT, so the scroller is known before the restore below runs in the same commit.
+  // As a passive effect it was still null at the first restore attempt, the restore waited for a
+  // later re-render, and the cursor's rAF scroll-into-view had already moved the list by then.
+  useLayoutEffect(() => {
     let node = tableRef.current?.parentElement;
     while (node) {
       const oy = getComputedStyle(node).overflowY;
@@ -314,9 +329,15 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
   // then judged a row cut off by the bottom edge as fully visible, so the restore left it half
   // hidden and the first knob step or wheel jumped to it. getBoundingClientRect is exact, and still
   // measured only here, so the per-scroll jiggle above cannot come back.
+  // The measured height, readable at once (the state lands a render later): the cursor's scroll
+  // math reads this, never a render's captured rowH, which on a fresh mount is still ROW_H_EST.
+  const rowHRef = useRef(ROW_H_EST);
   useLayoutEffect(() => {
     const h = firstRowRef.current?.getBoundingClientRect().height;
-    if (h) setRowH((prev) => (Math.abs(h - prev) > 0.01 ? h : prev));
+    if (h) {
+      rowHRef.current = h;
+      setRowH((prev) => (Math.abs(h - prev) > 0.01 ? h : prev));
+    }
   }, [scale, view.length]);
   // ── remembering where you were ───────────────────────────────────────────────────────────────
   // The find-controls are plain state and save on change. The SCROLL position cannot be: writing
@@ -350,7 +371,15 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
     // to the tracked value, which is the only thing available once the node is gone.
     const sc = scrollerRef.current;
     if (sc?.isConnected) savedScroll.current = sc.scrollTop;
-    saveTableState(stateKey, { sortKey, sortDir, query, filter, scrollTop: savedScroll.current, cursorKey: cursorKeyRef.current, allVersions });
+    // Until the restore has run (a list whose rows arrive later: Community, Search), the position
+    // on record is still the saved one; writing the live 0 / no-cursor would erase it.
+    const live = restored.current;
+    saveTableState(stateKey, {
+      sortKey, sortDir, query, filter, cursorKey: cursorKeyRef.current, allVersions,
+      scrollTop: live ? savedScroll.current : saved.scrollTop ?? 0,
+      cursorIdx: live ? (cursorRef.current >= 0 ? cursorRef.current : undefined) : saved.cursorIdx,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stateKey, sortKey, sortDir, query, filter, allVersions]);
   // Save when a control moves, AND on unmount — the cleanup is the one that catches closing the
   // panel or loading a track, where nothing changed but the component is about to be destroyed.
@@ -360,18 +389,6 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
     return persist;
   }, [stateKey, persist]);
 
-  // ★ RESTORE ONCE, AND ONLY AFTER THERE IS SOMETHING TO SCROLL. Setting scrollTop before the rows
-  // have height silently clamps to 0, so this waits for a scroller and a non-empty list — and then
-  // never runs again, or it would fight the person's own scrolling on every re-render.
-  const restored = useRef(false);
-  useLayoutEffect(() => {
-    if (restored.current || !stateKey) return;
-    const sc = scrollerRef.current;
-    const want = saved.scrollTop ?? 0;
-    if (!sc || view.length === 0) return;
-    restored.current = true;
-    if (want > 0) sc.scrollTop = want;
-  }, [stateKey, saved.scrollTop, view.length, rowH]);
 
   // Compute the visible window from the scroller's position. The table top tracks logical
   // row 0 (the spacers preserve full height), so (scrollerTop − row0Top)/rowH = rows above.
@@ -406,41 +423,39 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
   const vStart = virtualize ? Math.min(range.start, Math.max(0, view.length)) : 0;
   const vEnd = virtualize ? Math.min(range.end, view.length) : view.length;
 
-  // ----- Hardware browse cursor (FLX4 wheel + LOAD A/B) -----
-  // A highlighted row the browse encoder steps through and the LOAD buttons act on. The
-  // ref is the source of truth so a burst of encoder detents in one frame accumulates
-  // correctly (state would read stale); `cursor` only drives the highlight render.
-  const cursorRef = useRef(-1);
-  const [cursor, setCursor] = useState(-1);
-  // Keep the cursor in range as the filter/sort/length of the view changes underneath it.
-  useEffect(() => {
-    if (cursorRef.current >= view.length) {
-      cursorRef.current = view.length - 1;
-      setCursor(cursorRef.current);
-    }
-  }, [view.length]);
   // Scroll a (possibly virtualized, unrendered) row into view by nudging the scroller —
   // the spacers keep full height, so logical row `idx` sits at row0 + idx*rowH regardless
   // of the rendered window. Math is in live viewport coords, so adjusting scrollTop is exact.
-  const scrollCursorIntoView = useCallback(
-    (idx: number) => {
-      const sc = scrollerRef.current;
-      const table = tableRef.current;
-      if (!sc || !table) return;
-      const theadH = table.tHead?.offsetHeight ?? 0;
-      const scRect = sc.getBoundingClientRect();
-      const row0 = table.getBoundingClientRect().top + theadH;
-      const rowTop = row0 + idx * rowH;
-      const rowBot = rowTop + rowH;
-      // Keep clear of EVERYTHING pinned above the rows: the column headings AND the pinned head over
-      // them (the Queue's Now/Next stage — TrackTable .tt-head, measured as headH). Counting only the
-      // headings left a stepped-up cursor row hidden under the stage (operator, 2026-11-06).
-      const viewTop = scRect.top + headH + theadH;
-      if (rowTop < viewTop) sc.scrollTop -= viewTop - rowTop + rowH;
-      else if (rowBot > scRect.bottom) sc.scrollTop += rowBot - scRect.bottom + rowH;
-    },
-    [rowH, headH],
-  );
+  // ★ READS THE LIVE ROW HEIGHT AND HEAD, NOT A RENDER'S. The restore on reopen calls this from a
+  // requestAnimationFrame scheduled by the FIRST render, whose rowH was still the 34px estimate; on
+  // 42px rows that put row 39 about 300px from where it is and scrolled the list a couple of rows
+  // off the spot you left (measured, libresumelab: closed at 646, came back at 727).
+  const scrollCursorIntoView = useCallback((idx: number) => {
+    const sc = scrollerRef.current;
+    const table = tableRef.current;
+    if (!sc || !table) return;
+    const theadH = table.tHead?.offsetHeight ?? 0;
+    const scRect = sc.getBoundingClientRect();
+    // Keep clear of EVERYTHING pinned above the rows: the column headings AND the pinned head over
+    // them (the Queue's Now/Next stage — TrackTable .tt-head, measured as headH). Counting only the
+    // headings left a stepped-up cursor row hidden under the stage (operator, 2026-11-06).
+    // A row that is rendered is measured where it IS. The spacer model (row0 + idx * rowH) is only
+    // the fallback for a row outside the virtual window: one row's height times the index drifts from
+    // the real layout by a fraction of a pixel per row (measured 12px by row 41), enough to call a
+    // row cut off by the bottom edge visible and leave the cursor half off screen.
+    const tr = table.querySelector<HTMLTableRowElement>(`tr[data-ix="${idx}"]`);
+    const rowH = tr ? tr.getBoundingClientRect().height : rowHRef.current;
+    const rowsTop = tr
+      ? tr.getBoundingClientRect().top - scRect.top + sc.scrollTop - idx * rowH
+      : table.getBoundingClientRect().top + theadH - scRect.top + sc.scrollTop;
+    const next = scrollToShow(idx, sc.scrollTop, {
+      rowH,
+      rowsTop,
+      top: headHRef.current + theadH,
+      viewH: sc.clientHeight,
+    });
+    if (next !== sc.scrollTop) sc.scrollTop = next;
+  }, []);
   // One cursor step, shared by the hardware browse knob, the keyboard (via the handle) and the
   // filter box's ↓ / ↑ below.
   const stepCursor = (delta: number) => {
@@ -467,20 +482,51 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
     cursorKeyRef.current = trackKey(view[idx]);
     persistCursor();
   };
-  // Put the cursor back on its track once the list has rows, after the scroll position is restored.
-  const cursorRestored = useRef(false);
+  // ★ COMING BACK: THE SCROLL YOU LEFT, THE CURSOR ON ITS TRACK, AND THAT ROW ON SCREEN (operator,
+  // 2026-11-18: "does not resume where i left, position and side need work"). Once, after there is
+  // something to scroll (setting scrollTop before the rows have height silently clamps it) and after
+  // the real row height is in the spacers (virtualized lists are sized from rowH, and an estimate
+  // too short clamps a deep scroll). The cursor goes back to its TRACK wherever that now sits, or,
+  // if the track is gone, to the row that followed it (libraryResume.resolveCursor). The saved
+  // scroll is applied exactly; the cursor row is only scrolled to if it is not already visible.
+  //
+  // After that, the same rule follows the track while the list is open: a re-sort, a queue that
+  // advances, a track removed above the cursor move the ROW but the cursor stays on its track. While
+  // open, a track that drops out (filtered) is NOT replaced: the row index holds, and the track is
+  // found again when the filter clears.
+  const restored = useRef(false);
   useLayoutEffect(() => {
-    if (cursorRestored.current || !stateKey || view.length === 0) return;
-    cursorRestored.current = true;
-    const k = cursorKeyRef.current;
-    if (!k) return;
-    const idx = view.findIndex((t) => trackKey(t) === k);
-    if (idx < 0) return;
-    cursorRef.current = idx;
-    setCursor(idx);
-    requestAnimationFrame(() => scrollCursorIntoView(idx));
+    const keys = view.map(trackKey);
+    if (!restored.current && stateKey) {
+      const sc = scrollerRef.current;
+      if (!sc || view.length === 0) return;
+      const h = firstRowRef.current?.getBoundingClientRect().height;
+      if (h && Math.abs(h - rowH) > 0.01) return; // the measured height lands next render
+      restored.current = true;
+      const want = saved.scrollTop ?? 0;
+      if (want > 0) sc.scrollTop = want;
+      savedScroll.current = sc.scrollTop;
+      const idx = resolveCursor(keys, cursorKeyRef.current, saved.cursorIdx);
+      cursorRef.current = idx;
+      setCursor(idx);
+      // A fallback row is ADOPTED here (its track is now the one remembered): the saved track is gone
+      // from this list, and keeping its key would send the cursor back to a stale index the next time
+      // the list comes back reordered (measured: removed, then reversed, landed on Song 257 for 43).
+      cursorKeyRef.current = idx >= 0 ? keys[idx] : cursorKeyRef.current;
+      if (idx >= 0) {
+        scrollCursorIntoView(idx);
+        requestAnimationFrame(() => scrollCursorIntoView(idx));
+      }
+      return;
+    }
+    restored.current = true;
+    const idx = resolveCursor(keys, cursorKeyRef.current, cursorRef.current);
+    if (idx !== cursorRef.current) {
+      cursorRef.current = idx;
+      setCursor(idx);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stateKey, view.length]);
+  }, [stateKey, view, rowH]);
   useImperativeHandle(
     ref,
     () => ({
@@ -490,6 +536,9 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
         if (t) onLoad(deck, t);
       },
       hasRows: () => view.length > 0,
+      revealCursor: () => {
+        if (cursorRef.current >= 0) scrollCursorIntoView(cursorRef.current);
+      },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [view, onLoad, scrollCursorIntoView],
@@ -765,6 +814,7 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
               <tr
                 ref={k === 0 ? firstRowRef : undefined}
                 key={`${rowKey}:${i}`}
+                data-ix={i}
                 // A loaded row reads in ITS DECK's colour (it was a fixed green whatever the deck was).
                 style={onDeck && deckColors?.[onDeck] ? ({ ["--row-deck" as string]: deckColors[onDeck] } as CSSProperties) : undefined}
                 className={`${onDecks.length || loadedIds?.has(t.videoId) ? "loaded" : ""} ${playing ? "playing" : ""} ${selected.has(rowKey) ? "selected" : ""} ${reorderOver === i ? "reorder-over" : ""} ${i === cursor ? "tt-cursor" : ""}`}

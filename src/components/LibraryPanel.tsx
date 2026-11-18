@@ -25,6 +25,7 @@ import { useDragOutside } from "./lib/useDragOutside";
 import { cleanPlaylistName, withCached } from "./lib/libraryUtils";
 import { useCommunityPool } from "./lib/useCommunityPool";
 import { useLibraryImport } from "./lib/useLibraryImport";
+import { drawerAfterSide, loadSide, saveSide, selectorHold, selectorPress } from "./lib/libraryResume";
 
 // In-app dialog state (replaces window.prompt / window.confirm).
 type DialogState =
@@ -118,7 +119,10 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
   const [toolsHost, setToolsHost] = useState<HTMLElement | null>(null);
   // Browse cursor target: the track list, or the source list (Collection / Community /
   // playlists) in the sidebar. The encoder PRESS flips between them (rekordbox tree/list).
-  const [sourceNav, setSourceNav] = useState(false);
+  // The side is the panel's, which stays mounted while the library is closed, so it survives any
+  // close; it is also kept for the tab's session (sessionStorage) so a reload reopens on it too.
+  const [sourceNav, setSourceNav] = useState(loadSide);
+  useEffect(() => saveSide(sourceNav), [sourceNav]);
   const pressDid = useRef<"opened" | "flipped" | null>(null); // what the last select-button press did
   // ＋ Queue / ↑ Play next on every track row — the obvious "play later" alongside Load A/B.
   // ALWAYS exposed; queueEdit self-gates the BEHAVIOUR (host/co-DJ → real edit, anon listener →
@@ -129,19 +133,21 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
   // remembered across reloads. One JSON blob holds all three so the right tab reopens.
   // A persisted playlist that no longer exists falls back to Collection.
   //
-  // ★ THE PANEL'S MEMORY IS SPREAD OVER FIVE KEYS, and this is the roster, because a reader who
+  // ★ THE PANEL'S MEMORY IS SPREAD OVER SIX KEYS, and this is the roster, because a reader who
   // finds one of them has no way to learn the others exist — a grep for `Store<` finds NONE of
   // them (they are direct localStorage) and a grep for a guessed key name finds only itself.
   //   htl:libView      here          — the open tab { view, search, sync }
   //   htl:libNav       below         — sidebar open/closed
   //   htl:libSections  below         — which sidebar sections are expanded
   //   htl:wizardSeen   below         — the first-run wizard has been shown
+  //   htl:libSide      libraryResume — the browse cursor's side (tracks / sources); sessionStorage,
+  //                                    so for the tab's session only
   //   htl:tt:<list>    TrackTable    — per-LIST find-controls: filter, sort, cache/stem
-  //                                    narrowing, scroll position (see lib/trackTableState.ts)
-  // They are deliberately separate rather than one blob: the first four are PANEL scope and
+  //                                    narrowing, scroll position, cursor (lib/trackTableState.ts)
+  // They are deliberately separate rather than one blob: the first five are PANEL scope and
   // single-valued, the last is per-list and there is one per collection/community/playlist, which
   // a panel-level blob cannot hold without inventing nesting. They describe disjoint state, so
-  // they cannot contradict each other — but only if the next person knows all five are here.
+  // they cannot contradict each other — but only if the next person knows all six are here.
   //
   // ★ AND THIS ROSTER IS CHECKED, not trusted: lib/libraryKeys.test.ts reads this file as text and
   // asserts the keys that exist and the keys listed here are the same set, in both directions. It
@@ -203,6 +209,19 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
   // the same rule as a tap on a source (see the aside's onClick). Transitions only, never on mount.
   const prevSourceNav = useRef(sourceNav);
   const libDivRef = useRef<HTMLDivElement>(null);
+  // The library's last measured width, kept after it unmounts: the select-button HOLD undoes its
+  // press's flip AND closes the panel in one go, so the side-change below runs with no element to
+  // measure. Read as "wide", a phone reopened on its tracks with the sources drawer still over them.
+  const libW = useRef<number | null>(null);
+  useEffect(() => {
+    const el = libDivRef.current;
+    if (!open || !el) return;
+    libW.current = el.clientWidth;
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => (libW.current = el.clientWidth));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [open]);
   useEffect(() => {
     if (!navOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -216,8 +235,12 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
   useEffect(() => {
     if (prevSourceNav.current === sourceNav) return;
     prevSourceNav.current = sourceNav;
-    if (sourceNav) setNavOpen(true);
-    else if ((libDivRef.current?.clientWidth ?? 9999) < 640) setNavOpen(false);
+    setNavOpen((nav) => drawerAfterSide(sourceNav, nav, libDivRef.current?.clientWidth ?? libW.current));
+    // Back on the tracks, the cursor row is on screen. The list may have been (re)mounted while the
+    // drawer was over it (a source picked with the encoder), and on a phone the drawer changes the
+    // list's height, so the spot restored then can sit under the bottom edge once it closes
+    // (measured, libresumelab --phone: row 825-858 under a list ending at 844).
+    if (!sourceNav) requestAnimationFrame(() => activeTableRef.current?.revealCursor());
   }, [sourceNav]);
   // Collapsible sidebar sections (PLAYLISTS / MY YOUTUBE / MY SPOTIFY / MY TIDAL) — the
   // header row toggles; persisted so a tidied sidebar stays tidied across reloads.
@@ -484,21 +507,18 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
       // side you left it; a press on an open one flips tracks <-> sources. A hold starts with a press, so
       // holdSelector undoes exactly what that press did before the hold closes the library: the side you
       // were on is kept for next time instead of being reset to the track list.
+      // The rules themselves are lib/libraryResume.ts (selectorPress / selectorHold), tested there.
       toggleSourceNav: () => {
-        if (!open) {
-          pressDid.current = "opened";
-          onOpenChange(true);
-          return;
-        }
-        pressDid.current = "flipped";
-        setSourceNav((v) => !v);
+        // Functional updates: two detents of input in one frame must not both read one stale side.
+        pressDid.current = selectorPress({ open, sourceNav }).did;
+        if (pressDid.current === "opened") onOpenChange(true);
+        else setSourceNav((v) => selectorPress({ open: true, sourceNav: v }).sourceNav);
       },
       holdSelector: () => {
         const did = pressDid.current;
         pressDid.current = null;
-        if (did === "opened") return false; // the press opened it: a hold from closed leaves it open
-        if (did === "flipped") setSourceNav((v) => !v);
-        return true;
+        setSourceNav((v) => selectorHold(v, did).sourceNav);
+        return selectorHold(sourceNav, did).close;
       },
       setSourceNav: (on: boolean) => {
         onOpenChange(true);

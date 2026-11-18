@@ -63,6 +63,9 @@ interface Tick {
   playing: [boolean, boolean];
   loop: [boolean, boolean];
   err: number | null; // the engine's own phase error, beats (syncDiag)
+  /** the stretch worklet's own source position (its last diag), s: where the AUDIO is, against pos (the clock) */
+  ideal: [number | null, number | null];
+  trim: number; ff: number | null; tempo: [number, number];
   role: string;
 }
 
@@ -189,6 +192,10 @@ function firstDownbeat(g: Beatgrid): number {
     playing: [eng.deckA.playing, eng.deckB.playing],
     loop: [!!eng.deckA.loop?.active, !!eng.deckB.loop?.active],
     err: eng.syncDiag.errBeats,
+    trim: eng.deckB.syncTrim,
+    ff: eng.syncDiag.feedFwd,
+    tempo: [eng.deckA.tempo, eng.deckB.tempo],
+    ideal: [eng.deckA, eng.deckB].map((d) => { const x = (d as unknown as { lastDiag?: { ideal?: number } }).lastDiag?.ideal; return x == null ? null : x / sr; }) as [number | null, number | null],
     role: `${eng.syncRole("A")}/${eng.syncRole("B")}`,
   });
   const phaseCorrect = () => (eng as unknown as { phaseCorrect: () => void }).phaseCorrect();
@@ -323,6 +330,15 @@ function firstDownbeat(g: Beatgrid): number {
       gridBMs: hB && Number.isFinite(hB.medianMs) ? +hB.medianMs.toFixed(1) : null,
       gridBIqr: hB && Number.isFinite(hB.iqrMs) ? +hB.iqrMs.toFixed(1) : null,
       rateB: +tk.rate[1].toFixed(4),
+      rateA: +tk.rate[0].toFixed(4),
+      trimB: +tk.trim.toFixed(4),
+      ffB: tk.ff == null ? null : +tk.ff.toFixed(4),
+      tempoB: +tk.tempo[1].toFixed(3),
+      posA: +tk.pos[0].toFixed(3),
+      posB: +tk.pos[1].toFixed(3),
+      // clock minus worklet (ms): the worklet runs a few ms AHEAD (its FIFO); a jump here is audio leaving the clock
+      clkA: tk.ideal[0] == null ? null : +((tk.pos[0] - tk.ideal[0]) * 1000).toFixed(1),
+      clkB: tk.ideal[1] == null ? null : +((tk.pos[1] - tk.ideal[1]) * 1000).toFixed(1),
     });
   }
   // bar phase: each deck's snare/kick profile by beat-of-bar under its OWN grid downbeat

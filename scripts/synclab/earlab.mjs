@@ -118,6 +118,18 @@ export function scenario(name, secs) {
       ];
     case "nosync-same": // control: both decks play from the same place, no SYNC: must read 0
       return [S(0.5, "play", "A"), S(0.5, "play", "B")];
+    case "tempo": // a tempo move on the master under a locked pair
+      return [S(0.5, "play", "A"), S(4, "sync", "B"), S(6, "play", "B"), S(30, "tempo", "A", 3), S(60, "tempo", "A", -2)];
+    case "loop-tempo": // a loop on the follower, then a tempo move on the master
+      return [S(0.5, "play", "A"), S(4, "sync", "B"), S(6, "play", "B"), S(30, "loop", "B", 4), S(42, "exitLoop", "B"), S(60, "tempo", "A", 3)];
+    case "jumps-tempo":
+      return [S(0.5, "play", "A"), S(4, "sync", "B"), S(6, "play", "B"), S(30, "jump", "B", 8), S(45, "jump", "B", -4), S(60, "tempo", "A", 3)];
+    case "events-notempo":
+      return [S(0.5, "play", "A"), S(4, "sync", "B"), S(6, "play", "B"), S(30, "jump", "B", 8), S(45, "jump", "B", -4), S(60, "loop", "B", 4), S(72, "exitLoop", "B")];
+    case "loop-master": // an 8-beat loop on the master, then out
+      return [S(0.5, "play", "A"), S(4, "sync", "B"), S(6, "play", "B"), S(30, "loop", "A", 8), S(45, "exitLoop", "A")];
+    case "seek": // a jump on the follower to somewhere else in the track
+      return [S(0.5, "play", "A"), S(4, "sync", "B"), S(6, "play", "B"), S(30, "seek", "B", 60)];
     case "drift": // just hold, long
     default:
       return [S(0.5, "play", "A"), S(4, "sync", "B"), S(6, "play", "B")];

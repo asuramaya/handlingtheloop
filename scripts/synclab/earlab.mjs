@@ -93,12 +93,16 @@ export const TRACKS = {
 // Twin pairs (a track against itself resampled): the trustworthy ear measurement, see main().
 export const TWINS = ["galantis", "stardust", "summit", "afro", "eminem", "doom", "nirvana", "metallica"];
 export const PAIRS = {
-  house: ["stardust", "summit"],
-  house2: ["galantis", "afro"],
-  hiphop: ["eminem", "doom"],
-  hiphop2: ["tyler", "doom"],
+  // different songs: what a DJ actually mixes (operator, 2026-11-18: synced decks "fall out of
+  // alignment"). Each grid's local errors are independent here, unlike a twin's.
+  house: ["stardust", "galantis"],
+  house2: ["galantis", "summit"],
+  house3: ["summit", "orbital"],
+  hiphop: ["tyler", "doom"],
+  hiphop2: ["doom", "eminem"], // 95 against 171 (an 86 read double): a half/double pair
+  cross: ["galantis", "eminem"],
   live: ["nirvana", "metallica"],
-  cross: ["summit", "eminem"], // house against hip-hop: a half/double-time pair
+  afro: ["afro", "stardust"],
 };
 
 // Scenarios: the DJ moves, as timed presses. A plays from t=0.5; B is cued.
@@ -184,13 +188,21 @@ async function bundle() {
 const QUALITY = { fast: { frame: 512, search: 120, stride: 2 }, balanced: { frame: 1024, search: 200, stride: 2 }, hifi: { frame: 2048, search: 300, stride: 1 } };
 
 export const CONF = 4;
-export function summarise(r, events = []) {
+export function summarise(r, events = [], kickOnly = false) {
+  const refW = r.windows.filter((x) => x.both && x.refPairMs != null);
+  if (refW.length) {
+    const a = refW.slice(2).map((x) => Math.abs(x.refPairMs)).sort((p, q) => p - q);
+    const q = (f) => (a.length ? a[Math.min(a.length - 1, Math.floor(f * a.length))] : null);
+    return { byReference: true, engageMs: refW[0].refPairMs, holdMedianAbsMs: q(0.5), holdP95AbsMs: q(0.95), holdWorstAbsMs: a.length ? a[a.length - 1] : null, confident: `${refW.length}/${r.windows.filter((x) => x.both).length}`, driftMsPerMin: null, gridPairMedMs: null };
+  }
   // Only windows where the correlation has a clear answer (conf >= 4: the peak 4x the mean over
   // all lags). A quiet intro or a breakdown has no pulse to compare and reads anything at all.
   // ...and where the kick band and the broadband agree (within 15 ms): a syncopated or swung pattern
   // can give the correlation two near-equal peaks half a beat apart, and the two bands then pick
   // different ones from window to window. Agreement is the evidence the answer is the beat.
-  const w = r.windows.filter((x) => x.both && x.pairKickMs != null && x.pairKickConf >= CONF && x.pairBroadMs != null && Math.abs(x.pairKickMs - x.pairBroadMs) <= 15);
+  // (different songs: their broadband transients are different instruments, so only the kick band
+  // compares like with like there, and only it is required: kickOnly)
+  const w = r.windows.filter((x) => x.both && x.pairKickMs != null && x.pairKickConf >= CONF && (kickOnly || (x.pairBroadMs != null && Math.abs(x.pairKickMs - x.pairBroadMs) <= 15)));
   const abs = (v) => Math.abs(v);
   const first = w[0];
   const hold = w.slice(2);
@@ -207,6 +219,7 @@ export function summarise(r, events = []) {
     engageAt: first ? first.t : null,
     holdMedianAbsMs: hold.length ? +med(hold.map((x) => abs(x.pairKickMs))).toFixed(1) : null,
     holdWorstAbsMs: hold.length ? Math.max(...hold.map((x) => abs(x.pairKickMs))) : null,
+    holdP95AbsMs: hold.length ? (() => { const a = hold.map((x) => abs(x.pairKickMs)).sort((p, q) => p - q); return a[Math.min(a.length - 1, Math.floor(a.length * 0.95))]; })() : null,
     driftMsPerMin: +lin(hold.map((x) => [x.t, x.pairKickMs])).toFixed(2),
     gridAMedMs: +med(r.windows.map((x) => x.gridAMs).filter((x) => x != null)).toFixed(1),
     gridBMedMs: +med(r.windows.map((x) => x.gridBMs).filter((x) => x != null)).toFixed(1),
@@ -220,7 +233,11 @@ export function summarise(r, events = []) {
   };
 }
 
+// Reference beats (--refs file: { key: { period, phase } }), each checked on the waveform.
+let REFS = {};
+
 async function main() {
+  if (arg("refs")) REFS = JSON.parse(readFileSync(arg("refs"), "utf8"));
   const origin = arg("origin", "http://127.0.0.1:5173");
   const seconds = Number(arg("seconds", "150"));
   const engine = arg("engine", "wsola");
@@ -264,19 +281,38 @@ async function main() {
     // every track, and with --twinratios r1,r2 each resampled twin too (expected BPM = base x r)
     const ratios = (arg("twinratios") || "").split(",").filter(Boolean).map(Number);
     const jobs = [];
-    for (const [k, t] of Object.entries(TRACKS)) {
-      jobs.push({ key: k, id: t.id });
+    // --community: every track the worker's community list holds (title + artist kept for the report)
+    let pool = Object.entries(TRACKS).map(([k, t]) => [k, t]);
+    if (has("community")) {
+      const list = (await (await fetch(`${origin}/api/community`)).json()).tracks ?? [];
+      pool = list.map((t) => [t.videoId, { id: t.videoId, note: `${t.title} — ${t.artist}`, duration: t.duration }]).filter(([, t]) => !(t.duration > 900));
+    }
+    for (const [k, t] of pool) {
+      jobs.push({ key: k, id: t.id, note: t.note });
       for (const r of ratios) jobs.push({ key: `${k}@${r}`, id: `${t.id}@${r}`, ratio: r, base: k });
     }
     for (const j of jobs) {
       // a fresh page per track: decoded audio is large and a long run otherwise runs the tab out of memory
       const page = await b0.newPage();
-      const buf = await fetchTrack(origin, j.id);
+      let buf;
+      try {
+        buf = await fetchTrack(origin, j.id);
+      } catch (e) {
+        process.stderr.write(`earlab: ${j.key} not fetched: ${String(e).slice(0, 80)}\n`);
+        await page.close();
+        continue;
+      }
       await page.route(`https://earlab.local/t/${encodeURIComponent(j.id)}`, (rt) => rt.fulfill({ status: 200, contentType: "application/octet-stream", body: buf }));
       await page.route("https://earlab.local/", (rt) => rt.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>e</title>" }));
       await page.goto("https://earlab.local/");
       await page.addScriptTag({ content: code0 });
-      all[j.key] = { id: j.id, ...(await page.evaluate((u) => globalThis.earlabGrid(u), `https://earlab.local/t/${encodeURIComponent(j.id)}`)) };
+      try {
+        all[j.key] = { id: j.id, note: j.note, ...(await page.evaluate((u) => globalThis.earlabGrid(u), `https://earlab.local/t/${encodeURIComponent(j.id)}`)) };
+      } catch (e) {
+        process.stderr.write(`earlab: grid ${j.key} failed: ${String(e).slice(0, 120)}\n`);
+        await page.close().catch(() => {});
+        continue;
+      }
       await page.close();
       const exp = j.ratio ? all[j.base].bpm * j.ratio : null;
       process.stderr.write(`earlab: grid ${j.key.padEnd(16)} ${String(all[j.key].bpm).padStart(7)} offbeat/beat low ${(all[j.key].offbeatRatio ?? 0).toFixed(2)}${exp ? `  (expected ${exp.toFixed(2)}${Math.abs(all[j.key].bpm / exp - 1) > 0.01 ? "  ✗ TEMPO WRONG" : ""})` : ""}\n`);
@@ -299,8 +335,9 @@ async function main() {
   } else if (arg("a")) {
     runs.push({ label: `${arg("a")} vs ${arg("b")}`, a: arg("a"), b: arg("b"), scen: arg("scenario", "drift") });
   } else if (arg("pair")) {
-    const p = arg("pair");
-    for (const sc of (arg("scenario") || "engage-cued").split(",")) runs.push({ label: `${p}:${sc} (different tracks)`, a: TRACKS[PAIRS[p][0]].id, b: TRACKS[PAIRS[p][1]].id, scen: sc });
+    const ps = arg("pair") === "all" ? Object.keys(PAIRS) : arg("pair").split(",");
+    for (const p of ps)
+      for (const sc of (arg("scenario") || "engage-cued").split(",")) runs.push({ label: `${p}:${sc} (different tracks)`, a: TRACKS[PAIRS[p][0]].id, b: TRACKS[PAIRS[p][1]].id, scen: sc, kickOnly: true, refA: REFS[PAIRS[p][0]], refB: REFS[PAIRS[p][1]] });
   } else {
     const twins = arg("twins") ? arg("twins").split(",") : TWINS;
     const r = Number(arg("ratio", "1.034"));
@@ -339,13 +376,15 @@ async function main() {
         keylock,
         steps: scenario(r.scen, seconds),
         shiftGridBMs: r.shift ?? 0,
+        refA: r.refA,
+        refB: r.refB,
         // B starts when the scenario first plays it; A from 0.5 s at its own tempo
         twin: r.twin ? { ...r.twin, lead: (scenario(r.scen, seconds).find((x) => x.deck === "B" && x.do === "play")?.at ?? 6) - 0.5 } : undefined,
       };
       process.stderr.write(`earlab: ${r.label} (${mode}, ${engine}, key lock ${keylock ? "on" : "off"}, ${seconds}s)…\n`);
       const t0 = Date.now();
       const out = await page.evaluate((s) => globalThis.earlabRun(s), spec);
-      const sum = summarise(out);
+      const sum = summarise(out, [], !!r.kickOnly);
       results.push({ ...r, spec: { mode, engine, keylock, seconds }, ...out, summary: sum, ms: Date.now() - t0 });
       if (!json) {
         console.log(`\n  ${r.label}   A ${out.gridA.bpm} bpm  B ${out.gridB.bpm} bpm   (${((Date.now() - t0) / 1000).toFixed(0)} s wall, analysis ${out.analyseMs} ms)`);

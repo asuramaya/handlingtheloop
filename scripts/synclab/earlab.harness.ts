@@ -23,6 +23,13 @@ export interface Spec {
    *  music off by a known fraction of a beat. SYNC has to remove that fraction, and the correlation
    *  can only line up the same drum with itself. */
   twin?: { ratio: number; lead: number; offsetBeats: number };
+  /** ★ A REFERENCE BEAT PER TRACK, checked on the waveform (scripts/synclab/earlab --refs): a comb
+   *  (period, phase in source seconds) whose lines sit on the kicks. Two DIFFERENT songs share no
+   *  instrument a correlation can trust (a sidechained sub reads as a kick, a hat as a clap), but with
+   *  each track's own beat known, the audible offset is where each deck's clock puts its reference
+   *  beat — and the clock is the audio (clkA/clkB, workletClock.test). refPairMs per window. */
+  refA?: { period: number; phase: number };
+  refB?: { period: number; phase: number };
   mode: "offline" | "realtime";
   seconds: number;
   engine: "wsola" | "pv";
@@ -277,6 +284,27 @@ function firstDownbeat(g: Beatgrid): number {
   const windows: Record<string, number | string | null>[] = [];
   for (let s = 0; s + W <= total; s += W / 2) {
     const tk = ticks.find((x) => toMs(x.frame) >= s + W / 2) ?? ticks[ticks.length - 1];
+    // the audible offset by the reference beats: per tick in the window, B's reference beat after A's
+    let refPair: number | null = null;
+    if (spec.refA && spec.refB) {
+      const ds: number[] = [];
+      for (const x of ticks) {
+        const m = toMs(x.frame);
+        if (m < s || m >= s + W || !x.playing[0] || !x.playing[1] || x.loop[0] || x.loop[1]) continue;
+        const outA = spec.refA.period / (x.rate[0] || 1), outB = spec.refB.period / (x.rate[1] || 1);
+        let pa = (x.pos[0] - spec.refA.phase) / spec.refA.period;
+        let pb = (x.pos[1] - spec.refB.phase) / spec.refB.period;
+        const ratio = Math.pow(2, Math.round(Math.log2(outA / outB))); // A's beat in B's beats
+        let per = outA;
+        if (ratio >= 2) { pa *= ratio; per = outB; } else if (ratio <= 0.5) { pb /= ratio; }
+        let d = (pa - pb) % 1;
+        if (d < 0) d += 1;
+        if (d > 0.5) d -= 1;
+        ds.push(d * per * 1000);
+      }
+      ds.sort((p, q) => p - q);
+      refPair = ds.length ? ds[ds.length >> 1] : null;
+    }
     const both = tk.playing[0] && tk.playing[1];
     const ivA = (localInterval(gA, tk.pos[0]) / (tk.rate[0] || 1)) * 1000;
     const inW = (d: number) => lines[d].filter((l) => l.ms >= s && l.ms < s + W);
@@ -324,6 +352,7 @@ function firstDownbeat(g: Beatgrid): number {
       pairBroadMs: pb ? +pb.ms.toFixed(1) : null,
       barLagBeats: pbar ? +(pbar.ms / ivA).toFixed(2) : null,
       gridBarBeats: gridBar,
+      refPairMs: refPair == null ? null : +refPair.toFixed(1),
       gridPairMs: gridPair == null ? null : +gridPair.toFixed(1),
       engineErrMs: tk.err == null ? null : +(tk.err * ivA).toFixed(1),
       gridAMs: hA && Number.isFinite(hA.medianMs) ? +hA.medianMs.toFixed(1) : null,
@@ -361,7 +390,7 @@ function firstDownbeat(g: Beatgrid): number {
   const ctx = new OfflineAudioContext(1, 1, 48000);
   const buf = await ctx.decodeAudioData(await (await fetch(url)).arrayBuffer());
   const g = detectBeatgrid(buf)!;
-  return { bpm: g.bpm, firstBeat: g.firstBeat, interval: g.interval, downbeat: g.downbeat, beats: Array.from(g.beats ?? []), duration: buf.duration, offbeatRatio: beatsMod.lastOffbeatKickRatio };
+  return { bpm: g.bpm, firstBeat: g.firstBeat, interval: g.interval, downbeat: g.downbeat, beats: Array.from(g.beats ?? []), duration: buf.duration, offbeatRatio: beatsMod.lastOffbeatKickRatio, constant: beatsMod.lastConstantFit };
 };
 
 /** A track's grid against its own audio, per window. The truth is the audio's own local comb

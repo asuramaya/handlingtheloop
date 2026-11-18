@@ -684,7 +684,18 @@ export class AudioEngine {
   audibleLatency(): number {
     const c = this.ctx as unknown as { baseLatency?: number; outputLatency?: number };
     const reserve = (this.stretchCfg.reserve ?? 0) / this.ctx.sampleRate;
-    return (c.baseLatency ?? 0) + (c.outputLatency ?? 0) + reserve;
+    return (c.baseLatency ?? 0) + (c.outputLatency ?? 0) + reserve + this.outputOffsetS;
+  }
+  /** ★ The output delay this device does NOT report, entered by hand per output (Settings ▸ Audio ▸
+   *  Output offset; outputOffset.ts). Bluetooth often reports outputLatency = 0 while sounding
+   *  150-250 ms late, which a session cannot otherwise see (operator, 2026-11-18). Added to
+   *  audibleLatency, so the anchor's tick and a guest's follow both count it. */
+  private outputOffsetS = 0;
+  setOutputOffsetMs(ms: number) {
+    this.outputOffsetS = Number.isFinite(ms) ? Math.max(0, ms) / 1000 : 0;
+  }
+  get outputOffsetMs(): number {
+    return Math.round(this.outputOffsetS * 1000);
   }
   private audioHealthNow(): {
     underruns: number;

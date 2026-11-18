@@ -153,6 +153,7 @@ import {
   seedMicChain,
 } from "@htl";
 import { platterDrag } from "@htl/audio/JogEngine";
+import { loadOutputOffsetMs, onOutputOffsetChange } from "@htl/audio/outputOffset";
 import { resolveLyrics, getLyricsDiag, formatLyricsDiag, type LyricsSource, type LyricsLine } from "@htl/lyrics";
 import { whenIdle } from "./util/idle";
 import { useStemPipeline, stemSrcLabel, STEM_KEYS } from "./App/useStemPipeline";
@@ -1726,6 +1727,13 @@ function AppBody() {
     };
     void engine.setSinkId(settings.audioOutputId);
   }, [engine, settings.audioOutputId, setSettings]);
+  // The hand-entered delay of THIS output (Settings ▸ Audio ▸ Output offset), per device, from this
+  // browser's storage; re-read when the output changes or the setting is moved (outputOffset.ts).
+  useEffect(() => {
+    const apply = () => engine.setOutputOffsetMs(loadOutputOffsetMs(settings.audioOutputId));
+    apply();
+    return onOutputOffsetChange(apply);
+  }, [engine, settings.audioOutputId]);
 
   // Route the headphone-cue (PFL) bus to a separate device. "" = no separate cue
   // (single output) — the CUE button stays a plain cue-point button.

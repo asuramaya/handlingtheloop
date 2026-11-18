@@ -145,7 +145,7 @@ export type MidiEvent =
   | { type: "jogSearch"; deck: DeckId; delta: number } // SHIFT + jog → fast seek through the track
   | { type: "browse"; delta: number }
   | { type: "zoom"; deck?: DeckId; delta: number } // encoder → zoom the focused deck's waveform
-  | { type: "load"; deck: DeckId }
+  | { type: "load"; deck: DeckId; shift?: boolean } // shift: SHIFT + LOAD = jump the library to that deck's track
   | { type: "selector" } // browse-encoder press
   | { type: "selectorHold" } // browse-encoder HELD (~0.5 s): close the library
   | { type: "library" }; // toggle the library dock open/closed (gamepad Guide → crate-dig mode)

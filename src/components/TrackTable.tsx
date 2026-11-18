@@ -3,7 +3,7 @@ import { Ticker } from "./lib/Ticker";
 import { createPortal } from "react-dom";
 import { ToolbarHostContext } from "./lib/toolbarHost";
 import { RowsStepper } from "./lib/RowsStepper";
-import { trackKey, type TrackMeta } from "@htl/library";
+import { canonicalVideoId, trackKey, type TrackMeta } from "@htl/library";
 import { groupVersions } from "../htl/library/songIdentity";
 import { analysisState, cacheState } from "@htl/media";
 import { displayTrack, fmtTime } from "../util/format";
@@ -97,6 +97,9 @@ export interface TrackTableHandle {
   /** Scroll the cursor row on screen if it is not (no-op without a cursor): the library calls it
    *  when the sources drawer closes off the list, which changes the list's geometry under it. */
   revealCursor: () => void;
+  /** SHIFT + LOAD: put the cursor on this video (scrolled into view) if this list holds it, and
+   *  say whether it does. */
+  revealTrack: (videoId: string) => boolean;
 }
 
 // rekordbox-style track list with desktop-grade interaction: click selects,
@@ -104,6 +107,21 @@ export interface TrackTableHandle {
 // opens a context menu; rows drag onto sidebar playlists. Double-click loads to A.
 // Headers sort (click to toggle asc/desc); column borders drag to resize; the −/＋
 // stepper scales row size.
+/** The same video, whatever form its id was stored in (bare id, URL). */
+function sameVideo(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  return (canonicalVideoId(a) || a) === (canonicalVideoId(b) || b);
+}
+
+/** Screen pixels per layout pixel for `el` (1 unless an ancestor is transformed, as the library
+ *  panel is during its open animation). getBoundingClientRect is in screen pixels; scrollTop,
+ *  offsetHeight and the spacer heights are in layout pixels. */
+function rectScale(el: HTMLElement | null): number {
+  if (!el || !el.offsetHeight) return 1;
+  const k = el.getBoundingClientRect().height / el.offsetHeight;
+  return k > 0.2 && k < 5 ? k : 1;
+}
+
 export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function TrackTable({
   tracks,
   onLoad,
@@ -332,8 +350,20 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
   // The measured height, readable at once (the state lands a render later): the cursor's scroll
   // math reads this, never a render's captured rowH, which on a fresh mount is still ROW_H_EST.
   const rowHRef = useRef(ROW_H_EST);
+  // ★ IN LAYOUT PIXELS, NOT SCREEN PIXELS (operator, 2026-11-18: reopening "breaks when the list is
+  // long and songs are far away"). The library opens with an animation that starts at scale(0.985)
+  // (settings.css), and this measure runs on the open, mid-animation: a 32.5px row read as 32.0, the
+  // spacers were sized from that for the rest of the open, and the cursor's row model drifted 0.5px
+  // per row — 723px (a whole screen) by row 1500, so the reopen "scrolled to" a row a screen away
+  // and left the real one off the top. Every rect read below is divided by the element's live
+  // transform scale (rectScale), so the open animation cannot leak into the layout math.
+  const measureRowH = () => {
+    const tr = firstRowRef.current;
+    const h = tr?.getBoundingClientRect().height;
+    return h ? h / rectScale(tableRef.current) : undefined;
+  };
   useLayoutEffect(() => {
-    const h = firstRowRef.current?.getBoundingClientRect().height;
+    const h = measureRowH();
     if (h) {
       rowHRef.current = h;
       setRowH((prev) => (Math.abs(h - prev) > 0.01 ? h : prev));
@@ -398,8 +428,9 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
     if (!table || !sc) return;
     const scTop = sc.getBoundingClientRect().top;
     const theadH = table.tHead?.offsetHeight ?? 0;
-    const row0 = table.getBoundingClientRect().top + theadH;
-    const above = (scTop - row0) / rowH;
+    const k = rectScale(table);
+    const row0 = table.getBoundingClientRect().top + theadH * k;
+    const above = (scTop - row0) / k / rowH;
     const visible = sc.clientHeight / rowH;
     const start = Math.max(0, Math.floor(above) - ROW_OVERSCAN);
     const end = Math.min(view.length, Math.ceil(above + visible) + ROW_OVERSCAN);
@@ -443,11 +474,12 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
     // the fallback for a row outside the virtual window: one row's height times the index drifts from
     // the real layout by a fraction of a pixel per row (measured 12px by row 41), enough to call a
     // row cut off by the bottom edge visible and leave the cursor half off screen.
+    const k = rectScale(table); // screen px per layout px (the open animation scales the panel)
     const tr = table.querySelector<HTMLTableRowElement>(`tr[data-ix="${idx}"]`);
-    const rowH = tr ? tr.getBoundingClientRect().height : rowHRef.current;
+    const rowH = tr ? tr.getBoundingClientRect().height / k : rowHRef.current;
     const rowsTop = tr
-      ? tr.getBoundingClientRect().top - scRect.top + sc.scrollTop - idx * rowH
-      : table.getBoundingClientRect().top + theadH - scRect.top + sc.scrollTop;
+      ? (tr.getBoundingClientRect().top - scRect.top) / k + sc.scrollTop - idx * rowH
+      : (table.getBoundingClientRect().top - scRect.top) / k + theadH + sc.scrollTop;
     const next = scrollToShow(idx, sc.scrollTop, {
       rowH,
       rowsTop,
@@ -495,38 +527,60 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
   // open, a track that drops out (filtered) is NOT replaced: the row index holds, and the track is
   // found again when the filter clears.
   const restored = useRef(false);
+  // SHIFT + LOAD (revealTrack, below): the track to put the cursor on once the list can show it.
+  const pendingReveal = useRef<string | null>(null);
+  const [revealTick, setRevealTick] = useState(0);
   useLayoutEffect(() => {
     const keys = view.map(trackKey);
+    const setAt = (idx: number) => {
+      cursorRef.current = idx;
+      setCursor(idx);
+    };
     if (!restored.current && stateKey) {
       const sc = scrollerRef.current;
       if (!sc || view.length === 0) return;
-      const h = firstRowRef.current?.getBoundingClientRect().height;
+      const h = measureRowH();
       if (h && Math.abs(h - rowH) > 0.01) return; // the measured height lands next render
       restored.current = true;
-      const want = saved.scrollTop ?? 0;
+      const idx = resolveCursor(keys, cursorKeyRef.current, saved.cursorIdx);
+      // The list may have changed while it was closed (the Community pool refetches after every deck
+      // load, with the new tracks on top; a track removed or added above). The cursor's track keeps
+      // its place ON SCREEN: the saved scroll moves by however many rows it moved in the list.
+      const moved = idx >= 0 && saved.cursorIdx != null ? idx - saved.cursorIdx : 0;
+      const want = (saved.scrollTop ?? 0) + moved * rowH;
       if (want > 0) sc.scrollTop = want;
       savedScroll.current = sc.scrollTop;
-      const idx = resolveCursor(keys, cursorKeyRef.current, saved.cursorIdx);
-      cursorRef.current = idx;
-      setCursor(idx);
+      setAt(idx);
       // A fallback row is ADOPTED here (its track is now the one remembered): the saved track is gone
       // from this list, and keeping its key would send the cursor back to a stale index the next time
       // the list comes back reordered (measured: removed, then reversed, landed on Song 257 for 43).
       cursorKeyRef.current = idx >= 0 ? keys[idx] : cursorKeyRef.current;
-      if (idx >= 0) {
+      if (idx >= 0 && !pendingReveal.current) {
         scrollCursorIntoView(idx);
         requestAnimationFrame(() => scrollCursorIntoView(idx));
       }
-      return;
+    } else {
+      restored.current = true;
+      const idx = resolveCursor(keys, cursorKeyRef.current, cursorRef.current);
+      if (idx !== cursorRef.current) setAt(idx);
     }
-    restored.current = true;
-    const idx = resolveCursor(keys, cursorKeyRef.current, cursorRef.current);
-    if (idx !== cursorRef.current) {
-      cursorRef.current = idx;
-      setCursor(idx);
+    // A pending SHIFT + LOAD jump wins over both: the cursor goes to the deck's track, which becomes
+    // the remembered one, and its row is brought on screen. Waits (stays pending) until a row for it
+    // exists — a filter being cleared for it, or a list whose rows arrive later.
+    const target = pendingReveal.current;
+    if (target) {
+      const idx = view.findIndex((t) => sameVideo(t.videoId, target));
+      if (idx >= 0) {
+        pendingReveal.current = null;
+        setAt(idx);
+        cursorKeyRef.current = keys[idx];
+        persist();
+        scrollCursorIntoView(idx);
+        requestAnimationFrame(() => scrollCursorIntoView(idx));
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stateKey, view, rowH]);
+  }, [stateKey, view, rowH, revealTick]);
   useImperativeHandle(
     ref,
     () => ({
@@ -538,6 +592,19 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
       hasRows: () => view.length > 0,
       revealCursor: () => {
         if (cursorRef.current >= 0) scrollCursorIntoView(cursorRef.current);
+      },
+      revealTrack: (videoId: string) => {
+        // In this list at all (before the find-controls narrow it)? If the filter or the advanced
+        // filter hides it, they are cleared: a jump to the track on the deck has to land on it. A
+        // search table's text is the search, not a filter, so it is never cleared.
+        if (!videoId || !tracks.some((t) => sameVideo(t.videoId, videoId))) return false;
+        if (!searchMode && !view.some((t) => sameVideo(t.videoId, videoId))) {
+          setQuery("");
+          setFilter({});
+        }
+        pendingReveal.current = videoId;
+        setRevealTick((n) => n + 1);
+        return true;
       },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -733,7 +800,7 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
           ride directly under it and only the rows move. Sticky, not a nested scroller: the row
           windowing measures the existing scroll container, which stays as it is. */}
       <div className="tt-head" ref={headRef}>
-      {hasToolbar && !toolbarHost && <div className="tt-toolbar">{toolbarBody}</div>}
+      {hasToolbar && toolbarHost === undefined && <div className="tt-toolbar">{toolbarBody}</div>}
       {topSlot}
       </div>
 

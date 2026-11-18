@@ -194,7 +194,8 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
       if (lockedRef.current) return; // a watch-only participant can't drive the decks
       // A stepped-up listener may drive ONLY their own deck — block control aimed at the
       // other one (navigation/zoom stay free). A deck-less control event targets `focused`.
-      const evNav = ev.type === "zoom" || ev.type === "focus" || ev.type === "browse" || ev.type === "selector" || ev.type === "selectorHold" || ev.type === "library";
+      // SHIFT + LOAD only MOVES THE LIBRARY CURSOR (to the deck's track), so it is navigation too.
+      const evNav = ev.type === "zoom" || ev.type === "focus" || ev.type === "browse" || ev.type === "selector" || ev.type === "selectorHold" || ev.type === "library" || (ev.type === "load" && !!ev.shift);
       if (!evNav && !decks.drive((ev as { deck?: DeckId }).deck ?? focused)) return;
       // Map a 0..1 knob to dB with a centre detent at 0 dB (DJ EQ convention).
       const eqDb = (v: number) => (v < 0.5 ? EQ_MIN_DB * (0.5 - v) * 2 : EQ_MAX_DB * (v - 0.5) * 2);
@@ -795,7 +796,10 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
         case "load":
           // LOAD A / LOAD B → load the cursor row onto that deck (canDriveDeck already gated
           // this above, so a session passenger can't load over a deck they don't control).
-          libRef.current?.load(ev.deck);
+          // SHIFT + LOAD → no load: open the library on the track that deck holds (operator, 2026-11-18:
+          // "make shift + load a/b take you to the song on deck, jump to it basically").
+          if (ev.shift) libRef.current?.revealDeck(ev.deck);
+          else libRef.current?.load(ev.deck);
           break;
       }
     },

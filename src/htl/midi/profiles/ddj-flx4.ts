@@ -258,6 +258,13 @@ export const DDJ_FLX4: DeviceProfile = {
     { control: { kind: "selector" }, status: 0x96, data: 0x41, type: "note" },
     { control: { kind: "load" }, deck: "A", status: 0x96, data: 0x46, type: "note" },
     { control: { kind: "load" }, deck: "B", status: 0x96, data: 0x47, type: "note" },
+    // SHIFT + LOAD A / B → jump the library to the track on that deck (operator, 2026-11-18). The DDJ
+    // family resolves SHIFT in hardware and sends the shifted LOAD on its own note (DDJ-400 / FLX4:
+    // 0x58 / 0x59 on the browse status, per the Mixxx maps; unconfirmed on this board, so the engine
+    // also reads a plain LOAD with SHIFT held as the same thing). Before these bindings the shifted
+    // notes were unbound and dropped: SHIFT + LOAD did nothing.
+    { control: { kind: "load" }, deck: "A", status: 0x96, data: 0x58, type: "note", shift: true },
+    { control: { kind: "load" }, deck: "B", status: 0x96, data: 0x59, type: "note", shift: true },
     // Performance pads — every unshifted bank → generic position pads (see padBanks).
     ...padBanks(),
   ],

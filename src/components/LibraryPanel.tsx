@@ -25,7 +25,7 @@ import { useDragOutside } from "./lib/useDragOutside";
 import { cleanPlaylistName, withCached } from "./lib/libraryUtils";
 import { useCommunityPool } from "./lib/useCommunityPool";
 import { useLibraryImport } from "./lib/useLibraryImport";
-import { drawerAfterSide, loadSide, saveSide, selectorHold, selectorPress } from "./lib/libraryResume";
+import { drawerAfterSide, loadSide, pickRevealSource, saveSide, selectorHold, selectorPress } from "./lib/libraryResume";
 
 // In-app dialog state (replaces window.prompt / window.confirm).
 type DialogState =
@@ -70,6 +70,9 @@ interface LibraryPanelProps {
 
 type View = "collection" | "community" | { playlistId: string };
 
+/** The same video, whatever form its id was stored in (bare id, URL). */
+const sameVid = (a: string, b: string) => !!a && !!b && (canonicalVideoId(a) || a) === (canonicalVideoId(b) || b);
+
 // What a hardware controller can drive on the library from outside: a browse encoder
 // steps a row cursor (or, after a press, the source list), the LOAD A/B buttons load the
 // cursor row. Forwarded from App to the FLX4 browse wheel + selector + LOAD buttons.
@@ -81,6 +84,8 @@ export interface LibraryHandle {
   /** The encoder was HELD: undo what its press did (the flip, or the opening) and say whether the
    *  library should now close. */
   holdSelector: () => boolean;
+  /** SHIFT + LOAD A/B: open the library on the track that deck holds, cursor on it, on screen. */
+  revealDeck: (deck: "A" | "B") => void;
 }
 
 export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(function LibraryPanel({
@@ -120,7 +125,7 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
   // Browse cursor target: the track list, or the source list (Collection / Community /
   // playlists) in the sidebar. The encoder PRESS flips between them (rekordbox tree/list).
   // The side is the panel's, which stays mounted while the library is closed, so it survives any
-  // close; it is also kept for the tab's session (sessionStorage) so a reload reopens on it too.
+  // close; it is also kept in localStorage so a reload or a new visit reopens on it too.
   const [sourceNav, setSourceNav] = useState(loadSide);
   useEffect(() => saveSide(sourceNav), [sourceNav]);
   const pressDid = useRef<"opened" | "flipped" | null>(null); // what the last select-button press did
@@ -140,8 +145,7 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
   //   htl:libNav       below         — sidebar open/closed
   //   htl:libSections  below         — which sidebar sections are expanded
   //   htl:wizardSeen   below         — the first-run wizard has been shown
-  //   htl:libSide      libraryResume — the browse cursor's side (tracks / sources); sessionStorage,
-  //                                    so for the tab's session only
+  //   htl:libSide      libraryResume — the browse cursor's side (tracks / sources)
   //   htl:tt:<list>    TrackTable    — per-LIST find-controls: filter, sort, cache/stem
   //                                    narrowing, scroll position, cursor (lib/trackTableState.ts)
   // They are deliberately separate rather than one blob: the first five are PANEL scope and
@@ -373,6 +377,18 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
   // The shared community pool (tracks already cached — load instantly, no resolve).
   const community = useCommunityPool(`${deckLoaded?.A ?? ""}|${deckLoaded?.B ?? ""}`);
 
+  // SHIFT + LOAD's jump, handed to the table once the chosen source's table is mounted (the library
+  // may have been closed, or the source just switched, which remounts the table).
+  const revealPending = useRef<string | null>(null);
+  const [revealTick, setRevealTick] = useState(0);
+  useEffect(() => {
+    const vid = revealPending.current;
+    const tbl = activeTableRef.current;
+    if (!vid || !open || !tbl) return;
+    revealPending.current = null;
+    tbl.revealTrack(vid);
+  }, [open, view, searchView, syncOpen, auto?.queueOpen, revealTick]);
+
   useEffect(() => {
     const load = () => void fetchMe().then(setMe);
     load();
@@ -520,12 +536,42 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
         setSourceNav((v) => selectorHold(v, did).sourceNav);
         return selectorHold(sourceNav, did).close;
       },
+      // ★ SHIFT + LOAD = JUMP TO THE SONG ON THAT DECK (operator, 2026-11-18). The source is chosen by
+      // lib/libraryResume.pickRevealSource; the table then puts the cursor on it (TrackTable
+      // revealTrack, which waits for a list that is still mounting or loading).
+      revealDeck: (deck: "A" | "B") => {
+        onOpenChange(true);
+        setSourceNav(false);
+        const vid = deckLoaded?.[deck];
+        if (!vid) return;
+        const overlay = !!auto?.queueOpen || searchView || syncOpen;
+        // An open Queue / Search showing the track: stay there.
+        if (overlay && open && activeTableRef.current?.revealTrack(vid)) return;
+        const same = (t: TrackMeta | undefined) => !!t && sameVid(t.videoId, vid);
+        const inPlaylist = (p: Playlist) => p.trackKeys.some((k) => same(byKey.get(k)));
+        const holds = (v: View) =>
+          v === "collection" ? library.collection.some(same) : v === "community" ? community.some(same) : !!library.playlists.find((p) => p.id === v.playlistId && inPlaylist(p));
+        const pick = pickRevealSource({
+          inCurrent: !overlay && holds(view),
+          inCollection: library.collection.some(same),
+          playlistsWith: library.playlists.filter(inPlaylist).map((p) => p.id),
+          inCommunity: community.some(same),
+        });
+        if (!pick) return;
+        if (pick !== "current") {
+          closeQueue();
+          if (!sameView(pick, view)) setView(pick);
+        }
+        revealPending.current = vid;
+        setRevealTick((n) => n + 1);
+      },
       setSourceNav: (on: boolean) => {
         onOpenChange(true);
         setSourceNav(on);
       },
     }),
-    [onOpenChange, open, sourceNav, browseSources, view, auto, searchView],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [onOpenChange, open, sourceNav, browseSources, view, auto, searchView, syncOpen, deckLoaded, library, community, byKey],
   );
 
   const [dialog, setDialog] = useState<DialogState>(null);

@@ -359,14 +359,14 @@ export function MixQueuePanel({ queue, status, library, mirror, edit, canEdit, c
   const topSlot = (
     <div className={`mixq-top tone-${tone}${enabled ? " is-auto" : ""}${progress != null ? " is-mixing" : ""}`} style={stageStyle} aria-live="polite">
       {headHost && ownsSeed && createPortal(<div className="mixq-head-source">{sourceSwitch}</div>, headHost)}
-      {(enabled || (ownsSeed && !headHost)) && (
+      {(enabled || (ownsSeed && headHost === undefined)) && (
         // LEFT · MIDDLE · RIGHT (operator, 2026-11-05: "it should be left middle right layout.
         // hold/mix now/skip should be in the middle"): where tracks come from, what AUTO does next,
         // and how the energy moves. Three fixed cells, so each control keeps its place whether or
         // not the others are showing.
         <div className="mixq-bar">
           <div className="mixq-bar-left">
-          {!headHost && sourceSwitch}
+          {headHost === undefined && sourceSwitch}
           </div>
           <div className="mixq-bar-mid">{autoBtns}</div>
           <div className="mixq-bar-right">

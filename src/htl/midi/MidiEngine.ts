@@ -491,7 +491,11 @@ export class MidiEngine {
     if (c.kind === "beatjump" && b.deck) {
       this.opts.onEvent({ type: "beatjump", deck: b.deck, beats: c.beats, shift });
     } else if (c.kind === "load" && b.deck) {
-      this.opts.onEvent({ type: "load", deck: b.deck });
+      // SHIFT + LOAD jumps the library to the deck's track (App). Either deck's SHIFT counts: the
+      // LOAD buttons sit in the middle of the board, between the two SHIFT buttons. A hardware-shifted
+      // LOAD note (FLX4 0x96 0x58 / 0x59) arrives with the shift forced by its binding.
+      const shifted = entry.shiftOverride ?? (this.shiftHeld.A || this.shiftHeld.B);
+      this.opts.onEvent({ type: "load", deck: b.deck, ...(shifted ? { shift: true } : {}) });
     }
   }
 

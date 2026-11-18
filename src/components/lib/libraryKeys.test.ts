@@ -31,7 +31,7 @@ const ROSTER = [
   "htl:libView", // the open tab { view, search, sync }
   "htl:libNav", // sidebar open/closed
   "htl:libSections", // which sidebar sections are expanded
-  "htl:libSide", // the browse cursor's side, tracks / sources (sessionStorage, libraryResume.ts)
+  "htl:libSide", // the browse cursor's side, tracks / sources (libraryResume.ts)
   "htl:wizardSeen", // first-run wizard
   "htl:tt:", // per-LIST find-controls; the list name is appended (trackTableState.ts)
 ].sort();

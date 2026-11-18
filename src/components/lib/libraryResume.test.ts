@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { drawerAfterSide, loadSide, NARROW_LIBRARY_PX, resolveCursor, saveSide, scrollToShow, selectorHold, selectorPress } from "./libraryResume";
+import { drawerAfterSide, loadSide, NARROW_LIBRARY_PX, pickRevealSource, resolveCursor, saveSide, scrollToShow, selectorHold, selectorPress } from "./libraryResume";
 
 // Operator, 2026-11-18, on board-only library navigation (hold BROWSE closes the library, the select
 // button reopens it, encoder + LOAD): "does not resume where i left, position and side need work".
@@ -148,19 +148,27 @@ describe("position: the scroll you left, with the cursor row on screen", () => {
     expect(scrollToShow(20, 900, geo)).toBe(900 - (30 + 70 + 40));
   });
 
+  it("★ a row on the edge, re-measured a fraction past it, stays put (no one-row jump on reopen)", () => {
+    // Row 20 bottom exactly at the 400px edge at scrollTop 470; 0.3px past it at 470.3.
+    expect(scrollToShow(20, 470, geo)).toBe(470);
+    expect(scrollToShow(20, 469.7, geo)).toBe(469.7);
+    // A real cut-off (a whole pixel and more) still scrolls.
+    expect(scrollToShow(20, 460, geo)).toBe(460 + 10 + 40);
+  });
+
   it("never scrolls above the top, and no cursor moves nothing", () => {
     expect(scrollToShow(0, 20, geo)).toBe(0);
     expect(scrollToShow(-1, 777, geo)).toBe(777);
   });
 });
 
-describe("the side survives a reload for the tab's session", () => {
-  const real = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+describe("the side survives a reload and a new visit (localStorage)", () => {
+  const real = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   afterEach(() => {
-    if (real) Object.defineProperty(globalThis, "sessionStorage", real);
-    else delete (globalThis as { sessionStorage?: unknown }).sessionStorage;
+    if (real) Object.defineProperty(globalThis, "localStorage", real);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
   });
-  const stub = (value: unknown) => Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value });
+  const stub = (value: unknown) => Object.defineProperty(globalThis, "localStorage", { configurable: true, value });
 
   it("round-trips", () => {
     const m = new Map<string, string>();
@@ -188,5 +196,23 @@ describe("the side survives a reload for the tab's session", () => {
   it("no storage at all is the tracks", () => {
     stub(undefined);
     expect(loadSide()).toBe(false);
+  });
+});
+
+describe("SHIFT + LOAD: which source shows the deck's track", () => {
+  const none = { inCurrent: false, inCollection: false, playlistsWith: [] as string[], inCommunity: false };
+
+  it("the list you are in, when it holds the track (no jump between sources)", () => {
+    expect(pickRevealSource({ ...none, inCurrent: true, inCollection: true, inCommunity: true })).toBe("current");
+  });
+
+  it("else the Collection, else the first playlist holding it, else Community", () => {
+    expect(pickRevealSource({ ...none, inCollection: true, playlistsWith: ["p1"], inCommunity: true })).toBe("collection");
+    expect(pickRevealSource({ ...none, playlistsWith: ["p2", "p3"], inCommunity: true })).toEqual({ playlistId: "p2" });
+    expect(pickRevealSource({ ...none, inCommunity: true })).toBe("community");
+  });
+
+  it("no source holds it: stay where you are", () => {
+    expect(pickRevealSource(none)).toBeNull();
   });
 });

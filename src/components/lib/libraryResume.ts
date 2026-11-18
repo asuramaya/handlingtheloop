@@ -57,24 +57,49 @@ export function scrollToShow(idx: number, scrollTop: number, o: { rowH: number; 
   if (idx < 0) return scrollTop;
   const rowTop = o.rowsTop + idx * o.rowH - scrollTop; // in the scroller's viewport
   const rowBot = rowTop + o.rowH;
-  if (rowTop < o.top) return Math.max(0, scrollTop - (o.top - rowTop + o.rowH));
-  if (rowBot > o.viewH) return scrollTop + (rowBot - o.viewH + o.rowH);
+  // ★ A PIXEL OF SLACK. Stepping down one row at a time leaves the cursor row EXACTLY on the bottom
+  // edge every other step (one step scrolls with a row to spare, the next lands on the edge), so a
+  // list closed there reopens with the row at the edge. Re-measured on the reopen, rounding (a
+  // fractional row height, the open animation's scale divided back out) put it 0.3px past the edge
+  // and the list jumped a row (measured on the production build: closed at 632, reopened at 666).
+  if (rowTop < o.top - EDGE_SLACK_PX) return Math.max(0, scrollTop - (o.top - rowTop + o.rowH));
+  if (rowBot > o.viewH + EDGE_SLACK_PX) return scrollTop + (rowBot - o.viewH + o.rowH);
   return scrollTop;
 }
+const EDGE_SLACK_PX = 1;
 
-// The side survives a reload for the rest of the tab's session (it is a mid-gesture state, not a
-// layout preference, so not localStorage). Every touch is wrapped: storage can be absent or throw.
+/** SHIFT + LOAD A/B: which source to show the deck's track in (operator, 2026-11-18: "make shift +
+ *  load a/b take you to the song on deck, jump to it basically"). The list you are in, if it holds
+ *  the track (no jump between sources when none is needed); else your Collection; else the first
+ *  playlist that holds it, in sidebar order; else Community, the shared pool that every cached load
+ *  ends up in. null: no source holds it (a one-off from Search that was never added): the library
+ *  opens where it was and the cursor stays put. The app does not record where a track was loaded
+ *  FROM, so "where it came from" is approximated by this order. */
+export type RevealSource = "current" | "collection" | { playlistId: string } | "community" | null;
+export function pickRevealSource(o: { inCurrent: boolean; inCollection: boolean; playlistsWith: readonly string[]; inCommunity: boolean }): RevealSource {
+  if (o.inCurrent) return "current";
+  if (o.inCollection) return "collection";
+  if (o.playlistsWith.length) return { playlistId: o.playlistsWith[0] };
+  if (o.inCommunity) return "community";
+  return null;
+}
+
+// The side survives a reload AND a new visit, like the open tab (htl:libView) and the sidebar
+// (htl:libNav) beside it: localStorage. It was sessionStorage, which a closed and reopened tab, a new
+// window or a browser restart all start empty, so "reload the page" reopened on the tracks for the
+// operator (2026-11-18: "Reload the page: does it reopen on the side you left it? — no"). Every
+// touch is wrapped: storage can be absent or throw.
 const SIDE_KEY = "htl:libSide";
 export function loadSide(): boolean {
   try {
-    return sessionStorage.getItem(SIDE_KEY) === "sources";
+    return localStorage.getItem(SIDE_KEY) === "sources";
   } catch {
     return false;
   }
 }
 export function saveSide(sourceNav: boolean): void {
   try {
-    sessionStorage.setItem(SIDE_KEY, sourceNav ? "sources" : "tracks");
+    localStorage.setItem(SIDE_KEY, sourceNav ? "sources" : "tracks");
   } catch {
     /* private mode / blocked storage: the in-memory side still holds for this page */
   }

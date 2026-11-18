@@ -377,7 +377,13 @@ class Stretch extends AudioWorkletProcessor {
 
     const FS = this.FS, HS = this.HS, OVL = this.OVL, SEARCH = this.SEARCH, win = this.win;
     const offStep = this.offStep, tapStep = this.tapStep;
-    const base = Math.round(this.idealPos);
+    // ★ THE GRAIN'S CENTRE IS THE CLOCK'S (operator, 2026-11-18: "from the start they are off and they
+    // do not stay synced"). A grain read at idealPos is heard centred FS/2 output samples later, which
+    // the clock puts at idealPos + FS/2·(Ha/HS) of source: at any stretch but 1:1 (key lock on) the
+    // audio sat a rate-dependent few ms off the clock — the same fault the phase vocoder had (pvFrame).
+    // Measured with scripts/synclab/earlab on real tracks: a key-locked follower at 0.967 sat 3-4 ms
+    // early on its partner, key lock off 1-2 ms. See workletClock.test.
+    const base = Math.round(this.idealPos + (FS >> 1) * (Ha / HS - 1));
     // Fill the gain-weighted mono scratch ONCE for the whole span the search and the
     // continuation refresh will read: source [base-SEARCH, base-SEARCH+span). Adjacent
     // search offsets overlap by ~OVL, so doing this here instead of per-candidate
@@ -389,7 +395,11 @@ class Stretch extends AudioWorkletProcessor {
     // scratch makes it nearly free. A detected attack is copied verbatim: the search
     // is suppressed (no WSOLA doubling/stutter) and the hop forced to HS (no stretch).
     let flux = 0;
-    for (let i = SEARCH + 1; i < SEARCH + HS; i++) { const dM = M[i] - M[i - 1]; flux += dM * dM; }
+    // The onset is looked for over the WHOLE grain, not only the half it emits now: the second half is
+    // the next grain's overlap, and a grain searched (moved up to ±SEARCH) with an attack in its tail
+    // played that attack early, then the transient grain played it again on the clock — a pre-echo
+    // flam, and an attack that read up to SEARCH early (WSOLA lab: -2.7 ms mean, -5.6 worst at 0.94).
+    for (let i = SEARCH + 1; i < SEARCH + FS; i++) { const dM = M[i] - M[i - 1]; flux += dM * dM; }
     const ema = this.energyEMA;
     const transient = !this.freezeOn && this.transientOn && ema > 1e-7 && flux > this.tThresh * ema && flux > 1e-5;
     this.energyEMA = ema + 0.3 * (flux - ema);
@@ -405,7 +415,8 @@ class Stretch extends AudioWorkletProcessor {
         let dot = 0, en = 0;
         for (let i = 0; i < OVL; i += tapStep) { const c = M[o + i]; dot += c * tgt[i]; en += c * c; }
         const score = dot / Math.sqrt(en + 1e-9);
-        if (score > best) { best = score; bestD = d; }
+        // a tie (digital silence scores 0 everywhere) keeps the grain on the clock, not at -SEARCH
+        if (score > best || (score === best && Math.abs(d) < Math.abs(bestD))) { best = score; bestD = d; }
       }
     }
     const gs = base + bestD;

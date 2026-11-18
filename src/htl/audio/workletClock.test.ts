@@ -16,9 +16,15 @@ import { STRETCH_WORKLET_SRC } from "./stretchWorklet";
 //   • the phase vocoder with key lock ON sat a RATE-DEPENDENT few ms off (hifi +2.1 ms at 1.06,
 //     -4.4 ms at 0.92; balanced +1.1 / -2.2): the frame read at the clock is heard centred N/2
 //     output samples later. Two synced decks at different rates were off by the difference.
-// Still measured and NOT fixed (printed below): WSOLA with key lock on carries a rate-dependent
-// bias of the same order (balanced about +1 ms sped up, -2.7 ms slowed down; hifi +2 / -4.4).
-// A score pull toward the clock in the grain search was tried (0.05-0.4) and did not move it.
+// WSOLA (the default engine) with key lock on carried the same kind of rate-dependent bias, over a
+// musical bed: balanced +0.95 / +0.91 / -2.71 ms at 1.03 / 1.06 / 0.94 (worst -5.6), hifi +2.1 / +2.1 /
+// -4.4 (worst -8.6). A score pull toward the clock in the grain search did not move it (tried
+// 0.05-0.4). Two causes (operator, 2026-11-18, the second report: "from the start they are off and
+// they do not stay synced"; earlab measured the same 3-4 ms between two real decks): the grain read
+// at the clock is heard centred FS/2 later (fixed as the PV was), and an attack in a searched grain's
+// overlap tail was played early, then again on the clock (now the whole grain is checked for an
+// onset). After: balanced +0.18 / +0.31 / -0.36 (worst -0.68), hifi +0.34 / +0.64 / -0.68. And a
+// seek over digital silence no longer parks the grain at -SEARCH (a score tie keeps it on the clock).
 
 const SR = 48000;
 const Q = 128;
@@ -92,9 +98,17 @@ describe("stretch worklet: the audio lands where the deck clock says", () => {
         const a = run(cfg, rate, false, "start");
         const b = run(cfg, rate, false, "seek");
         // WSOLA's own grain seating moves a click by up to a few ms either way; the PV is exact.
-        expect(Math.abs(b.mean - a.mean), `${JSON.stringify(cfg)} @${rate}`).toBeLessThan(cfg === WSOLA ? 2 : 0.2);
+        expect(Math.abs(b.mean - a.mean), `${JSON.stringify(cfg)} @${rate}`).toBeLessThan(cfg === WSOLA ? 1 : 0.2);
       }
   });
+  it("WSOLA with key lock on is on the clock at any rate, over a musical bed (was +2.1 / -4.4 ms, worst -8.6)", () => {
+    for (const cfg of [WSOLA, { frame: 2048, search: 300, stride: 1 }])
+      for (const rate of [1.03, 1.06, 0.94]) {
+        const r = run(cfg, rate, true, "start", bed, 12);
+        expect(Math.abs(r.mean), `wsola ${cfg.frame} @${rate}`).toBeLessThan(1);
+        expect(Math.max(Math.abs(r.min), Math.abs(r.max)), `wsola ${cfg.frame} @${rate} worst`).toBeLessThan(2);
+      }
+  }, 60_000);
   it("the phase vocoder with key lock on is on the clock at any rate (was +2.1 / -4.4 ms)", () => {
     for (const frame of [1024, 2048])
       for (const rate of [1.06, 0.92]) {

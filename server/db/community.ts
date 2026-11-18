@@ -54,6 +54,15 @@ export async function listCommunityTracks(db: D1Database, limit: number): Promis
   }));
 }
 
+/** One catalogue row (the upload's own title / channel / length: the identification engine's hints). */
+export async function getCommunityTrack(db: D1Database, videoId: string): Promise<CommunityTrack | null> {
+  const x = await db
+    .prepare("SELECT video_id, title, artist, duration, thumbnail FROM community_tracks WHERE video_id = ?")
+    .bind(videoId)
+    .first<CommunityRow>();
+  return x ? { videoId: x.video_id, title: x.title, artist: x.artist ?? "", duration: x.duration, thumbnail: x.thumbnail } : null;
+}
+
 /** Remove a track from the catalog (takedown). Bytes stay in R2 until separately purged. */
 export async function deleteCommunityTrack(db: D1Database, videoId: string): Promise<void> {
   await db.prepare("DELETE FROM community_tracks WHERE video_id = ?").bind(videoId).run();

@@ -8,12 +8,14 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { D1Database } from "./db/core";
 import { playsForPeriod, recordUsage, usagePeriods, periodOf, playStates, listenerSecondsToday, recordRejects, rejectsForPeriod } from "./db/usage";
 import { listAdminActions, logAdminAction } from "./db/adminLog";
+import { clearIdentity, getTrackId, identificationQueue, saveIdentification, setManualIdentity } from "./db/trackId";
+import type { IdentifyResult } from "./identify/engine";
 import { isTakenDown, listAdminTracks, logTakedown, videosForIsrc, identityCoverage } from "./db/admin";
 import { aggregateUsage } from "./usageReport";
 
 function d1(): D1Database {
   const db = new DatabaseSync(":memory:");
-  for (const m of ["0002_community", "0003_takedowns", "0010_identity", "0028_isrc_video", "0030_usage_ledger", "0031_takedown_isrc", "0032_admin_actions", "0033_usage_gate"]) {
+  for (const m of ["0002_community", "0003_takedowns", "0010_identity", "0028_isrc_video", "0030_usage_ledger", "0031_takedown_isrc", "0032_admin_actions", "0033_usage_gate", "0034_identity_engine"]) {
     db.exec(readFileSync(new URL(`../migrations/${m}.sql`, import.meta.url), "utf8"));
   }
   const plain = (r: unknown) => (r ? { ...(r as object) } : null);
@@ -122,6 +124,47 @@ describe("admission gate SQL", () => {
     expect(JSON.parse(all[1].detail!)).toEqual({ purge: true });
     expect((await listAdminActions(db, { action: "takedown" })).length).toBe(1);
     expect((await listAdminActions(db, { before: all[0].id })).map((a) => a.action)).toEqual(["takedown"]);
+  });
+});
+
+describe("identification storage SQL", () => {
+  const verdict = (decision: "isrc" | "review" | "none", isrc = "GBCFB1700229"): IdentifyResult => {
+    const best = { source: "deezer" as const, isrc, mbid: null, title: "Glue", artist: "Bicep", duration: 269, label: "Ninja Tune", release: "Bicep", year: 2017 };
+    const g = { isrc, confidence: decision === "isrc" ? 0.97 : 0.6, sources: decision === "isrc" ? (["deezer", "musicbrainz"] as const).slice() : (["deezer"] as const).slice(), best, durationAgrees: true };
+    return {
+      hint: { title: "Glue", artist: "Bicep", duration: 269 },
+      verdict: { decision, chosen: decision === "none" ? null : (g as never), groups: decision === "none" ? [] : ([g] as never) },
+      candidates: [{ ...best, evidence: 0.85 }],
+      tried: ["deezer", "musicbrainz"],
+    };
+  };
+
+  it("writes an accepted recording with its label, and queues the rest by heard time", async () => {
+    expect(await saveIdentification(db, "vidCCCCCCCC", verdict("review"))).toBe("saved");
+    let row = await getTrackId(db, "vidCCCCCCCC");
+    expect(row).toMatchObject({ isrc: null, source: "review", method: "tried:deezer+musicbrainz" });
+    expect(JSON.parse(row!.candidates!)[0].isrc).toBe("GBCFB1700229");
+
+    await recordUsage(db, "u1", "US", [{ playId: "queue-play-1", videoId: "vidCCCCCCCC", seconds: 99, role: "solo" }]);
+    const q = await identificationQueue(db, periodOf(Date.now()));
+    expect(q.map((x) => [x.videoId, x.state, x.heard])).toEqual([["vidCCCCCCCC", "review", 99]]);
+
+    await saveIdentification(db, "vidCCCCCCCC", verdict("isrc"));
+    row = await getTrackId(db, "vidCCCCCCCC");
+    expect(row).toMatchObject({ isrc: "GBCFB1700229", source: "multi", method: "deezer+musicbrainz", label: "Ninja Tune", release_year: 2017, title: "Glue" });
+    expect(await identificationQueue(db, periodOf(Date.now()))).toEqual([]);
+  });
+
+  it("never lets an automatic run overwrite a manual decision or downgrade an ISRC", async () => {
+    await setManualIdentity(db, "vidCCCCCCCC", { kind: "mix" });
+    expect(await saveIdentification(db, "vidCCCCCCCC", verdict("isrc"))).toBe("kept");
+    expect((await getTrackId(db, "vidCCCCCCCC"))?.source).toBe("mix");
+    expect(await saveIdentification(db, "vidAAAAAAAA", verdict("none"))).toBe("kept"); // already has an ISRC
+    expect((await getTrackId(db, "vidAAAAAAAA"))?.isrc).toBe(ISRC);
+    await setManualIdentity(db, "vidAAAAAAAA", { isrc: "GBAYE0601498", title: "T", artist: "A" });
+    expect(await getTrackId(db, "vidAAAAAAAA")).toMatchObject({ isrc: "GBAYE0601498", source: "manual", confidence: 1 });
+    await clearIdentity(db, "vidAAAAAAAA");
+    expect(await getTrackId(db, "vidAAAAAAAA")).toBeNull();
   });
 });
 

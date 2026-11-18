@@ -14,13 +14,23 @@ import {
   sessionUser,
 } from "../shared";
 import { recommendNext } from "../../server/recommend";
-import { featuresByIsrc, isrcForMbid } from "../../server/features";
-import { acoustidLookup } from "../../server/acoustid";
+import { featuresByIsrc } from "../../server/features";
 import { getValidToken } from "../../server/connections";
 import { tidalProbe } from "../../server/tidalData";
 import { makeProviderRadio } from "../../server/providerRadio";
 import { tidalClientToken, tidalClientTokenDebug, tidalCreds } from "../../server/tidalAuth";
-import { upsertAnalysis, THIRD_PARTY_ANALYSIS_VERSION, getIdentity, upsertIdentity, getIsrcVideos, putIsrcVideos } from "../../server/db";
+import {
+  upsertAnalysis,
+  THIRD_PARTY_ANALYSIS_VERSION,
+  getIsrcVideos,
+  putIsrcVideos,
+  getTrackId,
+  saveIdentification,
+  getCommunityTrack,
+  deleteCommunityTrack,
+  isTakenDown,
+} from "../../server/db";
+import { identifyTrack } from "../../server/identify/engine";
 import { allow } from "../../server/security";
 
 export async function handleCatalogRoutes(url: URL, req: Request, env: Env, ctx: ExecutionContext): Promise<Response | null> {
@@ -105,43 +115,72 @@ export async function handleCatalogRoutes(url: URL, req: Request, env: Env, ctx:
       return json(200, { features: f });
     }
     case "/api/identify": {
-      // Acoustic identity: a Chromaprint fingerprint → canonical recording (ISRC +
-      // clean artist/title). GLOBALLY CACHED in D1 so AcoustID is queried at most
-      // once per track, ever (don't leech); rate-capped for novel tracks; fail-soft
-      // to no-match so the caller falls back to cleaned-title.
+      // ★ MULTISOURCE IDENTITY (operator, 2026-11-17: "the identification engine needs to be made more
+      // powerful ... multisource, which would also improve the user experience"). A video's recording
+      // (ISRC + canonical artist / title) is decided by server/identify: the Chromaprint fingerprint
+      // via AcoustID when the client sends one, AND catalogue searches (Deezer, TIDAL) corroborated
+      // against MusicBrainz, from the upload's own title / channel / length. GLOBALLY CACHED in D1 per
+      // video, so each source is asked at most once per track; rate-capped; fail-soft.
+      //   • identified            → the identity, from cache.
+      //   • not yet asked         → the catalogues first: a well-known upload is named WITHOUT the
+      //                             client decoding audio. Only if that is not enough is a
+      //                             fingerprint requested.
+      //   • fingerprint arrives   → AcoustID joins the evidence (once per track).
+      //   • an old "no match"     → from before the catalogues were asked: asked once now.
       if (req.method !== "POST") return json(405, { error: "POST only" });
       const b = (await req.json().catch(() => ({}))) as { videoId?: string; fingerprint?: string; duration?: number };
       if (!isVideoId(b.videoId ?? null)) return json(400, { error: "bad videoId" });
       const videoId = b.videoId!;
-      // 1) Global cache — return immediately if this track was ever identified.
-      //    A no-match (source:"none") is cached too, so we don't re-query it.
-      if (env.DB) {
-        const cached = await getIdentity(env.DB, videoId).catch(() => null);
-        if (cached) {
-          const id = cached.source === "none" ? null : { isrc: cached.isrc, mbid: cached.mbid, artist: cached.artist, title: cached.title };
-          return json(200, { identity: id, cached: true });
-        }
+      if (!env.DB) return json(200, { identity: null });
+      const asIdentity = (r: { isrc: string | null; mbid: string | null; artist: string | null; title: string | null } | null) =>
+        r?.isrc || (r?.artist && r?.title) ? { isrc: r.isrc, mbid: r.mbid, artist: r.artist, title: r.title } : null;
+      const cached = await getTrackId(env.DB, videoId).catch(() => null);
+      if (cached?.isrc || cached?.source === "manual" || cached?.source === "original" || cached?.source === "mix") {
+        return json(200, { identity: asIdentity(cached), cached: true, needsFingerprint: false });
       }
-      // No fingerprint = a cache probe (lets the client skip decoding when another
-      // user already identified the track). Cache miss → tell it to fingerprint.
-      if (!b.fingerprint) return json(200, { identity: null, needsFingerprint: true });
-      if (!env.ACOUSTID_API_KEY) return json(200, { identity: null, reason: "no_key" });
-      if (!b.duration) return json(400, { error: "missing duration" });
-      // 2) Throttle novel lookups so we never exceed AcoustID's free tier.
+      // AcoustID named it (canonical artist / title) but MusicBrainz had no ISRC for that recording:
+      // those canonical names are the best possible search hint, so the catalogues are asked once.
+      if (cached?.source === "acoustid") {
+        if (cached.checked_at || !(await allow(env.RL_ACOUSTID, "acoustid"))) return json(200, { identity: asIdentity(cached), cached: true, needsFingerprint: false });
+        const creds = tidalCreds(env);
+        const r = await identifyTrack(
+          { title: `${cached.artist ?? ""} - ${cached.title ?? ""}`, channel: cached.artist, duration: (await getCommunityTrack(env.DB, videoId).catch(() => null))?.duration || null },
+          { tidalToken: creds ? await tidalClientToken(creds).catch(() => null) : null },
+        );
+        await saveIdentification(env.DB, videoId, r).catch(() => {});
+        return json(200, { identity: asIdentity(await getTrackId(env.DB, videoId).catch(() => cached)), cached: false, needsFingerprint: false });
+      }
+      const fpTried = (cached?.method ?? "").includes("acoustid") || cached?.source === "none" && !cached?.method;
+      const catalogTried = !!cached?.checked_at;
+      const canFingerprint = !!env.ACOUSTID_API_KEY && !fpTried;
+      const useFingerprint = !!b.fingerprint && canFingerprint && !!b.duration;
+      if (catalogTried && !useFingerprint) {
+        // Say false explicitly: the client fingerprints unless told it need not (usePrefetch.ts).
+        return json(200, { identity: null, cached: true, needsFingerprint: canFingerprint });
+      }
+      // One global budget for outbound identification (AcoustID's free tier and MusicBrainz's 1/s).
       if (!(await allow(env.RL_ACOUSTID, "acoustid"))) return json(200, { identity: null, throttled: true });
-      // 3) Fingerprint → MusicBrainz recording → ISRC (the global id).
-      const match = await acoustidLookup(env.ACOUSTID_API_KEY, b.fingerprint, b.duration);
-      const isrc = match?.mbid ? await isrcForMbid(match.mbid) : null;
-      const identity = match
-        ? { isrc, mbid: match.mbid, artist: match.artist, title: match.title }
-        : { isrc: null, mbid: null, artist: null, title: null };
-      // 4) Cache the result (even a no-match, so we don't re-query unidentifiable uploads).
-      if (env.DB) {
+      const row = await getCommunityTrack(env.DB, videoId).catch(() => null);
+      const creds = tidalCreds(env);
+      const result = await identifyTrack(
+        { title: row?.title ?? null, channel: row?.artist ?? null, duration: row?.duration || b.duration || null, fingerprint: useFingerprint ? b.fingerprint : null },
+        { acoustidKey: useFingerprint ? env.ACOUSTID_API_KEY : null, tidalToken: creds ? await tidalClientToken(creds).catch(() => null) : null },
+      );
+      // A first, catalogue-only pass that did not settle it: ask for the fingerprint before writing
+      // a verdict, so the fingerprint still gets its turn.
+      if (result.verdict.decision !== "isrc" && !useFingerprint && canFingerprint) {
+        await saveIdentification(env.DB, videoId, result).catch(() => {});
+        return json(200, { identity: null, needsFingerprint: true });
+      }
+      await saveIdentification(env.DB, videoId, result).catch(() => {});
+      const saved = await getTrackId(env.DB, videoId).catch(() => null);
+      // Stay-down: this upload turns out to carry a recording that was taken down.
+      if (saved?.isrc && (await isTakenDown(env.DB, videoId))) {
         ctx.waitUntil(
-          upsertIdentity(env.DB, { videoId, isrc: identity.isrc, mbid: identity.mbid, artist: identity.artist, title: identity.title, source: match ? "acoustid" : "none" }).catch(() => {}),
+          Promise.all([deleteCommunityTrack(env.DB, videoId), env.AUDIO.delete(`a/${videoId}`), env.AUDIO.delete(`m/${videoId}`)]).catch(() => {}),
         );
       }
-      return json(200, { identity: match ? identity : null });
+      return json(200, { identity: asIdentity(saved), via: result.verdict.chosen?.sources ?? [], needsFingerprint: false });
     }
     case "/api/playlist": {
       const raw = url.searchParams.get("list") ?? url.searchParams.get("url");

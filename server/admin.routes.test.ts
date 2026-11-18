@@ -224,6 +224,78 @@ describe("rights notices", () => {
   });
 });
 
+describe("operations", () => {
+  const t = Date.now();
+  const user = async (id: string, email: string, handle: string, lastLogin: number) =>
+    db.prepare("INSERT INTO users (id, email, name, handle, created_at, last_login) VALUES (?,?,?,?,?,?)").bind(id, email, email, handle, t, lastLogin).run();
+
+  it("lists and unlists rooms, and unpublishes a set with its tracklist's recordings", async () => {
+    await user("host-1", "dj@example.test", "djone", t);
+    await db.prepare("INSERT INTO rooms (host_id, title, live, listeners, last_seen) VALUES (?,?,?,?,?)").bind("host-1", "Friday", 1, 12, t).run();
+    await db
+      .prepare("INSERT INTO sets (id, host_id, title, status, duration, tracks, tracklist, created_at, published_at) VALUES (?,?,?,?,?,?,?,?,?)")
+      .bind("set-1", "host-1", "Warmup", "published", 600000, 2, JSON.stringify([{ videoId: "vidAAAAAAAA", title: "Glue" }, { videoId: "vidBBBBBBBB", title: "jam" }]), t, t)
+      .run();
+    await call("POST", "/api/ident/set", { videoId: "vidAAAAAAAA", isrc: "GBCFB1700229" });
+    const rooms = (await call("GET", "/api/rooms")).body.rooms;
+    expect(rooms[0]).toMatchObject({ host_id: "host-1", handle: "djone", live: 1, listeners: 12 });
+    await call("POST", "/api/rooms/unlist", { hostId: "host-1" });
+    expect((await call("GET", "/api/rooms")).body.rooms[0].live).toBe(0);
+    const sets = (await call("GET", "/api/sets?status=published")).body.sets;
+    expect(sets[0].tracks).toEqual([
+      { videoId: "vidAAAAAAAA", title: "Glue", artist: null, isrc: "GBCFB1700229" },
+      { videoId: "vidBBBBBBBB", title: "jam", artist: null, isrc: null },
+    ]);
+    expect((await call("POST", "/api/sets/unpublish", { id: "set-1" })).body).toEqual({ ok: true, changed: true });
+    expect((await call("GET", "/api/sets?status=published")).body.sets).toEqual([]);
+  });
+
+  it("searches and pages accounts, and shows one in detail", async () => {
+    for (let i = 0; i < 3; i++) await user(`u-${i}`, `person${i}@example.test`, `handle${i}`, t - i * 1000);
+    expect((await call("GET", "/api/accounts?q=PERSON1")).body.accounts.map((a: { id: string }) => a.id)).toEqual(["u-1"]);
+    expect((await call("GET", "/api/accounts?q=handle2")).body.accounts.map((a: { id: string }) => a.id)).toEqual(["u-2"]);
+    expect((await call("GET", "/api/accounts")).body.accounts.map((a: { id: string }) => a.id)).toEqual(["u-0", "u-1", "u-2"]);
+    await call("POST", "/api/user/status", { userId: "u-1", status: "suspended" });
+    const d = (await call("GET", "/api/account?id=u-1")).body;
+    expect(d.account).toMatchObject({ id: "u-1", handle: "handle1", status: "suspended" });
+    expect(d.adminActions.map((a: { action: string }) => a.action)).toEqual(["user.status"]);
+    expect(d.listening).toMatchObject({ seconds: 0, plays: 0 });
+  });
+
+  it("reports health, purges one model's stems only, and compacts a closed month", async () => {
+    await r2.put("s/htdemucs/vidAAAAAAAA/drums", "x");
+    await r2.put("s/htdemucs/vidAAAAAAAA/bass", "x");
+    await r2.put("s/scnet/vidAAAAAAAA/drums", "x");
+    expect((await call("POST", "/api/storage/purge-stems", { model: "htdemucs", confirm: "nope" })).status).toBe(400);
+    expect((await call("POST", "/api/storage/purge-stems", { model: "htdemucs", confirm: "htdemucs" })).body).toMatchObject({ ok: true, deleted: 2 });
+    expect([...r2.objects.keys()].filter((k) => k.startsWith("s/"))).toEqual(["s/scnet/vidAAAAAAAA/drums"]);
+
+    const h = (await call("GET", "/api/health")).body;
+    expect(h.days.length).toBeGreaterThanOrEqual(30);
+    expect(h.catalogue).toMatchObject({ tracks: 2 });
+
+    const last = (() => {
+      const d = new Date();
+      d.setUTCDate(1);
+      d.setUTCMonth(d.getUTCMonth() - 1);
+      return d.toISOString().slice(0, 7);
+    })();
+    for (const [play, s] of [["c-1", 100], ["c-2", 10]] as const) {
+      await db
+        .prepare("INSERT INTO usage_events (ts, period, play_id, video_id, listener, role, seconds, country) VALUES (?,?,?,?,?,?,?,?)")
+        .bind(t, last, play, "vidAAAAAAAA", "u1", "solo", s, "US")
+        .run();
+    }
+    expect((await call("POST", "/api/usage/compact", { period: last })).status).toBe(400); // not closed yet
+    await call("POST", "/api/usage/close", { period: last });
+    const c = (await call("POST", "/api/usage/compact", { period: last })).body;
+    expect(c).toMatchObject({ ok: true, rolledUp: 1, deleted: 2 });
+    const m = await db.prepare("SELECT plays, short_plays, seconds, listeners FROM usage_monthly WHERE period = ?").bind(last).first();
+    expect(m).toEqual({ plays: 1, short_plays: 1, seconds: 110, listeners: 1 });
+    expect((await call("GET", `/api/usage?period=${last}`)).body.totals).toMatchObject({ plays: 1, seconds: 110 }); // the frozen report remains
+  });
+});
+
 describe("audit coverage", () => {
   it("logs bans, report resolutions and takedowns", async () => {
     await call("POST", "/api/takedown", { videoId: "vidBBBBBBBB", reason: "dmca", purge: true });

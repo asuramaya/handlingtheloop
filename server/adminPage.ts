@@ -31,10 +31,12 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}.sub{display:bl
 </style></head><body>
 <header><b>htl admin</b><span class=muted>handlingtheloop.com</span><span class=who id=who></span></header>
 <div class=tabs>
+  <button data-t=health>Health</button>
   <button class=on data-t=community>Community</button>
   <button data-t=takedowns>Takedowns</button>
   <button data-t=reports>Reports</button>
   <button data-t=users>Accounts</button>
+  <button data-t=live>Rooms &amp; sets</button>
   <button data-t=identify>Identify</button>
   <button data-t=usage>Usage</button>
   <button data-t=audit>Audit</button>
@@ -79,6 +81,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}.sub{display:bl
       <a class=act id=csv href=#>Download CSV</a>
       <a class=act id=dsrf href=# title="DDEX DSRF-shaped flat file. Not validated against DDEX Part 8: check before sending to a licensor.">Download DSRF-shaped TSV</a>
       <button class=act id=uclose>Close month</button>
+      <button class="act danger hide" id=ucompact title="Roll this closed month's raw ledger rows into monthly totals and delete them">Compact raw rows</button>
       <label class=muted><input type=checkbox id=ulive> live ledger</label>
     </div>
     <div id=uclosed class=muted style=margin-bottom:6px></div>
@@ -106,7 +109,21 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}.sub{display:bl
     <div class=bar><input id=auditq placeholder="filter by action (e.g. takedown.isrc, user.status)" style=flex:1><button class=act id=auditmore>Older</button></div>
     <table><thead><tr><th>When</th><th>By</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead><tbody id=abody></tbody></table>
   </section>
-  <section id=users class=hide><table><thead><tr><th>Email</th><th>Name</th><th>Services</th><th>Last login</th><th></th></tr></thead><tbody id=utbody></tbody></table></section>
+  <section id=users class=hide>
+    <div class=bar><input id=accq placeholder="search email / name / @handle / id" style=flex:1><button class=act id=accprev>Newer</button><button class=act id=accnext>Older</button></div>
+    <div id=accdetail class=hide style="border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px"></div>
+    <table><thead><tr><th>Email</th><th>Handle</th><th>Status</th><th>Services</th><th>Last login</th><th></th></tr></thead><tbody id=utbody></tbody></table>
+  </section>
+  <section id=health class=hide>
+    <div id=hhead class=bar style=flex-wrap:wrap></div>
+    <div id=hdays class=muted style="font-family:ui-monospace,monospace;font-size:12px;white-space:pre;margin-bottom:10px"></div>
+  </section>
+  <section id=live class=hide>
+    <b>Rooms</b>
+    <table style=margin-bottom:16px><thead><tr><th>Host</th><th>Title</th><th>State</th><th class=num>Listeners</th><th>Now playing</th><th>Last seen</th><th></th></tr></thead><tbody id=rmbody></tbody></table>
+    <div class=bar><b>Recorded sets</b><select id=setstate><option value=published>Published</option><option value=draft>Drafts</option><option value="">All</option></select></div>
+    <table><thead><tr><th>Set</th><th>Host</th><th>Status</th><th class=num>Length</th><th>Tracklist (recordings)</th><th></th></tr></thead><tbody id=stbody></tbody></table>
+  </section>
 </main>
 <script nonce="${nonce}">
 const $=s=>document.querySelector(s), api=(p,o)=>fetch(p,o).then(r=>r.json());
@@ -154,7 +171,7 @@ async function loadUsage(){const period=$('#period').value;if($('#anom').open)lo
   if(!(labels||[]).length)lb.appendChild(emptyRow('No usage this month.'));
   api('/api/labels/coverage').then(c=>{$('#lcov').textContent=c.labelled+' of '+c.isrcs+' identified recordings have a label';});
   const ended=period<new Date().toISOString().slice(0,7);
-  $('#uclose').textContent=closed?'Reissue…':'Close month';$('#uclose').disabled=!ended&&!closed;
+  $('#uclose').textContent=closed?'Reissue…':'Close month';$('#ucompact').classList.toggle('hide',!closed);$('#uclose').disabled=!ended&&!closed;
   $('#uclosed').textContent=closed?('Closed v'+closed.version+' on '+fmt(closed.closedAt)+' by '+closed.by+(closed.reason?' ('+closed.reason+')':'')+' · frozen: these numbers and downloads are the report of record · sha256 '+closed.sha256.json.slice(0,16)+'…'):(ended?'Open: computed live from the ledger. Close it to freeze the report of record.':'Current month: open until it ends.');
   $('#utotals').textContent=t.plays+' plays ('+t.shortPlays+' under 30 s) · '+hms(t.seconds)+' heard · '+t.listeners+' listeners · '+t.recordings+' recordings · '+t.countries+' territories · '+(t.seconds?Math.round(t.identifiedSeconds/t.seconds*100):0)+'% of heard time identified by ISRC';
   const tb=$('#ubody');clear(tb);if(!recordings.length){const tr=emptyRow('No usage in '+period+'.');tr.firstChild.colSpan=8;tb.appendChild(tr);return;}
@@ -166,7 +183,7 @@ async function loadUsage(){const period=$('#period').value;if($('#anom').open)lo
     tr.appendChild(cell(Object.entries(r.roles).map(([k,v])=>k+' '+hms(v.seconds)).join(', ')+(r.stemsSeconds?' · stems '+hms(r.stemsSeconds):''),'muted'));tb.appendChild(tr);}}
 async function loadTakedowns(){const {takedowns}=await api('/api/takedowns');const tb=$('#ttbody');clear(tb);
   if(!takedowns.length){tb.appendChild(emptyRow('None.'));return;}
-  for(const t of takedowns){const tr=document.createElement('tr');tr.appendChild(cell(fmt(t.ts)));tr.appendChild(cell(t.video_id,'id'));tr.appendChild(cell(t.isrc||'','rec'));tr.appendChild(cell((t.notice_id?'#'+t.notice_id+' ':'')+(t.reason||'')));tr.appendChild(cell(t.by_email,'muted'));tr.appendChild(cell(t.purged?'yes':'no'));tr.appendChild(cell(t.lifted_at?fmt(t.lifted_at):'','muted'));tb.appendChild(tr);}
+  for(const t of takedowns){const tr=document.createElement('tr');tr.appendChild(cell(fmt(t.ts)));tr.appendChild(cell(t.video_id,'id'));tr.appendChild(cell(t.isrc||'','rec'));tr.appendChild(cell((t.notice_id&&!/^notice #/.test(t.reason||'')?'notice #'+t.notice_id+': ':'')+(t.reason||'')));tr.appendChild(cell(t.by_email,'muted'));tr.appendChild(cell(t.purged?'yes':'no'));tr.appendChild(cell(t.lifted_at?fmt(t.lifted_at):'','muted'));tb.appendChild(tr);}
   loadNotices();loadOffenders();}
 async function loadNotices(){const {notices}=await api('/api/notices');const tb=$('#nbody');clear(tb);if(!notices.length){tb.appendChild(emptyRow('No notices recorded.'));return;}
   for(const n of notices){const tr=document.createElement('tr');tr.appendChild(cell('#'+n.id));tr.appendChild(cell(fmt(n.received_at),'muted'));
@@ -189,24 +206,55 @@ async function loadReports(){const {reports}=await api('/api/reports');const tb=
   for(const r of reports){const tr=document.createElement('tr');tr.appendChild(cell(fmt(r.ts)));tr.appendChild(cell(r.kind));tr.appendChild(cell(r.room||'','muted'));tr.appendChild(cell(r.target_text||r.target_dev||''));tr.appendChild(cell(r.reporter,'muted'));
     const tda=document.createElement('td');tda.appendChild(btn('Resolve','act',()=>resolveR(r.id)));tr.appendChild(tda);tb.appendChild(tr);}}
 async function resolveR(id){const r=await api('/api/report/resolve',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id})});if(r.ok)loadReports();else alert('Failed: '+(r.error||''));}
-async function loadUsers(){const {users}=await api('/api/users');const tb=$('#utbody');clear(tb);
-  if(!users.length){tb.appendChild(emptyRow('No accounts.'));return;}
-  for(const u of users){const tr=document.createElement('tr');tr.appendChild(cell(u.email||'—'));tr.appendChild(cell(u.name||''));tr.appendChild(cell(u.providers||'','muted'));tr.appendChild(cell(fmt(u.last_login),'muted'));
-    const tda=document.createElement('td');tda.appendChild(btn('Ban','act danger',()=>setStatus(u.id,'banned',u.email||u.id)));tda.appendChild(btn('Unban','act',()=>setStatus(u.id,'active',u.email||u.id)));tda.appendChild(btn('Delete','act danger',()=>delUser(u.id,u.email||u.id)));tr.appendChild(tda);tb.appendChild(tr);}}
+let accOffset=0;
+async function loadUsers(){const q=$('#accq').value.trim();const {accounts}=await api('/api/accounts?offset='+accOffset+(q?'&q='+encodeURIComponent(q):''));const tb=$('#utbody');clear(tb);
+  $('#accprev').disabled=accOffset===0;$('#accnext').disabled=accounts.length<100;
+  if(!accounts.length){tb.appendChild(emptyRow('No accounts.'));return;}
+  for(const u of accounts){const tr=document.createElement('tr');tr.appendChild(cell(u.email||'—'));tr.appendChild(cell(u.handle?'@'+u.handle:'','muted'));tr.appendChild(cell(u.status||'active',u.status&&u.status!=='active'?'':'muted'));tr.appendChild(cell(u.providers||'','muted'));tr.appendChild(cell(fmt(u.last_login),'muted'));
+    const tda=document.createElement('td');tda.style.whiteSpace='nowrap';tda.appendChild(btn('Detail','act',()=>accountDetail(u.id)));tda.appendChild(document.createTextNode(' '));tda.appendChild(btn('Ban','act danger',()=>setStatus(u.id,'banned',u.email||u.id)));tda.appendChild(btn('Unban','act',()=>setStatus(u.id,'active',u.email||u.id)));tda.appendChild(btn('Delete','act danger',()=>delUser(u.id,u.email||u.id)));tr.appendChild(tda);tb.appendChild(tr);}}
+async function accountDetail(id){const d=await api('/api/account?id='+encodeURIComponent(id));const box=$('#accdetail');clear(box);box.classList.remove('hide');
+  const line=(label,val)=>{const p=document.createElement('div');const b=document.createElement('b');b.textContent=label+' ';p.appendChild(b);p.appendChild(document.createTextNode(val));box.appendChild(p);};
+  const a=d.account||{};line('Account',(a.email||'—')+(a.handle?' · @'+a.handle:'')+' · '+(a.status||'active')+' · joined '+fmt(a.created_at)+' · last login '+fmt(a.last_login)+' · id '+id);
+  line('This month','listened '+hms(d.listening.seconds)+' ('+d.listening.plays+' plays) · hosted '+hms(d.hosting.seconds)+' ('+d.hosting.plays+' plays, '+d.hosting.removedRecordings+' removed recordings)');
+  line('Room',d.room?((d.room.live?'live':'dark')+' · '+(d.room.title||'untitled')+' · last seen '+fmt(d.room.last_seen)):'none');
+  line('Sets',d.sets.length?d.sets.map(x=>(x.title||x.id)+' ('+x.status+')').join(', '):'none');
+  line('Reports',d.reportsAgainst.length+' about their room ('+d.reportsAgainst.filter(r=>!r.resolved).length+' open) · '+d.reportsFiled+' filed by them');
+  line('Admin history',d.adminActions.length?d.adminActions.map(x=>fmt(x.ts)+' '+x.action+' by '+x.by_email).join(' · '):'none');
+  box.appendChild(btn('Close','act',()=>box.classList.add('hide')));}
+$('#accq').onchange=()=>{accOffset=0;loadUsers();};$('#accprev').onclick=()=>{accOffset=Math.max(0,accOffset-100);loadUsers();};$('#accnext').onclick=()=>{accOffset+=100;loadUsers();};
+async function loadHealth(){const h=await api('/api/health');const w=$('#hhead');clear(w);
+  const mk=(label,val)=>{const sp=document.createElement('span');sp.className='stat';sp.appendChild(document.createTextNode(label+' '));const b=document.createElement('b');b.textContent=val;sp.appendChild(b);return sp;};
+  const c=h.catalogue;w.appendChild(mk('Live rooms',h.liveRooms));w.appendChild(mk('Open reports',h.openReports));w.appendChild(mk('Open notices',h.openNotices));
+  w.appendChild(mk('Identified',c.identified+' / '+c.tracks));w.appendChild(mk('Needs review',c.review));w.appendChild(mk('Labelled recordings',c.labelled));w.appendChild(mk('Ledger rows',h.ledger.rows+(h.ledger.oldestPeriod?' since '+h.ledger.oldestPeriod:'')));
+  const bars='▁▂▃▄▅▆▇█';const spark=(f)=>{const m=Math.max(1,...h.days.map(f));return h.days.map(d=>bars[Math.min(7,Math.floor(f(d)/m*7.999))]).join('');};
+  $('#hdays').textContent='Last 30 days\\nheard       '+spark(d=>d.seconds)+'\\nlisteners   '+spark(d=>d.listeners)+'\\nnew tracks  '+spark(d=>d.newTracks)+'\\nrejects     '+spark(d=>d.rejects)+'\\n\\n'+h.days.slice(-7).map(d=>d.day+'  '+hms(d.seconds)+' heard · '+d.plays+' plays · '+d.listeners+' listeners · '+d.newTracks+' new tracks · '+d.rejects+' rejects').join('\\n');}
+async function loadLive(){const {rooms}=await api('/api/rooms');const rb=$('#rmbody');clear(rb);if(!rooms.length)rb.appendChild(emptyRow('No rooms.'));
+  for(const r of rooms){const tr=document.createElement('tr');tr.appendChild(cell(r.handle?'@'+r.handle:r.host_id));tr.appendChild(cell(r.title||'—'));tr.appendChild(cell(r.live?'live':'dark',r.live?'':'muted'));tr.appendChild(cell(r.listeners,'num'));tr.appendChild(cell([r.np_artist,r.np_title].filter(Boolean).join(' – '),'muted'));tr.appendChild(cell(fmt(r.last_seen),'muted'));
+    const td=document.createElement('td');if(r.live)td.appendChild(btn('Unlist','act danger',async()=>{if(!confirm('Take @'+(r.handle||r.host_id)+' off the public directory? (Banning the host ends the session itself.)'))return;const x=await post('/api/rooms/unlist',{hostId:r.host_id});if(x.ok)loadLive();else alert('Failed: '+(x.error||''));}));tr.appendChild(td);rb.appendChild(tr);}
+  const st=$('#setstate').value;const {sets}=await api('/api/sets'+(st?'?status='+st:''));const sb=$('#stbody');clear(sb);if(!sets.length)sb.appendChild(emptyRow('No sets.'));
+  for(const x of sets){const tr=document.createElement('tr');const tt=cell(x.title||x.id);const s2=document.createElement('span');s2.className='sub';s2.textContent=fmt(x.created_at);tt.appendChild(s2);tr.appendChild(tt);
+    tr.appendChild(cell(x.handle?'@'+x.handle:x.host_id,'muted'));tr.appendChild(cell(x.status));tr.appendChild(cell(hms(x.duration/1000),'num'));
+    const tl=document.createElement('td');tl.className='muted';const known=x.tracks.filter(t=>t.isrc).length;tl.textContent=known+' of '+x.tracks.length+' identified · '+x.tracks.slice(0,4).map(t=>(t.artist?t.artist+' – ':'')+(t.title||t.videoId)+(t.isrc?' ['+t.isrc+']':'')).join(' · ')+(x.tracks.length>4?' …':'');tr.appendChild(tl);
+    const td=document.createElement('td');if(x.status==='published')td.appendChild(btn('Unpublish','act danger',async()=>{if(!confirm('Take "'+(x.title||x.id)+'" off public surfaces? It goes back to the host\\'s drafts.'))return;const r=await post('/api/sets/unpublish',{id:x.id});if(r.ok)loadLive();else alert('Failed: '+(r.error||''));}));tr.appendChild(td);sb.appendChild(tr);}}
+$('#setstate').onchange=loadLive;
 async function delUser(id,label){if(!confirm('Delete account '+label+'? Removes their sessions, connections and syncs. Cannot be undone.'))return;const r=await api('/api/user/delete',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({userId:id})});if(r.ok){alert('Deleted');loadUsers();}else alert('Failed: '+(r.error||''));}
 async function setStatus(id,status,label){if(status==='banned'&&!confirm('Ban '+label+'? They are locked out everywhere and their sessions are dropped.'))return;const r=await api('/api/user/status',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({userId:id,status})});if(r.ok){alert(status==='banned'?'Banned':'Reactivated');}else alert('Failed: '+(r.error||''));}
 function parseId(s){s=(s||'').trim();if(/^[\\w-]{11}$/.test(s))return s;try{const u=new URL(s);if(u.hostname==='youtu.be')return u.pathname.slice(1,12);const v=u.searchParams.get('v');if(v)return v;const m=u.pathname.match(/\\/(?:shorts|embed|v|live)\\/([\\w-]{11})/);if(m)return m[1];}catch(e){}return null;}
 const fmtMB=b=>(b/1048576).toFixed(1)+' MB';
 async function loadStorage(){$('#storageout').textContent='Loading…';const s=await api('/api/storage');const tot=s.audio.bytes+s.meta.bytes+s.stems.bytes;
   const models=Object.entries(s.stemModels||{}).map(([k,v])=>k+' '+v.count+' ('+fmtMB(v.bytes)+')').join(', ');
-  $('#storageout').textContent='R2: '+fmtMB(tot)+' total · audio '+s.audio.count+' ('+fmtMB(s.audio.bytes)+') · stems '+s.stems.count+' ('+fmtMB(s.stems.bytes)+(models?': '+models:'')+') · meta '+s.meta.count;}
+  const out=$('#storageout');clear(out);out.appendChild(document.createTextNode('R2: '+fmtMB(tot)+' total · audio '+s.audio.count+' ('+fmtMB(s.audio.bytes)+') · stems '+s.stems.count+' ('+fmtMB(s.stems.bytes)+(models?': '+models:'')+') · meta '+s.meta.count+' '));
+  for(const m of Object.keys(s.stemModels||{})){out.appendChild(btn('Purge '+m+' stems','act danger',async()=>{const c=prompt('Delete every cached stem made by "'+m+'"? Tracks re-separate on next use. Type the model name to confirm:','');if(c!==m)return;const r=await post('/api/storage/purge-stems',{model:m,confirm:c});if(r.ok){alert('Deleted '+r.deleted+' objects ('+fmtMB(r.bytes)+')');loadStorage();}else alert('Failed: '+(r.error||''));}));out.appendChild(document.createTextNode(' '));}}
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x===b));
-  ['community','takedowns','reports','users','usage','audit','identify'].forEach(s=>$('#'+s).classList.toggle('hide',s!==b.dataset.t));
+  ['community','takedowns','reports','users','usage','audit','identify','health','live'].forEach(s=>$('#'+s).classList.toggle('hide',s!==b.dataset.t));
+  if(b.dataset.t==='health')loadHealth();if(b.dataset.t==='live')loadLive();
   if(b.dataset.t==='identify')loadIdent();
   if(b.dataset.t==='audit')loadAudit(false);
   if(b.dataset.t==='takedowns')loadTakedowns();if(b.dataset.t==='reports')loadReports();if(b.dataset.t==='users')loadUsers();if(b.dataset.t==='usage')loadPeriods();});
 $('#period').onchange=loadUsage;
 $('#ulive').onchange=loadUsage;
+$('#ucompact').onclick=async()=>{const period=$('#period').value;if(!confirm('Compact '+period+'? Its raw per-play rows are rolled into monthly totals and deleted. The closed report stays the record; anomaly review and a fresh live recompute of this month are no longer possible.'))return;
+  const r=await post('/api/usage/compact',{period});if(r.ok)alert('Rolled '+r.deleted+' rows into '+r.rolledUp+' totals');else alert('Failed: '+(r.error||''));loadUsage();};
 $('#lenrich').onclick=async()=>{$('#lenrich').disabled=true;$('#lcov').textContent='Looking up labels…';const r=await post('/api/labels/enrich',{limit:15});$('#lenrich').disabled=false;$('#lcov').textContent='Checked '+r.checked+', found '+r.filled+' labels';loadUsage();};
 async function loadAnomalies(){const period=$('#period').value;const a=await api('/api/usage/anomalies?period='+period);
   // A text sparkline of heard time per day: a spike is the first thing a fake stream looks like.

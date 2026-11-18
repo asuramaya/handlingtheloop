@@ -48,6 +48,7 @@ import { json } from "./http";
 import { adminCsp, adminHtml } from "./adminPage";
 import { handleIdentifyRoutes } from "./adminIdentify";
 import { handleRightsRoutes } from "./adminRights";
+import { handleOpsRoutes } from "./adminOps";
 
 interface R2Listed {
   objects: { key: string; size: number; customMetadata?: Record<string, string> }[];
@@ -334,6 +335,8 @@ export async function handleAdmin(req: Request, env: AdminEnv, _ctx: ExecutionCo
   if (ident) return ident;
   const rights = await handleRightsRoutes(req, url, env.DB, admin.email, (t) => takedown(env, admin.email, t));
   if (rights) return rights;
+  const ops = await handleOpsRoutes(req, url, env.DB, env.AUDIO, admin.email);
+  if (ops) return ops;
 
   if (req.method === "GET" && p === "/api/stats") {
     const tracks = await countCommunityTracks(env.DB);

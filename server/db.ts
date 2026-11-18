@@ -24,3 +24,4 @@ export * from "./db/usageReports";
 export * from "./db/usageAnomalies";
 export * from "./db/recordingMeta";
 export * from "./db/notices";
+export * from "./db/adminOps";

@@ -503,7 +503,7 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
     let any = false;
     (["A", "B"] as DeckId[]).forEach((id) => {
       for (const i of pendingDeckState.current.take(id, loaded[id])) {
-        applyIntent(i);
+        applyIntent(i, { exact: snapFollowRef.current });
         any = true;
       }
     });
@@ -563,7 +563,8 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
       const sNow = roomRef.current?.serverNow() ?? null;
       const lateS = at != null && sNow != null ? (sNow - at) / 1000 : 0;
       remoteIntentRef?.current?.(intent);
-      applyIntent(intent, { late: lateS > 0 && lateS < 1.5 ? lateS : 0 });
+      // A follower lands exactly where the sender did (ApplyOpts.exact); the anchor aligns a guest's press.
+      applyIntent(intent, { late: lateS > 0 && lateS < 1.5 ? lateS : 0, exact: snapFollowRef.current });
       refresh();
     },
     [applyIntent, refresh, remoteIntentRef],

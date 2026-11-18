@@ -58,9 +58,11 @@ export interface IntentDeck {
   readonly effectiveRate?: number;
   /** The active loop, if any, so a carried position folds back inside it. */
   readonly loop?: { active: boolean; start: number; end: number } | null;
-  play(): void;
+  /** `exact`: start where the playhead is, no SYNC phase snap (Deck.play). */
+  play(opts?: { exact?: boolean }): void;
   pause(): void;
-  seek(position: number): void;
+  /** `exact`: land on `position`, no SYNC phase snap (Deck.seek). */
+  seek(position: number, opts?: { exact?: boolean }): void;
   cuePoint: number;
   scrubBegin(slip?: boolean): void;
   scrubMove(delta: number): void;
@@ -135,6 +137,15 @@ function fxSlot(deck: IntentDeck, chain: string | undefined, fx: string | undefi
 /** Options for one application. `late` is how long ago (s, room clock) the sender performed it. */
 export interface ApplyOpts {
   late?: number;
+  /** ★ THIS DEVICE FOLLOWS THE SESSION (operator, 2026-11-18: guests "needs work"). A play / seek /
+   *  hot-cue landing that crosses the wire is where the SENDER's deck already is, in phase with its
+   *  own pair. Deck.play / Deck.seek skip their SYNC phase snap only once the anchor's tick is
+   *  driving the deck (followOn), so a guest whose own SYNC was engaged when it joined, receiving a
+   *  play before its first tick, moved the landing up to half a beat to match ITS other deck, and
+   *  the first tick then seeked it back: an audible half-beat snap. A follower lands exactly. The
+   *  anchor applying a guest's press does NOT pass this: there the anchor is the authority and
+   *  aligns, and the guest's position was raw (its own deck skipped the snap while following). */
+  exact?: boolean;
 }
 
 /** ★ WHERE THE SENDER IS NOW, NOT WHERE IT WAS (operator, 2026-11-11: session sync audit). A seek,
@@ -159,6 +170,7 @@ export function applyIntent(intent: Intent, engine: IntentEngine, host: IntentHo
 
 function applyIntentNow(intent: Intent, engine: IntentEngine, host: IntentHost, opts: ApplyOpts): void {
   const late = opts.late ?? 0;
+  const exact = opts.exact ? { exact: true } : undefined; // a follower lands where the sender did (ApplyOpts.exact)
   if (intent.kind === "automix") return host.automix(intent.action);
   // Board-agnostic gesture (pad mode, FX-pad throw, …) — the registry owns the semantics, so new
   // board controls sync + replay without touching this switch.
@@ -267,15 +279,15 @@ function applyIntentNow(intent: Intent, engine: IntentEngine, host: IntentHost, 
       if (intent.action === "play") {
         if (!deck.playing) {
           engine.resume(); // a co-DJ's deck must advance (silently) to track the master
-          if (intent.position != null) deck.seek(carried(intent.position, late, deck.effectiveRate ?? 1, deck.loop));
-          deck.play();
+          if (intent.position != null) deck.seek(carried(intent.position, late, deck.effectiveRate ?? 1, deck.loop), exact);
+          deck.play(exact);
         }
       } else if (intent.action === "pause") {
         if (deck.playing) deck.pause();
-        if (intent.position != null) deck.seek(intent.position);
+        if (intent.position != null) deck.seek(intent.position, exact);
       } else if (intent.action === "seek") {
         const p = intent.position ?? 0;
-        deck.seek(deck.playing ? carried(p, late, deck.effectiveRate ?? 1, deck.loop) : p);
+        deck.seek(deck.playing ? carried(p, late, deck.effectiveRate ?? 1, deck.loop) : p, exact);
       }
       break;
     case "cue":
@@ -314,7 +326,7 @@ function applyIntentNow(intent: Intent, engine: IntentEngine, host: IntentHost, 
         // The slot holds what the sender's slot holds; a press that moved the sender's head moves
         // this one to the same LANDED place, whatever this device had stored on the pad.
         deck.applyHotCue(intent.slot, intent.cue ?? null, intent.loop ?? null);
-        if (intent.position != null) deck.seek(deck.playing ? carried(intent.position, late, deck.effectiveRate ?? 1, deck.loop) : intent.position);
+        if (intent.position != null) deck.seek(deck.playing ? carried(intent.position, late, deck.effectiveRate ?? 1, deck.loop) : intent.position, exact);
         break;
       }
       if (intent.action === "press") deck.hotCue(intent.slot);

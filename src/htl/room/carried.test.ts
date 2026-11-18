@@ -36,3 +36,34 @@ describe("applyIntent with a transit time", () => {
     expect(deck.position()).toBeCloseTo(60, 6);
   });
 });
+
+// ★ A GUEST WITH ITS OWN SYNC ENGAGED (operator, 2026-11-18: guests "needs work"). Deck.play / seek
+// phase-snap a synced deck against its OTHER deck (up to half a beat) unless told `exact`, and only
+// skip that on their own once the anchor's tick is driving the deck. A play that reaches a guest
+// before its first tick (just joined) snapped, and the first tick seeked it back. A follower now
+// applies every landing exactly; the anchor still aligns a guest's press (it is the authority).
+describe("a follower lands where the sender did; the anchor aligns", () => {
+  const intents = [
+    { kind: "transport", deck: "A", action: "play", position: 40 },
+    { kind: "transport", deck: "A", action: "seek", position: 41 },
+    { kind: "transport", deck: "A", action: "pause", position: 42 },
+    { kind: "hotcue", deck: "A", action: "press", slot: 0, cue: 12, position: 12 },
+  ] as const;
+  const moves = (log: string[]) => log.filter((l) => l.startsWith("seek") || l.startsWith("play"));
+  it("follower: every seek and play is exact", () => {
+    const s = new Session("host", "guest");
+    const g = s.devices[1];
+    const deck = g.engine.deck("A");
+    for (const i of intents) applyIntent(i as never, g.engine, g.host, { exact: true });
+    expect(moves(deck.log).length).toBeGreaterThanOrEqual(4);
+    for (const l of moves(deck.log)) expect(l, l).toMatch(/ exact$/);
+  });
+  it("anchor (no exact): the deck's own SYNC snap still applies", () => {
+    const s = new Session("host", "guest");
+    const h = s.devices[0];
+    const deck = h.engine.deck("A");
+    for (const i of intents) applyIntent(i as never, h.engine, h.host);
+    expect(moves(deck.log).length).toBeGreaterThanOrEqual(4);
+    for (const l of moves(deck.log)) expect(l).not.toMatch(/exact/);
+  });
+});

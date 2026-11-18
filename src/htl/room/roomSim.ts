@@ -267,10 +267,10 @@ export class FakeDeck implements IntentDeck {
   setQuantize(v: boolean) { this.toggles.quantize = v; }
   setStemGain(stem: StemName, value: number) { this.stemGains[stem] = value; }
   setStemMute(stem: StemName, muted: boolean) { this.stemMutes[stem] = muted; }
-  play() { this.playing = true; this.log.push("play"); }
+  play(opts?: { exact?: boolean }) { this.playing = true; this.log.push(opts?.exact ? "play exact" : "play"); }
   pause() { this.playing = false; this.log.push("pause"); }
   togglePlay() { if (this.playing) this.pause(); else this.play(); }
-  seek(p: number) { this.pos = p; this.log.push(`seek ${p}`); }
+  seek(p: number, opts?: { exact?: boolean }) { this.pos = p; this.log.push(opts?.exact ? `seek ${p} exact` : `seek ${p}`); }
   scrubBegin(slip?: boolean) { this.log.push(slip === undefined ? "scrubBegin" : `scrubBegin slip=${slip}`); }
   // Performance gestures that cross as `board` intents (boardActions.ts registers them against the
   // real Deck's methods; these record that they arrived, with what).

@@ -157,6 +157,7 @@ import {
 } from "@htl";
 import { platterDrag } from "@htl/audio/JogEngine";
 import { loadOutputOffsetMs, onOutputOffsetChange } from "@htl/audio/outputOffset";
+import { shiftGridDownbeat, shiftGridHalfBeat } from "@htl/audio/gridShift";
 import { resolveLyrics, getLyricsDiag, formatLyricsDiag, type LyricsSource, type LyricsLine } from "@htl/lyrics";
 import { whenIdle } from "./util/idle";
 import { useStemPipeline, stemSrcLabel, STEM_KEYS } from "./App/useStemPipeline";
@@ -1460,6 +1461,17 @@ function AppBody() {
       releaseBrake: (deck, id) => {
         deck.releaseBrake();
         emitRef.current({ kind: "board", deck: id, id: "brake" }); // shared (audit 2026-11-11)
+      },
+      // Fix a wrong grid by hand (audio/gridShift.ts): half a beat, or SHIFT = the bar's 1 by a beat.
+      // A synced pair snaps to the moved lines at once instead of being dragged there by the lock.
+      gridShift: (deck, id, s) => {
+        if (!deck.beatgrid) return;
+        deck.beatgrid = s ? shiftGridDownbeat(deck.beatgrid) : shiftGridHalfBeat(deck.beatgrid);
+        event("grid.shift", { deck: id, what: s ? "downbeat" : "half" });
+        if (engine.synced) {
+          engine.relockPhase();
+          for (const i of syncStateIntents(engine, engine.takeAlignSeek())) emitRef.current(i);
+        }
       },
       slip: () => {
         // SLIP is a setting now (a scrub behaviour); Z toggles it for both decks.

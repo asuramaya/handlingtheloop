@@ -39,6 +39,10 @@ export const KEY_ACTIONS: KeyAction[] = [
   { id: "matchGain", label: "Match gain (dB)", group: "Mix", defaultKey: "KeyR" },
   { id: "grid", label: "Grid magnet (snap)", group: "Mix", defaultKey: "KeyG", shiftLabel: "Step skip size" },
   { id: "smartFader", label: "Smart Fader (auto-transition)", group: "Mix", defaultKey: "KeyT", shiftLabel: "Enable / disable crossfader" },
+  // ★ A WRONG GRID IS FIXED BY HAND (operator, 2026-11-18: sync "from the start they are off"). The
+  // two whole errors a tracked grid makes, lines on the off-beat and the "1" on the wrong beat, are
+  // a press each (audio/gridShift.ts); a synced pair re-locks to the moved lines at once. X was free.
+  { id: "gridShift", label: "Grid: move the beat lines half a beat", group: "Mix", defaultKey: "KeyX", shiftLabel: "Grid: move the bar's 1 to the next beat" },
 
   { id: "pitchDown", label: "Key down a semitone", group: "Pitch", defaultKey: "Minus", shiftLabel: "Nudge tempo down" },
   { id: "pitchUp", label: "Key up a semitone", group: "Pitch", defaultKey: "Equal", shiftLabel: "Nudge tempo up" },

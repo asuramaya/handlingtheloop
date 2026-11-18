@@ -655,8 +655,15 @@ export const GRID_FORMAT_EPOCH = 1;
  *        0.67 ms envelope (v4 sat on a 21.3 ms lattice: ±11 ms per beat, independent on two tracks),
  *        and moved onto the kicks when the tracker locked the off-beat hats/bass (beats.onTheKick).
  *        A v4 grid is NOT good enough to reuse: it disagrees with a v5 grid by ~23 ms on every beat,
- *        so a v4 deck synced to a v5 deck would flam by that much. Hence the bump. */
-export const ANALYSIS_VERSION = 5;
+ *        so a v4 deck synced to a v5 deck would flam by that much. Hence the bump.
+ *    6 = v5 measured on REAL tracks (operator, 2026-11-18, after it shipped: "sync is misaligned, from
+ *        the start they are off and they do not stay synced"; scripts/synclab/earlab). The attack
+ *        refinement grabbed hats/snares/bass and tripled per-beat jitter (7 → 25 ms); the off-beat flip
+ *        moved correct grids half a beat (Stardust). Both are gone. Kept: the window-centre stamp.
+ *        Added: robust local-line regularisation of the tracked beats (jitter → ~1 ms) and a tempo
+ *        estimate read between whole lags (131 BPM read as 88; 170/174 folded to half). A v5 grid is
+ *        exactly what the operator heard go wrong, so it must not be reused. */
+export const ANALYSIS_VERSION = 6;
 
 /** Serialize a Beatgrid to a compact JSON string for the crowdsourced analysis cache. The dynamic
  *  `beats`/`phrases` are Float32Arrays, which JSON.stringify mangles into `{0:..,1:..}` objects —

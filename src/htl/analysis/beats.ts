@@ -205,7 +205,7 @@ function lowAt(lowEnv: Float32Array, f: number): number {
   return s;
 }
 
-/** How much more low-band (kick) onset the OFF-beats carry than the beats, as a ratio. */
+/** How much more low-band onset the OFF-beats carry than the beats, as a ratio. */
 export function offbeatKickRatio(lowEnv: Float32Array, beatFrames: number[]): number {
   const m = beatFrames.length;
   if (m < 8) return 0;
@@ -218,27 +218,23 @@ export function offbeatKickRatio(lowEnv: Float32Array, beatFrames: number[]): nu
   return on > 0 ? off / on : off > 0 ? Infinity : 0;
 }
 
-/** ★ THE BEAT IS WHERE THE KICK IS, NOT THE HI-HAT (operator, 2026-11-18: "the grid problems are
- *  obvious"). The tracker scores full-band flux, where an open hat on every off-beat (broadband
- *  noise across hundreds of bins) can outvote a kick (a handful of low bins). Measured on a kick +
- *  off-beat hat + bass clip at 124 BPM: the whole grid landed on the hats, +219 ms, exactly half a
- *  beat late; on a pair, the other track's kicks then sync to this track's hats. The low band
- *  (sub-150 Hz, already computed for the downbeat) says where the kicks are: when the half-way
- *  points between the tracked beats carry clearly more of it than the beats do, the grid is moved
- *  onto them. Measured off/on ratios (gridAccuracy.test): 0 on a bare kick, ~100 with the grid on
- *  the hats, 1.34 with the grid on a trance-style off-beat bass pluck (which also sits in the low
- *  band). A correct grid over that same bass reads 1/1.34 = 0.75, so 1.25 flips the wrong one and
- *  leaves the right one alone; a pair too close to call (≈ 1) is left as tracked. */
-export const OFFBEAT_KICK_FLIP = 1.25;
+/** The last ratio onTheKick saw (diagnostics: scripts/synclab/earlab reads it per track). */
+export let lastOffbeatKickRatio = 0;
+
+/** ★ NO HALF-BEAT "CORRECTION" (operator, 2026-11-18, twice: first "the grid problems are obvious",
+ *  then, after v5 shipped one, "sync is misaligned, from the start they are off"). The tracker scores
+ *  full-band flux, so in principle an off-beat open hat can win the beat from a kick, and v5 moved the
+ *  whole grid half a beat whenever the half-way points carried 1.25x the low-band (sub-150 Hz) onset
+ *  of the beats. On real material that band holds bass notes and sidechain-pumped sub as well as
+ *  kicks. scripts/synclab/earlab measured the ratio on eleven real tracks and their resampled twins:
+ *  0.3-1.7 on correct grids, and 3.17 on Stardust sped down 4 %, whose grid was ON the kicks (the
+ *  twin agrees with the original to 0.5 ms once unflipped; checked on the waveform): French house's
+ *  off-beat bass outweighs its kick down there. At 1.25 it flipped Stardust itself; at 3 its twin;
+ *  it fixed no real track. The low band cannot tell a kick from a bass note, so the grid is left as
+ *  tracked and the ratio is kept for diagnostics only (a grid on hats over a kick-less beat reads ~100). */
 function onTheKick(lowEnv: Float32Array, beatFrames: number[]): number[] {
-  const m = beatFrames.length;
-  if (offbeatKickRatio(lowEnv, beatFrames) <= OFFBEAT_KICK_FLIP) return beatFrames;
-  const out = new Array<number>(m);
-  for (let i = 0; i < m; i++) {
-    const step = i + 1 < m ? beatFrames[i + 1] - beatFrames[i] : beatFrames[i] - beatFrames[i - 1];
-    out[i] = Math.round(beatFrames[i] + step / 2);
-  }
-  return out;
+  lastOffbeatKickRatio = offbeatKickRatio(lowEnv, beatFrames);
+  return beatFrames;
 }
 
 /** Estimate the 4/4 downbeat phase: the beat offset (0..beatsPerBar-1) whose beats
@@ -378,36 +374,61 @@ function detectStructure(
 function estimateTempo(env: Float32Array, envRate: number): number | null {
   const frames = env.length;
   const minLag = Math.max(2, Math.floor((60 * envRate) / 180));
-  const maxLag = Math.min(frames - 1, Math.ceil((60 * envRate) / 60));
+  const maxLag = Math.min(frames - 2, Math.ceil((60 * envRate) / 60));
   if (maxLag <= minLag) return null;
-
-  let bestLag = -1;
-  let bestScore = -Infinity;
-  const scores = new Float32Array(maxLag + 2);
-  for (let lag = minLag; lag <= maxLag; lag++) {
-    let s = 0;
-    for (let f = lag; f < frames; f++) s += env[f] * env[f - lag];
-    s /= frames - lag; // average correlation — fair across lags (no short-lag bias)
-    const bpmL = (60 * envRate) / lag;
-    // gentle log-normal prior centred on ~125 BPM tames half/double octave errors
-    s *= Math.exp(-0.5 * Math.pow(Math.log2(bpmL / 125) / 0.7, 2));
-    scores[lag] = s;
-    if (s > bestScore) {
-      bestScore = s;
-      bestLag = lag;
+  // ★ THE PEAK FALLS BETWEEN LAGS (operator, 2026-11-18: "from the start they are off"). Onset peaks
+  // are a frame or two wide, so their autocorrelation peak is too, and it was read only at whole-frame
+  // lags (21.3 ms). A tempo whose period lands half-way between two frames (131 BPM: 21.46 frames)
+  // lost most of its peak to that sampling, and a 3/2-long lag that happened to sit on a whole frame
+  // won: three real tracks sped up 4 % (Galantis, Summit, Orbital at ~131 BPM) read as ~88. So the
+  // envelope is smoothed a little for this estimate only (sigma 1.5 frames, which widens the peak past
+  // the sampling) and the score is read at quarter-frame lags.
+  const sm = new Float32Array(frames);
+  {
+    const sig = 1.5;
+    const r = 5;
+    const k: number[] = [];
+    let ks = 0;
+    for (let d = -r; d <= r; d++) {
+      const v = Math.exp(-0.5 * (d / sig) ** 2);
+      k.push(v);
+      ks += v;
+    }
+    for (let f = 0; f < frames; f++) {
+      let a = 0;
+      for (let d = -r; d <= r; d++) {
+        const g = f + d;
+        if (g >= 0 && g < frames) a += env[g] * k[d + r];
+      }
+      sm[f] = a / ks;
     }
   }
-  if (bestLag <= 0) return null;
-
-  // Parabolic interpolation of the peak → fractional lag → sub-BPM precision.
-  let lag = bestLag;
-  if (bestLag > minLag && bestLag < maxLag) {
-    const sm1 = scores[bestLag - 1];
-    const s0 = scores[bestLag];
-    const sp1 = scores[bestLag + 1];
-    const denom = sm1 - 2 * s0 + sp1;
-    if (denom !== 0) lag = bestLag + Math.max(-0.5, Math.min(0.5, (0.5 * (sm1 - sp1)) / denom));
+  const acf = new Float32Array(maxLag + 2);
+  for (let lag = minLag - 1; lag <= maxLag + 1; lag++) {
+    if (lag < 1) continue;
+    let s = 0;
+    for (let f = lag; f < frames; f++) s += sm[f] * sm[f - lag];
+    acf[lag] = s / (frames - lag); // average correlation — fair across lags (no short-lag bias)
   }
+  // cubic (Catmull-Rom) read between whole lags
+  const at = (x: number) => {
+    const i = Math.floor(x);
+    const t = x - i;
+    const p0 = acf[Math.max(minLag - 1, i - 1)], p1 = acf[i], p2 = acf[Math.min(maxLag + 1, i + 1)], p3 = acf[Math.min(maxLag + 1, i + 2)];
+    return p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
+  };
+  let lag = -1;
+  let bestScore = -Infinity;
+  for (let x = minLag; x <= maxLag; x += 0.25) {
+    const bpmL = (60 * envRate) / x;
+    // gentle log-normal prior centred on ~125 BPM tames half/double octave errors
+    const s = at(x) * Math.exp(-0.5 * Math.pow(Math.log2(bpmL / 125) / 0.7, 2));
+    if (s > bestScore) {
+      bestScore = s;
+      lag = x;
+    }
+  }
+  if (lag <= 0) return null;
 
   let bpm = (60 * envRate) / lag;
   while (bpm < 85) bpm *= 2;
@@ -543,8 +564,7 @@ export function detectBeats(buffer: AudioLike): Beatgrid | null {
   const bpm0 = estimateTempo(onset.env, onset.envRate);
   if (!bpm0) return null;
 
-  const tracked = trackBeats(onset.env, onset.envRate, bpm0);
-  const frameBeats = onTheKick(onset.lowEnv, tracked);
+  const frameBeats = onTheKick(onset.lowEnv, trackBeats(onset.env, onset.envRate, bpm0));
   if (frameBeats.length < 2) {
     // DP failed (very short / percussive-sparse) — fall back to a uniform grid at
     // the estimated tempo, phased to the global onset comb.
@@ -552,7 +572,8 @@ export function detectBeats(buffer: AudioLike): Beatgrid | null {
   }
 
   const beats = new Float32Array(frameBeats.length);
-  for (let i = 0; i < frameBeats.length; i++) beats[i] = refineBeat(onset.sig, onset.sr, frameTime(frameBeats[i], onset.envRate));
+  for (let i = 0; i < frameBeats.length; i++) beats[i] = frameTime(frameBeats[i], onset.envRate);
+  regularizeBeats(beats);
 
   const { firstBeat, interval } = fitConstantGrid(beats);
   const safeInterval = interval > 0.05 && interval < 2 ? interval : 60 / bpm0;
@@ -644,43 +665,49 @@ function frameTime(frame: number, envRate: number): number {
   return (frame + FFT_SIZE / (2 * HOP)) / envRate;
 }
 
-const REFINE_WIN = 64; // energy window, decimated samples (~2.7 ms at 24 kHz)
-const REFINE_STEP = 16; // its hop (~0.67 ms)
-const REFINE_REACH = 2 * HOP; // ±2 frames (~43 ms): the tracker can sit a frame or two off a kick, and a 16th at 174 BPM is still twice as far
+/** Half-width, in beats, of the local fit regularizeBeats draws each beat from. */
+export const REGULARIZE_HALF = 6;
 
-/** The attack nearest `t` (s), searched within ±REFINE_REACH: the steepest rise of the short-time log energy.
- *  Returns `t` unchanged when the neighbourhood is silent or flat. Pure. */
-export function refineBeat(sig: Float32Array, sr: number, t: number): number {
-  const reach = REFINE_REACH + REFINE_WIN; // the search, plus a window either side for the derivative
-  const c = Math.round(t * sr);
-  const lo = Math.max(0, c - reach);
-  const hi = Math.min(sig.length - REFINE_WIN, c + reach);
-  const n = Math.floor((hi - lo) / REFINE_STEP);
-  if (n < 5) return t;
-  const e = new Float64Array(n);
-  let peak = 0;
-  for (let k = 0; k < n; k++) {
-    const a = lo + k * REFINE_STEP;
-    let s = 0;
-    for (let j = 0; j < REFINE_WIN; j++) s += sig[a + j] * sig[a + j];
-    e[k] = s;
-    if (s > peak) peak = s;
-  }
-  if (!(peak > 1e-9)) return t;
-  const floor = peak * 1e-3;
-  for (let k = 0; k < n; k++) e[k] = Math.log(e[k] + floor);
-  // A window's energy stands for its centre; the rise between k−1 and k+1 is centred on k.
-  let best = -Infinity;
-  let bestK = -1;
-  for (let k = 1; k < n - 1; k++) {
-    const at = lo + k * REFINE_STEP + REFINE_WIN / 2;
-    if (Math.abs(at - c) > REFINE_REACH) continue;
-    const d = e[k + 1] - e[k - 1];
-    if (d > best) {
-      best = d;
-      bestK = k;
+/** ★ A BEAT IS WHERE ITS NEIGHBOURS SAY, NOT WHERE ITS OWN FRAME FELL (operator, 2026-11-18: "they do
+ *  not stay synced"). The tracker places each beat on the 21.3 ms frame lattice and picks among
+ *  nearby onset peaks, so a tracked beat list carries 5-10 ms of per-beat jitter (second-difference
+ *  sigma on eleven real tracks) that the music does not have: on sequenced tracks a constant comb fits
+ *  the audio to under 1 ms RMS over 8-second windows. SYNC locks to these beats and feeds their local
+ *  spacing forward as tempo, so that jitter became phase error and rate wobble on the follower.
+ *  v5 tried to refine each beat to its own attack instead; on real material that grabbed whatever
+ *  transient was nearest (hats, snares, bass) and TRIPLED the jitter (white sigma 7 ms -> 25 ms).
+ *  So each beat is replaced by a robust local straight-line fit through its neighbours (±HALF beats:
+ *  outliers beyond 3 MADs, floor 8 ms, are dropped and the line refitted). A steady beat comes out
+ *  steady to about a millisecond; a gradual tempo drift (a live drummer, a DJ edit) is a line over
+ *  six seconds and is followed; nothing is moved by more than a fraction of a beat. In place. */
+export function regularizeBeats(beats: Float32Array, half = REGULARIZE_HALF): void {
+  const n = beats.length;
+  if (n < 2 * half + 1) return;
+  const src = Float64Array.from(beats);
+  const fit = (lo: number, hi: number, use: (k: number) => boolean) => {
+    let sx = 0, sy = 0, sxx = 0, sxy = 0, m = 0;
+    for (let k = lo; k <= hi; k++) {
+      if (!use(k)) continue;
+      sx += k; sy += src[k]; sxx += k * k; sxy += k * src[k]; m++;
     }
+    const den = m * sxx - sx * sx;
+    if (m < 3 || den === 0) return null;
+    const b = (m * sxy - sx * sy) / den;
+    return { a: (sy - b * sx) / m, b };
+  };
+  for (let i = 0; i < n; i++) {
+    const lo = Math.max(0, Math.min(i - half, n - 1 - 2 * half));
+    const hi = Math.min(n - 1, lo + 2 * half);
+    const f0 = fit(lo, hi, () => true);
+    if (!f0) continue;
+    const res: number[] = [];
+    for (let k = lo; k <= hi; k++) res.push(Math.abs(src[k] - (f0.a + f0.b * k)));
+    const sorted = [...res].sort((x, y) => x - y);
+    const mad = sorted[sorted.length >> 1];
+    const cut = Math.max(0.008, 3 * mad);
+    const f1 = fit(lo, hi, (k) => res[k - lo] <= cut) ?? f0;
+    const v = f1.a + f1.b * i;
+    // never move a beat by more than a quarter of the local beat: a fit that wants to is wrong
+    if (Math.abs(v - src[i]) < 0.25 * Math.abs(f1.b)) beats[i] = v;
   }
-  if (bestK < 0 || !(best > 0.5)) return t; // no real attack here (≈ +2.2 dB over ~1.3 ms): keep the frame's answer
-  return (lo + bestK * REFINE_STEP + REFINE_WIN / 2) / sr;
 }

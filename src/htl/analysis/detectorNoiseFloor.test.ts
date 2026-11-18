@@ -147,20 +147,21 @@ describe("the detector's own noise floor, on material with no tempo movement in 
     expect(Math.max(...trms)).toBeLessThan(0.01);
   }, 120_000);
 
-  it("folds 170 and 174 bpm to half speed — outside the documented 85–175 clamp", () => {
+  it("reads 170 and 174 bpm as themselves (v5 and before folded them to half speed)", () => {
     // beats.ts clamps to 85–175 deliberately (`while (bpm < 85) bpm *= 2; while (bpm > 175) bpm /= 2`)
     // and says the log-normal prior at ~125 exists "so octave errors don't win". 180 → 90 is that
     // clamp doing its job. 170 → 85 and 174 → 87 are NOT: both are inside the clamp, and the
     // material is a kick on every single beat with no tempo movement at all, so there is nothing
     // ambiguous to resolve. 174 is the canonical drum & bass tempo.
     //
-    // This is recorded, not fixed: changing tempo detection invalidates every grid in the shared
-    // pool and is an ANALYSIS_VERSION decision, not an autonomous one.
+    // ★ FIXED in v6 (operator, 2026-11-18: "from the start they are off"): the tempo estimate now
+    // reads its autocorrelation between whole frames on a lightly smoothed envelope (estimateTempo);
+    // the peak at 170/174 had been losing to the sampling, the same fault that read real house tracks
+    // at 131 BPM as 88.
     for (const bpm of [170, 174]) {
       const g = detectBeatgrid(track(bpm, [{ v: kick, every: 1 }]));
       expect(g).not.toBeNull();
-      expect(g!.bpm).toBeGreaterThan(bpm * 0.45);
-      expect(g!.bpm, `${bpm} is no longer halved — if the detector improved, update this`).toBeLessThan(bpm * 0.55);
+      expect(g!.bpm).toBeCloseTo(bpm, 0);
     }
     // …while everything inside 90–165 is found exactly, so this is a boundary, not a general failure.
     expect(detectBeatgrid(track(165, [{ v: kick, every: 1 }]))!.bpm).toBeCloseTo(165, 0);

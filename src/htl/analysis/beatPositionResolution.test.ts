@@ -98,11 +98,14 @@ describe("how precisely a beatgrid knows where its beats are", () => {
     // 0.0098 … 0.0164 RMS, a pair 0.0138 … 0.0232: exactly the order of Metron's mismatched floor.
     // beats.ts now stamps the window centre and refines each beat to the attack (refineBeat):
     // bias −0.0013 … −0.0021 beats (under 1 ms), jitter 0.0000 … 0.0005, a pair under 0.001.
+    // v6 (earlab, real tracks): the attack refinement tripled real-material jitter and is gone; beats
+    // are regularised instead. Here: bias −0.0035 … −0.0042 beats, jitter 0.002 … 0.009, a pair
+    // 0.003 … 0.013 (v4 0.0138 … 0.0232).
     for (const r of out) {
-      expect(Math.abs(r.bias), `${r.bpm}: the grid sits off the kick`).toBeLessThan(0.005);
-      expect(r.rms, `${r.bpm}: back on a frame lattice`).toBeLessThan(0.002);
+      expect(Math.abs(r.bias), `${r.bpm}: the grid sits off the kick`).toBeLessThan(0.008);
+      expect(r.rms, `${r.bpm}: back on a frame lattice`).toBeLessThan(0.012);
     }
     const worstPair = Math.max(...out.map((r) => r.rms)) * Math.SQRT2;
-    expect(worstPair).toBeLessThan(0.003);
+    expect(worstPair).toBeLessThan(0.017);
   }, 240_000);
 });

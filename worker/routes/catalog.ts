@@ -22,6 +22,7 @@ import { tidalClientToken, tidalClientTokenDebug, tidalCreds } from "../../serve
 import {
   upsertAnalysis,
   THIRD_PARTY_ANALYSIS_VERSION,
+  setAnalysisReference,
   getIsrcVideos,
   putIsrcVideos,
   getTrackId,
@@ -109,7 +110,11 @@ export async function handleCatalogRoutes(url: URL, req: Request, env: Env, ctx:
       const v = url.searchParams.get("v");
       if (f && (f.bpm != null || f.key != null) && v && isVideoId(v) && env.DB) {
         ctx.waitUntil(
-          upsertAnalysis(env.DB, { videoId: v, bpm: f.bpm, key: f.key, version: THIRD_PARTY_ANALYSIS_VERSION }).catch(() => {}),
+          upsertAnalysis(env.DB, { videoId: v, bpm: f.bpm, key: f.key, version: THIRD_PARTY_ANALYSIS_VERSION })
+            // Kept beside the row whoever owns the main fields: a measurement wins those, and the
+            // database's answer stays as a labelled reference (setAnalysisReference).
+            .then(() => setAnalysisReference(env.DB!, v, { bpm: f.bpm, key: f.key, source: "acousticbrainz" }))
+            .catch(() => {}),
         );
       }
       return json(200, { features: f });

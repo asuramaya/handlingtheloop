@@ -100,6 +100,12 @@ export function analysisReadme(f: AnalysisReadmeFacts): string {
     `recording identifier and cached. Above \`0\`, a higher number is a later detector. Filter on ` +
     `it if you need one or the other — the two are different kinds of evidence and this dataset ` +
     `carries both.\n\n` +
+    `## \`source\` and \`reference\`\n\n\`source\` says the same thing in words: \`measured\` (our ` +
+    `detector, on decoded audio) or \`reference\` (a public database's answer). When both exist for a ` +
+    `track, the measurement wins \`bpm\`/\`key\` — it agrees with the beat grid it came with — and the ` +
+    `database's answer is kept in \`reference\` (\`{bpm, key, source}\`) instead of being discarded, so ` +
+    `a disagreement between the two (a half-tempo reading, a relative-minor key) is visible. ` +
+    `\`reference\` is \`null\` when no lookup was made.\n\n` +
     `### What \`version\` does NOT tell you\n\nThe third-party lookup lane did not stamp \`0\` ` +
     `until partway through this dataset's life; before that it wrote no version at all and took ` +
     `the column default of \`1\`. ${size} at \`version: 1\` are third-party lookups, not ` +

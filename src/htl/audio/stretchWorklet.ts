@@ -114,6 +114,7 @@ class Stretch extends AudioWorkletProcessor {
     // the target while muted → always lands on the latest, no click, no pile-up.
     this.kSeek = 1 - Math.exp(-1 / (0.0015 * this.sr)); // ~1.5 ms fade-out before reset
     this.seekPending = -1;
+    this.seekFrames = 0; // output frames spent fading toward a pending seek (the seat lands that much further on)
     // Transient preservation (Driedger & Müller, "A Review of TSM", Appl. Sci. 2016;
     // Grofit & Lavner, "Enhanced WSOLA with Management of Transients"): attacks are
     // copied 1:1 with the search suppressed, the stretch deviation repaid afterwards.
@@ -236,7 +237,7 @@ class Stretch extends AudioWorkletProcessor {
     } else if (d.type === 'seek') {
       // Declicked re-seat (Deck only sends this while playing): fade out fast, then the
       // process loop resets at silence and fades back in. No immediate reset → no click.
-      this.seekPending = Math.max(0, d.offset || 0); this.ended = false; this.gainTarget = 0;
+      this.seekPending = Math.max(0, d.offset || 0); this.seekFrames = 0; this.ended = false; this.gainTarget = 0;
     } else if (d.type === 'freeze') {
       // ★ FREEZE (operator, 2026-11-07). The engine already builds its output from overlapping
       // grains; frozen, every grain is read from (about) the same instant, so the sound holds as
@@ -289,7 +290,7 @@ class Stretch extends AudioWorkletProcessor {
     this.olaL.fill(0); this.olaR.fill(0); this.clearTaps();
     this.wHead = 0; this.rHead = 0;
     this.debt = 0; this.energyEMA = 0;
-    this.seekPending = -1; // a hard reset (start/clear) cancels any pending declick-seek
+    this.seekPending = -1; this.seekFrames = 0; // a hard reset (start/clear) cancels any pending declick-seek
     // PV transport: drop the synthesis OLA + force a phase RESET on the next frame
     // (carrying stale synthesis phase across a seek smears the attack → click).
     if (this.pvOlaL) { this.pvOlaL.fill(0); this.pvOlaR.fill(0); }
@@ -591,7 +592,12 @@ class Stretch extends AudioWorkletProcessor {
     if (!this.loopActive && this.idealPos >= this.length) { this.markEnded(); return; }
     if (this.freezeOn) this.idealPos = this.freezeAt + (Math.random() * 2 - 1) * this.freezeSpray;
     const N = this.pvN, Rs = this.Rs, bins = (N >> 1) + 1;
-    const base = Math.round(this.idealPos);
+    // ★ READ THE FRAME WHOSE CENTRE IS THE CLOCK'S (operator, 2026-11-18: sync phasing). A frame read
+    // at idealPos is heard centred N/2 output samples later, which the clock puts at
+    // idealPos + N/2·(Ra/Rs) of source, not idealPos + N/2: at any stretch but 1:1 the audio sat a
+    // rate-dependent few ms off the clock (measured, key lock on, hifi: +2.1 ms at 1.06, -4.4 ms at
+    // 0.92; balanced +1.1 / -2.2), so two synced decks at different rates were off by the difference.
+    const base = Math.round(this.idealPos + (N >> 1) * (Ra / Rs - 1));
     // L: forward STFT → transient decision (HF-weighted magnitude flux vs EMA) → synth
     this.pvSpectrum(0, base);
     let flux = 0; const pm = this.pvPrevMag;
@@ -698,9 +704,16 @@ class Stretch extends AudioWorkletProcessor {
     for (let i = 0; i < frames; i++) {
       // Pending declick-seek: fade out FAST, then reset the playhead at silence and fade
       // back in — a click-free cue/loop jump (no FIFO discontinuity at audible gain).
+      // ★ THE SEAT LANDS WHERE THE CLOCK IS BY THEN (operator, 2026-11-18: "sync has problems with
+      // phasing and alignment"). Deck's clock starts the new position the instant it sends the seek;
+      // the fade-out takes ~6 ms before the reset, and resetting at the bare offset left the audio
+      // that far BEHIND the clock after every playing jump: hot cue, beat jump, the SYNC engage and
+      // re-align seeks. Measured on this worklet: a seek landed 5.85 ms later than a start, every
+      // engine, every rate. The frames spent fading are counted and the seat moves on by them.
       if (this.seekPending >= 0) {
         this.gain += (0 - this.gain) * this.kSeek;
-        if (this.gain < 0.02) { this.reset(this.seekPending); this.playing = true; this.gainTarget = 1; }
+        this.seekFrames++;
+        if (this.gain < 0.02) { this.reset(this.seekPending + (this.seekFrames * this.speed) / this.sr); this.seekFrames = 0; this.playing = true; this.gainTarget = 1; }
       } else {
         this.gain += (this.gainTarget - this.gain) * this.kGain;
       }

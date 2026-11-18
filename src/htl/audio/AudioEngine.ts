@@ -1,6 +1,6 @@
 import { barAnchor, barPhase, beatPhase, beatTimeOffset, commonPhaseError, localTempoDev, nearestBeat, piTrim, slaveFoldTarget, smartKeyShift } from "../analysis/analyze";
 import { crossfadeGains } from "./crossfadeCurve";
-import { phaseAlignedStart } from "./syncAlign";
+import { barAlignedStart, phaseAlignedStart } from "./syncAlign";
 import { SYNC_INTEGRAL_K, SYNC_PHASE_K, SYNC_TICK_MS, loopKeepsPhase } from "./syncLoop";
 import { trace, event } from "../debug/trace";
 import { Deck, type SyncRole, type StretchEngineConfig } from "./Deck";
@@ -1598,10 +1598,11 @@ export class AudioEngine {
     const them = this.deck(other(id));
     if (!them.playing || !me.beatgrid || !them.beatgrid) return pos;
     if (me.loop?.active || them.loop?.active) return pos;
-    const next = phaseAlignedStart(
-      { grid: me.beatgrid, pos, rate: me.rate },
-      { grid: them.beatgrid, pos: them.position(), rate: them.rate },
-    );
+    const selfSide = { grid: me.beatgrid, pos, rate: me.rate };
+    const otherSide = { grid: them.beatgrid, pos: them.position(), rate: them.rate };
+    // A deck STARTING lines up its bar (syncAlign.barAlignedStart); a jump on a deck already playing
+    // only its beat, so a hot cue or a beat jump never moves further than half a beat.
+    const next = (!me.playing ? barAlignedStart(selfSide, otherSide) : null) ?? phaseAlignedStart(selfSide, otherSide);
     if (next !== pos) this.syncIntegral = 0; // a fresh, already-aligned start: the PI starts from zero
     // An EVENT, not a trace: a synced start that lands off the beat is the thing a debug report needs.
     event("sync.start", { deck: id, from: +pos.toFixed(3), to: +next.toFixed(3) });

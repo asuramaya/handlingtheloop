@@ -26,6 +26,8 @@ export interface WireGrid {
   pb?: number; // phraseBars
   fs?: number; // firstSound (s)
   ls?: number; // lastSound (s)
+  gk?: "c" | "d"; // gridKind: constant / dynamic
+  gm?: 1; // gridMoved
 }
 
 function packMs(a: ArrayLike<number>): number[] {
@@ -62,6 +64,8 @@ export function encodeGrid(g: Beatgrid | null | undefined): WireGrid | undefined
   if (fin(g.phraseBars)) w.pb = g.phraseBars;
   if (fin(g.firstSound)) w.fs = g.firstSound;
   if (fin(g.lastSound)) w.ls = g.lastSound;
+  if (g.gridKind) w.gk = g.gridKind === "constant" ? "c" : "d";
+  if (g.gridMoved) w.gm = 1;
   return w;
 }
 
@@ -80,6 +84,8 @@ export function decodeGrid(w: unknown): Beatgrid | null {
   if (fin(o.pb)) g.phraseBars = o.pb;
   if (fin(o.fs)) g.firstSound = o.fs;
   if (fin(o.ls)) g.lastSound = o.ls;
+  if (o.gk === "c" || o.gk === "d") g.gridKind = o.gk === "c" ? "constant" : "dynamic";
+  if (o.gm === 1) g.gridMoved = true;
   return g;
 }
 

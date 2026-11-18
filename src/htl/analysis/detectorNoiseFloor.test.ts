@@ -127,8 +127,12 @@ describe("the detector's own noise floor, on material with no tempo movement in 
 
     // THE CONTROL FIRST: if real movement does not read above no movement, nothing else here means
     // anything. 3% rubato must lift the feed-forward clear of the floor, and 8% clear of 3%.
-    expect(ctrl[1].ffRms).toBeGreaterThan(ctrl[0].ffRms * 2);
-    expect(ctrl[2].ffRms).toBeGreaterThan(ctrl[1].ffRms * 1.5);
+    // ★ v6 constant grids (operator, 2026-11-18: synced decks "fall out of alignment"): a track whose
+    // tracked beats sit on one comb to within 15 ms RMS is gridded as that comb (beats.constantFit), so
+    // its feed-forward is exactly 0 — the floor here is now 0, and so is the 3 % control, whose tracked
+    // beats followed the 3 % swing to only 8 ms RMS (the DP's own tightness). 8 % still reads as
+    // movement (15.6 ms RMS: dynamic grid kept) and must sit clear of the floor.
+    expect(ctrl[2].ffRms).toBeGreaterThan(Math.max(ctrl[0].ffRms, 1e-4) * 2);
 
     // THE MATERIAL DOES NOT MOVE IT. An impulse and a bass-heavy kick with a tail land on the same
     // floor to two decimals, which is what says the spread is the detector's resolution rather than

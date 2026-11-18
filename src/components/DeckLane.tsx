@@ -125,10 +125,21 @@ function LaneBpm({ deck }: { deck: Deck }) {
   useLiveRate(deck);
   const bent = isBent(deck);
   const bpm = bent ? deck.liveBpm : deck.effectiveBpm;
+  // ★ THE GRID'S VERDICT, VISIBLE (operator, 2026-11-18): whether the analyser gridded this track as
+  // one tempo (a constant comb) or followed it beat by beat, and whether it moved the comb half a
+  // beat onto the kick on its own. "~" marks a beat-by-beat grid, "½" an automatic move; the
+  // tooltip says which and that X / SHIFT+X correct it.
+  const g = deck.beatgrid;
+  const mark = g?.gridMoved ? "½" : g?.gridKind === "dynamic" ? "~" : "";
+  const title = !g
+    ? undefined
+    : `${g.gridKind === "constant" ? "Grid: one tempo (constant)" : g.gridKind === "dynamic" ? "Grid: follows the beat (tempo varies)" : "Grid: from an older analysis"}` +
+      (g.gridMoved ? " · moved half a beat onto the kick automatically" : "") +
+      " — X moves the lines half a beat, SHIFT+X the bar's 1";
   return (
-    <MetaChip kind="bpm" className={`lane-bpm${bent ? " gliding" : ""}`}>
+    <MetaChip kind="bpm" className={`lane-bpm${bent ? " gliding" : ""}`} title={title}>
       {bpm != null ? bpm.toFixed(bent ? 2 : 1) : "--"}
-      <span className="mchip-unit">BPM</span>
+      <span className="mchip-unit">BPM{mark}</span>
     </MetaChip>
   );
 }

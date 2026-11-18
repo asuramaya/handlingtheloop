@@ -17,10 +17,10 @@ async function page(): Promise<string> {
 describe("admin page", () => {
   it("serves a script that parses", async () => {
     const html = await page();
+    if (process.env.HTL_ADMIN_HTML) (await import("node:fs")).writeFileSync(process.env.HTL_ADMIN_HTML, html);
     const m = html.match(/<script nonce="[0-9a-f]+">([\s\S]*?)<\/script>/);
     expect(m).not.toBeNull();
     expect(() => new Function(m![1])).not.toThrow();
-    if (process.env.HTL_ADMIN_HTML) (await import("node:fs")).writeFileSync(process.env.HTL_ADMIN_HTML, html);
   });
 
   it("has the usage tab and ISRC-aware takedown box", async () => {

@@ -35,6 +35,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}.sub{display:bl
   <button data-t=takedowns>Takedowns</button>
   <button data-t=reports>Reports</button>
   <button data-t=users>Accounts</button>
+  <button data-t=identify>Identify</button>
   <button data-t=usage>Usage</button>
   <button data-t=audit>Audit</button>
 </div>
@@ -61,9 +62,25 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}.sub{display:bl
       <select id=period></select>
       <a class=act id=csv href=#>Download CSV</a>
       <a class=act id=dsrf href=# title="DDEX DSRF-shaped flat file. Not validated against DDEX Part 8: check before sending to a licensor.">Download DSRF-shaped TSV</a>
+      <button class=act id=uclose>Close month</button>
+      <label class=muted><input type=checkbox id=ulive> live ledger</label>
     </div>
+    <div id=uclosed class=muted style=margin-bottom:6px></div>
     <div id=utotals class=muted style=margin-bottom:10px></div>
+    <details id=anom style=margin-bottom:12px><summary>Anomalies (what to look at before closing this month)</summary>
+      <div id=anomdaily class=muted style="margin:8px 0;font-family:ui-monospace,monospace;font-size:12px;white-space:pre"></div>
+      <div id=anombody></div>
+    </details>
     <table><thead><tr><th>Recording</th><th>ISRC / source</th><th class=num>Plays</th><th class=num>Under 30 s</th><th class=num>Heard</th><th class=num>Listeners</th><th>Territories</th><th>Context</th></tr></thead><tbody id=ubody></tbody></table>
+  </section>
+  <section id=identify class=hide>
+    <div class=bar>
+      <select id=istate><option value="">All unidentified</option><option value=pending>Never checked</option><option value=review>Needs review</option><option value=none>No match</option></select>
+      <button class=act id=ibatch>Identify next 8</button>
+      <span id=iout class=muted></span>
+    </div>
+    <p class=muted style=margin:0 0 10px>Ranked by time heard this month, then plays. An ISRC is accepted automatically only when two sources agree (or the fingerprint does); everything else waits here.</p>
+    <table><thead><tr><th>Upload</th><th class=num>Heard</th><th class=num>Plays</th><th>State</th><th>Candidates</th><th></th></tr></thead><tbody id=ibody></tbody></table>
   </section>
   <section id=audit class=hide>
     <div class=bar><input id=auditq placeholder="filter by action (e.g. takedown.isrc, user.status)" style=flex:1><button class=act id=auditmore>Older</button></div>
@@ -96,7 +113,7 @@ async function loadCommunity(){const q=$('#q').value.trim();const {tracks}=await
     const tdt=cell(t.canonicalTitle||t.title||'—');if(t.canonicalTitle&&t.title&&t.canonicalTitle!==t.title){const s=document.createElement('span');s.className='sub';s.textContent=t.title;tdt.appendChild(s);}tr.appendChild(tdt);
     tr.appendChild(cell(t.canonicalArtist||t.artist||''));
     const tdr=cell(t.isrc||'','rec');const tag=document.createElement('span');tag.className='tag'+(t.isrc?' ok':'');
-    tag.textContent=t.isrc?(t.uploads>1?t.uploads+' uploads':'1 upload'):(t.identified==='nomatch'?'no match':'not fingerprinted');tdr.appendChild(tag);tr.appendChild(tdr);
+    tag.textContent=t.isrc?(t.uploads>1?t.uploads+' uploads':'1 upload'):({nomatch:'no match',review:'needs review',original:'original upload',mix:'DJ mix',pending:'never checked'})[t.identified]||t.identified;tdr.appendChild(tag);tr.appendChild(tdr);
     tr.appendChild(cell(t.videoId,'id'));tr.appendChild(cell(t.plays??'','num'));
     const tda=document.createElement('td');tda.style.whiteSpace='nowrap';
     tda.appendChild(btn('Remove','act',()=>takedown(t.videoId,false)));tda.appendChild(document.createTextNode(' '));
@@ -110,8 +127,11 @@ const hms=s=>{s=Math.round(s||0);const h=Math.floor(s/3600),m=Math.floor(s%3600/
 async function loadPeriods(){const {periods}=await api('/api/usage/periods');const sel=$('#period');clear(sel);
   const cur=new Date().toISOString().slice(0,7);const list=periods.includes(cur)?periods:[cur,...periods];
   for(const p of list){const o=document.createElement('option');o.value=p;o.textContent=p;sel.appendChild(o);}loadUsage();}
-async function loadUsage(){const period=$('#period').value;$('#csv').href='/api/usage/export?format=csv&period='+period;$('#dsrf').href='/api/usage/export?format=dsrf&period='+period;
-  const {totals,recordings}=await api('/api/usage?period='+period);const t=totals;
+async function loadUsage(){const period=$('#period').value;if($('#anom').open)loadAnomalies();const lv=$('#ulive').checked?'&live=1':'';$('#csv').href='/api/usage/export?format=csv&period='+period+lv;$('#dsrf').href='/api/usage/export?format=dsrf&period='+period+lv;
+  const {totals,recordings,closed}=await api('/api/usage?period='+period+lv);const t=totals;
+  const ended=period<new Date().toISOString().slice(0,7);
+  $('#uclose').textContent=closed?'Reissue…':'Close month';$('#uclose').disabled=!ended&&!closed;
+  $('#uclosed').textContent=closed?('Closed v'+closed.version+' on '+fmt(closed.closedAt)+' by '+closed.by+(closed.reason?' ('+closed.reason+')':'')+' · frozen: these numbers and downloads are the report of record · sha256 '+closed.sha256.json.slice(0,16)+'…'):(ended?'Open: computed live from the ledger. Close it to freeze the report of record.':'Current month: open until it ends.');
   $('#utotals').textContent=t.plays+' plays ('+t.shortPlays+' under 30 s) · '+hms(t.seconds)+' heard · '+t.listeners+' listeners · '+t.recordings+' recordings · '+t.countries+' territories · '+(t.seconds?Math.round(t.identifiedSeconds/t.seconds*100):0)+'% of heard time identified by ISRC';
   const tb=$('#ubody');clear(tb);if(!recordings.length){const tr=emptyRow('No usage in '+period+'.');tr.firstChild.colSpan=8;tb.appendChild(tr);return;}
   for(const r of recordings){const tr=document.createElement('tr');
@@ -140,10 +160,51 @@ async function loadStorage(){$('#storageout').textContent='Loading…';const s=a
   const models=Object.entries(s.stemModels||{}).map(([k,v])=>k+' '+v.count+' ('+fmtMB(v.bytes)+')').join(', ');
   $('#storageout').textContent='R2: '+fmtMB(tot)+' total · audio '+s.audio.count+' ('+fmtMB(s.audio.bytes)+') · stems '+s.stems.count+' ('+fmtMB(s.stems.bytes)+(models?': '+models:'')+') · meta '+s.meta.count;}
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x===b));
-  ['community','takedowns','reports','users','usage','audit'].forEach(s=>$('#'+s).classList.toggle('hide',s!==b.dataset.t));
+  ['community','takedowns','reports','users','usage','audit','identify'].forEach(s=>$('#'+s).classList.toggle('hide',s!==b.dataset.t));
+  if(b.dataset.t==='identify')loadIdent();
   if(b.dataset.t==='audit')loadAudit(false);
   if(b.dataset.t==='takedowns')loadTakedowns();if(b.dataset.t==='reports')loadReports();if(b.dataset.t==='users')loadUsers();if(b.dataset.t==='usage')loadPeriods();});
 $('#period').onchange=loadUsage;
+$('#ulive').onchange=loadUsage;
+async function loadAnomalies(){const period=$('#period').value;const a=await api('/api/usage/anomalies?period='+period);
+  // A text sparkline of heard time per day: a spike is the first thing a fake stream looks like.
+  const max=Math.max(1,...a.daily.map(d=>d.seconds));const bars='▁▂▃▄▅▆▇█';
+  $('#anomdaily').textContent=a.daily.length?('Heard per day  '+a.daily.map(d=>bars[Math.min(7,Math.floor(d.seconds/max*7.999))]).join('')+'\\n'+a.daily.map(d=>d.day.slice(8)+' '+hms(d.seconds)+' · '+d.plays+' plays · '+d.listeners+' listeners').join('\\n')):'No usage this month.';
+  const box=$('#anombody');clear(box);
+  const section=(title,rows,cols,empty)=>{const h=document.createElement('b');h.textContent=title;box.appendChild(h);
+    if(!rows.length){const p=document.createElement('div');p.className='muted';p.style.margin='4px 0 10px';p.textContent=empty;box.appendChild(p);return;}
+    const t=document.createElement('table');t.style.marginBottom='12px';const tb=document.createElement('tbody');for(const r of rows){const tr=document.createElement('tr');for(const c of cols)tr.appendChild(cell(c(r)));tb.appendChild(tr);}t.appendChild(tb);box.appendChild(t);};
+  section('Rejected deltas',a.rejects,[r=>r.day,r=>r.reason,r=>r.n],'None: every delta carried a valid token and stayed under the caps.');
+  section('Listeners over 12 h in a day',a.heavyListeners,[r=>r.day,r=>r.listener,r=>hms(r.seconds),r=>r.tracks+' tracks'],'None.');
+  section('Tracks heard mostly by one listener',a.concentrated,[r=>r.title||r.videoId,r=>r.isrc||'',r=>hms(r.seconds),r=>Math.round(r.topShare*100)+'% from '+r.topListener],'None.');}
+$('#anom').addEventListener('toggle',()=>{if($('#anom').open)loadAnomalies();});
+$('#uclose').onclick=async()=>{const period=$('#period').value;const reissue=$('#uclose').textContent!=='Close month';
+  const reason=reissue?prompt('Reissue '+period+' as a new version. Why? (kept with the report)',''):'';if(reissue&&!reason)return;
+  if(!reissue&&!confirm('Close '+period+'? Its report is frozen as the report of record (JSON, CSV and DSRF files with SHA-256s).'))return;
+  const r=await post('/api/usage/close',{period,reason});if(r.ok){alert('Closed '+period+' v'+r.version);loadUsage();}else alert('Failed: '+(r.error||''));};
+const post=(p,b)=>api(p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});
+async function loadIdent(){const st=$('#istate').value;const {queue}=await api('/api/ident/queue'+(st?'?state='+st:''));
+  const tb=$('#ibody');clear(tb);if(!queue.length){tb.appendChild(emptyRow('Nothing waiting: every catalogue track has a recording or a decision.'));return;}
+  for(const q of queue){const tr=document.createElement('tr');
+    const tdu=cell(q.title||'—');const s=document.createElement('span');s.className='sub';s.textContent=(q.artist||'')+' · '+q.videoId+(q.duration?' · '+hms(q.duration):'');tdu.appendChild(s);tr.appendChild(tdu);
+    tr.appendChild(cell(q.heard?hms(q.heard):'','num'));tr.appendChild(cell(q.plays,'num'));
+    tr.appendChild(cell(q.state==='review'?'review '+Math.round((q.confidence||0)*100)+'%':q.state==='none'?'no match':'never checked','muted'));
+    const tdc=document.createElement('td');
+    (q.candidates||[]).slice(0,4).forEach((c,i)=>{const d=document.createElement('div');d.style.marginBottom='4px';
+      const t=document.createElement('span');t.className='rec';t.textContent=c.isrc+' ';d.appendChild(t);
+      d.appendChild(document.createTextNode((c.artist||'?')+' – '+c.title+(c.duration?' ('+hms(c.duration)+')':'')+(c.label?' · '+c.label:'')+' · '+c.source+' '+Math.round((c.evidence||0)*100)+'% '));
+      d.appendChild(btn('Accept','act',()=>identSet({videoId:q.videoId,candidate:i},'Accept '+c.isrc+' for '+q.videoId+'?')));tdc.appendChild(d);});
+    tr.appendChild(tdc);
+    const tda=document.createElement('td');tda.style.whiteSpace='nowrap';
+    tda.appendChild(btn('Run','act',async()=>{const r=await post('/api/ident/run',{videoId:q.videoId});$('#iout').textContent=q.videoId+': '+(r.decision||r.error)+(r.isrc?' '+r.isrc:'');loadIdent();}));tda.appendChild(document.createTextNode(' '));
+    tda.appendChild(btn('ISRC…','act',()=>{const v=prompt('ISRC for '+q.videoId+' ('+q.title+'):','');if(v)identSet({videoId:q.videoId,isrc:v,title:q.title,artist:q.artist});}));tda.appendChild(document.createTextNode(' '));
+    tda.appendChild(btn('Original','act',()=>identSet({videoId:q.videoId,kind:'original'},'Mark '+q.videoId+' as an original upload with no catalogue recording?')));tda.appendChild(document.createTextNode(' '));
+    tda.appendChild(btn('Mix','act',()=>identSet({videoId:q.videoId,kind:'mix'},'Mark '+q.videoId+' as a DJ mix (many recordings, not one)?')));
+    tr.appendChild(tda);tb.appendChild(tr);}}
+async function identSet(body,ask){if(ask&&!confirm(ask))return;const r=await post('/api/ident/set',body);if(r.ok){$('#iout').textContent='Saved '+(r.isrc||body.kind||'')+(r.purged?' (taken-down recording: upload purged)':'');loadIdent();stats();}else alert('Failed: '+(r.error||''));}
+$('#istate').onchange=loadIdent;
+$('#ibatch').onclick=async()=>{$('#ibatch').disabled=true;$('#iout').textContent='Identifying… (about 3 s a track)';const r=await post('/api/ident/batch',{limit:8});$('#ibatch').disabled=false;
+  const n=(r.results||[]).length,ok=(r.results||[]).filter(x=>x.decision==='isrc').length,rv=(r.results||[]).filter(x=>x.decision==='review').length;$('#iout').textContent=n+' checked: '+ok+' identified, '+rv+' for review';loadIdent();stats();};
 let auditBefore=null;
 async function loadAudit(more){const q=$('#auditq').value.trim();if(!more)auditBefore=null;
   const {actions}=await api('/api/audit?'+(q?'action='+encodeURIComponent(q)+'&':'')+(auditBefore?'before='+auditBefore:''));

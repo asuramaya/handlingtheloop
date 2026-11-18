@@ -71,7 +71,9 @@ export interface AdminTrack {
   mbid: string | null;
   canonicalTitle: string | null;
   canonicalArtist: string | null;
-  identified: "isrc" | "nomatch" | "pending"; // pending = never fingerprinted
+  // isrc | review (candidates await a human) | nomatch | original / mix (no catalogue recording, an
+  // admin's call) | pending (never checked)
+  identified: "isrc" | "review" | "nomatch" | "original" | "mix" | "pending";
   uploads: number; // source videos sharing this ISRC (1 when unidentified)
 }
 
@@ -115,7 +117,13 @@ export async function listAdminTracks(db: D1Database, q: string, limit = 300): P
     mbid: r.mbid,
     canonicalTitle: r.c_title,
     canonicalArtist: r.c_artist,
-    identified: r.isrc ? "isrc" : r.id_source ? "nomatch" : "pending",
+    identified: r.isrc
+      ? "isrc"
+      : r.id_source === "review" || r.id_source === "original" || r.id_source === "mix"
+        ? r.id_source
+        : r.id_source
+          ? "nomatch"
+          : "pending",
     uploads: r.uploads ?? 1,
   }));
 }

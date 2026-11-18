@@ -31,11 +31,17 @@ import {
   usagePeriods,
   logAdminAction,
   listAdminActions,
+  latestReport,
+  usageAnomalies,
+  listClosedReports,
+  insertReport,
+  reportKey,
 } from "./db";
 import { aggregateUsage, dsrfReport, listenersByCountry, usageCsv } from "./usageReport";
 import { type AccessEnv, verifyAccess } from "./access";
 import { json } from "./http";
 import { adminCsp, adminHtml } from "./adminPage";
+import { handleIdentifyRoutes } from "./adminIdentify";
 
 interface R2Listed {
   objects: { key: string; size: number; customMetadata?: Record<string, string> }[];
@@ -43,6 +49,8 @@ interface R2Listed {
   cursor?: string;
 }
 interface AdminR2 {
+  get(key: string): Promise<{ text(): Promise<string> } | null>;
+  put(key: string, value: string, opts?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
   list(opts?: { prefix?: string; limit?: number; cursor?: string; include?: ("customMetadata")[] }): Promise<R2Listed>;
   delete(keys: string | string[]): Promise<void>;
 }
@@ -51,6 +59,8 @@ export interface AdminEnv extends AccessEnv {
   AUDIO: AdminR2;
   HF_TOKEN?: string; // write-scoped HuggingFace token (admin secret)
   HF_DATASET?: string; // dataset repo id, defaults to asuramaya/htl-analysis
+  TIDAL_CLIENT_ID?: string; // optional: lets the identification engine ask TIDAL too
+  TIDAL_CLIENT_SECRET?: string;
 }
 interface ExecutionContext {
   waitUntil(p: Promise<unknown>): void;
@@ -103,6 +113,24 @@ async function storageStats(r2: AdminR2): Promise<{ audio: Tally; meta: Tally; s
     } while (cursor);
   }
   return { ...out, stemModels };
+}
+
+async function sha256(text: string): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** One month's report from the ledger, in all three shapes. */
+async function buildUsageReport(env: AdminEnv, period: string, created: Date, version?: number) {
+  const plays = await playsForPeriod(env.DB, period);
+  const { totals, recordings } = aggregateUsage(period, plays);
+  const dsrf = dsrfReport(recordings, listenersByCountry(plays), {
+    period,
+    messageId: `HTL-${period}${version ? `-v${version}` : ""}-${created.getTime()}`,
+    createdAt: created,
+    senderName: "Handling The Loop",
+  });
+  return { totals, recordings, csv: usageCsv(recordings), dsrf };
 }
 
 // Base64 of a UTF-8 string (Workers' btoa is latin1-only).
@@ -250,6 +278,9 @@ export async function handleAdmin(req: Request, env: AdminEnv, _ctx: ExecutionCo
   }
   if (!env.DB) return json(500, { error: "D1 not bound" });
 
+  const ident = await handleIdentifyRoutes(req, url, env as never, admin.email);
+  if (ident) return ident;
+
   if (req.method === "GET" && p === "/api/stats") {
     const tracks = await countCommunityTracks(env.DB);
     const analyzed = await countAnalysis(env.DB);
@@ -332,31 +363,45 @@ export async function handleAdmin(req: Request, env: AdminEnv, _ctx: ExecutionCo
   if (req.method === "GET" && p === "/api/usage/periods") {
     return json(200, { periods: await usagePeriods(env.DB) });
   }
+  // ★ CLOSED MONTHS ARE FROZEN (0035). A closed month answers from the files written when it was
+  // closed (R2, SHA-256 recorded), not from the ledger, which keeps moving: a recording identified
+  // later or an account deleted would otherwise change last month's report after it was sent.
+  // `live=1` recomputes from the ledger anyway (to compare); a reissue is a new version with a reason.
   if (req.method === "GET" && (p === "/api/usage" || p === "/api/usage/export")) {
     const period = url.searchParams.get("period") || new Date().toISOString().slice(0, 7);
     if (!isPeriod(period)) return json(400, { error: "period is YYYY-MM" });
-    const plays = await playsForPeriod(env.DB, period);
-    const { totals, recordings } = aggregateUsage(period, plays);
-    if (p === "/api/usage") return json(200, { totals, recordings: recordings.slice(0, 1000) });
+    const live = url.searchParams.get("live") === "1";
+    const closed = live ? null : await latestReport(env.DB, period);
     const format = url.searchParams.get("format");
-    if (format === "csv") {
-      return new Response(usageCsv(recordings), {
+    if (closed) {
+      const meta = { version: closed.version, closedAt: closed.closed_at, by: closed.by_email, reason: closed.reason, sha256: { json: closed.sha_json, csv: closed.sha_csv, dsrf: closed.sha_dsrf } };
+      const ext = p === "/api/usage" ? "json" : format === "csv" ? "csv" : format === "dsrf" ? "tsv" : null;
+      if (!ext) return json(400, { error: "format is csv or dsrf" });
+      const obj = await env.AUDIO.get(reportKey(period, closed.version, ext));
+      if (!obj) return json(500, { error: `closed report v${closed.version} is missing its ${ext} file` });
+      const text = await obj.text();
+      if (ext === "json") {
+        const frozen = JSON.parse(text) as { totals: unknown; recordings: unknown[] };
+        return json(200, { totals: frozen.totals, recordings: frozen.recordings.slice(0, 1000), closed: meta });
+      }
+      return new Response(text, {
         headers: {
-          "content-type": "text/csv;charset=utf-8",
-          "content-disposition": `attachment; filename="htl-usage-${period}.csv"`,
+          "content-type": ext === "csv" ? "text/csv;charset=utf-8" : "text/tab-separated-values;charset=utf-8",
+          "content-disposition": `attachment; filename="${ext === "csv" ? `htl-usage-${period}-v${closed.version}.csv` : `HTL_DSRF-shaped_${period}_v${closed.version}.tsv`}"`,
+          "x-htl-sha256": ext === "csv" ? closed.sha_csv : closed.sha_dsrf,
           "cache-control": "no-store",
         },
       });
     }
-    if (format === "dsrf") {
-      const created = new Date();
-      const body = dsrfReport(recordings, listenersByCountry(plays), {
-        period,
-        messageId: `HTL-${period}-${created.getTime()}`,
-        createdAt: created,
-        senderName: "Handling The Loop",
+    const built = await buildUsageReport(env, period, new Date());
+    if (p === "/api/usage") return json(200, { totals: built.totals, recordings: built.recordings.slice(0, 1000), closed: null });
+    if (format === "csv") {
+      return new Response(built.csv, {
+        headers: { "content-type": "text/csv;charset=utf-8", "content-disposition": `attachment; filename="htl-usage-${period}.csv"`, "cache-control": "no-store" },
       });
-      return new Response(body, {
+    }
+    if (format === "dsrf") {
+      return new Response(built.dsrf, {
         headers: {
           "content-type": "text/tab-separated-values;charset=utf-8",
           // DSRF file naming (Part 1) needs a registered DPID; until then the name says what it is.
@@ -366,6 +411,35 @@ export async function handleAdmin(req: Request, env: AdminEnv, _ctx: ExecutionCo
       });
     }
     return json(400, { error: "format is csv or dsrf" });
+  }
+  if (req.method === "GET" && p === "/api/usage/anomalies") {
+    const period = url.searchParams.get("period") || new Date().toISOString().slice(0, 7);
+    if (!isPeriod(period)) return json(400, { error: "period is YYYY-MM" });
+    return json(200, await usageAnomalies(env.DB, period));
+  }
+  if (req.method === "GET" && p === "/api/usage/closed") {
+    return json(200, { reports: await listClosedReports(env.DB) });
+  }
+  // Close a month (only once it has ended), or reissue a closed one as a new version (a reason is
+  // required, and is kept). The three files and their SHA-256s are the report of record.
+  if (req.method === "POST" && p === "/api/usage/close") {
+    const b = (await req.json().catch(() => ({}))) as { period?: string; reason?: string };
+    if (!isPeriod(b.period)) return json(400, { error: "period is YYYY-MM" });
+    if (b.period >= new Date().toISOString().slice(0, 7)) return json(400, { error: "a month can be closed once it has ended" });
+    const prev = await latestReport(env.DB, b.period);
+    const reason = (b.reason ?? "").trim().slice(0, 500) || null;
+    if (prev && !reason) return json(400, { error: `${b.period} is closed (v${prev.version}); a reissue needs a reason` });
+    const version = (prev?.version ?? 0) + 1;
+    const created = new Date();
+    const built = await buildUsageReport(env, b.period, created, version);
+    const files = { json: JSON.stringify({ period: b.period, version, generatedAt: created.toISOString(), totals: built.totals, recordings: built.recordings }), csv: built.csv, tsv: built.dsrf };
+    const sha = { json: await sha256(files.json), csv: await sha256(files.csv), dsrf: await sha256(files.tsv) };
+    await env.AUDIO.put(reportKey(b.period, version, "json"), files.json, { httpMetadata: { contentType: "application/json" } });
+    await env.AUDIO.put(reportKey(b.period, version, "csv"), files.csv, { httpMetadata: { contentType: "text/csv" } });
+    await env.AUDIO.put(reportKey(b.period, version, "tsv"), files.tsv, { httpMetadata: { contentType: "text/tab-separated-values" } });
+    await insertReport(env.DB, { period: b.period, version, by_email: admin.email, reason, sha_json: sha.json, sha_csv: sha.csv, sha_dsrf: sha.dsrf, totals: JSON.stringify(built.totals) });
+    await logAdminAction(env.DB, admin.email, prev ? "usage.reissue" : "usage.close", b.period, { version, reason, sha256: sha, totals: built.totals });
+    return json(200, { ok: true, period: b.period, version, sha256: sha, totals: built.totals });
   }
   // ★ THE AUDIT LOG (0032): every privileged change above and below, newest first, pageable.
   if (req.method === "GET" && p === "/api/audit") {

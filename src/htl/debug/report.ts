@@ -29,7 +29,7 @@ export interface BugReportResult {
   error?: string;
 }
 
-function buildSha(): string {
+export function buildSha(): string {
   try {
     return typeof __HTL_BUILD__ === "string" ? __HTL_BUILD__ : "dev";
   } catch {
@@ -48,7 +48,7 @@ function newId(): string {
 
 // Platform facts — a few hundred bytes, the highest value-per-byte after the build SHA: which
 // environment the bug happened in. No fingerprinting beyond what a normal request already exposes.
-function gatherPlatform(): Record<string, unknown> {
+export function gatherPlatform(): Record<string, unknown> {
   const nav = typeof navigator !== "undefined" ? navigator : undefined;
   const scr = typeof screen !== "undefined" ? screen : undefined;
   return {
@@ -59,6 +59,47 @@ function gatherPlatform(): Record<string, unknown> {
     dpr: typeof devicePixelRatio !== "undefined" ? devicePixelRatio : 1,
     online: nav?.onLine ?? null,
   };
+}
+
+/** What kind of report a row is: the user's own (Settings ▸ Debug), or one the app sent by itself
+ *  (crash.ts, joinHealth.ts). The server keeps automatic ones smaller and never stamps an account. */
+export type ReportKind = "user" | "crash" | "join-health";
+
+export interface AutoReportInput {
+  kind: Exclude<ReportKind, "user">;
+  /** Groups rows in the admin Bugs tab: the same failure on many devices counts once. */
+  signature: string;
+  description: string;
+  sections: ReportSection[];
+  events: Array<Record<string, unknown>>;
+}
+
+/** Send an automatic report (crash / join-health). keepalive, so a crash that is about to take the
+ *  page down still gets out. Never throws. */
+export async function submitAutoReport(input: AutoReportInput): Promise<BugReportResult> {
+  const report = {
+    id: newId(),
+    createdAt: Date.now(),
+    kind: input.kind,
+    signature: input.signature,
+    version: buildSha(),
+    platform: gatherPlatform(),
+    description: input.description.slice(0, 1000),
+    sections: input.sections,
+    events: input.events,
+    url: typeof location !== "undefined" ? location.pathname : "",
+  };
+  try {
+    const res = await fetch("/api/bug-report", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(report),
+      keepalive: true,
+    });
+    return res.ok ? { ok: true, id: report.id } : { ok: false, error: `HTTP ${res.status}` };
+  } catch (e) {
+    return { ok: false, error: String((e as Error)?.message ?? e) };
+  }
 }
 
 /** Pack + submit a bug report. Everything is capped before it leaves the device. Returns a small

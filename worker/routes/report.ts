@@ -1,5 +1,6 @@
 import { type Env, json, sessionUser } from "../shared";
 import { allow, clientIp } from "../../server/security";
+import { insertBugReport, isBugKind } from "../../server/db/bugReports";
 
 interface BugReportBody {
   id?: string;
@@ -10,6 +11,18 @@ interface BugReportBody {
   events?: unknown;
   stemTrace?: string;
   url?: string;
+  kind?: string;
+  signature?: string;
+}
+
+/** Automatic reports carry no free text the user typed, but an error message can quote anything
+ *  (a URL with a token, an email in a failed fetch). Scrubbed on the device first; again here, since
+ *  the server never trusts a client to have done it. */
+export function scrubAuto(s: string): string {
+  return s
+    .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, "<email>")
+    .replace(/([?#])[^\s"'\\)]*/g, "$1…") // never past a quote or an escape: the input may be JSON
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, "<token>");
 }
 
 // Bug reports (Settings ▸ Debug → one click). Anonymous is allowed — a bug can hit a signed-out
@@ -24,25 +37,38 @@ export async function handleReportRoutes(url: URL, req: Request, env: Env): Prom
 
   const b = (await req.json().catch(() => null)) as BugReportBody | null;
   if (!b || typeof b !== "object") return json(400, { error: "bad body" });
-  const user = await sessionUser(req, env).catch(() => null);
+  const kind = isBugKind(b.kind) ? b.kind : "user";
+  const auto = kind !== "user";
+  // An automatic report never carries the account: it was not the user's choice to send it, and a
+  // crash is about the build and the device, not the person (operator, 2026-11-18).
+  const user = auto ? null : await sessionUser(req, env).catch(() => null);
 
   const cap = (s: unknown, n: number) => (typeof s === "string" ? s.slice(0, n) : "");
   const id = cap(b.id, 64) || crypto.randomUUID();
   const version = cap(b.version, 40) || "unknown";
   const platform = JSON.stringify(b.platform ?? {}).slice(0, 2000);
-  const description = cap(b.description, 2000);
-  const snapshot = JSON.stringify(b.sections ?? []).slice(0, 40000);
-  const events = JSON.stringify(b.events ?? []).slice(0, 40000);
+  const scrub = auto ? scrubAuto : (s: string) => s;
+  const description = scrub(cap(b.description, 2000));
+  // Automatic reports are smaller: the last moments matter, not the whole ring.
+  const snapshot = scrub(JSON.stringify(b.sections ?? []).slice(0, auto ? 12000 : 40000));
+  const events = scrub(JSON.stringify(b.events ?? []).slice(0, auto ? 16000 : 40000));
   const stemTrace = cap(b.stemTrace, 8000) || null;
-  const routeUrl = cap(b.url, 300);
+  const routeUrl = cap(b.url, 300).replace(/[?#].*$/, auto ? "" : "$&");
+  const signature = typeof b.signature === "string" && /^[\w:.-]{1,64}$/.test(b.signature) ? b.signature : null;
+  if (kind === "crash" && !signature) return json(400, { error: "crash needs a signature" });
 
-  await env.DB.prepare(
-    `INSERT OR IGNORE INTO bug_reports
-       (id, created_at, account_id, version, platform, description, snapshot, events, stem_trace, url)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(id, Date.now(), user?.id ?? null, version, platform, description, snapshot, events, stemTrace, routeUrl)
-    .run();
-
-  return json(200, { ok: true, id });
+  const r = await insertBugReport(env.DB, {
+    id,
+    kind,
+    signature,
+    accountId: user?.id ?? null,
+    version,
+    platform,
+    description,
+    snapshot,
+    events,
+    stemTrace,
+    url: routeUrl,
+  });
+  return json(200, { ok: true, id, stored: r.stored });
 }

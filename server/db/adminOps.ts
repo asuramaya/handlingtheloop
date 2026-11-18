@@ -4,6 +4,7 @@
 import type { D1Database } from "./core";
 import { onceFor } from "./once";
 import { now } from "./core";
+import { type BugHealth, bugHealth } from "./bugReports";
 
 async function all<T>(db: D1Database, sql: string, ...binds: unknown[]): Promise<T[]> {
   try {
@@ -188,6 +189,8 @@ export interface Health {
   openNotices: number;
   catalogue: { tracks: number; identified: number; review: number; labelled: number };
   ledger: { rows: number; oldestPeriod: string | null };
+  /** Bug reports, crash logs and join-health failures: what needs a look today (Bugs tab). */
+  bugs: BugHealth;
 }
 
 export async function healthSnapshot(db: D1Database, days = 30): Promise<Health> {
@@ -234,6 +237,7 @@ export async function healthSnapshot(db: D1Database, days = 30): Promise<Health>
     openNotices: notices?.n ?? 0,
     catalogue: { tracks: cat?.tracks ?? 0, identified: cat?.identified ?? 0, review: cat?.review ?? 0, labelled: labelled?.n ?? 0 },
     ledger: { rows: ledger?.rows ?? 0, oldestPeriod: ledger?.oldest ?? null },
+    bugs: await bugHealth(db),
   };
 }
 

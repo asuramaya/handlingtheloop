@@ -47,14 +47,33 @@ function flush(): void {
 // ── flight recorder ──────────────────────────────────────────────────────────────────────────────
 const RING_CAP = 300; // last N significant events kept for a bug report (bounded → cheap in prod)
 const ring: Array<Record<string, unknown>> = [];
+// Watchers of the ring (crash.ts reads worklet deaths off it). Called after the push and never
+// allowed to throw into event().
+const ringWatchers = new Set<(e: Record<string, unknown>) => void>();
+
+/** Be told of every ring event as it is recorded. Returns the unsubscribe. */
+export function onRingEvent(fn: (e: Record<string, unknown>) => void): () => void {
+  ringWatchers.add(fn);
+  return () => {
+    ringWatchers.delete(fn);
+  };
+}
 
 /** Significant event → the flight-recorder ring (always, prod included) AND the dev file. This is the
  *  fuel for one-click bug reports: track loads, transitions, sync toggles, errors — the state changes
  *  you'd want to see leading up to a problem. Keep it to notable moments, not per-frame chatter. */
 export function event(ch: string, data: Record<string, unknown>): void {
   try {
-    ring.push({ t: Math.round(performance.now()), ch, ...data });
+    const rec = { t: Math.round(performance.now()), ch, ...data };
+    ring.push(rec);
     if (ring.length > RING_CAP) ring.splice(0, ring.length - RING_CAP);
+    for (const w of ringWatchers) {
+      try {
+        w(rec);
+      } catch {
+        /* a watcher must never break recording */
+      }
+    }
     // AUTO's moments land in a running perf capture too, so a recording of "it lags when it mixes"
     // shows WHERE the mix started next to the long frames (operator, 2026-11-04). A no-op unarmed.
     if (ch.startsWith("automix.") || ch.startsWith("stems.")) {

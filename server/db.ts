@@ -25,3 +25,4 @@ export * from "./db/usageAnomalies";
 export * from "./db/recordingMeta";
 export * from "./db/notices";
 export * from "./db/adminOps";
+export * from "./db/bugReports";

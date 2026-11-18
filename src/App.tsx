@@ -160,6 +160,7 @@ import { useStemPipeline, stemSrcLabel, STEM_KEYS } from "./App/useStemPipeline"
 // SnapshotDeck rather than taking a Deck, so an originating gesture cannot be written against it.
 import { deckSnapshot, applyDeckStems, applyDeckRack, applyDeckControls } from "./App/deckApply";
 import { useSessionSync } from "./App/useSessionSync";
+import { useJoinHealth } from "./App/useJoinHealth";
 import { isStemWork } from "./App/stemWork";
 import { crashPrompts, type CrashPrompt } from "./App/crashPrompt";
 import { CrashGuardPrompt } from "./components/CrashGuardPrompt";
@@ -4240,6 +4241,25 @@ function AppBody() {
       refresh();
     }
   }, [room.enabled, room.status, engine, refresh]);
+
+  // Join health (operator, 2026-11-18): a follower that joined and, 20 s later, still has no
+  // snapshot / the wrong track / a stopped or drifting deck sends one kind='join-health' report.
+  // Read-only over state this file already holds (htl/debug/joinHealth.ts).
+  useJoinHealth(room.enabled && !room.isAnchor && !replay.active, (joinedAt) => ({
+    snapshot: lastSnapshotRef.current,
+    local: {
+      A: { loaded: loaded.A, playing: engine.deckA.playing },
+      B: { loaded: loaded.B, playing: engine.deckB.playing },
+    },
+    ticksSinceJoin: lastTickAt.current.A > joinedAt || lastTickAt.current.B > joinedAt,
+    audible: !deferDecodeRef.current,
+    facts: {
+      role: room.controlling ? "controller" : room.listening ? "listener" : "passenger",
+      room: room.listeningTo ? `@${room.listeningTo}` : room.jammingWith ? `jam @${room.jammingWith}` : room.isGuest ? "invite" : "own rig",
+      status: String(room.status),
+      peers: String(room.peers.length),
+    },
+  }));
 
   // Cue (PFL) is a per-device LOCAL monitor — NOT part of the shared board — so it must be
   // zeroed on every context transition: attaching to / leaving a VISITED rig (home↔rig), or

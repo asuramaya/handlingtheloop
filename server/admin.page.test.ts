@@ -31,6 +31,21 @@ describe("admin page", () => {
   });
 });
 
+describe("bugs tab", () => {
+  it("has the Bugs tab, its routes, and the Health line that links into it", async () => {
+    const html = await page();
+    expect(html).toContain("data-t=bugs");
+    expect(html).toContain("<section id=bugs class=hide>");
+    for (const route of ["/api/bugs?", "/api/bugs/one?id=", "/api/bugs/crashes", "/api/bugs/builds", "/api/bugs/resolve", "/api/bugs/resolve-signature"]) {
+      expect(html).toContain(route);
+    }
+    expect(html).toContain("showBugs(kind)"); // the Health links route through showBugs
+    expect(html).toMatch(/New crash signatures \(24 h\)/);
+    // the tab switcher knows the section, or clicking it would leave the previous tab showing
+    expect(html).toMatch(/\['community',[^\]]*'bugs'\]/);
+  });
+});
+
 describe("cleanIsrc", () => {
   it("accepts an ISRC with or without hyphens, any case, and returns it canonical", () => {
     expect(cleanIsrc("us-rc1-76-07839")).toBe("USRC17607839");

@@ -28,10 +28,14 @@ button.danger{border-color:#5a2630;color:var(--danger)}button.act:hover{backgrou
 .tag.ok{color:var(--accent);border-color:#2c5a44}select{background:#0d0d14;border:1px solid var(--line);color:var(--text);padding:7px 10px;border-radius:7px;font:inherit}
 a.act{display:inline-block;text-decoration:none;border:1px solid var(--line);background:#1b1b27;color:var(--text);padding:5px 9px;border-radius:6px;font-size:12px}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}.sub{display:block;color:var(--muted);font-size:11px}
+pre.raw{white-space:pre-wrap;word-break:break-word;font:12px/1.45 ui-monospace,monospace;background:#0d0d14;border:1px solid var(--line);border-radius:6px;padding:8px;max-height:360px;overflow:auto;margin:4px 0 10px}
+.err{color:var(--danger)}.tag.bad{color:var(--danger);border-color:#5a2630}.kv td{padding:3px 8px;font-size:12px}.kv td:first-child{color:var(--muted);width:30%}.tl td:first-child{width:7em;white-space:nowrap}.tl td:nth-child(2){white-space:nowrap}
+h4{margin:12px 0 4px;font-size:13px}button.link{background:none;border:none;color:var(--accent);cursor:pointer;font:inherit;padding:0}
 </style></head><body>
 <header><b>htl admin</b><span class=muted>handlingtheloop.com</span><span class=who id=who></span></header>
 <div class=tabs>
   <button data-t=health>Health</button>
+  <button data-t=bugs>Bugs</button>
   <button class=on data-t=community>Community</button>
   <button data-t=takedowns>Takedowns</button>
   <button data-t=reports>Reports</button>
@@ -118,6 +122,27 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}.sub{display:bl
   <section id=health class=hide>
     <div id=hhead class=bar style=flex-wrap:wrap></div>
     <div id=hdays class=muted style="font-family:ui-monospace,monospace;font-size:12px;white-space:pre;margin-bottom:10px"></div>
+  </section>
+  <section id=bugs class=hide>
+    <details id=bbuilds open style=margin-bottom:10px><summary><b>By build</b> <span class=muted>(last 14 days: a bad deploy is the build whose rate jumps)</span></summary>
+      <div id=bdaily class=muted style="font-family:ui-monospace,monospace;font-size:12px;white-space:pre;margin:6px 0"></div>
+      <table><thead><tr><th>Build</th><th>First seen</th><th class=num>Reports</th><th class=num>User</th><th class=num>Crash</th><th class=num>Join</th><th class=num>Open</th><th class=num>Per day</th><th></th></tr></thead><tbody id=bbbody></tbody></table>
+    </details>
+    <details id=bcrash open style=margin-bottom:10px><summary><b>Crash signatures</b> <span class=muted>(seen in the last 30 days; first seen is over all time)</span></summary>
+      <table><thead><tr><th>Signature</th><th>Latest message</th><th class=num>Count</th><th class=num>Open</th><th>First / last seen</th><th>Builds</th><th></th></tr></thead><tbody id=bcbody></tbody></table>
+    </details>
+    <div class=bar style=flex-wrap:wrap>
+      <select id=bstate><option value=open>Open</option><option value=resolved>Resolved</option><option value=all>All</option></select>
+      <select id=bkind><option value="">All kinds</option><option value=user>User reports</option><option value=crash>Crashes</option><option value=join-health>Join health</option></select>
+      <select id=bplat><option value="">Any platform</option><option value=mobile>Mobile</option><option value=desktop>Desktop</option></select>
+      <select id=bacct><option value="">Any account</option><option value=with>Signed in</option><option value=without>Anonymous</option></select>
+      <input id=bver placeholder="build SHA" style=width:120px>
+      <input id=bsig placeholder="signature" style=width:150px>
+      <button class=act id=bclear>Clear filters</button>
+    </div>
+    <div id=bdetail class=hide style="border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px"></div>
+    <table><thead><tr><th>When</th><th>Kind</th><th>Build</th><th>Platform</th><th>Account</th><th>What</th><th>State</th><th></th></tr></thead><tbody id=bbody></tbody></table>
+    <div class=bar style=margin-top:8px><button class=act id=bmore>Older</button></div>
   </section>
   <section id=live class=hide>
     <b>Rooms</b>
@@ -227,6 +252,11 @@ $('#accq').onchange=()=>{accOffset=0;loadUsers();};$('#accprev').onclick=()=>{ac
 async function loadHealth(){const h=await api('/api/health');const w=$('#hhead');clear(w);
   const mk=(label,val)=>{const sp=document.createElement('span');sp.className='stat';sp.appendChild(document.createTextNode(label+' '));const b=document.createElement('b');b.textContent=val;sp.appendChild(b);return sp;};
   const c=h.catalogue;w.appendChild(mk('Live rooms',h.liveRooms));w.appendChild(mk('Open reports',h.openReports));w.appendChild(mk('Open notices',h.openNotices));
+  // Bugs are part of the morning look: open reports, crash signatures that are NEW today, joins that failed.
+  const g=h.bugs||{};const bl=document.createElement('div');bl.className='bar';bl.style.width='100%';bl.style.margin='0';
+  const link=(label,val,kind,hot)=>{const sp=mk(label,val);if(hot&&val>0)sp.querySelector('b').className='err';const b=document.createElement('button');b.className='link';b.appendChild(sp);b.addEventListener('click',()=>showBugs(kind));return b;};
+  bl.appendChild(link('Open bugs',g.open||0,'',false));bl.appendChild(link('New crash signatures (24 h)',g.newCrashSignatures24h||0,'crash',true));bl.appendChild(link('Crashes (24 h)',g.crashes24h||0,'crash',false));
+  bl.appendChild(link('Join failures (24 h)',g.joinHealth24h||0,'join-health',true));bl.appendChild(link('User reports (24 h)',g.users24h||0,'user',false));w.appendChild(bl);
   w.appendChild(mk('Identified',c.identified+' / '+c.tracks));w.appendChild(mk('Needs review',c.review));w.appendChild(mk('Labelled recordings',c.labelled));w.appendChild(mk('Ledger rows',h.ledger.rows+(h.ledger.oldestPeriod?' since '+h.ledger.oldestPeriod:'')));
   const bars='▁▂▃▄▅▆▇█';const spark=(f)=>{const m=Math.max(1,...h.days.map(f));return h.days.map(d=>bars[Math.min(7,Math.floor(f(d)/m*7.999))]).join('');};
   $('#hdays').textContent='Last 30 days\\nheard       '+spark(d=>d.seconds)+'\\nlisteners   '+spark(d=>d.listeners)+'\\nnew tracks  '+spark(d=>d.newTracks)+'\\nrejects     '+spark(d=>d.rejects)+'\\n\\n'+h.days.slice(-7).map(d=>d.day+'  '+hms(d.seconds)+' heard · '+d.plays+' plays · '+d.listeners+' listeners · '+d.newTracks+' new tracks · '+d.rejects+' rejects').join('\\n');}
@@ -239,6 +269,84 @@ async function loadLive(){const {rooms}=await api('/api/rooms');const rb=$('#rmb
     const tl=document.createElement('td');tl.className='muted';const known=x.tracks.filter(t=>t.isrc).length;tl.textContent=known+' of '+x.tracks.length+' identified · '+x.tracks.slice(0,4).map(t=>(t.artist?t.artist+' – ':'')+(t.title||t.videoId)+(t.isrc?' ['+t.isrc+']':'')).join(' · ')+(x.tracks.length>4?' …':'');tr.appendChild(tl);
     const td=document.createElement('td');if(x.status==='published')td.appendChild(btn('Unpublish','act danger',async()=>{if(!confirm('Take "'+(x.title||x.id)+'" off public surfaces? It goes back to the host\\'s drafts.'))return;const r=await post('/api/sets/unpublish',{id:x.id});if(r.ok)loadLive();else alert('Failed: '+(r.error||''));}));tr.appendChild(td);sb.appendChild(tr);}}
 $('#setstate').onchange=loadLive;
+// ---- Bugs: user reports, crash logs and join-health reports (bug_reports) ----
+function showTab(t){document.querySelector('.tabs button[data-t='+t+']').click();}
+function showBugs(kind){$('#bstate').value='open';$('#bkind').value=kind||'';$('#bsig').value='';$('#bver').value='';showTab('bugs');}
+function platLabel(mobile,ua){ua=ua||'';const os=ua.includes('iPhone')||ua.includes('iPad')?'iOS':ua.includes('Android')?'Android':ua.includes('Mac OS X')?'macOS':ua.includes('Windows')?'Windows':ua.includes('Linux')?'Linux':'';
+  const br=ua.includes('Firefox/')?'Firefox':ua.includes('Edg/')?'Edge':ua.includes('Chrome/')||ua.includes('CriOS/')?'Chrome':ua.includes('Safari/')?'Safari':'';return (mobile?'mobile':'desktop')+(os||br?' · '+[os,br].filter(Boolean).join(' '):'');}
+function stamp(ms){ms=Math.max(0,Math.round(ms||0));return String(Math.floor(ms/60000)).padStart(2,'0')+':'+String(Math.floor(ms%60000/1000)).padStart(2,'0')+'.'+String(ms%1000).padStart(3,'0');}
+const HOT=['error','reject','crash','worklet','console.error','decode-crash','join'];
+let bugCursor=null;
+function bugQuery(){const p=new URLSearchParams();p.set('state',$('#bstate').value);
+  for(const [k,id] of [['kind','#bkind'],['platform','#bplat'],['account','#bacct'],['version','#bver'],['signature','#bsig']]){const v=$(id).value.trim();if(v)p.set(k,v);}return p;}
+async function loadBugs(more){if(!more){bugCursor=null;loadBugSide();}
+  const p=bugQuery();if(more&&bugCursor)p.set('cursor',bugCursor);
+  const {reports,next}=await api('/api/bugs?'+p.toString());bugCursor=next;$('#bmore').disabled=!next;
+  const tb=$('#bbody');if(!more)clear(tb);if(!reports.length&&!more){tb.appendChild(emptyRow('Nothing matches.'));return;}
+  for(const r of reports){const tr=document.createElement('tr');tr.appendChild(cell(fmt(r.created_at),'muted'));
+    const k=cell(r.kind);if(r.kind!=='user')k.className='err';tr.appendChild(k);
+    tr.appendChild(cell((r.version||'').slice(0,12),'id'));tr.appendChild(cell(platLabel(r.mobile,r.ua),'muted'));
+    tr.appendChild(cell(r.account_id?(r.handle?'@'+r.handle:r.account_id.slice(0,8)+'…'):'—','muted'));
+    const what=cell(r.description||'(no description)');if(r.signature){const s=document.createElement('span');s.className='sub';s.textContent=r.signature;what.appendChild(s);}tr.appendChild(what);
+    tr.appendChild(cell(r.resolved?'resolved':'open',r.resolved?'muted':''));
+    const td=document.createElement('td');td.appendChild(btn('Open','act',()=>bugDetail(r.id)));tr.appendChild(td);tb.appendChild(tr);}}
+async function loadBugSide(){
+  api('/api/bugs/builds').then(({builds,daily})=>{const days=[];for(let i=13;i>=0;i--)days.push(new Date(Date.now()-i*86400000).toISOString().slice(0,10));
+    const bars='▁▂▃▄▅▆▇█';const row=k=>{const v=days.map(d=>daily.filter(x=>x.day===d&&(!k||x.kind===k)).reduce((s,x)=>s+x.n,0));const m=Math.max(1,...v);return v.map(n=>n?bars[Math.min(7,Math.floor(n/m*7.999))]:'·').join('')+'  '+v.reduce((a,b)=>a+b,0);};
+    $('#bdaily').textContent='per day      '+days[0].slice(5)+' to '+days[13].slice(5)+'\\nall          '+row(null)+'\\nuser         '+row('user')+'\\ncrash        '+row('crash')+'\\njoin-health  '+row('join-health');
+    // A spike: a build reporting at twice (or more) the median rate of the OTHER builds in view.
+    const rate=b=>b.n/Math.max(1,Math.min(14,(Date.now()-b.first)/86400000));
+    const medOthers=b=>{const o=builds.filter(x=>x!==b).map(rate).sort((x,y)=>x-y);return o.length?o[Math.floor(o.length/2)]:Infinity;};
+    const tb=$('#bbbody');clear(tb);if(!builds.length){tb.appendChild(emptyRow('No reports in 14 days.'));return;}
+    for(const b of builds){const tr=document.createElement('tr');const v=cell(b.version,'id');const r=rate(b);
+      if(b.n>=3&&r>=2*medOthers(b)){const t=document.createElement('span');t.className='tag bad';t.textContent='spike';v.appendChild(t);}tr.appendChild(v);
+      tr.appendChild(cell(fmt(b.first),'muted'));for(const x of [b.n,b.user,b.crash,b.join_health,b.open])tr.appendChild(cell(x,'num'));tr.appendChild(cell(r.toFixed(1),'num'));
+      const td=document.createElement('td');td.appendChild(btn('Show','act',()=>{$('#bver').value=b.version;$('#bstate').value='all';loadBugs(false);}));tr.appendChild(td);tb.appendChild(tr);}});
+  api('/api/bugs/crashes').then(({crashes})=>{const tb=$('#bcbody');clear(tb);if(!crashes.length){tb.appendChild(emptyRow('No crashes in 30 days.'));return;}
+    for(const c of crashes){const tr=document.createElement('tr');const sg=cell(c.signature,'id');if(Date.now()-c.first<86400000){const t=document.createElement('span');t.className='tag bad';t.textContent='new';sg.appendChild(t);}tr.appendChild(sg);
+      tr.appendChild(cell(c.sample||''));tr.appendChild(cell(c.n,'num'));tr.appendChild(cell(c.open,'num'));
+      const fl=cell(fmt(c.first),'muted');const s=document.createElement('span');s.className='sub';s.textContent=fmt(c.last);fl.appendChild(s);tr.appendChild(fl);
+      tr.appendChild(cell(c.builds+': '+(c.versions||'').split(',').map(x=>x.slice(0,8)).join(', '),'muted'));
+      const td=document.createElement('td');td.style.whiteSpace='nowrap';
+      td.appendChild(btn('List','act',()=>{$('#bkind').value='crash';$('#bsig').value=c.signature;$('#bstate').value='all';loadBugs(false);}));
+      if(c.open){td.appendChild(document.createTextNode(' '));td.appendChild(btn('Resolve all','act',async()=>{const n=prompt('Resolve all '+c.open+' open report(s) of '+c.signature+'. Note (e.g. the fix build):','');if(n===null)return;const r=await post('/api/bugs/resolve-signature',{signature:c.signature,note:n});if(r.ok)loadBugs(false);else alert('Failed: '+(r.error||''));}));}
+      tr.appendChild(td);tb.appendChild(tr);}});}
+async function bugDetail(id){const res=await api('/api/bugs/one?id='+encodeURIComponent(id));const r=res.report;if(!r){alert('Not found');return;}
+  const box=$('#bdetail');clear(box);box.classList.remove('hide');
+  const line=(label,val,cls)=>{const p=document.createElement('div');const b=document.createElement('b');b.textContent=label+' ';p.appendChild(b);const sp=document.createElement('span');if(cls)sp.className=cls;sp.textContent=val==null?'':String(val);p.appendChild(sp);box.appendChild(p);return p;};
+  const h=document.createElement('h4');h.style.marginTop='0';h.textContent=(r.kind==='user'?'User report':r.kind==='crash'?'Crash':'Join health')+' · '+fmt(r.created_at);box.appendChild(h);
+  line('Build',r.version,'rec');line('Id',r.id,'id');
+  if(r.signature){const p=line('Signature',r.signature,'rec');p.appendChild(document.createTextNode(' '));p.appendChild(btn('All with this signature','act',()=>{$('#bsig').value=r.signature;$('#bkind').value='';$('#bstate').value='all';loadBugs(false);}));}
+  line(r.kind==='user'?'Their words':'Message',r.description||'—');
+  let plat={};try{plat=JSON.parse(r.platform||'{}');}catch(e){}
+  line('Platform',platLabel(plat.mobile,plat.ua)+' · '+Object.entries(plat).filter(([k])=>k!=='ua').map(([k,v])=>k+' '+v).join(' · '));
+  if(plat.ua)line('User agent',plat.ua,'muted');
+  line('Route',r.url||'—','rec');
+  if(r.account_id){const p=line('Account',(r.email||'')+(r.handle?' @'+r.handle:'')+' · '+r.account_id);p.appendChild(document.createTextNode(' '));p.appendChild(btn('Account detail','act',()=>{showTab('users');accountDetail(r.account_id);}));}
+  else line('Account','anonymous','muted');
+  line('State',r.resolved?('resolved '+fmt(r.resolved_at)+' by '+(r.resolved_by||'?')):(r.resolved_by?'open (reopened by '+r.resolved_by+')':'open'));
+  if(r.resolve_note)line('Note',r.resolve_note);
+  const acts=document.createElement('div');acts.className='bar';acts.style.marginTop='8px';
+  acts.appendChild(btn(r.resolved?'Reopen':'Resolve','act',async()=>{const n=prompt((r.resolved?'Reopen':'Resolve')+' this report. Note:','');if(n===null)return;const x=await post('/api/bugs/resolve',{id:r.id,resolved:!r.resolved,note:n});if(x.ok){bugDetail(r.id);loadBugs(false);}else alert('Failed: '+(x.error||''));}));
+  acts.appendChild(btn('Close','act',()=>box.classList.add('hide')));box.appendChild(acts);
+  // The Settings-debug sections (engine / session / device), as they read on the device.
+  let secs=null;try{secs=JSON.parse(r.snapshot||'[]');}catch(e){}
+  if(!Array.isArray(secs)){const h4=document.createElement('h4');h4.textContent='Snapshot (truncated, raw)';box.appendChild(h4);const pre=document.createElement('pre');pre.className='raw';pre.textContent=r.snapshot||'';box.appendChild(pre);}
+  else for(const sec of secs){const d=document.createElement('details');d.open=secs.length<=4;const sm=document.createElement('summary');sm.textContent=(sec.title||'Section')+' ('+((sec.rows||[]).length)+')';d.appendChild(sm);
+    const t=document.createElement('table');t.className='kv';const tb=document.createElement('tbody');for(const row of (sec.rows||[])){const tr=document.createElement('tr');tr.appendChild(cell(row[0]));tr.appendChild(cell(row[1],'rec'));tb.appendChild(tr);}t.appendChild(tb);d.appendChild(t);box.appendChild(d);}
+  // The flight recorder: what the app did leading up to the report, oldest first.
+  let ev=null;try{ev=JSON.parse(r.events||'[]');}catch(e){}
+  const h5=document.createElement('h4');h5.textContent='Flight recorder'+(Array.isArray(ev)?' ('+ev.length+' events; the right column is time before the last one)':' (truncated, raw)');box.appendChild(h5);
+  if(!Array.isArray(ev)){const pre=document.createElement('pre');pre.className='raw';pre.textContent=r.events||'';box.appendChild(pre);}
+  else if(ev.length){const end=ev[ev.length-1].t||0;const wrap=document.createElement('div');wrap.style.maxHeight='420px';wrap.style.overflow='auto';const t=document.createElement('table');t.className='kv tl';const tb=document.createElement('tbody');
+    for(const e of ev){const tr=document.createElement('tr');const ch=String(e.ch||'');const rest=Object.entries(e).filter(([k])=>k!=='t'&&k!=='ch').map(([k,v])=>k+'='+(typeof v==='string'?v:JSON.stringify(v))).join(' ');
+      tr.appendChild(cell(stamp(e.t),'id'));const c=cell(ch,'rec');if(HOT.some(x=>ch.startsWith(x)))c.className='rec err';tr.appendChild(c);tr.appendChild(cell(rest,'muted'));tr.appendChild(cell('-'+((end-(e.t||0))/1000).toFixed(1)+' s','id'));tb.appendChild(tr);}
+    t.appendChild(tb);wrap.appendChild(t);box.appendChild(wrap);}
+  if(r.stem_trace){const h6=document.createElement('h4');h6.textContent='Stem trace';box.appendChild(h6);const pre=document.createElement('pre');pre.className='raw';pre.textContent=r.stem_trace;box.appendChild(pre);}
+  box.scrollIntoView({block:'start'});}
+for(const id of ['#bstate','#bkind','#bplat','#bacct','#bver','#bsig'])$(id).onchange=()=>loadBugs(false);
+$('#bmore').onclick=()=>loadBugs(true);
+$('#bclear').onclick=()=>{for(const id of ['#bkind','#bplat','#bacct','#bver','#bsig'])$(id).value='';$('#bstate').value='open';loadBugs(false);};
 async function delUser(id,label){if(!confirm('Delete account '+label+'? Removes their sessions, connections and syncs. Cannot be undone.'))return;const r=await api('/api/user/delete',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({userId:id})});if(r.ok){alert('Deleted');loadUsers();}else alert('Failed: '+(r.error||''));}
 async function setStatus(id,status,label){if(status==='banned'&&!confirm('Ban '+label+'? They are locked out everywhere and their sessions are dropped.'))return;const r=await api('/api/user/status',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({userId:id,status})});if(r.ok){alert(status==='banned'?'Banned':'Reactivated');}else alert('Failed: '+(r.error||''));}
 function parseId(s){s=(s||'').trim();if(/^[\\w-]{11}$/.test(s))return s;try{const u=new URL(s);if(u.hostname==='youtu.be')return u.pathname.slice(1,12);const v=u.searchParams.get('v');if(v)return v;const m=u.pathname.match(/\\/(?:shorts|embed|v|live)\\/([\\w-]{11})/);if(m)return m[1];}catch(e){}return null;}
@@ -248,8 +356,8 @@ async function loadStorage(){$('#storageout').textContent='Loading…';const s=a
   const out=$('#storageout');clear(out);out.appendChild(document.createTextNode('R2: '+fmtMB(tot)+' total · audio '+s.audio.count+' ('+fmtMB(s.audio.bytes)+') · stems '+s.stems.count+' ('+fmtMB(s.stems.bytes)+(models?': '+models:'')+') · meta '+s.meta.count+' '));
   for(const m of Object.keys(s.stemModels||{})){out.appendChild(btn('Purge '+m+' stems','act danger',async()=>{const c=prompt('Delete every cached stem made by "'+m+'"? Tracks re-separate on next use. Type the model name to confirm:','');if(c!==m)return;const r=await post('/api/storage/purge-stems',{model:m,confirm:c});if(r.ok){alert('Deleted '+r.deleted+' objects ('+fmtMB(r.bytes)+')');loadStorage();}else alert('Failed: '+(r.error||''));}));out.appendChild(document.createTextNode(' '));}}
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x===b));
-  ['community','takedowns','reports','users','usage','audit','identify','health','live'].forEach(s=>$('#'+s).classList.toggle('hide',s!==b.dataset.t));
-  if(b.dataset.t==='health')loadHealth();if(b.dataset.t==='live')loadLive();
+  ['community','takedowns','reports','users','usage','audit','identify','health','live','bugs'].forEach(s=>$('#'+s).classList.toggle('hide',s!==b.dataset.t));
+  if(b.dataset.t==='health')loadHealth();if(b.dataset.t==='bugs')loadBugs(false);if(b.dataset.t==='live')loadLive();
   if(b.dataset.t==='identify')loadIdent();
   if(b.dataset.t==='audit')loadAudit(false);
   if(b.dataset.t==='takedowns')loadTakedowns();if(b.dataset.t==='reports')loadReports();if(b.dataset.t==='users')loadUsers();if(b.dataset.t==='usage')loadPeriods();});

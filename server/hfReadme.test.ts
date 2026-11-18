@@ -1,4 +1,4 @@
-import { describe, test, expect } from "vitest";
+import { describe, test, it, expect } from "vitest";
 import { analysisReadme } from "./hfReadme";
 
 // ★ THE SENTENCE AND THE NUMBER IT DESCRIBES MUST NOT BE CHANGEABLE INDEPENDENTLY, which is the
@@ -84,5 +84,17 @@ describe("field coverage is stated against the total it was actually counted bes
     const md = analysisReadme({ tracks: 100, unlabelledLookups: 0, coverage: cov });
     expect(md).toMatch(/out of 100 rows:\n/);
     expect(md).not.toMatch(/changed during the export/);
+  });
+});
+
+describe("recording identifiers section", () => {
+  it("states the ISRC count beside the claim", () => {
+    const md = analysisReadme({ tracks: 200, unlabelledLookups: 0, coverage: null, identified: 50 });
+    expect(md).toMatch(/## Recording identifiers/);
+    expect(md).toMatch(/50 of 200 rows \(25%\) carry an ISRC/);
+  });
+  it("says nothing about identifiers it did not count", () => {
+    expect(analysisReadme({ tracks: 200, unlabelledLookups: 0, coverage: null })).not.toMatch(/Recording identifiers/);
+    expect(analysisReadme({ tracks: 200, unlabelledLookups: 0, coverage: null, identified: null })).not.toMatch(/Recording identifiers/);
   });
 });

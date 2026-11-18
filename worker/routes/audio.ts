@@ -12,7 +12,7 @@ import {
   sessionUser,
 } from "../shared";
 import { audioChunks, diagnoseAudio, diagnoseRelay, fetchCaptions, fetchMeta, makeRelayFetch, resolveAudio, type Fetcher } from "../../server/youtube";
-import { upsertCommunityTrack, getCachedCaptions, putCachedCaptions, getLyrics, putLyrics } from "../../server/db";
+import { upsertCommunityTrack, getCachedCaptions, putCachedCaptions, getLyrics, putLyrics, isTakenDown } from "../../server/db";
 import { allow, clientIp, cleanText, clampNum, sniffImage } from "../../server/security";
 
 // Where a pooled transcript's WORDS came from. "aligned"/"estimated"/"lrclib" = a real lyrics
@@ -124,6 +124,12 @@ export async function handleAudioRoutes(url: URL, req: Request, env: Env, ctx: E
             ...NO_CACHE,
           },
         });
+      }
+
+      // Stay-down: a video (or a recording it is known to carry) that was taken down is not fetched
+      // and cached again on the next play. 451 = Unavailable For Legal Reasons.
+      if (env.DB && (await isTakenDown(env.DB, v))) {
+        return json(451, { error: "removed after a rights complaint" });
       }
 
       // Cold cache → we're about to fetch from YouTube and write to R2. Rate-limit

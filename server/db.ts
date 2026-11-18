@@ -17,3 +17,4 @@ export * from "./db/userdata";
 export * from "./db/account";
 export * from "./db/notifications";
 export * from "./db/presence";
+export * from "./db/usage";

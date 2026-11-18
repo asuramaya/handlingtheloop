@@ -24,6 +24,8 @@ import { deckAccess } from "./App/deckAccess";
 import { pressLight, pressIntent, showPress } from "./components/hwPress";
 import { DEFAULT_POLICY as FOLLOW_POLICY, focusOf, fxKindOf, fxSlotOf, initialFocus, nextFocus, type Focus } from "./App/listenerFocus";
 import type { FxKind } from "@htl/audio";
+import { crossfadeGains } from "@htl/audio/crossfadeCurve";
+import { UsageMeter, newPlayId, sendUsage, usageRole, type UsageContext } from "@htl/usage";
 /** A phone guest whose stem build found nothing may try again after this long (ensureGuestStems). */
 const GUEST_STEMS_RETRY_MS = 15000;
 /** How long a listener's own touch on the board holds off following the host. */
@@ -985,6 +987,60 @@ function AppBody() {
   const ownLoad = useRef<Record<DeckId, OwnLoad | null>>({ A: null, B: null });
   const samplerPadsRef = useRef<{ snapshot: () => PadsSnapshot; apply: (p: PadsSnapshot | null) => void } | null>(null);
   const replayActiveRef = useRef(false);
+  // ★ THE USAGE METER (operator, 2026-11-17: "industry standard reporting for usage, improving the
+  // ledger details"). Once a second, each deck is asked whether anyone could HEAR it: playing, above
+  // the noise floor after its channel fader, let through by the crossfader, on a device whose sound
+  // is on (a muted room listener and a deck cued only in the headphones are not plays). The audible
+  // seconds go to the ledger (/api/usage) once a minute and when the page is hidden. Every device
+  // renders its own mix, so every device meters its own: a room of twenty is twenty listeners.
+  const usageRef = useRef<{
+    loaded: Record<DeckId, string | null>;
+    crossfade: number;
+    soundOn: boolean;
+    ctx: UsageContext;
+  } | null>(null);
+  useEffect(() => {
+    const meter = new UsageMeter(newPlayId);
+    let last = performance.now();
+    let lastFlush = last;
+    const tick = () => {
+      const t = performance.now();
+      const dt = (t - last) / 1000;
+      last = t;
+      const u = usageRef.current;
+      if (!u) return;
+      const g = crossfadeGains(u.crossfade);
+      const samples = (["A", "B"] as const).map((id) => {
+        const d = engine.deck(id);
+        const m = d.meterStereo();
+        const through = id === "A" ? g.A : g.B;
+        return {
+          deck: id,
+          videoId: u.loaded[id],
+          audible: u.soundOn && engine.masterVolume > 0 && d.playing && Math.max(m.l, m.r) > -60 && through > 0.03,
+          stems: d.hasStems,
+        };
+      });
+      meter.tick(dt, samples, u.ctx);
+      if (t - lastFlush >= 60_000) {
+        lastFlush = t;
+        sendUsage(meter.drain());
+      }
+    };
+    const iv = window.setInterval(tick, 1000);
+    const flushNow = () => sendUsage(meter.drain(), true);
+    const onVis = () => {
+      if (document.visibilityState === "hidden") flushNow();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("pagehide", flushNow);
+    return () => {
+      window.clearInterval(iv);
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("pagehide", flushNow);
+      flushNow();
+    };
+  }, [engine]);
   const publishRev = useRef(0);
   // P2 (snapshot/restore across a rig visit): `homeAdoptAt` = when applyRoomSnapshot last
   // adopted a real board (so the return-home logic can tell "the rig's live state already
@@ -3012,6 +3068,26 @@ function AppBody() {
   // Re-stomping a controller's live edits is prevented by the per-videoId reconcile dedupe.
   snapFollowRef.current = (room.enabled && !room.isAnchor) || replay.active;
   replayActiveRef.current = replay.active; // a replay's snapshots are exempt from rev ordering
+  // The usage meter's view of this render (read by its 1 s tick below, never a dependency).
+  usageRef.current = {
+    loaded,
+    crossfade,
+    soundOn: !room.enabled || room.listening || replay.active,
+    ctx: {
+      role: usageRole({
+        replaying: replay.active,
+        inRoom: room.enabled,
+        host: room.host,
+        controlling: room.controlling,
+        publicListener: !!room.listeningTo,
+      }),
+      room: replay.active
+        ? null
+        : (room.listeningTo ?? room.jammingWith ?? (room.enabled ? (me?.user?.handle ?? null) : null)),
+      setId: replay.setId,
+      source: "youtube",
+    },
+  };
   // Locked out of driving (a watch-only listener, OR replay is driving the decks) → block the
   // keys + show the overlay. During replay the user must not fight the recipe.
   lockedRef.current = (room.enabled && !room.controlling) || replay.active;

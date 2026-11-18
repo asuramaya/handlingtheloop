@@ -20,6 +20,7 @@ import {
   validateHandle,
 } from "./security";
 import * as devStore from "./devStore";
+import { parseUsageBatch } from "./db/usage";
 
 // The PUBLIC face of the dev user (mirrors publicIdentity() in server/accounts.ts).
 function devPublicIdentity(u: devStore.DevUser) {
@@ -727,6 +728,17 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
           connections: [],
           topTracks: await devStore.topTracks(12),
         });
+        return true;
+      }
+      // The usage ledger lives in D1 (server/db/usage.ts); the vite dev server has none, so it
+      // accepts and counts the batch the same way the Worker validates it, and stores nothing.
+      case "/api/usage": {
+        if (req.method !== "POST") {
+          sendJson(res, 405, { error: "POST only" });
+          return true;
+        }
+        const recorded = parseUsageBatch(await readJsonBody(req)).length;
+        sendJson(res, 200, { ok: true, recorded });
         return true;
       }
       case "/api/me/play": {

@@ -75,6 +75,9 @@ import {
   userByHandle,
   listConnections,
   logUserPlay,
+  ensureUsageTable,
+  parseUsageBatch,
+  recordUsage,
   putUserSettings,
   saveConnection,
   setUserHandle,
@@ -858,6 +861,38 @@ export async function handleAccountRoute(url: URL, req: Request, env: AccountEnv
         thumbnail: b.thumbnail?.slice(0, 400),
       });
       return json(200, { ok: true });
+    }
+
+    // ★ THE USAGE LEDGER (operator, 2026-11-17: "industry standard reporting for usage, improving the
+    // ledger details"). Devices report the seconds each deck was actually AUDIBLE, as deltas keyed by
+    // a play id (src/htl/usage). Signed-out listeners count too: a room's crowd is mostly anonymous,
+    // and an anonymous play is still a play a rights holder is owed for. They are keyed by an opaque
+    // per-device id hashed here, never by IP. sendBeacon posts text/plain, so the body is parsed
+    // from text rather than trusting the content type.
+    case "/api/usage": {
+      if (req.method !== "POST") return json(405, { error: "POST only" });
+      if (!env.DB) return json(200, { ok: true, recorded: 0 });
+      let body: unknown = null;
+      try {
+        body = JSON.parse(await req.text());
+      } catch {
+        return json(400, { error: "bad body" });
+      }
+      const deltas = parseUsageBatch(body);
+      if (!deltas.length) return json(200, { ok: true, recorded: 0 });
+      const user = await currentUser(env, req);
+      let listener = user?.id ?? null;
+      if (!listener) {
+        const dev = (body as { device?: unknown }).device;
+        if (typeof dev !== "string" || !/^[A-Za-z0-9_-]{16,64}$/.test(dev)) return json(400, { error: "no listener" });
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`htl-usage:${dev}`));
+        listener = "dev:" + [...new Uint8Array(digest).slice(0, 12)].map((b) => b.toString(16).padStart(2, "0")).join("");
+      }
+      if (!(await allow(env.RL_WRITE, `usage:${clientIp(req)}`))) return json(429, { error: "slow down" });
+      const country = (req as unknown as { cf?: { country?: string } }).cf?.country ?? req.headers.get("cf-ipcountry");
+      await ensureUsageTable(env.DB);
+      const recorded = await recordUsage(env.DB, listener, country ?? null, deltas);
+      return json(200, { ok: true, recorded });
     }
 
     // Cross-device UI settings sync (the @htl Settings blob). GET pulls the stored

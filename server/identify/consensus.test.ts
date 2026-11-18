@@ -14,6 +14,17 @@ describe("evidence", () => {
   it("halves a variant the upload did not ask for", () => {
     expect(evidence(hint, c({ title: "One More Time (Live)" }))).toBeLessThan(0.5);
   });
+  it("reads an 'Artists - Title w/ guests' upload title the way the catalogue names it", () => {
+    // Measured on the production queue: 0.37 against the right recording before this reading.
+    const h = { title: "Bruno Mars, Anderson .Paak, Silk Sonic - After Last Night w/ Thundercat & Bootsy [Official Audio]", artist: "Bruno Mars", duration: 250 };
+    const right = c({ isrc: "USAT22103103", title: "After Last Night (with Thundercat & Bootsy Collins)", artist: "Bruno Mars", duration: 249 });
+    expect(evidence(h, right)).toBeGreaterThan(0.6);
+    expect(evidence(h, c({ isrc: "USAT22103103", title: "Leave The Door Open", artist: "Bruno Mars", duration: 242 }))).toBeLessThan(0.45);
+  });
+  it("does not strip a bare 'with' that is part of the title", () => {
+    const h = { title: "Stay With Me", artist: "Sam Smith", duration: 172 };
+    expect(evidence(h, c({ title: "Stay", artist: "Sam Smith", duration: 172 }))).toBeLessThan(evidence(h, c({ title: "Stay With Me", artist: "Sam Smith", duration: 172 })));
+  });
   it("takes AcoustID's acoustic score as the base", () => {
     expect(evidence(hint, c({ source: "acoustid", sourceScore: 0.95 }))).toBeGreaterThan(0.9);
     expect(evidence(hint, c({ source: "acoustid", sourceScore: 0.3 }))).toBeLessThan(0.35);

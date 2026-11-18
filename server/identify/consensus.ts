@@ -74,10 +74,12 @@ export function cleanIsrcCode(v: string | null | undefined): string | null {
 /** One candidate's evidence weight for this upload. */
 export function evidence(hint: IdHint, c: IdCandidate): number {
   if (c.source === "manual") return 1;
-  const names = matchScore(
-    { title: hint.title, artist: hint.artist, duration: hint.duration ?? 0 },
-    { title: c.title, artist: c.artist, duration: c.duration ?? 0 },
-  );
+  const cand = { title: stripCredit(c.title), artist: c.artist, duration: c.duration ?? 0 };
+  // The upload's names read two ways, and the better reading counts: as given, and as YouTube's
+  // "Artist(s) - Title w/ guests" with the credit tail dropped (measured on the production queue:
+  // "Bruno Mars, Anderson .Paak, Silk Sonic - After Last Night w/ Thundercat & Bootsy" scored 0.37
+  // against the right recording, "After Last Night (with Thundercat & Bootsy Collins)").
+  const names = Math.max(...hintReadings(hint).map((h) => matchScore(h, cand)));
   if (c.source === "acoustid") {
     // The fingerprint heard the audio; names only temper it (a compilation can carry the wrong
     // credits, never the wrong waveform).
@@ -92,6 +94,22 @@ export function evidence(hint: IdHint, c: IdCandidate): number {
   // the qualifier was invisible (measured: a remix of "Closer" contested the original).
   if (extraQualifier(hint.title, c.title)) return names * SOURCE_WEIGHT[c.source] * 0.7;
   return names * SOURCE_WEIGHT[c.source];
+}
+
+/** A bare credit tail after the title ("w/ X", "feat. X", "ft X", "featuring X"). Bracketed credits
+ *  are already ignored by match.ts; a bare "with" is NOT stripped, it is part of too many titles
+ *  ("Stay With Me"). */
+const CREDIT_TAIL = /\s+(?:w\/|feat\.?|ft\.?|featuring)\s.*$/i;
+function stripCredit(title: string): string {
+  return (title || "").replace(CREDIT_TAIL, "").trim() || title;
+}
+function hintReadings(hint: IdHint): { title: string; artist: string; duration: number }[] {
+  const d = hint.duration ?? 0;
+  const out = [{ title: hint.title, artist: hint.artist, duration: d }];
+  const m = (hint.title || "").match(/^(.+?)\s[-–—]\s(.+)$/);
+  if (m) out.push({ title: stripCredit(m[2]), artist: m[1], duration: d });
+  else if (CREDIT_TAIL.test(hint.title || "")) out.push({ title: stripCredit(hint.title), artist: hint.artist, duration: d });
+  return out;
 }
 
 const QUALIFIER = /\(([^)]*)\)|\[([^\]]*)\]|\s[-–—]\s(.+)$/g;

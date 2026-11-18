@@ -1,6 +1,7 @@
 // Rights notices (migration 0037): the record behind each takedown, its counter-notice, and the
 // restore that lifts it. Also the repeat-offender view: who keeps playing removed recordings.
 import { type D1Database, now } from "./core";
+import { onceFor } from "./once";
 
 export const NOTICE_STATUSES = ["open", "actioned", "countered", "restored", "rejected"] as const;
 export type NoticeStatus = (typeof NOTICE_STATUSES)[number];
@@ -29,6 +30,7 @@ export interface Notice {
 }
 
 export async function ensureNotices(db: D1Database): Promise<void> {
+  if (onceFor(db, "ensureNotices")) return;
   await db
     .prepare(
       `CREATE TABLE IF NOT EXISTS rights_notices (

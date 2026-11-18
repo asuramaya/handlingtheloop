@@ -1,5 +1,6 @@
 // Admin: takedown audit + account control.
 import { type D1Database, now } from "./core";
+import { onceFor } from "./once";
 import { purgeAccount } from "./account";
 
 export interface Takedown {
@@ -16,6 +17,7 @@ export interface Takedown {
 
 /** The `isrc` (0031), `notice_id` and `lifted_at` (0037) columns on DBs that predate them. */
 async function ensureTakedownIsrc(db: D1Database): Promise<void> {
+  if (onceFor(db, "ensureTakedownIsrc")) return;
   for (const col of ["isrc TEXT", "notice_id INTEGER", "lifted_at INTEGER"]) {
     try {
       await db.prepare(`ALTER TABLE takedowns ADD COLUMN ${col}`).run();

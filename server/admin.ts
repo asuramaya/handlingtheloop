@@ -40,7 +40,7 @@ import {
   insertReport,
   reportKey,
 } from "./db";
-import { aggregateUsage, dsrfReport, forLabel, listenersByCountry, listenersByCountryFromRecordings, usageByLabel, usageCsv, type RecordingUsage } from "./usageReport";
+import { aggregateUsage, dsrfReport, forLabel, listenersByCountry, listenersByCountryFromRecordings, usageByLabel, usageCsv, validateDsrf, type RecordingUsage } from "./usageReport";
 import { deezerRecordingFacts } from "./identify/sources";
 import { cleanIsrcCode } from "./identify/consensus";
 import { type AccessEnv, verifyAccess } from "./access";
@@ -461,6 +461,16 @@ export async function handleAdmin(req: Request, env: AdminEnv, _ctx: ExecutionCo
       });
     }
     return json(400, { error: "format is csv or dsrf" });
+  }
+  // The DSRF file for a month (or one label's slice), checked against DDEX's published definitions:
+  // what a recipient's validator would reject, and what this service cannot supply yet.
+  if (req.method === "GET" && p === "/api/usage/dsrf-check") {
+    const sub = new URL(url.toString());
+    sub.pathname = "/api/usage/export";
+    sub.searchParams.set("format", "dsrf");
+    const res = await handleAdmin(new Request(sub.toString(), { headers: req.headers }), env, _ctx);
+    if (!res.ok) return json(res.status, { error: "could not build the DSRF file" });
+    return json(200, validateDsrf(await res.text()));
   }
   if (req.method === "GET" && p === "/api/usage/anomalies") {
     const period = url.searchParams.get("period") || new Date().toISOString().slice(0, 7);

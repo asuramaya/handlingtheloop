@@ -1,5 +1,6 @@
 // Rights-holder facts per recording (migration 0036): who to report a recording's usage to.
 import { type D1Database, now } from "./core";
+import { onceFor } from "./once";
 
 export interface RecordingMeta {
   isrc: string;
@@ -12,6 +13,7 @@ export interface RecordingMeta {
 }
 
 export async function ensureRecordingMeta(db: D1Database): Promise<void> {
+  if (onceFor(db, "ensureRecordingMeta")) return;
   await db
     .prepare(
       `CREATE TABLE IF NOT EXISTS recording_meta (

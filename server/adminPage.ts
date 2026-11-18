@@ -79,12 +79,13 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}.sub{display:bl
     <div class=bar>
       <select id=period></select>
       <a class=act id=csv href=#>Download CSV</a>
-      <a class=act id=dsrf href=# title="DDEX DSRF-shaped flat file. Not validated against DDEX Part 8: check before sending to a licensor.">Download DSRF-shaped TSV</a>
+      <a class=act id=dsrf href=# title="DDEX DSRF, UGC profile 1.4 (record types from Part 8 v1.4), checked against DDEX's published definitions">Download DSRF</a>
       <button class=act id=uclose>Close month</button>
       <button class="act danger hide" id=ucompact title="Roll this closed month's raw ledger rows into monthly totals and delete them">Compact raw rows</button>
       <label class=muted><input type=checkbox id=ulive> live ledger</label>
     </div>
     <div id=uclosed class=muted style=margin-bottom:6px></div>
+    <div id=udsrf class=muted style=margin-bottom:6px></div>
     <div id=utotals class=muted style=margin-bottom:10px></div>
     <details id=rights style=margin-bottom:8px><summary>Rights holders (one report per label)</summary>
       <div class=bar style=margin-top:8px><button class=act id=lenrich>Fill missing labels</button><span id=lcov class=muted></span></div>
@@ -171,6 +172,7 @@ async function loadUsage(){const period=$('#period').value;if($('#anom').open)lo
   if(!(labels||[]).length)lb.appendChild(emptyRow('No usage this month.'));
   api('/api/labels/coverage').then(c=>{$('#lcov').textContent=c.labelled+' of '+c.isrcs+' identified recordings have a label';});
   const ended=period<new Date().toISOString().slice(0,7);
+  api('/api/usage/dsrf-check?period='+period+lv).then(v=>{$('#udsrf').textContent='DSRF check: '+(v.errors&&v.errors.length?v.errors.length+' problem(s): '+v.errors.slice(0,3).join('; '):'valid against DDEX UGC profile 1.4')+(v.known&&v.known.length?' · still needed: '+v.known.join('; '):'');});
   $('#uclose').textContent=closed?'Reissue…':'Close month';$('#ucompact').classList.toggle('hide',!closed);$('#uclose').disabled=!ended&&!closed;
   $('#uclosed').textContent=closed?('Closed v'+closed.version+' on '+fmt(closed.closedAt)+' by '+closed.by+(closed.reason?' ('+closed.reason+')':'')+' · frozen: these numbers and downloads are the report of record · sha256 '+closed.sha256.json.slice(0,16)+'…'):(ended?'Open: computed live from the ledger. Close it to freeze the report of record.':'Current month: open until it ends.');
   $('#utotals').textContent=t.plays+' plays ('+t.shortPlays+' under 30 s) · '+hms(t.seconds)+' heard · '+t.listeners+' listeners · '+t.recordings+' recordings · '+t.countries+' territories · '+(t.seconds?Math.round(t.identifiedSeconds/t.seconds*100):0)+'% of heard time identified by ISRC';

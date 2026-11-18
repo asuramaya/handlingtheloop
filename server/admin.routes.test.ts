@@ -170,9 +170,11 @@ describe("rights holders", () => {
     expect(csv.text).toContain("Ninja Tune");
     const dsrf = await call("GET", `/api/usage/export?period=${period}&format=dsrf&label=Ninja%20Tune`);
     const head = dsrf.text.split("\n")[0].split("\t");
-    expect(head[head.length - 1]).toBe("Ninja Tune"); // addressed to the rights holder
-    expect(dsrf.text.split("\n").filter((l: string) => l.startsWith("AS02"))).toHaveLength(1);
-    expect(dsrf.text.split("\n").find((l: string) => l.startsWith("SY02"))!.split("\t")[9]).toBe("1"); // GB listeners
+    expect(head[14]).toBe("Ninja Tune"); // RecipientName: addressed to the rights holder
+    expect(dsrf.text.split("\n").filter((l: string) => l.startsWith("AS02.04"))).toHaveLength(1);
+    expect(dsrf.text.split("\n").find((l: string) => l.startsWith("SY02.04"))!.split("\t")[9]).toBe("1"); // GB listeners
+    const check = (await call("GET", `/api/usage/dsrf-check?period=${period}&label=Ninja%20Tune`)).body;
+    expect(check).toEqual({ errors: [], known: ["HEAD cell 11 SenderPartyId: needs a registered DDEX Party ID (DPID)"] });
 
     // A label set by hand is not overwritten by a later automatic fill.
     await call("POST", "/api/labels/set", { isrc: "GBCFB1700229", label: "Ninja Tune Ltd (manual)" });

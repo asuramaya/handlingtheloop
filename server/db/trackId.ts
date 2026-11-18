@@ -10,12 +10,14 @@
 // said so), 'review' (candidates await a human), 'none' (nothing found), 'original' / 'mix'
 // (an admin marked it as having no catalogue recording: an original upload or a DJ mix).
 import { type D1Database, now } from "./core";
+import { onceFor } from "./once";
 import type { IdentifyResult } from "../identify/engine";
 import { upsertRecordingMeta } from "./recordingMeta";
 
 export const NO_RECORDING_KINDS = ["original", "mix"] as const;
 
 export async function ensureTrackIdColumns(db: D1Database): Promise<void> {
+  if (onceFor(db, "ensureTrackIdColumns")) return;
   for (const col of [
     "confidence REAL",
     "method TEXT",

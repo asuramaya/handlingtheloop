@@ -5,6 +5,7 @@
 // builders in server/usageReport.ts. The rows are the billing meter for any future licence, so
 // the write path is strict about shape and lenient about nothing.
 import { type D1Database, now } from "./core";
+import { onceFor } from "./once";
 import { getIdentitiesByIds } from "./analysis";
 import { ensureRecordingMeta } from "./recordingMeta";
 import { ensureTrackIdColumns } from "./trackId";
@@ -96,6 +97,7 @@ const COLS = 13; // usage_events columns written per row (D1 caps a statement at
 const ROWS_PER_INSERT = Math.floor(100 / COLS);
 
 export async function ensureUsageTable(db: D1Database): Promise<void> {
+  if (onceFor(db, "ensureUsageTable")) return;
   await db
     .prepare(
       `CREATE TABLE IF NOT EXISTS usage_events (

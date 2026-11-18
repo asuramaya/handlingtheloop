@@ -3,6 +3,7 @@
 // deletions, report resolutions, identity edits, month closes and purges left no trace at all.
 // Append-only: there is no route that edits or deletes a row.
 import { type D1Database, now } from "./core";
+import { onceFor } from "./once";
 
 export interface AdminAction {
   id: number;
@@ -14,6 +15,7 @@ export interface AdminAction {
 }
 
 export async function ensureAdminLog(db: D1Database): Promise<void> {
+  if (onceFor(db, "ensureAdminLog")) return;
   await db
     .prepare(
       `CREATE TABLE IF NOT EXISTS admin_actions (

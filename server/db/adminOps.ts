@@ -2,6 +2,7 @@
 // health dashboard, and ledger retention. Read-mostly; every write is a single, audited action in
 // server/adminOps.ts.
 import type { D1Database } from "./core";
+import { onceFor } from "./once";
 import { now } from "./core";
 
 async function all<T>(db: D1Database, sql: string, ...binds: unknown[]): Promise<T[]> {
@@ -239,6 +240,7 @@ export async function healthSnapshot(db: D1Database, days = 30): Promise<Health>
 // --- retention -------------------------------------------------------------------------------------
 
 export async function ensureUsageMonthly(db: D1Database): Promise<void> {
+  if (onceFor(db, "ensureUsageMonthly")) return;
   await db
     .prepare(
       `CREATE TABLE IF NOT EXISTS usage_monthly (

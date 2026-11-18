@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MAX_DELTA_SECONDS, parseUsageBatch, periodOf, type UsagePlay } from "./db/usage";
-import { aggregateUsage, dsrfReport, isoDuration, listenersByCountry, usageCsv } from "./usageReport";
+import { aggregateUsage, dsrfReport, isoDuration, listenersByCountry, usageCsv, validateDsrf } from "./usageReport";
 
 const play = (o: Partial<UsagePlay>): UsagePlay => ({
   playId: "p1", videoId: "aaaaaaaaaaa", isrc: null, mbid: null, title: "Song", artist: "Artist", duration: 200, label: null,
@@ -85,43 +85,60 @@ describe("usageCsv", () => {
   });
 });
 
-describe("dsrfReport", () => {
+describe("dsrfReport (DDEX DSRF UGC profile 1.4)", () => {
   const plays = [
     play({ playId: "a", isrc: "USRC17607839", seconds: 100, country: "US" }),
     play({ playId: "b", isrc: "USRC17607839", seconds: 100, country: "US", listener: "u9" }),
     play({ playId: "c", videoId: "unknown-333", seconds: 20, country: "DE" }),
+    play({ playId: "d", isrc: "USRC17607839", seconds: 60, country: null }),
   ];
   const { recordings } = aggregateUsage("2026-11", plays);
   const out = dsrfReport(recordings, listenersByCountry(plays), {
     period: "2026-11", messageId: "M1", createdAt: new Date("2026-12-01T10:00:00Z"), senderName: "HTL",
   });
   const lines = out.trim().split("\n").map((l) => l.split("\t"));
-  it("frames the file with HEAD and a FOOT whose counts match", () => {
-    expect(lines[0].slice(0, 4)).toEqual(["HEAD", "dsrf/1.3/1.4.1/1.4", "UserGeneratedContentProfile", "1.0"]);
-    expect(lines[0][8]).toBe("2026-11-01");
-    expect(lines[0][9]).toBe("2026-11-30");
-    const foot = lines[lines.length - 1];
-    expect(foot[0]).toBe("FOOT");
-    expect(Number(foot[1])).toBe(lines.length);
-    expect(Number(foot[3])).toBe(lines.filter((l) => l[0] === "SY02").length);
-    expect(Number(foot[4])).toBe(lines.filter((l) => l[0] === "AS02").length);
+  const recs = (t: string) => lines.filter((l) => l[0] === t);
+  it("passes the validator built from DDEX's definitions, except the DPID we do not have yet", () => {
+    const v = validateDsrf(out);
+    expect(v.errors).toEqual([]);
+    expect(v.known).toEqual(["HEAD cell 11 SenderPartyId: needs a registered DDEX Party ID (DPID)"]);
+  });
+  it("writes each record with exactly DDEX's cell count, in DDEX's record types", () => {
+    expect(recs("HEAD")[0]).toHaveLength(16);
+    expect(recs("HEAD")[0].slice(0, 4)).toEqual(["HEAD", "dsrf/1.3/1.4.1/1.4", "UGCProfile", "1.4"]);
+    expect(recs("HEAD")[0].slice(8, 10)).toEqual(["2026-11-01", "2026-11-30"]);
+    for (const r of recs("SY02.04")) expect(r).toHaveLength(25);
+    for (const r of recs("AS02.04")) expect(r).toHaveLength(25);
+    for (const r of recs("SU03.03")) expect(r).toHaveLength(12);
+    expect(recs("FOOT")[0]).toHaveLength(6);
+  });
+  it("counts the # header lines in FOOT, as DDEX's own sample does", () => {
+    expect(Number(recs("FOOT")[0][1])).toBe(lines.length);
+    expect(lines.some((l) => l[0] === "#SU03.03")).toBe(true);
+  });
+  it("folds an unknown country into Worldwide, a valid DSRF territory", () => {
+    expect(recs("SY02.04").map((r) => r[6])).toEqual(["DE", "US", "Worldwide"]);
   });
   it("reports the unidentified recording too, keyed by its source", () => {
-    const as = lines.filter((l) => l[0] === "AS02");
-    expect(as.map((l) => l[3])).toEqual(["USRC17607839", "yt:unknown-333"]);
-    expect(as[0][9]).toBe("PT0H3M20S");
+    expect(recs("AS02.04").map((l) => [l[3], l[4]])).toEqual([["isrc:USRC17607839", "USRC17607839"], ["yt:unknown-333", ""]]);
+    expect(recs("AS02.04")[0][9]).toBe("PT0H3M20S");
   });
-  it("puts payable streams in SU02 against the right territory summary", () => {
-    const sy = Object.fromEntries(lines.filter((l) => l[0] === "SY02").map((l) => [l[6], l[1]]));
-    const su = lines.filter((l) => l[0] === "SU02");
-    expect(su).toHaveLength(1); // the 20 s German listen is not a payable stream
-    expect(su[0][2]).toBe(sy.US);
-    expect(su[0][7]).toBe("2");
+  it("puts payable streams in SU03.03 against the right territory summary, with playback time", () => {
+    const sy = Object.fromEntries(recs("SY02.04").map((l) => [l[6], l[1]]));
+    const su = recs("SU03.03");
+    expect(su.map((l) => [l[2], l[5], l[11]])).toEqual([[sy.US, "2", "PT0H3M20S"], [sy.Worldwide, "1", "PT0H1M0S"]]); // the 20 s German listen is not a payable stream
+    expect(su[0][10]).toBe("false"); // no licence obliges royalties yet
   });
   it("never lets a title break a record", () => {
     const { recordings: rs } = aggregateUsage("2026-11", [play({ title: "a\tb\nc" })]);
     const txt = dsrfReport(rs, {}, { period: "2026-11", messageId: "x", createdAt: new Date(0), senderName: "s" });
-    expect(txt.trim().split("\n").every((l) => /^(HEAD|SY02|AS02|SU02|FOOT)\t/.test(l))).toBe(true);
+    expect(validateDsrf(txt).errors).toEqual([]);
+  });
+  it("catches a broken file", () => {
+    const bad = out.replace("SU03.03\tB1", "SU03.03\tB9").replace(/FOOT\t\d+/, "FOOT\t3");
+    const e = validateDsrf(bad).errors.join(" | ");
+    expect(e).toContain("outside its block");
+    expect(e).toContain("NumberOfLinesInFile");
   });
 });
 

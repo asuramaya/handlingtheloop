@@ -1,5 +1,6 @@
 // Closed monthly usage reports (migration 0035). See the migration for why a month is frozen.
 import { type D1Database, now } from "./core";
+import { onceFor } from "./once";
 
 export interface ClosedReport {
   period: string;
@@ -14,6 +15,7 @@ export interface ClosedReport {
 }
 
 export async function ensureUsageReports(db: D1Database): Promise<void> {
+  if (onceFor(db, "ensureUsageReports")) return;
   await db
     .prepare(
       `CREATE TABLE IF NOT EXISTS usage_reports (

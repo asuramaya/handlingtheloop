@@ -648,8 +648,15 @@ export const GRID_FORMAT_EPOCH = 1;
  *        label (Phase 3 — segment-similarity block clustering off the same SSM).
  *    4 = + perceptual `energy` (trackEnergy): drive + brightness + folded pace, 0..1. Drives the
  *        auto-mix energy arc. A v3 row is still a perfectly good grid, so the loader keeps it and
- *        simply has no energy for that track until something re-analyses it. */
-export const ANALYSIS_VERSION = 4;
+ *        simply has no energy for that track until something re-analyses it.
+ *    5 = beats where the kicks are, to the millisecond (operator, 2026-11-18: "sync has problems with
+ *        phasing and alignment … the grid problems are obvious"): a beat is stamped at its analysis
+ *        window's CENTRE (v4 stamped the start: every line −23 ms early), refined to the attack on a
+ *        0.67 ms envelope (v4 sat on a 21.3 ms lattice: ±11 ms per beat, independent on two tracks),
+ *        and moved onto the kicks when the tracker locked the off-beat hats/bass (beats.onTheKick).
+ *        A v4 grid is NOT good enough to reuse: it disagrees with a v5 grid by ~23 ms on every beat,
+ *        so a v4 deck synced to a v5 deck would flam by that much. Hence the bump. */
+export const ANALYSIS_VERSION = 5;
 
 /** Serialize a Beatgrid to a compact JSON string for the crowdsourced analysis cache. The dynamic
  *  `beats`/`phrases` are Float32Arrays, which JSON.stringify mangles into `{0:..,1:..}` objects —

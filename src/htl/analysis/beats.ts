@@ -109,7 +109,7 @@ function buildChromaBinMap(fftSize: number, sr: number): Int8Array {
  *  second FFT pass, just one more accumulation per bin using a precomputed bin→pitch-class map. */
 function onsetEnvelope(
   buffer: AudioLike,
-): { env: Float32Array; lowEnv: Float32Array; loudEnv: Float32Array; chroma: Float32Array; envRate: number } | null {
+): { env: Float32Array; lowEnv: Float32Array; loudEnv: Float32Array; chroma: Float32Array; envRate: number; sig: Float32Array; sr: number } | null {
   const { sig, sr } = decimateMono(buffer);
   const n = sig.length;
   if (n < FFT_SIZE * 4) return null;
@@ -192,7 +192,53 @@ function onsetEnvelope(
   const std = Math.sqrt(varSum / frames) || 1;
   for (let f = 0; f < frames; f++) env[f] /= std;
 
-  return { env, lowEnv, loudEnv, chroma, envRate };
+  return { env, lowEnv, loudEnv, chroma, envRate, sig, sr };
+}
+
+/** Low-band onset strength at a frame: the largest of the frame and its neighbours. */
+function lowAt(lowEnv: Float32Array, f: number): number {
+  let s = 0;
+  for (let d = -1; d <= 1; d++) {
+    const j = f + d;
+    if (j >= 0 && j < lowEnv.length && lowEnv[j] > s) s = lowEnv[j];
+  }
+  return s;
+}
+
+/** How much more low-band (kick) onset the OFF-beats carry than the beats, as a ratio. */
+export function offbeatKickRatio(lowEnv: Float32Array, beatFrames: number[]): number {
+  const m = beatFrames.length;
+  if (m < 8) return 0;
+  let on = 0;
+  let off = 0;
+  for (let i = 0; i + 1 < m; i++) {
+    on += lowAt(lowEnv, beatFrames[i]);
+    off += lowAt(lowEnv, Math.round((beatFrames[i] + beatFrames[i + 1]) / 2));
+  }
+  return on > 0 ? off / on : off > 0 ? Infinity : 0;
+}
+
+/** ★ THE BEAT IS WHERE THE KICK IS, NOT THE HI-HAT (operator, 2026-11-18: "the grid problems are
+ *  obvious"). The tracker scores full-band flux, where an open hat on every off-beat (broadband
+ *  noise across hundreds of bins) can outvote a kick (a handful of low bins). Measured on a kick +
+ *  off-beat hat + bass clip at 124 BPM: the whole grid landed on the hats, +219 ms, exactly half a
+ *  beat late; on a pair, the other track's kicks then sync to this track's hats. The low band
+ *  (sub-150 Hz, already computed for the downbeat) says where the kicks are: when the half-way
+ *  points between the tracked beats carry clearly more of it than the beats do, the grid is moved
+ *  onto them. Measured off/on ratios (gridAccuracy.test): 0 on a bare kick, ~100 with the grid on
+ *  the hats, 1.34 with the grid on a trance-style off-beat bass pluck (which also sits in the low
+ *  band). A correct grid over that same bass reads 1/1.34 = 0.75, so 1.25 flips the wrong one and
+ *  leaves the right one alone; a pair too close to call (≈ 1) is left as tracked. */
+export const OFFBEAT_KICK_FLIP = 1.25;
+function onTheKick(lowEnv: Float32Array, beatFrames: number[]): number[] {
+  const m = beatFrames.length;
+  if (offbeatKickRatio(lowEnv, beatFrames) <= OFFBEAT_KICK_FLIP) return beatFrames;
+  const out = new Array<number>(m);
+  for (let i = 0; i < m; i++) {
+    const step = i + 1 < m ? beatFrames[i + 1] - beatFrames[i] : beatFrames[i] - beatFrames[i - 1];
+    out[i] = Math.round(beatFrames[i] + step / 2);
+  }
+  return out;
 }
 
 /** Estimate the 4/4 downbeat phase: the beat offset (0..beatsPerBar-1) whose beats
@@ -497,7 +543,8 @@ export function detectBeats(buffer: AudioLike): Beatgrid | null {
   const bpm0 = estimateTempo(onset.env, onset.envRate);
   if (!bpm0) return null;
 
-  const frameBeats = trackBeats(onset.env, onset.envRate, bpm0);
+  const tracked = trackBeats(onset.env, onset.envRate, bpm0);
+  const frameBeats = onTheKick(onset.lowEnv, tracked);
   if (frameBeats.length < 2) {
     // DP failed (very short / percussive-sparse) — fall back to a uniform grid at
     // the estimated tempo, phased to the global onset comb.
@@ -505,7 +552,7 @@ export function detectBeats(buffer: AudioLike): Beatgrid | null {
   }
 
   const beats = new Float32Array(frameBeats.length);
-  for (let i = 0; i < frameBeats.length; i++) beats[i] = frameBeats[i] / onset.envRate;
+  for (let i = 0; i < frameBeats.length; i++) beats[i] = refineBeat(onset.sig, onset.sr, frameTime(frameBeats[i], onset.envRate));
 
   const { firstBeat, interval } = fitConstantGrid(beats);
   const safeInterval = interval > 0.05 && interval < 2 ? interval : 60 / bpm0;
@@ -572,5 +619,68 @@ function uniformFallback(env: Float32Array, envRate: number, bpm: number): Beatg
       bestPhase = phase;
     }
   }
-  return { bpm: Math.round(bpm * 100) / 100, firstBeat: bestPhase / envRate, interval: 60 / bpm };
+  return { bpm: Math.round(bpm * 100) / 100, firstBeat: frameTime(bestPhase, envRate), interval: 60 / bpm };
+}
+
+// ★ WHERE A BEAT IS, TO THE MILLISECOND (operator, 2026-11-18: "sync has problems with phasing and
+// alignment, i notice it more now that the ui changed and the grid problems are obvious").
+//
+// Two measured faults in turning a tracked frame into a time, both visible on the new grid:
+//   1. A frame was stamped with the time its analysis window STARTS. Spectral flux peaks when an
+//      onset reaches the window's CENTRE (flux = w(x) − w(x + HOP) is −cos(2πx/N) for a Hann window
+//      at 50 % hop, largest at x = N/2), so every beat line sat FFT_SIZE/2 early: measured against
+//      click tracks with known beat times, −23 to −24 ms at every tempo (beatPositionResolution).
+//   2. A beat could only fall on the 21.3 ms frame lattice (HOP 512 at the decimated 24 kHz), so a
+//      steady 128.00 BPM track alternated 469.3 / 448.0 ms intervals (scripts/synclab/real-grids.json)
+//      and every line wobbled up to ±11 ms off its transient. On two different tracks those errors are
+//      independent, which is the floor the SYNC loop could never get under (0.019 beats RMS from
+//      quantisation alone, beatPositionResolution / gridJitterEstimate).
+// So: stamp the window's centre, then find the actual attack within ±2 hops of it on a 0.67 ms energy
+// envelope of the same decimated signal (the steepest rise in log energy, floored so a quiet lead-in
+// cannot win). The search never leaves ±2 hops (43 ms), so it cannot jump to a neighbouring 16th.
+
+/** The time a flux frame stands for: the CENTRE of its analysis window (see above). */
+function frameTime(frame: number, envRate: number): number {
+  return (frame + FFT_SIZE / (2 * HOP)) / envRate;
+}
+
+const REFINE_WIN = 64; // energy window, decimated samples (~2.7 ms at 24 kHz)
+const REFINE_STEP = 16; // its hop (~0.67 ms)
+const REFINE_REACH = 2 * HOP; // ±2 frames (~43 ms): the tracker can sit a frame or two off a kick, and a 16th at 174 BPM is still twice as far
+
+/** The attack nearest `t` (s), searched within ±REFINE_REACH: the steepest rise of the short-time log energy.
+ *  Returns `t` unchanged when the neighbourhood is silent or flat. Pure. */
+export function refineBeat(sig: Float32Array, sr: number, t: number): number {
+  const reach = REFINE_REACH + REFINE_WIN; // the search, plus a window either side for the derivative
+  const c = Math.round(t * sr);
+  const lo = Math.max(0, c - reach);
+  const hi = Math.min(sig.length - REFINE_WIN, c + reach);
+  const n = Math.floor((hi - lo) / REFINE_STEP);
+  if (n < 5) return t;
+  const e = new Float64Array(n);
+  let peak = 0;
+  for (let k = 0; k < n; k++) {
+    const a = lo + k * REFINE_STEP;
+    let s = 0;
+    for (let j = 0; j < REFINE_WIN; j++) s += sig[a + j] * sig[a + j];
+    e[k] = s;
+    if (s > peak) peak = s;
+  }
+  if (!(peak > 1e-9)) return t;
+  const floor = peak * 1e-3;
+  for (let k = 0; k < n; k++) e[k] = Math.log(e[k] + floor);
+  // A window's energy stands for its centre; the rise between k−1 and k+1 is centred on k.
+  let best = -Infinity;
+  let bestK = -1;
+  for (let k = 1; k < n - 1; k++) {
+    const at = lo + k * REFINE_STEP + REFINE_WIN / 2;
+    if (Math.abs(at - c) > REFINE_REACH) continue;
+    const d = e[k + 1] - e[k - 1];
+    if (d > best) {
+      best = d;
+      bestK = k;
+    }
+  }
+  if (bestK < 0 || !(best > 0.5)) return t; // no real attack here (≈ +2.2 dB over ~1.3 ms): keep the frame's answer
+  return (lo + bestK * REFINE_STEP + REFINE_WIN / 2) / sr;
 }

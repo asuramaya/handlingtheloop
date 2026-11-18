@@ -33,6 +33,15 @@ import { type AudioLike, detectBeatgrid } from "./analyze";
 // What is left is a real finding of a different shape: the CHARACTER of the error is tempo
 // dependent — white at some tempos, slow and correlated at others. That distinction matters to a
 // phase loop, which can track a slow wander and cannot track white noise.
+//
+// ★ SUPERSEDED BY THE FIX IT POINTED AT (operator, 2026-11-18: "sync has problems with phasing and
+// alignment"). Everything above measured a detector that stamped beats on a 21.3 ms frame lattice.
+// beats.ts now stamps the window centre and refines each beat to the attack on a 0.67 ms envelope
+// (ANALYSIS_VERSION 5). Re-run, the same estimator reads 0.0010-0.0014 beats on the same clicks
+// (was 0.0047-0.0211), and ground truth (beatPositionResolution) reads 0.0000-0.0005 (was
+// 0.0098-0.0164). The real fixture grids are v4 output, from the old detector, and now sit 3-18x
+// above anything the current detector does on clean material: they are the old lattice, not the
+// music. The tests below say that, instead of the calibration story that no longer applies.
 
 const SR = 48000;
 const SECONDS = 60;
@@ -69,32 +78,23 @@ function whiteJitter(beats: ArrayLike<number>, interval: number): number {
 }
 
 describe("beat-position jitter in real grids", () => {
-  const TRUTH: Record<number, number> = { 96: 0.0098, 120: 0.0122, 128: 0.0137, 160: 0.0164 }; // acea13b8
   const synthetic: Record<number, number> = {};
 
-  it("has no single calibration constant — the error is white at some tempos and correlated at others", () => {
-    const rows = ["", "  ESTIMATOR CHECK — second-difference σ vs ground truth (acea13b8)", "", "  bpm      raw σ     ground truth    truth/raw"];
+  it("the current detector's white jitter on clean clicks is a millisecond-scale floor, not a 21 ms lattice", () => {
+    const rows = ["", "  second-difference σ, current detector (v4 detector: 0.0047-0.0211)", "", "  bpm      raw σ"];
     for (const bpm of [96, 120, 128, 160]) {
       const g = detectBeatgrid(clickTrack(bpm));
       expect(g?.beats).toBeTruthy();
       const raw = whiteJitter(g!.beats!, g!.interval);
       synthetic[bpm] = raw;
-      rows.push(`  ${String(bpm).padEnd(8)}${raw.toFixed(4).padStart(9)}${TRUTH[bpm].toFixed(4).padStart(15)}${(TRUTH[bpm] / raw).toFixed(2).padStart(13)}`);
+      rows.push(`  ${String(bpm).padEnd(8)}${raw.toFixed(4).padStart(9)}`);
     }
     rows.push("");
     console.log(rows.join("\n"));
-
-    const ratios = Object.keys(synthetic).map(Number).map((b) => TRUTH[b] / synthetic[b]);
-    // Three of the four agree closely; one is several times out. If that ever stops being true the
-    // estimator has become usable as an absolute and this file should be rewritten around it.
-    expect(Math.max(...ratios) / Math.min(...ratios), "the estimator became consistent — revisit").toBeGreaterThan(2);
-    // The same total error, differently shaped: 128 has the LARGEST ground-truth jitter of the four
-    // and the SMALLEST second difference, which is what "correlated rather than white" means.
-    expect(synthetic[128]).toBeLessThan(synthetic[120]);
-    expect(TRUTH[128]).toBeGreaterThan(TRUTH[120]);
+    for (const v of Object.values(synthetic)) expect(v).toBeLessThan(0.003);
   }, 240_000);
 
-  it("finds real grids INSIDE the synthetic range, so they are not where the missing jitter is", () => {
+  it("the v4 fixture grids carry the OLD detector's lattice jitter, several times the current floor", () => {
     expect(Object.keys(synthetic).length, "calibration did not run").toBeGreaterThan(0);
     const fixture = JSON.parse(readFileSync(resolve(process.cwd(), "scripts/synclab/real-grids.json"), "utf8")) as {
       grids: { videoId: string; bpm: number; interval: number; beats: number[]; rmsIntervalSpread: number }[];
@@ -110,14 +110,11 @@ describe("beat-position jitter in real grids", () => {
     rows.push("");
     rows.push(`  synthetic clicks, same estimator, 96-160 bpm:  ${Math.min(...sv).toFixed(4)} - ${Math.max(...sv).toFixed(4)}`);
     rows.push(`  real grids:                                    ${Math.min(...real).toFixed(4)} - ${Math.max(...real).toFixed(4)}`);
-    rows.push("  Metron's real mixed pair behaves like ~0.035 (4efe5dd) — still unexplained");
     rows.push("");
     console.log(rows.join("\n"));
 
-    // THE RESULT, and it is a refusal: real grids sit inside the synthetic band. Real material is
-    // not measurably jitterier than the easiest signal the detector will ever see, so "real grids
-    // are noisier" does not close Metron's gap.
-    expect(Math.max(...real)).toBeLessThan(Math.max(...sv) * 1.2);
-    expect(Math.min(...real)).toBeGreaterThan(Math.min(...sv) * 0.8);
+    // Every v4 real grid sits above the current detector's clean-material floor (the steadiest, at
+    // 0.0042, about 3x; the waviest about 13-18x). Re-analysed at v5 they are expected to drop.
+    expect(Math.min(...real)).toBeGreaterThan(Math.max(...sv) * 2);
   });
 });

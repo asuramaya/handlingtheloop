@@ -73,7 +73,7 @@ function positionError(bpm: number, phase: number): { bias: number; rms: number;
 describe("how precisely a beatgrid knows where its beats are", () => {
   it("carries a per-beat jitter of the same order as the sync loop's mismatched-pair floor", () => {
     const rows = ["", "  per-beat position error vs GROUND TRUTH, in beats (constant lag removed)", "", "  bpm     bias     jitter RMS   worst    two independent grids: RMS"];
-    const out: { bpm: number; rms: number; worst: number }[] = [];
+    const out: { bpm: number; bias: number; rms: number; worst: number }[] = [];
     for (const bpm of [96, 120, 128, 140, 160]) {
       // Two takes at the same tempo with DIFFERENT start phases stand in for two different records:
       // same clock, independent quantisation. That difference is what a mismatched pair is asked to
@@ -81,7 +81,7 @@ describe("how precisely a beatgrid knows where its beats are", () => {
       const a = positionError(bpm, 0);
       const b = positionError(bpm, (60 / bpm) * 0.31);
       const pair = Math.sqrt(a.rms ** 2 + b.rms ** 2);
-      out.push({ bpm, rms: a.rms, worst: a.worst });
+      out.push({ bpm, bias: a.bias, rms: a.rms, worst: a.worst });
       const f = (x: number) => x.toFixed(4).padStart(9);
       rows.push(`  ${String(bpm).padEnd(8)}${f(a.bias)}${f(a.rms)}${f(a.worst)}${f(pair)}`);
     }
@@ -92,15 +92,17 @@ describe("how precisely a beatgrid knows where its beats are", () => {
     rows.push("");
     console.log(rows.join("\n"));
 
-    // The grid does not know beat positions exactly, and the error is not a constant lag it could
-    // be calibrated out of — it varies beat to beat.
+    // ★ THE CANDIDATE WAS RIGHT, AND IT IS FIXED (operator, 2026-11-18: "sync has problems with
+    // phasing and alignment"). Measured here before the fix: bias −0.038 … −0.062 beats (−23 ms at
+    // every tempo: beats were stamped at the analysis window's START, half a window early) and jitter
+    // 0.0098 … 0.0164 RMS, a pair 0.0138 … 0.0232: exactly the order of Metron's mismatched floor.
+    // beats.ts now stamps the window centre and refines each beat to the attack (refineBeat):
+    // bias −0.0013 … −0.0021 beats (under 1 ms), jitter 0.0000 … 0.0005, a pair under 0.001.
     for (const r of out) {
-      expect(r.rms, `${r.bpm}: suspiciously exact`).toBeGreaterThan(0.001);
-      expect(r.rms, `${r.bpm}: too coarse to be quantisation`).toBeLessThan(0.05);
+      expect(Math.abs(r.bias), `${r.bpm}: the grid sits off the kick`).toBeLessThan(0.005);
+      expect(r.rms, `${r.bpm}: back on a frame lattice`).toBeLessThan(0.002);
     }
-    // And it is the right ORDER for Metron's floor: a mismatched pair combines two of these.
     const worstPair = Math.max(...out.map((r) => r.rms)) * Math.SQRT2;
-    expect(worstPair).toBeGreaterThan(0.005);
-    expect(worstPair).toBeLessThan(0.1);
+    expect(worstPair).toBeLessThan(0.003);
   }, 240_000);
 });

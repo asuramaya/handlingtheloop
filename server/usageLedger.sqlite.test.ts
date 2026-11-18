@@ -6,13 +6,14 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { D1Database } from "./db/core";
-import { playsForPeriod, recordUsage, usagePeriods, periodOf } from "./db/usage";
+import { playsForPeriod, recordUsage, usagePeriods, periodOf, playStates, listenerSecondsToday, recordRejects, rejectsForPeriod } from "./db/usage";
+import { listAdminActions, logAdminAction } from "./db/adminLog";
 import { isTakenDown, listAdminTracks, logTakedown, videosForIsrc, identityCoverage } from "./db/admin";
 import { aggregateUsage } from "./usageReport";
 
 function d1(): D1Database {
   const db = new DatabaseSync(":memory:");
-  for (const m of ["0002_community", "0003_takedowns", "0010_identity", "0028_isrc_video", "0030_usage_ledger", "0031_takedown_isrc"]) {
+  for (const m of ["0002_community", "0003_takedowns", "0010_identity", "0028_isrc_video", "0030_usage_ledger", "0031_takedown_isrc", "0032_admin_actions", "0033_usage_gate"]) {
     db.exec(readFileSync(new URL(`../migrations/${m}.sql`, import.meta.url), "utf8"));
   }
   const plain = (r: unknown) => (r ? { ...(r as object) } : null);
@@ -93,6 +94,34 @@ describe("usage ledger SQL", () => {
     const many = Array.from({ length: 40 }, (_, i) => ({ playId: `bulk-play-${i}`, videoId: "vidAAAAAAAA", seconds: 31, role: "solo" as const, source: "youtube" as const }));
     expect(await recordUsage(db, "u1", null, many)).toBe(40);
     expect((await playsForPeriod(db, periodOf(Date.now()))).length).toBe(40);
+  });
+});
+
+describe("admission gate SQL", () => {
+  it("reads per-play totals, the listener's day, and counts rejects", async () => {
+    await recordUsage(db, "u1", "US", [
+      { playId: "gate-play-1", videoId: "vidAAAAAAAA", seconds: 40, role: "solo" },
+      { playId: "gate-play-1", videoId: "vidAAAAAAAA", seconds: 20, role: "solo" },
+      { playId: "gate-play-2", videoId: "vidBBBBBBBB", seconds: 5, role: "solo" },
+    ]);
+    const states = await playStates(db, ["gate-play-1", "gate-play-2", "nope-nope-1"]);
+    expect(states.get("gate-play-1")).toEqual({ seconds: 60, listener: "u1", videoId: "vidAAAAAAAA" });
+    expect(states.has("nope-nope-1")).toBe(false);
+    expect(await listenerSecondsToday(db, "u1")).toBe(65);
+    expect(await listenerSecondsToday(db, "u2")).toBe(0);
+    await recordRejects(db, { token: 2, day_cap: 1 });
+    await recordRejects(db, { token: 3 });
+    const rows = await rejectsForPeriod(db, periodOf(Date.now()));
+    expect(rows.map((r) => [r.reason, r.n])).toEqual([["day_cap", 1], ["token", 5]]);
+  });
+  it("logs admin actions newest first and filters by action", async () => {
+    await logAdminAction(db, "a@b", "takedown", "vidAAAAAAAA", { purge: true });
+    await logAdminAction(db, "a@b", "user.status", "u9", { status: "banned" });
+    const all = await listAdminActions(db);
+    expect(all.map((a) => a.action)).toEqual(["user.status", "takedown"]);
+    expect(JSON.parse(all[1].detail!)).toEqual({ purge: true });
+    expect((await listAdminActions(db, { action: "takedown" })).length).toBe(1);
+    expect((await listAdminActions(db, { before: all[0].id })).map((a) => a.action)).toEqual(["takedown"]);
   });
 });
 

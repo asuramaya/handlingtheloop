@@ -25,7 +25,7 @@ import { pressLight, pressIntent, showPress } from "./components/hwPress";
 import { DEFAULT_POLICY as FOLLOW_POLICY, focusOf, fxKindOf, fxSlotOf, initialFocus, nextFocus, type Focus } from "./App/listenerFocus";
 import type { FxKind } from "@htl/audio";
 import { crossfadeGains } from "@htl/audio/crossfadeCurve";
-import { UsageMeter, newPlayId, sendUsage, usageRole, type UsageContext } from "@htl/usage";
+import { UsageMeter, newPlayId, prefetchPlayToken, sendUsage, usageRole, type UsageContext } from "@htl/usage";
 /** A phone guest whose stem build found nothing may try again after this long (ensureGuestStems). */
 const GUEST_STEMS_RETRY_MS = 15000;
 /** How long a listener's own touch on the board holds off following the host. */
@@ -1021,6 +1021,7 @@ function AppBody() {
           stems: d.hasStems,
         };
       });
+      for (const s of samples) void prefetchPlayToken(s.videoId); // held by the first flush
       meter.tick(dt, samples, u.ctx);
       if (t - lastFlush >= 60_000) {
         lastFlush = t;

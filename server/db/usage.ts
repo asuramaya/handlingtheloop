@@ -22,6 +22,8 @@ export interface UsageDelta {
   setId?: string | null;
   stems?: boolean;
   source?: UsageSource;
+  /** The play token minted for (listener, video, day) — server/usageToken.ts. */
+  token?: string;
 }
 
 /** A delta that passed validation, with the server-side facts attached. */
@@ -72,6 +74,7 @@ export function parseUsageBatch(body: unknown): UsageDelta[] {
     const room = typeof r.room === "string" && HANDLE.test(r.room) ? r.room.toLowerCase() : null;
     const setId = typeof r.setId === "string" && SET_ID.test(r.setId) ? r.setId : null;
     const source = USAGE_SOURCES.includes(r.source as UsageSource) ? (r.source as UsageSource) : "youtube";
+    const token = typeof r.token === "string" && /^[A-Za-z0-9_-]{22}$/.test(r.token) ? r.token : null;
     out.push({
       playId: r.playId,
       videoId: r.videoId,
@@ -81,6 +84,7 @@ export function parseUsageBatch(body: unknown): UsageDelta[] {
       setId,
       stems: r.stems === true,
       source,
+      ...(token ? { token } : {}),
     });
   }
   return out;
@@ -102,6 +106,111 @@ export async function ensureUsageTable(db: D1Database): Promise<void> {
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_usage_period ON usage_events(period, video_id)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_usage_isrc ON usage_events(period, isrc)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_usage_listener ON usage_events(listener)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_usage_play ON usage_events(play_id)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_usage_listener_ts ON usage_events(listener, ts)").run();
+  await db
+    .prepare("CREATE TABLE IF NOT EXISTS usage_rejects (day TEXT NOT NULL, reason TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, reason))")
+    .run();
+}
+
+// --- the admission gate ------------------------------------------------------------------------
+
+/** Most audible seconds one play may claim in total. A DJ can loop four bars for a long time, so this
+ *  is far above any track's length; it exists to stop one forged play id claiming a day. */
+export const PLAY_CAP_SECONDS = 2 * 3600;
+/** Most audible track-seconds one listener may claim per UTC day: two decks, all day. */
+export const LISTENER_DAY_CAP_SECONDS = 2 * 86_400;
+
+export type RejectReason = "token" | "play_cap" | "day_cap" | "play_reuse";
+
+export interface PlayState {
+  seconds: number;
+  listener: string;
+  videoId: string;
+}
+
+/** Decide which deltas of a batch the ledger accepts. Pure, given what the ledger already holds for
+ *  these play ids and this listener today; `tokenOk` is the (async-checked) token verdict per delta.
+ *  A delta is dropped whole, never clamped: the ledger is a meter, and a partial reading of a
+ *  forged one is still forged. */
+export function admitDeltas(
+  listener: string,
+  deltas: UsageDelta[],
+  tokenOk: boolean[],
+  plays: Map<string, PlayState>,
+  daySecondsSoFar: number,
+): { accepted: UsageDelta[]; rejected: Partial<Record<RejectReason, number>> } {
+  const accepted: UsageDelta[] = [];
+  const rejected: Partial<Record<RejectReason, number>> = {};
+  const bump = (r: RejectReason) => (rejected[r] = (rejected[r] ?? 0) + 1);
+  const seen = new Map(plays);
+  let day = daySecondsSoFar;
+  deltas.forEach((d, i) => {
+    if (!tokenOk[i]) return bump("token");
+    const prev = seen.get(d.playId);
+    // A play id belongs to one listener hearing one video; a reused id is a replayed or forged batch.
+    if (prev && (prev.listener !== listener || prev.videoId !== d.videoId)) return bump("play_reuse");
+    const playTotal = (prev?.seconds ?? 0) + d.seconds;
+    if (playTotal > PLAY_CAP_SECONDS) return bump("play_cap");
+    if (day + d.seconds > LISTENER_DAY_CAP_SECONDS) return bump("day_cap");
+    seen.set(d.playId, { seconds: playTotal, listener, videoId: d.videoId });
+    day += d.seconds;
+    accepted.push(d);
+  });
+  return { accepted, rejected };
+}
+
+/** What the ledger already holds for these play ids. */
+export async function playStates(db: D1Database, ids: string[]): Promise<Map<string, PlayState>> {
+  const out = new Map<string, PlayState>();
+  const uniq = [...new Set(ids)];
+  for (let i = 0; i < uniq.length; i += 50) {
+    const chunk = uniq.slice(i, i + 50);
+    const r = await db
+      .prepare(
+        `SELECT play_id, SUM(seconds) AS s, MIN(listener) AS l, MIN(video_id) AS v
+         FROM usage_events WHERE play_id IN (${chunk.map(() => "?").join(",")}) GROUP BY play_id`,
+      )
+      .bind(...chunk)
+      .all<{ play_id: string; s: number; l: string; v: string }>();
+    for (const x of r.results ?? []) out.set(x.play_id, { seconds: Number(x.s) || 0, listener: x.l, videoId: x.v });
+  }
+  return out;
+}
+
+/** Seconds this listener has claimed since the start of the current UTC day. */
+export async function listenerSecondsToday(db: D1Database, listener: string, ts = now()): Promise<number> {
+  const start = Date.parse(new Date(ts).toISOString().slice(0, 10) + "T00:00:00Z");
+  const r = await db
+    .prepare("SELECT COALESCE(SUM(seconds), 0) AS s FROM usage_events WHERE listener = ? AND ts >= ?")
+    .bind(listener, start)
+    .first<{ s: number }>();
+  return Number(r?.s) || 0;
+}
+
+/** Count rejected deltas per UTC day and reason (the anomaly view reads these). */
+export async function recordRejects(db: D1Database, rejected: Partial<Record<RejectReason, number>>, ts = now()): Promise<void> {
+  const day = new Date(ts).toISOString().slice(0, 10);
+  for (const [reason, n] of Object.entries(rejected)) {
+    if (!n) continue;
+    await db
+      .prepare(
+        `INSERT INTO usage_rejects (day, reason, n) VALUES (?,?,?)
+         ON CONFLICT(day, reason) DO UPDATE SET n = n + excluded.n`,
+      )
+      .bind(day, reason, n)
+      .run();
+  }
+}
+
+/** Rejected deltas per day and reason for a period. */
+export async function rejectsForPeriod(db: D1Database, period: string): Promise<{ day: string; reason: string; n: number }[]> {
+  await ensureUsageTable(db);
+  const r = await db
+    .prepare("SELECT day, reason, n FROM usage_rejects WHERE day LIKE ? ORDER BY day, reason")
+    .bind(`${period}-%`)
+    .all<{ day: string; reason: string; n: number }>();
+  return r.results ?? [];
 }
 
 /** Store a validated batch for one listener. ISRCs are snapshotted from track_identity. */

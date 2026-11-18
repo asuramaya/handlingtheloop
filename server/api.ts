@@ -732,6 +732,11 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
       }
       // The usage ledger lives in D1 (server/db/usage.ts); the vite dev server has none, so it
       // accepts and counts the batch the same way the Worker validates it, and stores nothing.
+      case "/api/usage/token": {
+        // No secret in dev: tokens are not required (the Worker says the same without one).
+        sendJson(res, 200, { token: null, required: false });
+        return true;
+      }
       case "/api/usage": {
         if (req.method !== "POST") {
           sendJson(res, 405, { error: "POST only" });

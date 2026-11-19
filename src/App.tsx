@@ -157,7 +157,7 @@ import {
 } from "@htl";
 import { platterDrag } from "@htl/audio/JogEngine";
 import { loadOutputOffsetMs, onOutputOffsetChange } from "@htl/audio/outputOffset";
-import { shiftGridDownbeat, shiftGridHalfBeat } from "@htl/audio/gridShift";
+import { describeGridEdit, editDeckGrid, GRID_NUDGE_MS, noteGridEdit, nudgeGrid, resetDeckGrid, shiftGridDownbeat, shiftGridHalfBeat } from "@htl/audio/gridShift";
 import { resolveLyrics, getLyricsDiag, formatLyricsDiag, type LyricsSource, type LyricsLine } from "@htl/lyrics";
 import { whenIdle } from "./util/idle";
 import { useStemPipeline, stemSrcLabel, STEM_KEYS } from "./App/useStemPipeline";
@@ -1206,6 +1206,40 @@ function AppBody() {
     // selects the shifted variant. Mirrors the on-screen buttons + emits to co-DJs.
     type DeckRef = ReturnType<typeof engine.deck>;
     const TEMPO_NUDGE = 0.5;
+    // One hand edit of a deck's grid (audio/gridShift.ts): apply, flash what it did on the lane,
+    // re-render the chip, and re-lock a synced pair to the moved lines.
+    const gridEdit = (deck: DeckRef, id: DeckId, what: "half+" | "half-" | "nudge+" | "nudge-" | "bar+" | "bar-" | "reset") => {
+      if (!deck.beatgrid) return;
+      const nudge = GRID_NUDGE_MS / 1000;
+      let label: string;
+      if (what === "reset") {
+        if (!resetDeckGrid(deck)) {
+          noteGridEdit(deck, "GRID · already the analysed grid");
+          refresh();
+          return;
+        }
+        label = "GRID · back to the analysis";
+      } else {
+        const g = editDeckGrid(deck, (b) =>
+          what === "half+" ? shiftGridHalfBeat(b, 1)
+          : what === "half-" ? shiftGridHalfBeat(b, -1)
+          : what === "nudge+" ? nudgeGrid(b, nudge)
+          : what === "nudge-" ? nudgeGrid(b, -nudge)
+          : shiftGridDownbeat(b, what === "bar+" ? 1 : -1),
+        );
+        const step =
+          what === "half+" ? "▶ ½ beat" : what === "half-" ? "◀ ½ beat" : what === "nudge+" ? `▶ ${GRID_NUDGE_MS} ms` : what === "nudge-" ? `◀ ${GRID_NUDGE_MS} ms` : what === "bar+" ? "bar's 1 ▶ a beat" : "bar's 1 ◀ a beat";
+        const total = describeGridEdit(g?.edit, g?.beatsPerBar ?? 4);
+        label = `GRID ${step}${total ? `  ·  ${total}` : ""}`;
+      }
+      noteGridEdit(deck, label);
+      event("grid.edit", { deck: id, what, edit: deck.beatgrid?.edit ?? null });
+      if (engine.synced) {
+        engine.relockPhase();
+        for (const i of syncStateIntents(engine, engine.takeAlignSeek())) emitRef.current(i);
+      }
+      refresh();
+    };
     // Beat-loop trigger (index = key order U I O P H J K L). Re-triggering the ACTIVE
     // size exits the loop; a different size resizes it (setBeatLoop keeps the start);
     // otherwise set. One toggle shared by keyboard, MIDI pads, and on-screen buttons.
@@ -1462,17 +1496,14 @@ function AppBody() {
         deck.releaseBrake();
         emitRef.current({ kind: "board", deck: id, id: "brake" }); // shared (audit 2026-11-11)
       },
-      // Fix a wrong grid by hand (audio/gridShift.ts): half a beat, or SHIFT = the bar's 1 by a beat.
-      // A synced pair snaps to the moved lines at once instead of being dragged there by the lock.
-      gridShift: (deck, id, s) => {
-        if (!deck.beatgrid) return;
-        deck.beatgrid = s ? shiftGridDownbeat(deck.beatgrid) : shiftGridHalfBeat(deck.beatgrid);
-        event("grid.shift", { deck: id, what: s ? "downbeat" : "half" });
-        if (engine.synced) {
-          engine.relockPhase();
-          for (const i of syncStateIntents(engine, engine.takeAlignSeek())) emitRef.current(i);
-        }
-      },
+      // Fix a wrong grid by hand (audio/gridShift.ts), either way (operator, 2026-11-18: "no movement
+      // backwards or marker"): X / ⇧X half a beat later / earlier, ; and ' a 5 ms nudge (⇧ = the bar's
+      // 1 back / on), \ the analysed grid back. Each flashes on the lane and marks the BPM chip; a
+      // synced pair snaps to the moved lines at once instead of being dragged there by the lock.
+      gridShift: (deck, id, s) => gridEdit(deck, id, s ? "half-" : "half+"),
+      gridEarlier: (deck, id, s) => gridEdit(deck, id, s ? "bar-" : "nudge-"),
+      gridLater: (deck, id, s) => gridEdit(deck, id, s ? "bar+" : "nudge+"),
+      gridReset: (deck, id) => gridEdit(deck, id, "reset"),
       slip: () => {
         // SLIP is a setting now (a scrub behaviour); Z toggles it for both decks.
         setSettings((s) => ({ ...s, slip: !s.slip }));

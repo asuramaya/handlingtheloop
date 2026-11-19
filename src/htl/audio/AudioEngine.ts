@@ -33,12 +33,12 @@ type DeckId = "A" | "B";
  *  "mic"  — the live mic: the music compresses when you talk. Distinct from MicInput's talkover
  *           duck, which is a flat gain pull on the whole music bus; this runs through the
  *           compressor's own detector, so the sidechain HP/LP, ratio, attack and release shape it. */
-export type SidechainSource = "off" | "deck" | "mic";
+export type SidechainSource = "off" | "deck" | "mic" | "sampler";
 
 /** `scSrc`'s numeric param value -> the source it names. Index IS the param value, so this array
  *  is the single definition of that mapping — the panel and the engine read the same one rather
  *  than each hard-coding 0/1/2 and drifting apart. */
-export const SC_SOURCES: readonly SidechainSource[] = ["off", "deck", "mic"];
+export const SC_SOURCES: readonly SidechainSource[] = ["off", "deck", "mic", "sampler"];
 
 /** `scSrc` -> source, total over any number. A param arrives from presets, saved profiles, room
  *  sync and MIDI, so it is not guaranteed to be one of 0/1/2 — an old profile predating this
@@ -445,8 +445,20 @@ export class AudioEngine {
         } catch {
           /* wasn't connected */
         }
-        if (src === "deck") peer.sidechainTap.connect(comp.sidechain);
-        else if (src === "mic") this.mic.tap.connect(comp.sidechain);
+        const peerPads = this.sampler.taps[id === "A" ? "B" : "A"];
+        for (const t of [peerPads, this.sampler.tapAll]) {
+          try {
+            t.disconnect(comp.sidechain);
+          } catch {
+            /* wasn't connected */
+          }
+        }
+        // "deck" is everything the other deck plays, its pads included; "sampler" is every pad.
+        if (src === "deck") {
+          peer.sidechainTap.connect(comp.sidechain);
+          peerPads.connect(comp.sidechain);
+        } else if (src === "mic") this.mic.tap.connect(comp.sidechain);
+        else if (src === "sampler") this.sampler.tapAll.connect(comp.sidechain);
       }
     } catch (e) {
       console.warn("[htl] sidechain patch failed:", e);

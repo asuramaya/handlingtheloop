@@ -16,6 +16,7 @@ import { isStemBusy, stemProcText } from "./stemProcText";
 import { MetaChip } from "./MetaChip";
 import { hw } from "./hwPress";
 import { isBent, useLiveRate } from "./useLiveRate";
+import { describeGridEdit } from "@htl/audio/gridShift";
 
 export interface DeckMeta {
   name: string;
@@ -130,12 +131,15 @@ function LaneBpm({ deck }: { deck: Deck }) {
   // beat onto the kick on its own. "~" marks a beat-by-beat grid, "½" an automatic move; the
   // tooltip says which and that X / SHIFT+X correct it.
   const g = deck.beatgrid;
-  const mark = g?.gridMoved ? "½" : g?.gridKind === "dynamic" ? "~" : "";
+  // ✎ = moved by hand on this device (gridShift.ts), until \ puts the analysis back.
+  const edited = describeGridEdit(g?.edit, g?.beatsPerBar ?? 4);
+  const mark = (g?.gridMoved ? "½" : g?.gridKind === "dynamic" ? "~" : "") + (edited ? "✎" : "");
   const title = !g
     ? undefined
     : `${g.gridKind === "constant" ? "Grid: one tempo (constant)" : g.gridKind === "dynamic" ? "Grid: follows the beat (tempo varies)" : "Grid: from an older analysis"}` +
       (g.gridMoved ? " · moved half a beat onto the kick automatically" : "") +
-      " — X moves the lines half a beat, SHIFT+X the bar's 1";
+      (edited ? ` · edited by hand: ${edited}` : "") +
+      " — X / ⇧X lines half a beat later / earlier, ; / ' nudge 5 ms earlier / later (⇧ = the bar's 1), \\ back to the analysis";
   return (
     <MetaChip kind="bpm" className={`lane-bpm${bent ? " gliding" : ""}`} title={title}>
       {bpm != null ? bpm.toFixed(bent ? 2 : 1) : "--"}

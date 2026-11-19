@@ -8,6 +8,7 @@ import { MARK_EDGE, type MarkerStyle } from "./markerStyle";
 import { pickLevel, envelope } from "./waveformEnvelope";
 import { perfWork } from "@htl/debug/perfCapture";
 import { event } from "@htl/debug/trace";
+import { gridFlash } from "@htl/audio/gridShift";
 
 interface WaveformViewportProps {
   // The deck is read LIVE inside an imperative rAF (position, beatgrid, loop,
@@ -1350,6 +1351,33 @@ export function WaveformViewport(props: WaveformViewportProps) {
           ctx.fillText(lbl, x + 4 * dpr, 11 * dpr);
         }
       }
+
+      // ★ A HAND EDIT SHOWS (operator, 2026-11-18: "the manual grid adjustment does not have visual
+      // feedback"). For a moment after X / ; / ' / \ the lines just moved glow over the wave and a
+      // label says what the press did and where the grid now stands against the analysis.
+      const fl = gridFlash(deck);
+      if (fl) {
+        const k = fl.k;
+        ctx.fillStyle = `rgba(255, 236, 160, ${0.85 * k})`;
+        const lw = Math.max(1, 2 * dpr);
+        const glow = (t: number) => {
+          if (t < left || t > right || t < 0 || t > dur) return;
+          ctx.fillRect(toX(t) - lw / 2, 0, lw, h);
+        };
+        if (beats && beats.length) {
+          for (let i = 0; i < beats.length; i++) glow(beats[i]);
+        } else if (interval > 0) {
+          for (let t = firstBeat + Math.ceil((left - firstBeat) / interval) * interval; t <= right; t += interval) glow(t);
+        }
+        ctx.font = `bold ${11 * dpr}px ui-monospace, monospace`;
+        const tw = ctx.measureText(fl.text).width;
+        const bx = 6 * dpr;
+        const by = 4 * dpr;
+        ctx.fillStyle = `rgba(4, 6, 10, ${0.82 * k})`;
+        ctx.fillRect(bx, by, tw + 12 * dpr, 17 * dpr);
+        ctx.fillStyle = `rgba(255, 236, 160, ${k})`;
+        ctx.fillText(fl.text, bx + 6 * dpr, by + 12.5 * dpr);
+      }
     }
 
     // Markers.
@@ -1454,7 +1482,11 @@ export function WaveformViewport(props: WaveformViewportProps) {
     deck.onStemPyramids = () => {
       dirty.current = true;
     };
+    let flashing = false; // a grid-edit flash is fading: keep drawing, and once more to clear it
     const loop = () => {
+      const f = gridFlash(deck) != null;
+      if (f || flashing) dirty.current = true;
+      flashing = f;
       if (deck.visualPlaying || deck.jogging || deck.slipMove || deck.adjusting || dirty.current) {
         dirty.current = false;
         const t = performance.now();

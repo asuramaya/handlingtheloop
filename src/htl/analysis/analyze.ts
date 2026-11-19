@@ -70,6 +70,9 @@ export interface Beatgrid {
   /** The constant comb was moved half a beat off the tracker's majority onto the kick (beats.ts,
    *  KICK_SIDE_FLIP_LOW). An automatic choice: X moves it back if it is wrong. */
   gridMoved?: boolean;
+  /** Moved by hand on this device (audio/gridShift.ts): lines by `ms`, the bar's 1 by `bar` beats.
+   *  Absent on an analysed grid; the lane shows it and one press restores the analysis. */
+  edit?: { ms: number; bar: number };
 }
 
 export interface KeyInfo {

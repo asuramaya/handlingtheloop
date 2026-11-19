@@ -42,7 +42,14 @@ export const KEY_ACTIONS: KeyAction[] = [
   // ★ A WRONG GRID IS FIXED BY HAND (operator, 2026-11-18: sync "from the start they are off"). The
   // two whole errors a tracked grid makes, lines on the off-beat and the "1" on the wrong beat, are
   // a press each (audio/gridShift.ts); a synced pair re-locks to the moved lines at once. X was free.
-  { id: "gridShift", label: "Grid: move the beat lines half a beat", group: "Mix", defaultKey: "KeyX", shiftLabel: "Grid: move the bar's 1 to the next beat" },
+  // ★ BOTH WAYS AND FINE (operator, 2026-11-18: "x/shift x has no movement backwards"): X and ⇧X are
+  // the half beat later / earlier; ; and ' nudge the lines a few ms earlier / later (⇧ = the bar's 1
+  // back / on a beat); \ puts the analysed grid back. Every edit flashes on the lane and marks the
+  // BPM chip (✎) until reset.
+  { id: "gridShift", label: "Grid: lines half a beat later", group: "Grid", defaultKey: "KeyX", shiftLabel: "Grid: lines half a beat earlier" },
+  { id: "gridEarlier", label: "Grid: nudge lines earlier (5 ms)", group: "Grid", defaultKey: "Semicolon", shiftLabel: "Grid: bar's 1 back a beat" },
+  { id: "gridLater", label: "Grid: nudge lines later (5 ms)", group: "Grid", defaultKey: "Quote", shiftLabel: "Grid: bar's 1 on a beat" },
+  { id: "gridReset", label: "Grid: back to the analysed grid", group: "Grid", defaultKey: "Backslash" },
 
   { id: "pitchDown", label: "Key down a semitone", group: "Pitch", defaultKey: "Minus", shiftLabel: "Nudge tempo down" },
   { id: "pitchUp", label: "Key up a semitone", group: "Pitch", defaultKey: "Equal", shiftLabel: "Nudge tempo up" },

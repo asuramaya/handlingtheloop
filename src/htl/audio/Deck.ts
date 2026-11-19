@@ -263,6 +263,7 @@ export type MoveKind = "censor" | "brake" | "spin" | "freeze" | ScratchKind;
 export class Deck {
   readonly output: GainNode; // channel level fader (feeds the crossfader)
   readonly cueSend: GainNode; // pre-fader PFL tap (headphone cue) — AudioEngine wires it to the cue bus
+  private readonly cueTrim: GainNode; // the trim, mirrored onto the pre-fader cue tap
   private readonly trimNode: GainNode;
   private readonly cutNode: GainNode;
   private _cut = false;
@@ -519,7 +520,12 @@ export class Deck {
     // AudioEngine connects cueSend to the cue bus — see setCueSinkId.
     this.cueSend = ctx.createGain();
     this.cueSend.gain.value = 0;
-    this.trimNode.connect(this.cueSend);
+    // ★ Tapped BEFORE the channel fader, which now sits inside the rack after the EQ (FxRack.fader),
+    // so a deck faded out of the mix is still previewable. cueTrim mirrors the trim, so gain
+    // matching still reads in the headphones.
+    this.cueTrim = ctx.createGain();
+    this.rack.preFader.connect(this.cueTrim);
+    this.cueTrim.connect(this.cueSend);
     // Post-fader meter tap: a channel splitter feeding two analyser sinks (no
     // onward connection) so the meter reads exactly what feeds the crossfader,
     // per channel, without altering the audio path.
@@ -2440,7 +2446,9 @@ export class Deck {
   }
   setTrim(gain: number) {
     this._trim = gain;
+    // Post-rack: trim at 0 silences the track AND the effects' tails (operator, 2026-11-18).
     this.trimNode.gain.value = gain;
+    this.cueTrim.gain.value = gain;
   }
   get level() {
     return this._level;
@@ -2477,7 +2485,10 @@ export class Deck {
   }
   setLevel(gain: number) {
     this._level = gain;
-    this.output.gain.value = gain;
+    // ★ The channel fader is the rack's, after the EQ and before the ringing effects: at 0 it mutes
+    // what feeds them and the tails ring out (operator, 2026-11-18: "if i 0 fade a or fade b it
+    // would mute the input and leave the tail"). `output` stays at unity.
+    this.rack.fader.gain.value = gain;
   }
   get cueLevel() {
     return this._cueLevel;

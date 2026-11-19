@@ -85,7 +85,7 @@ export function CompPanel({ deck, id, slot, accent }: CompPanelProps) {
   // toggling an abstraction is what makes the mic reachable at all.
   const scSrc = Math.round(get("scSrc"));
   const otherDeck = id === "A" ? "B" : "A";
-  const SC_LABEL = ["INT", otherDeck, "MIC"];
+  const SC_LABEL = ["INT", otherDeck, "MIC", "SMP"];
   // MIC stays SELECTABLE with no mic running — it is dimmed, not skipped. Skipping it would make
   // the cycle's behaviour depend on hidden state, which is the exact fault this control was built
   // to remove; you would tap twice and land back where you started with nothing explaining why.
@@ -93,10 +93,11 @@ export function CompPanel({ deck, id, slot, accent }: CompPanelProps) {
   const micReady = useMicReady(engine);
   const SC_TITLE = [
     "Detector listens to this channel — an ordinary compressor. Tap to duck from the other deck.",
-    `Detector listens to deck ${otherDeck} — that track ducks this one. Tap to duck from the mic.`,
+    `Detector listens to deck ${otherDeck} — that track and its sampler pads duck this one. Tap to duck from the mic.`,
     micReady
-      ? "Detector listens to the MIC — the music compresses when you talk, shaped by this compressor's own sidechain filters, ratio and release. Tap to go back to internal."
+      ? "Detector listens to the MIC — the music compresses when you talk, shaped by this compressor's own sidechain filters, ratio and release. Tap to duck from the sampler."
       : "Detector listens to the MIC — but the mic is OFF, so it is hearing silence and nothing is ducking. Turn the mic on in the I/O strip.",
+    "Detector listens to the SAMPLER — every pad you fire (a kick, a hit, a vocal) ducks this channel. Tap to go back to internal.",
   ];
   // Snapped to the nearest stop so a value set elsewhere (a preset, MIDI, a session) still lights
   // the right pip rather than falling off the cycle.
@@ -159,7 +160,7 @@ export function CompPanel({ deck, id, slot, accent }: CompPanelProps) {
             same idiom as LOOKAHEAD below, which is also a set-once value you cycle and leave. */}
         <button
           className={`${scSrc > 0 ? "active" : ""}${scSrc === 2 && !micReady ? " waiting" : ""}`}
-          onClick={() => setParam("scSrc", (scSrc + 1) % 3)}
+          onClick={() => setParam("scSrc", (scSrc + 1) % 4)}
           title={SC_TITLE[scSrc]}
         >
           SC: {SC_LABEL[scSrc]}

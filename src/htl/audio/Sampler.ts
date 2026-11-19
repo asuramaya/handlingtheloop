@@ -40,10 +40,22 @@ export class Sampler {
   /** Fired when a voice starts or stops (so the UI can light/clear playing pads). */
   onChange: (() => void) | null = null;
 
+  /** ★ SIDECHAIN KEYS (operator, 2026-11-18: "sidechaining does not respond to sampler"). Every voice
+   *  also feeds a tap for its route and one for all pads, so a compressor keyed from a deck hears that
+   *  deck's pads too (they enter its channel AFTER the deck's own pre-rack sidechain tap), and one
+   *  keyed from SMP hears every pad, global ones included. Taps go nowhere until the engine patches
+   *  them into a sidechain input, so they cost nothing otherwise. */
+  readonly taps: Record<SampleRoute, GainNode>;
+  readonly tapAll: GainNode;
+
   constructor(
     private ctx: AudioContext,
     private routes: Record<SampleRoute, AudioNode>,
-  ) {}
+  ) {
+    this.tapAll = ctx.createGain();
+    this.taps = { A: ctx.createGain(), master: ctx.createGain(), B: ctx.createGain() };
+    for (const t of Object.values(this.taps)) t.connect(this.tapAll);
+  }
 
   /** Trigger pad `pad`. Retrigger stops the pad's current voice first (re-fire from 0). */
   play(pad: number, o: PlayOpts): void {
@@ -55,6 +67,7 @@ export class Sampler {
     const g = this.ctx.createGain();
     g.gain.value = o.gain ?? 1;
     src.connect(g).connect(this.routes[o.route] ?? this.routes.master);
+    g.connect(this.taps[o.route] ?? this.taps.master);
     const start = Math.max(0, Math.min(o.offset ?? 0, o.buffer.duration));
     const len = o.duration && o.duration > 0 ? o.duration : undefined;
     if (o.mode === "bounce") {

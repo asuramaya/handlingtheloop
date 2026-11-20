@@ -8,7 +8,7 @@ import { MARK_EDGE, type MarkerStyle } from "./markerStyle";
 import { pickLevel, envelope } from "./waveformEnvelope";
 import { perfWork } from "@htl/debug/perfCapture";
 import { event } from "@htl/debug/trace";
-import { gridFlash } from "@htl/audio/gridShift";
+import { analysedGrid, gridFlash, type GridAction } from "@htl/audio/gridShift";
 
 interface WaveformViewportProps {
   // The deck is read LIVE inside an imperative rAF (position, beatgrid, loop,
@@ -43,6 +43,10 @@ interface WaveformViewportProps {
   windowSec: number; // REAL seconds across the view (shared by both decks)
   onZoom: (nextWindowSec: number) => void;
   wheelSeeks?: boolean; // plain wheel: false = zoom the view (default), true = seek the playhead
+  /** GRID EDIT is open on this deck: lines highlighted, the analysis shown as ghosts, and a one-finger
+   *  drag slides the grid (onGridDrag) instead of scrubbing the track. */
+  gridEditing?: boolean;
+  onGridDrag?: (what: GridAction, arg?: number) => void;
   onScrubStart: () => void;
   onScrub: (deltaSeconds: number) => void;
   onScrubEnd: () => void;
@@ -261,6 +265,8 @@ export function WaveformViewport(props: WaveformViewportProps) {
   // `started` flips true only once the finger has moved past MOVE_PX — until then
   // it's a potential tap (instant seek), not a scrub.
   const drag = useRef<{ x: number; started: boolean } | null>(null);
+  // A one-finger drag while GRID EDIT is open: slides the lines, the track stays put.
+  const gridDrag = useRef<{ x0: number; started: boolean } | null>(null);
   const tap = useRef<{ startX: number; relX: number; w: number } | null>(null);
   const pinch = useRef<Map<number, number>>(new Map());
   const pinchDist = useRef(0);
@@ -1355,6 +1361,37 @@ export function WaveformViewport(props: WaveformViewportProps) {
       // ★ A HAND EDIT SHOWS (operator, 2026-11-18: "the manual grid adjustment does not have visual
       // feedback"). For a moment after X / ; / ' / \ the lines just moved glow over the wave and a
       // label says what the press did and where the grid now stands against the analysis.
+      // GRID EDIT open: every line in the edit colour with each bar's 1 heavier, and the analysed
+      // grid underneath as faint ghosts, so how far the hand has moved it is always visible.
+      if (p.gridEditing) {
+        const editCol = "rgba(255, 214, 102, 0.9)";
+        const lwE = Math.max(1, 1.5 * dpr);
+        const ghost = analysedGrid(deck);
+        if (ghost) {
+          ctx.fillStyle = "rgba(255, 255, 255, 0.28)";
+          const gb = ghost.beats;
+          const gl = (t: number) => {
+            if (t < left || t > right || t < 0 || t > dur) return;
+            const x = toX(t);
+            for (let y = 0; y < h; y += 6 * dpr) ctx.fillRect(x - dpr / 2, y, dpr, 3 * dpr); // dashed
+          };
+          if (gb && gb.length) for (let i = 0; i < gb.length; i++) gl(gb[i]);
+          else if (ghost.interval > 0) for (let t = ghost.firstBeat + Math.ceil((left - ghost.firstBeat) / ghost.interval) * ghost.interval; t <= right; t += ghost.interval) gl(t);
+        }
+        const mark = (t: number, i: number) => {
+          if (t < left || t > right || t < 0 || t > dur) return;
+          const one = (((i - downbeat) % beatsPerBar) + beatsPerBar) % beatsPerBar === 0;
+          const wpx = one ? lwE * 2 : lwE;
+          ctx.fillStyle = one ? "rgba(255, 214, 102, 1)" : editCol;
+          ctx.fillRect(toX(t) - wpx / 2, 0, wpx, h);
+        };
+        if (beats && beats.length) for (let i = 0; i < beats.length; i++) mark(beats[i], i);
+        else if (interval > 0) {
+          const k0 = Math.ceil((left - firstBeat) / interval);
+          // a comb counts bars from firstBeat (analyze.barAnchor), so its 1s are k ≡ 0
+          for (let k = k0, t = firstBeat + k0 * interval; t <= right; k++, t += interval) mark(t, k + downbeat);
+        }
+      }
       const fl = gridFlash(deck);
       if (fl) {
         const k = fl.k;
@@ -1370,13 +1407,20 @@ export function WaveformViewport(props: WaveformViewportProps) {
           for (let t = firstBeat + Math.ceil((left - firstBeat) / interval) * interval; t <= right; t += interval) glow(t);
         }
         ctx.font = `bold ${11 * dpr}px ui-monospace, monospace`;
-        const tw = ctx.measureText(fl.text).width;
         const bx = 6 * dpr;
         const by = 4 * dpr;
+        // Never wider than the lane: a narrow phone lane gets the label cut with an ellipsis.
+        let text = fl.text;
+        const room = w - 2 * bx - 12 * dpr;
+        if (ctx.measureText(text).width > room) {
+          while (text.length > 4 && ctx.measureText(`${text}…`).width > room) text = text.slice(0, -1);
+          text = `${text.trimEnd()}…`;
+        }
+        const tw = ctx.measureText(text).width;
         ctx.fillStyle = `rgba(4, 6, 10, ${0.82 * k})`;
         ctx.fillRect(bx, by, tw + 12 * dpr, 17 * dpr);
         ctx.fillStyle = `rgba(255, 236, 160, ${k})`;
-        ctx.fillText(fl.text, bx + 6 * dpr, by + 12.5 * dpr);
+        ctx.fillText(text, bx + 6 * dpr, by + 12.5 * dpr);
       }
     }
 
@@ -1559,6 +1603,16 @@ export function WaveformViewport(props: WaveformViewportProps) {
             /* a pointer the browser already considers gone: the gesture still works without capture */
           }
           pinch.current.set(e.pointerId, e.clientX);
+          if (pinch.current.size === 1 && props.gridEditing && props.onGridDrag) {
+            // GRID EDIT: this finger moves the grid. A tap without movement still seeks (that is
+            // how you put the playhead on a kick before "1 here"); no hold-to-brake, no scratch.
+            const rect = e.currentTarget.getBoundingClientRect();
+            gridDrag.current = { x0: e.clientX, started: false };
+            tap.current = { startX: e.clientX, relX: e.clientX - rect.left, w: rect.width };
+            drag.current = null;
+            clearLongPress();
+            return;
+          }
           if (pinch.current.size === 1) {
             const rect = e.currentTarget.getBoundingClientRect();
             drag.current = { x: e.clientX, started: false };
@@ -1597,6 +1651,21 @@ export function WaveformViewport(props: WaveformViewportProps) {
             pinchDist.current = d;
             return;
           }
+          const gd = gridDrag.current;
+          if (gd) {
+            const dx = e.clientX - gd.x0;
+            if (!gd.started) {
+              if (Math.abs(dx) <= MOVE_PX) return;
+              gd.started = true;
+              tap.current = null;
+              props.onGridDrag?.("dragStart");
+            }
+            // The lines follow the finger: right = later, at the lane's own seconds-per-pixel.
+            const w = sizeRef.current.w / sizeRef.current.dpr;
+            props.onGridDrag?.("drag", (dx / w) * trackWindowNow());
+            dirty.current = true;
+            return;
+          }
           const dr = drag.current;
           if (!dr) return;
           if (!dr.started) {
@@ -1629,6 +1698,16 @@ export function WaveformViewport(props: WaveformViewportProps) {
         onPointerUp={(e) => {
           pinch.current.delete(e.pointerId);
           if (pinch.current.size < 2) pinchDist.current = 0;
+          if (pinch.current.size === 0 && gridDrag.current) {
+            const gd = gridDrag.current;
+            const t = tap.current;
+            gridDrag.current = null;
+            tap.current = null;
+            if (gd.started) props.onGridDrag?.("dragEnd");
+            else if (t) onNeedleDrop((t.relX / t.w - 0.5) * trackWindowNow());
+            e.currentTarget.releasePointerCapture(e.pointerId);
+            return;
+          }
           if (pinch.current.size === 0) {
             clearLongPress();
             const t = tap.current;
@@ -1654,6 +1733,8 @@ export function WaveformViewport(props: WaveformViewportProps) {
           if (!pinch.current.delete(e.pointerId)) return;
           if (pinch.current.size < 2) pinchDist.current = 0;
           if (pinch.current.size === 0) {
+            if (gridDrag.current?.started) props.onGridDrag?.("dragEnd");
+            gridDrag.current = null;
             releaseScrub();
             clearLongPress();
             drag.current = null;
@@ -1662,6 +1743,8 @@ export function WaveformViewport(props: WaveformViewportProps) {
           }
         }}
         onPointerCancel={() => {
+          if (gridDrag.current?.started) props.onGridDrag?.("dragEnd");
+          gridDrag.current = null;
           releaseScrub();
           clearLongPress();
           twoFinger.current = null;

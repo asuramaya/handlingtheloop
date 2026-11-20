@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import type { Deck } from "@htl/audio";
 import type { Pyramid, Palette } from "@htl/analysis";
 import type { LyricsSource, LyricsLine } from "@htl/lyrics";
@@ -16,7 +16,7 @@ import { isStemBusy, stemProcText } from "./stemProcText";
 import { MetaChip } from "./MetaChip";
 import { hw } from "./hwPress";
 import { isBent, useLiveRate } from "./useLiveRate";
-import { describeGridEdit } from "@htl/audio/gridShift";
+import { canUndoGrid, deckGridEdit, describeGridEdit, isGridEditing, type GridAction } from "@htl/audio/gridShift";
 
 export interface DeckMeta {
   name: string;
@@ -89,6 +89,8 @@ interface DeckLaneProps {
   // listener can still inspect the waveform.
   locked?: boolean;
   onReprocessLyrics?: (engine: "lrclib" | "youtube") => void;
+  /** Grid edit (audio/gridShift.ts): the BPM chip toggles GRID EDIT; its toolbar and a drag send the steps. */
+  onGridEdit?: (what: GridAction, arg?: number) => void;
 }
 
 // Just the time readout, self-animating via its own rAF. Isolating it here means
@@ -122,29 +124,77 @@ function LaneTime({ deck, duration }: { deck: Deck; duration: number }) {
 // The header tempo. At rest the fader's BPM; while the outer jog ring bends the deck, the BPM it is
 // SOUNDING at, to two places, lit (operator, 2026-11-16: "when using the outer jog wheel the tempo
 // and pitch react in real time"). Its own component so a bend re-renders the chip, not the lane.
-function LaneBpm({ deck }: { deck: Deck }) {
+function LaneBpm({ deck, onGridEdit }: { deck: Deck; onGridEdit?: (what: GridAction) => void }) {
   useLiveRate(deck);
   const bent = isBent(deck);
   const bpm = bent ? deck.liveBpm : deck.effectiveBpm;
   // ★ THE GRID'S VERDICT, VISIBLE (operator, 2026-11-18): whether the analyser gridded this track as
   // one tempo (a constant comb) or followed it beat by beat, and whether it moved the comb half a
-  // beat onto the kick on its own. "~" marks a beat-by-beat grid, "½" an automatic move; the
-  // tooltip says which and that X / SHIFT+X correct it.
+  // beat onto the kick on its own. "~" marks a beat-by-beat grid, "½" an automatic move, "✎" a
+  // correction by hand (gridShift.ts) until Reset puts the analysis back.
   const g = deck.beatgrid;
-  // ✎ = moved by hand on this device (gridShift.ts), until \ puts the analysis back.
+  const editing = isGridEditing(deck);
   const edited = describeGridEdit(g?.edit, g?.beatsPerBar ?? 4);
   const mark = (g?.gridMoved ? "½" : g?.gridKind === "dynamic" ? "~" : "") + (edited ? "✎" : "");
   const title = !g
     ? undefined
     : `${g.gridKind === "constant" ? "Grid: one tempo (constant)" : g.gridKind === "dynamic" ? "Grid: follows the beat (tempo varies)" : "Grid: from an older analysis"}` +
       (g.gridMoved ? " · moved half a beat onto the kick automatically" : "") +
-      (edited ? ` · edited by hand: ${edited}` : "") +
-      " — X / ⇧X lines half a beat later / earlier, ; / ' nudge 5 ms earlier / later (⇧ = the bar's 1), \\ back to the analysis";
-  return (
-    <MetaChip kind="bpm" className={`lane-bpm${bent ? " gliding" : ""}`} title={title}>
-      {bpm != null ? bpm.toFixed(bent ? 2 : 1) : "--"}
-      <span className="mchip-unit">BPM{mark}</span>
+      (edited ? ` · corrected by hand: ${edited}` : "") +
+      (onGridEdit ? (editing ? " — tap to finish editing the grid" : " — tap to edit the grid") : "");
+  const chip = (
+    <MetaChip kind="bpm" className={`lane-bpm${bent ? " gliding" : ""}${editing ? " grid-editing" : ""}`} title={onGridEdit ? undefined : title}>
+      {editing ? "GRID EDIT" : bpm != null ? bpm.toFixed(bent ? 2 : 1) : "--"}
+      {!editing && <span className="mchip-unit">BPM{mark}</span>}
     </MetaChip>
+  );
+  // ★ THE ONE WAY INTO GRID EDIT (operator, 2026-11-19: no accidental breakage): the chip that shows
+  // the grid's state is the button that opens it. A watch-only deck gets no handler and no button.
+  if (!onGridEdit || !g) return chip;
+  return (
+    <button type="button" className="lane-bpm-btn" aria-pressed={editing} title={title} onClick={() => onGridEdit("toggle")}>
+      {chip}
+    </button>
+  );
+}
+
+// ★ THE GRID EDIT BAR (operator, 2026-11-19: "without overwhelming the interface"): shown only while
+// GRID EDIT is open, one small row over the lane. ◀ ▶ nudge (held = repeat), ½ moves the lines half
+// a beat, "1 here" puts the line nearest the playhead on it as the bar's 1, Undo / Reset / Done.
+// Dragging the waveform slides the lines while it is open (WaveformViewport).
+function GridEditBar({ deck, onGridEdit }: { deck: Deck; onGridEdit: (what: GridAction) => void }) {
+  const repeat = useRef<number | null>(null);
+  const stop = () => {
+    if (repeat.current != null) window.clearInterval(repeat.current);
+    repeat.current = null;
+  };
+  useEffect(() => stop, []);
+  const held = (what: GridAction) => ({
+    onPointerDown: (e: ReactPointerEvent) => {
+      e.preventDefault();
+      onGridEdit(what);
+      stop();
+      const started = performance.now();
+      repeat.current = window.setInterval(() => {
+        if (performance.now() - started > 350) onGridEdit(what);
+      }, 70);
+    },
+    onPointerUp: stop,
+    onPointerLeave: stop,
+    onPointerCancel: stop,
+  });
+  const edited = describeGridEdit(deckGridEdit(deck), deck.beatgrid?.beatsPerBar ?? 4);
+  return (
+    <div className="grid-edit-bar" role="toolbar" aria-label="Grid edit" onPointerDownCapture={(e) => e.stopPropagation()}>
+      <button type="button" {...held("nudge-")} title="Lines 5 ms earlier (hold to repeat)" aria-label="Grid earlier">◀</button>
+      <button type="button" {...held("nudge+")} title="Lines 5 ms later (hold to repeat)" aria-label="Grid later">▶</button>
+      <button type="button" onClick={() => onGridEdit("half+")} title="Lines half a beat later (for a grid on the off-beat)">½</button>
+      <button type="button" className="geb-one" onClick={() => onGridEdit("oneHere")} title="The line nearest the playhead goes exactly on it and becomes the bar's 1">1 here</button>
+      <span className="geb-state" title={edited ? `Corrected: ${edited}` : "As analysed"}>{edited || "as analysed"}</span>
+      <button type="button" onClick={() => onGridEdit("undo")} disabled={!canUndoGrid(deck)} title="Undo the last step">Undo</button>
+      <button type="button" onClick={() => onGridEdit("reset")} disabled={!edited} title="Back to the analysed grid">Reset</button>
+      <button type="button" className="geb-done" onClick={() => onGridEdit("done")} title="Finish editing">Done</button>
+    </div>
   );
 }
 
@@ -182,7 +232,7 @@ function LaneTitle({ name, artist }: { name: string; artist: string }) {
 
 // A full-width waveform lane. Deck A's lane sits directly above deck B's so the
 // beat grids line up vertically — that's what makes aligning the two obvious.
-export function DeckLane({ id, deck, accent, focused, onFocus, background, selectorColor, loopColor, markerColor, stripColor, freqColors, freqLow, freqMid, freqHigh, vividness, bandLayers, bandFromDeck, stemsFollowDeck, debrick, glow, markerThickness, markerStyle, lanesMeet, stemColors, meta, status, stemStatus, captions, captionSource, lyricStatus, windowSec, expanded, collapsed, onToggleExpand, onZoom, wheelSeeks, locked, refresh, onLoadFile, onLoadTrack, onJogStart, onJog, onJogEnd, onSeek, onBend, onReleaseBrake, onCensorToggle, onReprocessLyrics }: DeckLaneProps) {
+export function DeckLane({ id, deck, accent, focused, onFocus, background, selectorColor, loopColor, markerColor, stripColor, freqColors, freqLow, freqMid, freqHigh, vividness, bandLayers, bandFromDeck, stemsFollowDeck, debrick, glow, markerThickness, markerStyle, lanesMeet, stemColors, meta, status, stemStatus, captions, captionSource, lyricStatus, windowSec, expanded, collapsed, onToggleExpand, onZoom, wheelSeeks, locked, refresh, onLoadFile, onLoadTrack, onJogStart, onJog, onJogEnd, onSeek, onBend, onReleaseBrake, onCensorToggle, onReprocessLyrics, onGridEdit }: DeckLaneProps) {
   // PHONE: the DECK header is a FOCUS control, not an expand control. Expanding solos one lane
   // by hiding the other — it buys waveform height by spending the second waveform, which is a
   // fair trade on a desktop and a bad one here: the phone already shows only ONE deck's controls
@@ -314,7 +364,7 @@ export function DeckLane({ id, deck, accent, focused, onFocus, background, selec
         >
           DECK {id}
         </button>
-        {/* Scrolling title. Drag it (or the grip) onto a playlist to file the loaded track. */}
+        {/* Scrolling title. Drag it onto a playlist to file the loaded track. */}
         <div
           className={`lane-head ${headerDrag ? "draggable" : ""}`}
           draggable={headerDrag}
@@ -325,11 +375,8 @@ export function DeckLane({ id, deck, accent, focused, onFocus, background, selec
             const dt = displayTrack(meta.name, meta.artist);
             return <LaneTitle name={dt.title || meta.name} artist={meta.artist ? dt.artist : meta.artist} />;
           })()}
-          {headerDrag && (
-            <span className="lane-drag" aria-hidden="true">
-              ⠿
-            </span>
-          )}
+          {/* No grip: the whole header is the drag handle (operator, 2026-11-19: the ⠿ "don't really
+              do anything when the entire thing can be dragged"). The cursor says so on hover. */}
         </div>
         {/* One processing indicator: while stems are separating/fetching, procText owns
             the slot ("Separating 8%"); the terse stem badge (✦ Cached / ✓ Done / Failed)
@@ -345,7 +392,7 @@ export function DeckLane({ id, deck, accent, focused, onFocus, background, selec
           <span className="lane-time">
             <LaneTime deck={deck} duration={meta.duration} />
           </span>
-          <LaneBpm deck={deck} />
+          <LaneBpm deck={deck} onGridEdit={onGridEdit} />
           {deck.liveKey && (() => {
             // Live sounding key — tracks the keylock-off pitch glide (Smart Fader / vinyl), with the
             // sub-semitone drift shown in cents so the continuous shift `pitch` hides is visible.
@@ -387,7 +434,9 @@ export function DeckLane({ id, deck, accent, focused, onFocus, background, selec
             aria-label="Smaller grid"
             data-hw={hw(id, "jumpSizeDown")}
           >
-            −
+            <svg viewBox="0 0 10 10" aria-hidden="true">
+              <rect x="0.5" y="4.25" width="9" height="1.5" rx="0.75" fill="currentColor" />
+            </svg>
           </button>
           <span className="grid-val"><span className="grid-glyph">⊞ </span>{gridLabel(deck.skipBeats)}</span>
           <button
@@ -400,12 +449,18 @@ export function DeckLane({ id, deck, accent, focused, onFocus, background, selec
             aria-label="Larger grid"
             data-hw={hw(id, "jumpSizeUp")}
           >
-            +
+            <svg viewBox="0 0 10 10" aria-hidden="true">
+              <rect x="0.5" y="4.25" width="9" height="1.5" rx="0.75" fill="currentColor" />
+              <rect x="4.25" y="0.5" width="1.5" height="9" rx="0.75" fill="currentColor" />
+            </svg>
           </button>
         </span>
       </div>
+      {onGridEdit && isGridEditing(deck) && <GridEditBar deck={deck} onGridEdit={onGridEdit} />}
       <WaveformViewport
         deck={deck}
+        gridEditing={!!onGridEdit && isGridEditing(deck)}
+        onGridDrag={onGridEdit}
         pyramid={meta.pyramid}
         accent={accent}
         background={background}

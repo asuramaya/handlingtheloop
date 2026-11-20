@@ -72,7 +72,7 @@ export interface Beatgrid {
   gridMoved?: boolean;
   /** Moved by hand on this device (audio/gridShift.ts): lines by `ms`, the bar's 1 by `bar` beats.
    *  Absent on an analysed grid; the lane shows it and one press restores the analysis. */
-  edit?: { ms: number; bar: number };
+  edit?: { ms: number; halves: number; bar: number };
 }
 
 export interface KeyInfo {

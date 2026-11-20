@@ -52,6 +52,9 @@ export interface Settings {
   stemModel: string; // stem-separation backend id (see @htl/stems STEM_MODELS); "off" = Single (plain mix, no stems)
   streamSource: string; // playback source id (see @htl/media STREAM_SOURCES) — credential tier + catalog
   keyHints: boolean; // show the per-button keyboard-shortcut letters (desktop only)
+  /** Grid corrections by hand, per track (videoId → the edit on its analysed grid; audio/gridShift.ts).
+   *  In the synced blob so a correction follows the account; one small record per corrected track. */
+  gridEdits: Record<string, { ms: number; halves: number; bar: number; at: number }>;
   keyBindings: KeyBindings; // the LIVE working keymap overlay (id → primary/secondary code); {} = defaults
   keyProfiles: KeyProfile[]; // saved, shareable keyboard profiles (synced to account, same as midiMaps)
   activeKeyProfileId: string | null; // which saved profile keyBindings was loaded from (null = ad-hoc / default)
@@ -320,6 +323,7 @@ export const DEFAULT_SETTINGS: Settings = {
   stemModel: "off", // "Single" (plain mix, no stems) until the user picks a neural engine; DSP split was dropped
   streamSource: "yt-anonymous", // == DEFAULT_SOURCE in @htl/media; hardcoded to keep settings dep-free
   keyHints: true, // per-button key letters on by default (CSS hides them on mobile)
+  gridEdits: {},
   keyBindings: {}, // empty → every action uses its default key (see @htl keybinds)
   keyProfiles: [], // no saved keyboard profiles yet
   activeKeyProfileId: null,

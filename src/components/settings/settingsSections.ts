@@ -34,6 +34,7 @@ export const HIDDEN_KEYS: (keyof Settings)[] = [
   "tempoRange", "pitchRange", "jumpBeats", "streamSource", "keyProfiles", "activeKeyProfileId", "audioProfiles",
   "activeAudioProfileId", "midiMaps", "activeMidiMapId", "colorProfiles", "fxBanks", "activeColorProfileId", "autoFx",
   "micFxSeeded",
+  "gridEdits", // per-track grid corrections, edited on the lane (GRID EDIT), never from a settings page
 ];
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);

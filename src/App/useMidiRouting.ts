@@ -18,6 +18,7 @@ import { cueUp } from "../components/cueButton";
 import { deckAccess } from "./deckAccess";
 import { fxParamIntent } from "@htl/room/fxWire";
 import { showPress } from "../components/hwPress";
+import { isGridEditing } from "@htl/audio/gridShift";
 
 /** Quantized loop-edge adjust on the jog: platter roll (track-seconds at 0.0025 s/tick) per beat
  *  step. 0.15 s = 60 ticks ≈ 30° of platter. */
@@ -44,7 +45,7 @@ export interface MidiRoutingDeps {
   boardLockedRef: MutableRefObject<boolean>;
   eqStemModeRef: MutableRefObject<boolean>;
   fxSelRef: MutableRefObject<Record<DeckId, number>>;
-  handlersRef: MutableRefObject<Record<string, (deck: Deck, id: DeckId, s: boolean) => void>>;
+  handlersRef: MutableRefObject<Record<string, (deck: Deck, id: DeckId, s: boolean, arg?: number) => void>>;
   libRef: RefObject<LibraryHandle>;
   toggleLibrary: () => void;
   closeLibrary: () => void;
@@ -112,6 +113,7 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
   const decks = useMemo(() => deckAccess(engine, (id) => canDriveDeckRef.current(id)), [engine, canDriveDeckRef]);
 
   // onMidiEvent-private accumulators (moved verbatim from App — used only by the dispatcher).
+  const gridJog = useRef<{ A: number; B: number; timer: number }>({ A: 0, B: 0, timer: 0 });
   const jogTouched = useRef<Record<DeckId, boolean>>({ A: false, B: false });
   // FREE-SPIN FOLLOW (App/jogSpinFollow.ts). After a vinyl-mode touch-up the physical platter
   // keeps turning; while this holds a record for a deck, that deck's grab is still alive and its
@@ -630,6 +632,8 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
           const deck = decks.drive(ev.deck);
           if (!deck) break;
           jogTouched.current[ev.deck] = ev.down;
+          // GRID EDIT: the platter moves the grid (jogTurn below), so touching it grabs nothing.
+          if (isGridEditing(deck)) break;
           if (ev.down) spinDrain.current[ev.deck] = null; // the hand is back on the platter
           if (ev.down) {
             if (spinFollow.current[ev.deck] && deck.grabbing) {
@@ -668,6 +672,25 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
           // grid magnet (quantize on = whole-beat steps, off = surgical sub-beat).
           if (deck.adjusting) {
             loopAdjustJog(deck, ev.deck, sec);
+            break;
+          }
+          // ★ GRID EDIT (gridShift.ts; operator, 2026-11-19): the jog nudges the grid a millisecond a
+          // tick, either way. The FLX4 streams ticks far faster than an edit needs, so they are
+          // summed and sent as one step at most every 50 ms (each step is saved and re-locks SYNC).
+          if (isGridEditing(deck)) {
+            const acc = gridJog.current;
+            acc[ev.deck] += ev.delta;
+            if (!acc.timer) {
+              acc.timer = window.setTimeout(() => {
+                acc.timer = 0;
+                for (const id of ["A", "B"] as const) {
+                  const ticks = acc[id];
+                  acc[id] = 0;
+                  const d = decks.drive(id);
+                  if (ticks && d) handlersRef.current.gridJog?.(d, id, false, ticks);
+                }
+              }, 50);
+            }
             break;
           }
           if (ev.scratch) {

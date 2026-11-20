@@ -299,21 +299,6 @@
 .lane-head.draggable:active {
   cursor: grabbing;
 }
-/* The ⠿ grip — a small affordance that the header can be dragged to a playlist. */
-.lane-drag {
-  flex: none;
-  pointer-events: auto;
-  cursor: grab;
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1;
-  opacity: 0.55;
-  transition: color 0.1s, opacity 0.1s;
-}
-.lane-head.draggable:hover .lane-drag {
-  opacity: 1;
-  color: var(--accent);
-}
 /* Title = a clipping box; the inner text truncates with an ellipsis when it fits,
    or auto-scrolls (ticker) when it's longer than the box (`.ticker`, set by JS). */
 .lane-title {
@@ -448,18 +433,24 @@
   align-items: center;
   gap: 4px;
 }
+/* − and + are DRAWN, not typed (operator, 2026-11-19: "the glyphs are off"): a font's minus and plus
+   sit on its own baseline and never land in the middle of an 18px square. Two centred bars do. */
 .grid-btn {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
   display: grid;
   place-items: center;
   background: var(--panel-2);
   border: 1px solid var(--line);
   border-radius: 4px;
   color: var(--text);
-  font-size: 14px;
-  line-height: 1;
   cursor: pointer;
+}
+.grid-btn svg {
+  width: 10px;
+  height: 10px;
+  display: block;
 }
 .grid-btn:hover {
   border-color: var(--accent);
@@ -2634,9 +2625,12 @@ body.no-glow .hw-btn.shift.on {
     padding-left: 0;
     border-left: none;
   }
+  /* The right column holds the tell over the grid stepper: both centred in it, so the two read as one
+     block instead of hanging off its left edge (operator, 2026-11-19: "fix this so it's centered"). */
   .stage .lane-info .lane-status,
   .stage .lane-info .lane-proc {
     grid-area: tell;
+    justify-self: center;
     font-size: 11px;
   }
   .stage .lane-info .lane-read {
@@ -2646,6 +2640,7 @@ body.no-glow .hw-btn.shift.on {
   }
   .stage .lane-info .lane-grid {
     grid-area: grid;
+    justify-self: center;
   }
   .lane-read .lane-time {
     min-width: 0;
@@ -2660,7 +2655,7 @@ body.no-glow .hw-btn.shift.on {
     display: none;
   }
   .lane-grid .grid-val {
-    min-width: 34px;
+    min-width: 4em; /* "1 bar", "1/16", "16 bars" all fit without nudging the buttons */
   }
 }
 
@@ -2830,4 +2825,98 @@ body.no-glow .hw-btn.shift.on {
 .loops .loop-btn {
   flex: 1 1 0;
   min-width: 0;
+}
+
+/* ★ GRID EDIT (gridShift.ts; operator, 2026-11-19). The BPM chip is the only way in: a bare button
+   around it, so the chip looks exactly as before until it is pressed. Open, the chip reads GRID EDIT
+   in the edit colour, and a small bar floats over the foot of the lane (absolute, so opening it never
+   moves the waveform). The edit colour is the same warm yellow the lines are drawn in. */
+.lane-bpm-btn {
+  all: unset;
+  pointer-events: auto;
+  cursor: pointer;
+  display: inline-flex;
+  border-radius: 6px;
+}
+.lane-bpm-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.lane-bpm.mchip.grid-editing {
+  color: #ffd666;
+  border-color: #ffd666;
+  background: rgba(255, 214, 102, 0.14);
+  letter-spacing: 0.04em;
+  font-weight: 700;
+}
+.grid-edit-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  max-width: calc(100% - 16px);
+  border: 1px solid rgba(255, 214, 102, 0.55);
+  border-radius: 10px;
+  background: rgba(8, 10, 14, 0.88);
+  backdrop-filter: blur(6px);
+  pointer-events: auto;
+  touch-action: manipulation;
+  user-select: none;
+}
+.grid-edit-bar button {
+  min-width: 34px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.grid-edit-bar button:hover:not(:disabled) {
+  border-color: #ffd666;
+}
+.grid-edit-bar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.grid-edit-bar .geb-one {
+  color: #ffd666;
+  border-color: rgba(255, 214, 102, 0.6);
+}
+.grid-edit-bar .geb-done {
+  background: #ffd666;
+  border-color: #ffd666;
+  color: #10131a;
+}
+.grid-edit-bar .geb-state {
+  min-width: 0;
+  max-width: 16em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+/* Narrow lane: the readout of the edit goes (the flash on the waveform says it), buttons stay big
+   enough for a thumb. */
+@container lane (max-width: 520px) {
+  .grid-edit-bar .geb-state {
+    display: none;
+  }
+  .grid-edit-bar button {
+    min-width: 30px;
+    padding: 0 6px;
+  }
 }

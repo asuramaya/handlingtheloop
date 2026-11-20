@@ -157,7 +157,7 @@ import {
 } from "@htl";
 import { platterDrag } from "@htl/audio/JogEngine";
 import { loadOutputOffsetMs, onOutputOffsetChange } from "@htl/audio/outputOffset";
-import { describeGridEdit, editDeckGrid, GRID_NUDGE_MS, noteGridEdit, nudgeGrid, resetDeckGrid, shiftGridDownbeat, shiftGridHalfBeat } from "@htl/audio/gridShift";
+import { beginGridDrag, deckGridEdit, describeGridEdit, dragGrid, editDeckGrid, endGridDrag, GRID_NUDGE_MS, gridDragging, gridEditIdle, isEdited, isGridEditing, loadDeckGridEdit, noteGridEdit, oneHereEdit, resetDeckGrid, setGridEditing, touchGridEditing, undoDeckGrid, type GridAction, type GridEdit } from "@htl/audio/gridShift";
 import { resolveLyrics, getLyricsDiag, formatLyricsDiag, type LyricsSource, type LyricsLine } from "@htl/lyrics";
 import { whenIdle } from "./util/idle";
 import { useStemPipeline, stemSrcLabel, STEM_KEYS } from "./App/useStemPipeline";
@@ -442,6 +442,12 @@ function AppBody() {
   const [lyricStatus, setLyricStatus] = useState<Record<DeckId, string | null>>({ A: null, B: null });
 
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
+  // Saved hand corrections to grids (gridShift.ts), read by the track loader without a re-render.
+  const gridEditsRef = useRef(settings.gridEdits ?? {});
+  gridEditsRef.current = settings.gridEdits ?? {};
+  // The one grid-edit action (keys, the lane's toolbar, a drag on the waveform, the FLX4 jog), set
+  // each render below once everything it reads is in scope.
+  const gridEditRef = useRef<(id: DeckId, what: GridAction, arg?: number) => void>(() => {});
   // Settings ▸ Debug ▸ Performance capture reads audio health + the engine-shaping settings
   // through these (the recorder is module-level so it keeps running with Settings closed).
   const settingsForPerf = useRef(settings);
@@ -842,7 +848,7 @@ function AppBody() {
   const stemTouch = useRef<Record<DeckId, Record<string, number>>>({ A: {}, B: {} });
   // The keyboard action table (built inside the keydown effect) is mirrored here so
   // the MIDI engine can fire the exact same button behaviours (see onMidiEvent).
-  const handlersRef = useRef<Record<string, (deck: Deck, id: DeckId, s: boolean) => void>>({});
+  const handlersRef = useRef<Record<string, (deck: Deck, id: DeckId, s: boolean, arg?: number) => void>>({});
   // followRef: this device is a participant → apply inbound control (always from other
   // controllers). lockedRef: a participant NOT allowed to drive (watch-only) → block the
   // local controls. (Audio is separate again: see the mute effect.)
@@ -1206,40 +1212,8 @@ function AppBody() {
     // selects the shifted variant. Mirrors the on-screen buttons + emits to co-DJs.
     type DeckRef = ReturnType<typeof engine.deck>;
     const TEMPO_NUDGE = 0.5;
-    // One hand edit of a deck's grid (audio/gridShift.ts): apply, flash what it did on the lane,
-    // re-render the chip, and re-lock a synced pair to the moved lines.
-    const gridEdit = (deck: DeckRef, id: DeckId, what: "half+" | "half-" | "nudge+" | "nudge-" | "bar+" | "bar-" | "reset") => {
-      if (!deck.beatgrid) return;
-      const nudge = GRID_NUDGE_MS / 1000;
-      let label: string;
-      if (what === "reset") {
-        if (!resetDeckGrid(deck)) {
-          noteGridEdit(deck, "GRID · already the analysed grid");
-          refresh();
-          return;
-        }
-        label = "GRID · back to the analysis";
-      } else {
-        const g = editDeckGrid(deck, (b) =>
-          what === "half+" ? shiftGridHalfBeat(b, 1)
-          : what === "half-" ? shiftGridHalfBeat(b, -1)
-          : what === "nudge+" ? nudgeGrid(b, nudge)
-          : what === "nudge-" ? nudgeGrid(b, -nudge)
-          : shiftGridDownbeat(b, what === "bar+" ? 1 : -1),
-        );
-        const step =
-          what === "half+" ? "▶ ½ beat" : what === "half-" ? "◀ ½ beat" : what === "nudge+" ? `▶ ${GRID_NUDGE_MS} ms` : what === "nudge-" ? `◀ ${GRID_NUDGE_MS} ms` : what === "bar+" ? "bar's 1 ▶ a beat" : "bar's 1 ◀ a beat";
-        const total = describeGridEdit(g?.edit, g?.beatsPerBar ?? 4);
-        label = `GRID ${step}${total ? `  ·  ${total}` : ""}`;
-      }
-      noteGridEdit(deck, label);
-      event("grid.edit", { deck: id, what, edit: deck.beatgrid?.edit ?? null });
-      if (engine.synced) {
-        engine.relockPhase();
-        for (const i of syncStateIntents(engine, engine.takeAlignSeek())) emitRef.current(i);
-      }
-      refresh();
-    };
+    // Grid edits by key go through the one action every surface uses (gridEditRef, below the hooks).
+    const gridEdit = (_deck: DeckRef, id: DeckId, what: GridAction) => gridEditRef.current(id, what);
     // Beat-loop trigger (index = key order U I O P H J K L). Re-triggering the ACTIVE
     // size exits the loop; a different size resizes it (setBeatLoop keeps the start);
     // otherwise set. One toggle shared by keyboard, MIDI pads, and on-screen buttons.
@@ -1311,7 +1285,7 @@ function AppBody() {
         quantizedHotCue(deck, id, slot, (i) => emitRef.current(i), refresh); // grid lock = quantized
       }
     };
-    const HANDLERS: Record<string, (deck: DeckRef, id: DeckId, s: boolean) => void> = {
+    const HANDLERS: Record<string, (deck: DeckRef, id: DeckId, s: boolean, arg?: number) => void> = {
       play: (deck, id, s) => {
         if (s) {
           resetChannel(deck); // Shift+Space = reset the channel (tempo/pitch/EQ/filter/level/stems)
@@ -1496,14 +1470,16 @@ function AppBody() {
         deck.releaseBrake();
         emitRef.current({ kind: "board", deck: id, id: "brake" }); // shared (audit 2026-11-11)
       },
-      // Fix a wrong grid by hand (audio/gridShift.ts), either way (operator, 2026-11-18: "no movement
-      // backwards or marker"): X / ⇧X half a beat later / earlier, ; and ' a 5 ms nudge (⇧ = the bar's
-      // 1 back / on), \ the analysed grid back. Each flashes on the lane and marks the BPM chip; a
+      // Fix a wrong grid by hand (audio/gridShift.ts), inside GRID EDIT only (operator, 2026-11-19):
+      // \ opens / closes it, X / ⇧X half a beat later / earlier, ; and ' a 5 ms nudge (⇧ = the bar's
+      // 1 back / on), ⇧\ the analysed grid back. Each flashes on the lane and marks the BPM chip; a
       // synced pair snaps to the moved lines at once instead of being dragged there by the lock.
       gridShift: (deck, id, s) => gridEdit(deck, id, s ? "half-" : "half+"),
       gridEarlier: (deck, id, s) => gridEdit(deck, id, s ? "bar-" : "nudge-"),
       gridLater: (deck, id, s) => gridEdit(deck, id, s ? "bar+" : "nudge+"),
-      gridReset: (deck, id) => gridEdit(deck, id, "reset"),
+      gridReset: (deck, id, s) => gridEdit(deck, id, s ? "reset" : "toggle"),
+      // The FLX4 jog in GRID EDIT: `arg` ticks, one millisecond each (useMidiRouting batches them).
+      gridJog: (_deck, id, _s, ticks) => gridEditRef.current(id, "jog", ticks ?? 0),
       slip: () => {
         // SLIP is a setting now (a scrub behaviour); Z toggles it for both decks.
         setSettings((s) => ({ ...s, slip: !s.slip }));
@@ -2036,6 +2012,85 @@ function AppBody() {
   const latest = useRef({ meta, loaded, crossfade, zoom, tempoRange: settings.tempoRange });
   latest.current = { meta, loaded, crossfade, zoom, tempoRange: settings.tempoRange };
 
+  // ★ GRID EDIT (audio/gridShift.ts; operator, 2026-11-19: corrections "without overwhelming the
+  // interface or making it easy to accidentally break it, while keeping it reversible"). Nothing but
+  // "toggle" works outside GRID EDIT mode: a stray key just says how to get in. Each step is an
+  // undoable edit on top of the analysed grid, flashed on the lane, saved per track to the synced
+  // settings (dropped again when it returns to the analysis), and a synced pair re-locks to it.
+  gridEditRef.current = (id, what, arg = 0) => {
+    const deck = engine.deck(id);
+    if (!deck.beatgrid) return;
+    if (what === "toggle" || what === "done") {
+      const on = what === "toggle" ? !isGridEditing(deck) : false;
+      if (on === isGridEditing(deck)) return;
+      setGridEditing(deck, on);
+      noteGridEdit(deck, on ? "GRID EDIT · drag the lines" : "GRID EDIT · done");
+      event("grid.mode", { deck: id, on });
+      refresh();
+      return;
+    }
+    if (!isGridEditing(deck)) {
+      noteGridEdit(deck, "GRID · tap the BPM to edit the grid");
+      refresh();
+      return;
+    }
+    touchGridEditing(deck);
+    const bump = (e: GridEdit, key: "ms" | "halves" | "bar", by: number): GridEdit => ({ ...e, [key]: Math.round((e[key] + by) * 10) / 10 });
+    let step = "";
+    switch (what) {
+      case "half+": editDeckGrid(deck, (e) => bump(e, "halves", 1)); step = "▶ ½ beat"; break;
+      case "half-": editDeckGrid(deck, (e) => bump(e, "halves", -1)); step = "◀ ½ beat"; break;
+      case "nudge+": editDeckGrid(deck, (e) => bump(e, "ms", GRID_NUDGE_MS)); step = `▶ ${GRID_NUDGE_MS} ms`; break;
+      case "nudge-": editDeckGrid(deck, (e) => bump(e, "ms", -GRID_NUDGE_MS)); step = `◀ ${GRID_NUDGE_MS} ms`; break;
+      case "jog": editDeckGrid(deck, (e) => bump(e, "ms", arg)); step = `${arg > 0 ? "▶" : "◀"} ${Math.abs(arg)} ms`; break;
+      case "bar+": editDeckGrid(deck, (e) => bump(e, "bar", 1)); step = "bar's 1 ▶ a beat"; break;
+      case "bar-": editDeckGrid(deck, (e) => bump(e, "bar", -1)); step = "bar's 1 ◀ a beat"; break;
+      case "oneHere": editDeckGrid(deck, (e, shown) => oneHereEdit(shown, e, deck.position())); step = "1 here"; break;
+      case "undo": step = undoDeckGrid(deck) ? "undo" : "nothing to undo"; break;
+      case "reset": step = resetDeckGrid(deck) ? "back to the analysis" : "already the analysed grid"; break;
+      case "dragStart": beginGridDrag(deck); return;
+      case "drag":
+        dragGrid(deck, arg);
+        noteGridEdit(deck, `GRID ↔ ${describeGridEdit(deckGridEdit(deck), deck.beatgrid?.beatsPerBar ?? 4) || "as analysed"}`);
+        return;
+      case "dragEnd": endGridDrag(deck); step = "dragged"; break;
+    }
+    const bpb = deck.beatgrid?.beatsPerBar ?? 4;
+    const ed = deckGridEdit(deck);
+    const total = describeGridEdit(ed, bpb);
+    noteGridEdit(deck, `GRID ${step} · ${total || "as analysed"}`);
+    event("grid.edit", { deck: id, what, edit: isEdited(ed, bpb) ? ed : null });
+    const vid = latest.current.loaded[id];
+    if (vid) {
+      setSettings((s) => {
+        const m = { ...(s.gridEdits ?? {}) };
+        if (isEdited(ed, bpb)) m[vid] = { ...ed, at: Date.now() };
+        else if (m[vid]) delete m[vid];
+        else return s;
+        return { ...s, gridEdits: m };
+      });
+    }
+    if (engine.synced) {
+      engine.relockPhase();
+      for (const i of syncStateIntents(engine, engine.takeAlignSeek())) emitRef.current(i);
+    }
+    refresh();
+  };
+  // GRID EDIT closes itself after a spell with no change, so it is never left open under a set.
+  useEffect(() => {
+    const t = setInterval(() => {
+      for (const id of ["A", "B"] as const) {
+        const d = engine.deck(id);
+        if (gridEditIdle(d) && !gridDragging(d)) {
+          setGridEditing(d, false);
+          noteGridEdit(d, "GRID EDIT · closed");
+          refresh();
+        }
+      }
+    }, 2000);
+    return () => clearInterval(t);
+  }, [engine, refresh]);
+
   // STEM PIPELINE — deriveStems + its promote/cache helpers live in ./App/useStemPipeline so a
   // stems-agent owns that file instead of contending on App.tsx. The App spine (refs/engine/
   // session) is handed in; deriveStems comes back out and feeds the load + session + mobile paths.
@@ -2378,6 +2433,13 @@ function AppBody() {
         }
         if (stale()) return STALE;
         engine.deck(id).setBuffer(cached.buffer, cached.analysis.beatgrid);
+        // A correction saved for this track goes back on, over the analysis (gridShift.ts); an edit
+        // mode left open on the previous track closes.
+        setGridEditing(engine.deck(id), false);
+        {
+          const saved = gridEditsRef.current[vid];
+          if (saved && engine.deck(id).beatgrid) loadDeckGridEdit(engine.deck(id), saved);
+        }
         // The resident audio bill, written next to the decode-crash guard's record so an iOS OOM
         // has a measured number before it rather than arithmetic after it.
         engine.reportAudioResident(`deck ${id} load`);
@@ -5150,6 +5212,7 @@ function AppBody() {
               onReleaseBrake={() => emitRef.current({ kind: "board", deck: id, id: "brake" })}
               onCensorToggle={() => emitRef.current({ kind: "board", deck: id, id: "censor", phase: engine.deck(id).reversing ? "down" : "up" })}
               onReprocessLyrics={(eng) => reprocessLyrics(id, eng)}
+              onGridEdit={deckLocked(id) ? undefined : (what, arg) => gridEditRef.current(id, what, arg)}
             />
           ))}
         </div>

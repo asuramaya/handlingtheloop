@@ -10,7 +10,7 @@ import { tidalClientToken, tidalCreds } from "./tidalAuth";
 import { featuresByIsrc, isrcForMbid } from "./features";
 import { acoustidLookup } from "./acoustid";
 import { oauthCreds, pollDeviceAuth, refreshAccessToken, startDeviceAuth } from "./oauth";
-import { fetchCaptions, fetchMeta, type YtAuth } from "./youtube";
+import { fetchMeta, type YtAuth } from "./youtube";
 import {
   STEM_DOWNLOAD_CONTENT_TYPE,
   cleanText,
@@ -604,19 +604,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
         sendJson(res, 200, await fetchMeta(v, readAuth(req)));
         return true;
       }
-      case "/api/captions": {
-        const v = url.searchParams.get("v");
-        if (!v || !/^[\w-]{11}$/.test(v)) {
-          sendJson(res, 400, { error: "missing or invalid ?v=" });
-          return true;
-        }
-        try {
-          sendJson(res, 200, { cues: await fetchCaptions(v, readAuth(req)) });
-        } catch {
-          sendJson(res, 200, { cues: [] });
-        }
-        return true;
-      }
+      // (/api/captions removed 2026-11-19 — YouTube captions are no longer a lyrics source.)
       case "/api/auth/device": {
         sendJson(res, 200, await startDeviceAuth(oauthCreds(process.env)));
         return true;
@@ -816,10 +804,14 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
             sendJson(res, 400, { error: "bad payload" });
             return true;
           }
+          // Never relabel the provenance, and never default it: an unknown model is refused, as in
+          // the worker (no YouTube captions in the pool, 2026-11-19).
+          if (!["aligned", "estimated", "lrclib"].includes(b.model ?? "")) {
+            sendJson(res, 400, { error: "unknown lyrics model" });
+            return true;
+          }
           await devStore.putLyrics(b.videoId, {
-            // Never relabel the provenance (the prod worker had the same bug): a whitelist of
-            // Whisper names silently rewrote every new-path row as "base", i.e. as a hallucination.
-            model: ["aligned", "estimated", "lrclib"].includes(b.model ?? "") ? (b.model as string) : "aligned",
+            model: b.model as string,
             lang: typeof b.lang === "string" ? b.lang : "und",
             conf: typeof b.conf === "number" ? b.conf : 0,
             ver: Math.max(1, Math.min(100, Math.floor(Number(b.ver) || 1))),

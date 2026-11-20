@@ -1943,8 +1943,6 @@ function AppBody() {
   // Lyrics settings, read inside the load callback (which isn't re-created per keystroke).
   const lyricsAutoRef = useRef(settings.lyricsAuto);
   lyricsAutoRef.current = settings.lyricsAuto;
-  const lyricsModelRef = useRef(settings.lyricsModel);
-  lyricsModelRef.current = settings.lyricsModel;
   // Idempotency guard so deriveStems can't loop: the last (videoId:model) actually
   // derived per deck. A repeat call with the SAME pairing is a no-op — this is what
   // stops the "DSP ↔ enhance" cycle (whatever re-fires the effect, the work runs once).
@@ -2303,14 +2301,13 @@ function AppBody() {
         claimedVid = vid;
         // Lyrics: cache/pool → LRCLIB words (shown instantly, line-synced) → upgraded to
         // word-level by aligning to the neural vocal stem (CPU DSP, no GPU, contributed back)
-        // → YouTube captions as the fallback. The resolver polls the deck for neural vocals on
+        // (no YouTube captions fallback since 2026-11-19). The resolver polls the deck for neural vocals on
         // its own, so it's decoupled from the stem pipeline; it cancels via stale() on the next load.
         setCaptionSource((s) => ({ ...s, [id]: null }));
         setLyricStatus((s) => ({ ...s, [id]: null }));
         void resolveLyrics({
           videoId: vid,
           deck: engine.deck(id),
-          engine: lyricsModelRef.current === "youtube" ? "youtube" : "lrclib",
           // The uploader's title — the fallback name when acoustic identity has no match (~1 in 5).
           trackTitle: track.title,
           // ★ FROM THE CATALOG, NOT THE DECK. Lyrics resolve BEFORE the audio is decoded, so
@@ -3007,7 +3004,6 @@ function AppBody() {
     latest,
     captionVidRef,
     loadSeq,
-    lyricsModelRef,
     stemModelRef,
     stemsComing: (id) => stemWorkUnderway(statusRef.current[id]),
   });
@@ -4928,7 +4924,7 @@ function AppBody() {
                 // No decode on this device — say what IS showing and where it came from, so
                 // "nothing is happening" and "it came from the pool" are never confused.
                 ["state", lyricStatus[id] ? `⟳ ${lyricStatus[id]}` : cues.length ? "idle (lyrics loaded)" : "idle (no lyrics)"],
-                ["engine", lyricsModelRef.current === "youtube" ? "YouTube captions" : "LRCLIB"],
+                ["engine", "LRCLIB (via the server lookup)"],
                 ["source", captionSource[id] ?? "—"],
                 ["lines / word-timed", `${cues.length} / ${hasWords ? "yes" : "no"}`],
                 ["stems", settings.stemModel === "off" ? "OFF — no vocal stem to time words against" : settings.stemModel],
@@ -5219,7 +5215,7 @@ function AppBody() {
               // does (operator, 2026-11-11: session sync audit) — it moves the playhead the tick owns.
               onReleaseBrake={() => emitRef.current({ kind: "board", deck: id, id: "brake" })}
               onCensorToggle={() => emitRef.current({ kind: "board", deck: id, id: "censor", phase: engine.deck(id).reversing ? "down" : "up" })}
-              onReprocessLyrics={(eng) => reprocessLyrics(id, eng)}
+              onReprocessLyrics={() => reprocessLyrics(id)}
               onGridEdit={deckLocked(id) ? undefined : (what, arg) => gridEditRef.current(id, what, arg)}
             />
           ))}

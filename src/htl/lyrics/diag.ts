@@ -56,7 +56,7 @@ export function lyricsVerdict(d: LyricsDiag): LyricsVerdict {
     return {
       kind: "no-match",
       headline: `NO LYRICS FOUND · ${d.artist} — ${d.title}`,
-      fix: "LRCLIB has never seen this recording. Falling back to YouTube captions.",
+      fix: "LRCLIB has never seen this recording. The server asks again after 30 days.",
     };
   if (d.instrumental)
     return {
@@ -143,6 +143,7 @@ export function formatLyricsDiag(d: LyricsDiag): [string, string][] {
         : "— DECLINED (nothing to align against)",
     ],
     ["source", d.source],
+    ["asked via", d.via === "server" ? "server (one lookup per track, shared)" : d.via === "browser" ? "this browser (server route unavailable)" : "—"],
     ["took", `${(d.ms / 1000).toFixed(1)} s`],
   ];
 }

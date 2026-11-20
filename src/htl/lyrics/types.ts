@@ -9,13 +9,17 @@ import type { CaptionCue } from "@htl/media";
 //             The times are derived from the vocal alone, with no line anchors — so an error early
 //             has nothing to pull it back. Weaker on purpose, and it says so.
 //   pool    = someone else's device already did the alignment; we took theirs.
-//   youtube = the last-resort fallback when LRCLIB has never heard of the track.
-export type LyricsSource = "lrclib" | "aligned" | "estimated" | "pool" | "youtube";
+// There is no "youtube" any more (operator, 2026-11-19: "clear them out and take out youtube
+// lyrics"): a track LRCLIB has never heard of shows no lyrics, and a stored or streamed copy that
+// claims any other source is dropped (isLyricsSource).
+export type LyricsSource = "lrclib" | "aligned" | "estimated" | "pool";
+export const LYRICS_SOURCES: readonly LyricsSource[] = ["lrclib", "aligned", "estimated", "pool"];
+export const isLyricsSource = (s: unknown): s is LyricsSource => (LYRICS_SOURCES as readonly unknown[]).includes(s);
 
 // One line of a transcript — start/end in TRACK-seconds, like a CaptionCue, so it still
-// renders through the caption ribbon. `words` carries per-WORD start times (Whisper word-
-// level timestamps) so the ribbon can light the exact word being sung; absent for the
-// YouTube fallback (segment-only), which then highlights the whole line.
+// renders through the caption ribbon. `words` carries per-WORD start times (measured on the vocal
+// stem) so the ribbon can light the exact word being sung; absent on a line-timed copy, which then
+// highlights the whole line.
 export interface LyricsWord {
   t: number; // word start, seconds (track time)
   w: string; // the word
@@ -52,6 +56,7 @@ export interface LyricsDiag {
   artist: string | null; // canonical, from the acoustic fingerprint (null = never identified)
   title: string | null;
   matched: boolean; // LRCLIB had this recording
+  via?: "server" | "browser"; // who asked LRCLIB: the server (normal) or this browser (old server)
   lookupFailed?: boolean; // ...or the lookup never completed. A TIMEOUT IS NOT A MISS, and saying so
   // sends you hunting for a lyrics file that was there all along.
   plainOnly?: boolean; // ...but with NO line clock — the words are right, the times are all ours

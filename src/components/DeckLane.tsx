@@ -59,7 +59,7 @@ interface DeckLaneProps {
   status: StemBadge | null;
   stemStatus: StemStatus | null; // full status for the on-waveform processing overlay
   captions: LyricsLine[];
-  captionSource?: LyricsSource | null; // provenance tag on the ribbon (lrclib / aligned / estimated / pool / youtube)
+  captionSource?: LyricsSource | null; // provenance tag on the ribbon (lrclib / aligned / estimated / pool)
   lyricStatus?: string | null; // lyric processing/failure tell shown on the caption bar
   windowSec: number;
   expanded: boolean; // this lane is maximized to single-deck view
@@ -88,7 +88,7 @@ interface DeckLaneProps {
   // Blocks scrub / needle-drop / bend (control) but NOT zoom or expand — those stay live so a
   // listener can still inspect the waveform.
   locked?: boolean;
-  onReprocessLyrics?: (engine: "lrclib" | "youtube") => void;
+  onReprocessLyrics?: () => void;
   /** Grid edit (audio/gridShift.ts): the BPM chip toggles GRID EDIT; its toolbar and a drag send the steps. */
   onGridEdit?: (what: GridAction, arg?: number) => void;
 }

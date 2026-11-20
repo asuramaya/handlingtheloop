@@ -3,8 +3,8 @@ import type { Deck } from "@htl/audio";
 import type { LyricsSource, LyricsLine } from "@htl/lyrics";
 
 // The four sources are NOT interchangeable and the badge must not pretend they are — you should be
-// able to tell at a glance whether these words are GROUND TRUTH aligned to this track's own vocal,
-// or a caption file somebody typed. That distinction is most of "can I trust what I'm reading".
+// able to tell at a glance whether these words are timed to this track's own vocal or only line by
+// line. (There is no YT tag any more: YouTube captions are not a lyrics source, 2026-11-19.)
 // A short text tag, not an emoji: it sits at the strip's edge in the muted colour and only says
 // more in its tooltip (operator, 2026-11-19: the strip "is probably the weakest link the way it
 // looks and breaks"; the 🎯 floated mid-ribbon).
@@ -13,7 +13,6 @@ const SOURCE_TAG: Record<LyricsSource, { icon: string; label: string }> = {
   lrclib: { icon: "LRC", label: "line-synced lyrics — turn on stem separation for word-level timing" },
   estimated: { icon: "EST", label: "right words, but no synced file existed — timing derived from the vocal alone" },
   pool: { icon: "POOL", label: "aligned by someone else's device, shared to the community pool" },
-  youtube: { icon: "YT", label: "YouTube captions (no word timing, and only as good as the uploader)" },
 };
 
 // ★ ONE LAYER AT A TIME, LABELS THAT NEVER COLLIDE (operator, 2026-11-19, with two screenshots: the
@@ -70,7 +69,7 @@ export function CaptionBar({
   status?: string | null; // live lyric state — model download, decode %, waiting for the vocal stem
   windowSec: number;
   onSeek?: (position: number) => void;
-  onReprocess?: (engine: "lrclib" | "youtube") => void; // wrong lyrics → re-resolve from scratch
+  onReprocess?: () => void; // wrong lyrics → re-resolve from scratch (LRCLIB again, then the vocal stem)
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
@@ -101,7 +100,7 @@ export function CaptionBar({
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(wrap);
-    track.classList.toggle("has-words", words.length > 0); // youtube fallback (no words) lights whole lines
+    track.classList.toggle("has-words", words.length > 0); // a line-timed copy (no words) lights whole lines
 
     const wordT: number[] = words.map((w) => w.t);
     const wordD: number[] = words.map((w) => w.d ?? 0); // held duration → the fill under the label
@@ -222,7 +221,8 @@ export function CaptionBar({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deck, cues]);
 
-  const tag = source ? SOURCE_TAG[source] : null;
+  // `?? null`: a source this build doesn't know (a stale "youtube" from an old session host) shows no tag.
+  const tag = source ? (SOURCE_TAG[source] ?? null) : null;
   const tools = (
     <span className="caption-tools">
       {tag && (
@@ -235,16 +235,9 @@ export function CaptionBar({
           <button
             className="caption-redo"
             aria-label="Re-fetch and re-align lyrics"
-            onClick={() => onReprocess("lrclib")}
+            onClick={() => onReprocess()}
           >
             ↻ LRC
-          </button>
-          <button
-            className="caption-redo"
-            aria-label="Reload YouTube captions"
-            onClick={() => onReprocess("youtube")}
-          >
-            ↻ YT
           </button>
         </span>
       )}

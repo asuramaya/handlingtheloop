@@ -28,9 +28,9 @@
 // REQUIRE_JS_PLAYER: False (direct, non-ciphered URLs, same as ANDROID_VR used to give)
 // and no GVS_PO_TOKEN_POLICY entry at all (defaults to not-required). Verified directly:
 // full byte-exact downloads of two independently-confirmed-blocked tracks, both complete
-// in under a second. ANDROID_VR is kept below and is genuinely UNUSED FOR AUDIO — its only two
-// call sites are DIAG_CLIENTS (diagnostics) and captionTracks (captions), verified by grep, not
-// assumed. Keep it for those; do NOT read it as an audio fallback. It is not one: since
+// in under a second. ANDROID_VR is kept below and is genuinely UNUSED FOR AUDIO — its only
+// call site is DIAG_CLIENTS (diagnostics; the captions path that also used it was removed
+// 2026-11-19). Keep it for that; do NOT read it as an audio fallback. It is not one: since
 // 2026-08-17 it 403s every format past ~1.1 MB, so flipping the primary back to it would resolve
 // a URL that then refuses to serve bytes. (This line used to say "flip PRIMARY_CLIENT back if
 // YouTube ever closes this one too", which contradicted the note above CLIENT_CASCADE saying
@@ -205,16 +205,10 @@ async function getVisitorData(force = false, fx: Fetcher = directFetch): Promise
   return value;
 }
 
-interface CaptionTrack {
-  baseUrl?: string;
-  languageCode?: string;
-  kind?: string; // "asr" = auto-generated
-}
 interface PlayerResponse {
   error?: { code?: number; message?: string }; // API-level error envelope (non-player 4xx)
   playabilityStatus?: { status?: string; reason?: string };
   streamingData?: { adaptiveFormats?: RawFormat[] };
-  captions?: { playerCaptionsTracklistRenderer?: { captionTracks?: CaptionTrack[] } };
   videoDetails?: {
     videoId?: string;
     title?: string;
@@ -255,22 +249,7 @@ const CLIENTS: Record<string, PlayerClient> = {
     ua: ANDROID_VR_UA,
     extra: { deviceMake: "Oculus", deviceModel: "Quest 3", androidSdkVersion: 32, osName: "Android", osVersion: "12L" },
   },
-  // For CAPTIONS only — these clients return the `captions` track list (ANDROID_VR
-  // doesn't). We don't use their (ciphered / PO-gated) streams, just the caption
-  // baseUrls, so version pickiness / PO-token gating on streams doesn't matter.
-  ANDROID: {
-    name: "ANDROID",
-    id: "3",
-    version: "19.09.37",
-    ua: "com.google.android.youtube/19.09.37 (Linux; U; Android 14) gzip",
-    extra: { androidSdkVersion: 34, osName: "Android", osVersion: "14" },
-  },
-  WEB: {
-    name: "WEB",
-    id: "1",
-    version: "2.20240726.00.00",
-    ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-  },
+  // (ANDROID and WEB were here for the caption track list only; captions are gone, 2026-11-19.)
 };
 
 interface PlayerOpts {
@@ -611,141 +590,6 @@ export async function fetchMeta(videoId: string, auth?: YtAuth): Promise<TrackMe
     thumbnail: `/api/art/${d.videoId}`,
     views: Number(d.viewCount) || null,
   };
-}
-
-export interface CaptionCue {
-  start: number; // seconds
-  end: number;
-  text: string;
-}
-
-const ENTITIES: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&apos;": "'" };
-function decodeEntities(s: string): string {
-  return s
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
-    .replace(/&(?:amp|lt|gt|quot|#39|apos);/g, (e) => ENTITIES[e] ?? e);
-}
-
-// The video's caption track list. ANDROID_VR is tried first here for historical reasons — it was
-// the stream client until 2026-08-24, and it is NOT the stream client any more (VISIONOS is) — so
-// read this list as "clients that carry `captions`", not as anything about streaming. It omits
-// captions itself, so ANDROID / WEB are asked until one answers.
-async function captionTracks(videoId: string, auth?: YtAuth, freshVisitor = false): Promise<CaptionTrack[]> {
-  // On a retry we force a brand-new visitorData: a session that's "bad" for captions
-  // fails identically every time, so reusing the cached one would waste the retry.
-  const visitor = auth?.visitorData || (await getVisitorData(freshVisitor).catch(() => ""));
-  for (const client of [CLIENTS.ANDROID_VR, CLIENTS.ANDROID, CLIENTS.WEB]) {
-    try {
-      const { body } = await rawPlayer(videoId, { client, visitorData: visitor || undefined, poToken: auth?.poToken });
-      const tracks = body.captions?.playerCaptionsTracklistRenderer?.captionTracks;
-      if (tracks?.length) return tracks;
-    } catch {
-      /* try the next client */
-    }
-  }
-  return [];
-}
-
-// Parse any timedtext format YouTube hands back: json3 (preferred), legacy srv1
-// (<text start dur> in seconds), or srv3 (<p t d> in milliseconds, with <s> word
-// spans). ANDROID_VR's caption urls default to srv3 and ignore an appended &fmt=.
-function parseTimedText(text: string): CaptionCue[] {
-  const cues: CaptionCue[] = [];
-  const trimmed = text.trim();
-  if (trimmed.startsWith("{")) {
-    try {
-      const data = JSON.parse(trimmed) as { events?: { tStartMs?: number; dDurationMs?: number; segs?: { utf8?: string }[] }[] };
-      for (const e of data.events ?? []) {
-        if (e.tStartMs == null || !e.segs) continue;
-        const t = e.segs.map((s) => s.utf8 ?? "").join("").replace(/\s+/g, " ").trim();
-        if (t) cues.push({ start: e.tStartMs / 1000, end: (e.tStartMs + (e.dDurationMs ?? 0)) / 1000, text: t });
-      }
-      if (cues.length) return cues;
-    } catch {
-      /* not json — fall through to XML */
-    }
-  }
-  let m: RegExpExecArray | null;
-  const reText = /<text start="([\d.]+)"(?: dur="([\d.]+)")?[^>]*>([\s\S]*?)<\/text>/g;
-  while ((m = reText.exec(text))) {
-    const start = parseFloat(m[1]);
-    const dur = parseFloat(m[2] || "0");
-    const t = decodeEntities(m[3].replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
-    if (t && !Number.isNaN(start)) cues.push({ start, end: start + (Number.isNaN(dur) ? 0 : dur), text: t });
-  }
-  if (cues.length) return cues;
-  const reP = /<p t="(\d+)"(?: d="(\d+)")?[^>]*>([\s\S]*?)<\/p>/g;
-  while ((m = reP.exec(text))) {
-    const tMs = parseInt(m[1], 10);
-    const dMs = parseInt(m[2] || "0", 10);
-    const t = decodeEntities(m[3].replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
-    if (t) cues.push({ start: tMs / 1000, end: (tMs + dMs) / 1000, text: t });
-  }
-  return cues;
-}
-
-// Successful caption pulls, memoized for the isolate's lifetime. The whole upstream
-// path (track-list player call + timedtext fetch) is IP/session-bound and lands cues
-// only ~1 in 5 tries from the datacenter — so once a request gets lucky, every later
-// request (and the other deck) serves instantly instead of re-rolling the dice.
-const captionCache = new Map<string, CaptionCue[]>();
-
-// One full attempt: list the caption tracks, pick an English one (manual over auto),
-// fetch + parse the timedtext. Any flake anywhere yields [].
-async function fetchCaptionsOnce(videoId: string, auth?: YtAuth, freshVisitor = false): Promise<CaptionCue[]> {
-  const tracks = await captionTracks(videoId, auth, freshVisitor);
-  if (!tracks.length) return [];
-  const en = (t: CaptionTrack) => t.languageCode?.toLowerCase().startsWith("en");
-  const pick =
-    tracks.find((t) => en(t) && t.kind !== "asr") ?? tracks.find(en) ?? tracks.find((t) => t.kind !== "asr") ?? tracks[0];
-  if (!pick?.baseUrl) return [];
-  // json3 is cleanest, but fall back to the track's native format (srv1/srv3, both
-  // handled by parseTimedText) if the fmt swap comes back empty.
-  const base = pick.baseUrl.replace(/&fmt=[^&]*/g, "");
-  for (const url of [base + "&fmt=json3", pick.baseUrl]) {
-    try {
-      const res = await fetch(url, withTimeout(8000, { headers: { "user-agent": "Mozilla/5.0" } }));
-      if (!res.ok) continue;
-      const cues = parseTimedText(await res.text());
-      if (cues.length) return cues;
-    } catch {
-      /* try the next format */
-    }
-  }
-  return [];
-}
-
-// A durable, cross-isolate caption cache (D1-backed in the worker). Optional — the
-// dev server runs without one and just leans on the in-memory memo + retries.
-export interface CaptionStore {
-  get(videoId: string): Promise<CaptionCue[] | null>;
-  put(videoId: string, cues: CaptionCue[]): void; // fire-and-forget (e.g. ctx.waitUntil)
-}
-
-// Timestamped captions for a video. Returns [] when the video genuinely has no
-// captions (most music). Resolution order: in-memory memo → durable store → up to 5
-// upstream tries (rotating the session each retry), persisting the first success.
-export async function fetchCaptions(videoId: string, auth?: YtAuth, store?: CaptionStore): Promise<CaptionCue[]> {
-  const memo = captionCache.get(videoId);
-  if (memo) return memo;
-  if (store) {
-    const hit = await store.get(videoId).catch(() => null);
-    if (hit?.length) {
-      captionCache.set(videoId, hit);
-      return hit;
-    }
-  }
-  for (let attempt = 0; attempt < 5; attempt++) {
-    // First try rides the (fast) cached session; every retry forces a fresh one.
-    const cues = await fetchCaptionsOnce(videoId, auth, attempt > 0).catch(() => []);
-    if (cues.length) {
-      captionCache.set(videoId, cues);
-      store?.put(videoId, cues);
-      return cues;
-    }
-  }
-  return [];
 }
 
 /**

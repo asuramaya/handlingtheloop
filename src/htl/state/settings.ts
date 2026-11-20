@@ -160,7 +160,7 @@ export interface Settings {
   inheritRoomColor: boolean; // contextual: while in a shared session, take on the HOST's accent (the room "vibe")
   deckArtAccent: boolean; // theme each deck's accent to the LOADED track's album-art palette (opt-in art feature)
   lyricsAuto: boolean; // fetch lyrics automatically (LRCLIB words, timed against the vocal stem when one exists); pooled + shared
-  lyricsModel: string; // lyrics engine: "lrclib" (database words + vocal-stem times) or "youtube" (captions)
+  lyricsModel: "lrclib"; // the lyrics engine: LRCLIB words + vocal-stem times. The only one since 2026-11-19 (YouTube captions removed)
   libraryDock: DockMode; // desktop only: where the Library floats — left/right edge, centered, or a bottom sheet. Mobile always renders full-screen regardless.
   settingsDock: DockMode; // desktop only: where the Settings panel floats. Mobile always renders full-screen regardless.
   peopleDock: DockMode; // desktop only: where the People panel floats. Mobile always renders full-screen regardless.
@@ -372,7 +372,7 @@ export const DEFAULT_SETTINGS: Settings = {
   uiContrast: DEFAULT_CONTRAST, // inky-but-readable fills by default (deeper than a flat grey)
   inheritRoomColor: true, // catch the host's vibe in a shared session by default
   deckArtAccent: true, // themes the deck accent to the track's artwork; toggle off for a fixed accent
-  lyricsAuto: true, // LRCLIB lyrics primary over YouTube captions
+  lyricsAuto: true, // LRCLIB lyrics, on by default
   // DEFAULT = the lyrics database. It costs nothing — no model, no GPU, no download — and it is
   // simply better than YouTube's captions, so there is no longer any reason for the good path to be
   // opt-in. (A neural vocal stem upgrades these from line-level to word-level; it is not required.)
@@ -474,6 +474,10 @@ export function migrateSettings<T extends Partial<Settings>>(raw: T): T {
   }
   delete s.vinylSpeed;
   delete s.jogDrag;
+  // ONE lyrics engine. "youtube" (captions) was removed (operator, 2026-11-19: "clear them out and
+  // take out youtube lyrics"), and Whisper's "base"/"small"/"turbo" before it. Whatever a stored or
+  // synced blob says, it reads as LRCLIB — here, so the settings-sync merge gets it too.
+  if ("lyricsModel" in s && (s as { lyricsModel?: unknown }).lyricsModel !== "lrclib") s.lyricsModel = "lrclib";
   return s;
 }
 
@@ -485,11 +489,7 @@ export function loadSettings(): Settings {
   // the fp16 experiment, dead ids) reads as Single.
   if (s.quantizeMode !== "jump" && s.quantizeMode !== "wait") s.quantizeMode = "jump";
   s.stemModel = getStemModel(s.stemModel).id; // unknown ids fall back to "off" (Single)
-  // Whisper is retired — a pre-removal install can still have "base"/"small"/"turbo" sitting in
-  // local storage. The engine only understands two values now; anything else reads as garbage in
-  // the debug panel (and would silently mean "not youtube" everywhere else), so coerce it back to
-  // the default rather than let a years-old stored string outlive the feature it named.
-  if (s.lyricsModel !== "lrclib" && s.lyricsModel !== "youtube") s.lyricsModel = "lrclib";
+  s.lyricsModel = "lrclib"; // the only engine (see migrateSettings); also covers a missing key
   return s;
 }
 

@@ -13,6 +13,7 @@ import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { resolveLyrics, cacheRemoteLyrics, type LyricsSource, type LyricsLine } from "@htl/lyrics";
 import type { DeckId } from "@htl/audio";
 import { useSpine } from "./spine";
+import { isMobileDevice } from "../htl/stems/models";
 
 export interface LyricsSyncDeps {
   captions: Record<DeckId, LyricsLine[]>;
@@ -28,6 +29,8 @@ export interface LyricsSyncDeps {
   lyricsModelRef: { readonly current: string };
   // Word-level alignment reads the NEURAL VOCAL STEM — without separation there's nothing to align to.
   stemModelRef: { readonly current: string };
+  /** Is a vocal stem on its way for this deck right now? (App's stem status, read live.) */
+  stemsComing: (id: DeckId) => boolean;
 }
 
 export interface LyricsSync {
@@ -95,6 +98,8 @@ export function useLyricsSync(deps: LyricsSyncDeps): LyricsSync {
         force: true,
         enabled: true, // explicit user action → decode even if auto-lyrics is off
         stemsEnabled: stemModelRef.current !== "off",
+        stemsComing: () => deps.stemsComing(id),
+        canSeparate: !isMobileDevice(),
         sampleRate: engine.ctx.sampleRate,
         stale,
         onCues: (cues, source) => {

@@ -228,6 +228,11 @@ export interface SeparateOpts {
 
 export type SeparationReport = (e: { kind: "progress"; pct: number } | { kind: "failed"; reason: string }) => void;
 
+/** A vocal stem is on its way for a deck: its stem work is downloading or separating right now. */
+export function stemWorkUnderway(st: StemStatus | null | undefined): boolean {
+  return st?.phase === "downloading" || st?.phase === "separating";
+}
+
 export interface StemStatus {
   phase: StemPhase;
   pct?: number; // 0–100, while downloading/separating
@@ -2316,6 +2321,8 @@ function AppBody() {
           // A neural vocal stem UPGRADES lyrics from line-level to word-level. It is no longer a
           // prerequisite: LRCLIB's own line clock works with no stem, no model and no GPU.
           stemsEnabled: stemModelRef.current !== "off",
+          stemsComing: () => stemWorkUnderway(statusRef.current[id]),
+          canSeparate: !isMobileDevice(),
           sampleRate: engine.ctx.sampleRate,
           stale,
           onCues: (cues, source) => {
@@ -3002,6 +3009,7 @@ function AppBody() {
     loadSeq,
     lyricsModelRef,
     stemModelRef,
+    stemsComing: (id) => stemWorkUnderway(statusRef.current[id]),
   });
 
   // What the broadcast directory shows as "now playing": the loaded deck the crossfader

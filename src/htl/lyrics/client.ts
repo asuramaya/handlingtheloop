@@ -243,35 +243,55 @@ const VOCALS_TIMEOUT_MS = 240000;
 // stand on their own), so this is short: take what we have and move on.
 const VOCALS_NO_STEMS_MS = 8000;
 
-interface Waiter {
+export interface Waiter {
   deck: Deck;
   stale: () => boolean;
-  stemsEnabled: boolean;
+  /** Is a vocal stem actually ON ITS WAY for this deck right now (downloading or separating)? */
+  stemsComing: () => boolean;
 }
 const waiters = new Map<string, Set<Waiter>>();
+/** Test seam: register a waiter for a track (resolveLyrics does this itself). */
+export function addVocalsWaiter(videoId: string, w: Waiter): () => void {
+  const set = waiters.get(videoId) ?? new Set<Waiter>();
+  set.add(w);
+  waiters.set(videoId, set);
+  return () => set.delete(w);
+}
 
 /** Poll until some live waiter's deck holds a NEURAL vocal stem FOR THIS TRACK. Asks the DECK for
  *  the PCM (vocalPcm) — never `stemChannel`, which reads a float32 buffer the deck frees on purpose
  *  (that bug meant Whisper waited out a four-minute timeout on a deleted buffer, every single time). */
-function waitForNeuralVocals(videoId: string, onStatus?: (m: string | null) => void): Promise<Float32Array | null> {
+export function waitForNeuralVocals(videoId: string, onStatus?: (m: string | null) => void): Promise<Float32Array | null> {
+  // ★ WAIT ON THE STEM, NOT ON THE SETTING (operator, 2026-11-19, on a phone: "no lyrics waiting for
+  // stems but there were no stems"). This waited whenever the stem SETTING was on. A phone never
+  // separates (it only downloads a set a desktop already shared), so with the setting on and no
+  // shared set it announced "waiting for the vocal stem…" and sat out the full four-minute timeout
+  // for a stem that was never coming. Now it asks the deck's stem work itself, every tick: it waits
+  // while a stem is actually downloading or separating, and gives up a few seconds after nothing is.
   return new Promise((resolve) => {
     const t0 = Date.now();
+    let lastComing = t0;
     let announced = false;
     const tick = async () => {
       const live = [...(waiters.get(videoId) ?? [])].filter((w) => !w.stale());
-      if (!live.length) return resolve(null);
+      if (!live.length) return done(null);
       for (const w of live) {
         const pcm = await w.deck.vocalPcm(videoId).catch(() => null);
-        if (pcm && pcm.length > 16000) return resolve(pcm);
+        if (pcm && pcm.length > 16000) return done(pcm);
       }
-      const separating = live.some((w) => w.stemsEnabled);
-      if (!announced && separating) {
-        announced = true;
-        onStatus?.("lyrics — waiting for the vocal stem…");
+      const now = Date.now();
+      const coming = live.some((w) => w.stemsComing());
+      if (coming) lastComing = now;
+      if (coming !== announced) {
+        announced = coming;
+        onStatus?.(coming ? "lyrics — waiting for the vocal stem…" : null);
       }
-      const limit = separating ? VOCALS_TIMEOUT_MS : VOCALS_NO_STEMS_MS;
-      if (Date.now() - t0 > limit) return resolve(null);
+      if (now - t0 > VOCALS_TIMEOUT_MS || (!coming && now - lastComing > VOCALS_NO_STEMS_MS)) return done(null);
       setTimeout(() => void tick(), 1200);
+    };
+    const done = (v: Float32Array | null) => {
+      if (announced) onStatus?.(null);
+      resolve(v);
     };
     void tick();
   });
@@ -307,6 +327,12 @@ export interface ResolveOpts {
   force?: boolean;
   enabled: boolean; // settings.lyricsAuto
   stemsEnabled?: boolean;
+  /** Is a vocal stem on its way for this deck right now (its stem work downloading or separating)?
+   *  Re-read every tick of the wait. Absent → falls back to `stemsEnabled` (the setting). */
+  stemsComing?: () => boolean;
+  /** Can this device separate a track itself? (False on a phone: it only downloads shared sets.)
+   *  Decides what an untimed result tells the user to do. */
+  canSeparate?: boolean;
   sampleRate: number;
   stale: () => boolean;
   onCues: (lines: LyricsLine[], source: LyricsSource) => void;
@@ -374,7 +400,8 @@ export async function resolveLyrics(o: ResolveOpts): Promise<void> {
   if (!plan.decode) return; // lyrics off
 
   // Single-flight per track: both decks on the same song do this once.
-  const waiter: Waiter = { deck: o.deck, stale: o.stale, stemsEnabled: o.stemsEnabled !== false };
+  const fallbackComing = o.stemsEnabled !== false;
+  const waiter: Waiter = { deck: o.deck, stale: o.stale, stemsComing: o.stemsComing ?? (() => fallbackComing) };
   const set = waiters.get(o.videoId) ?? new Set<Waiter>();
   set.add(waiter);
   waiters.set(o.videoId, set);
@@ -466,7 +493,15 @@ export async function resolveLyrics(o: ResolveOpts): Promise<void> {
           // there's no vocal stem to measure. Say exactly that, and show nothing — the words are
           // real and one setting away from being usable. YouTube's captions are NOT the fallback
           // here (see above): a wrong-language auto-caption is worse than an honest blank.
-          o.onStatus?.("Lyrics found — turn on stem separation to time them");
+          // What would time them depends on the device: a desktop can separate the track itself; a
+          // phone can't, and gets the timing once a desktop has done it and shared it to the pool.
+          o.onStatus?.(
+            o.canSeparate === false
+              ? "Lyrics found, not timed yet — they sync once someone plays this track on a desktop"
+              : o.stemsEnabled === false
+                ? "Lyrics found — turn on stem separation to time them"
+                : "Lyrics found, not timed — separation didn't produce a vocal stem",
+          );
           return finish([]);
         }
         o.onStatus?.(null);

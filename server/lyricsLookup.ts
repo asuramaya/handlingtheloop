@@ -12,7 +12,8 @@
 // Plain-only words are kept on purpose: a later device that has the vocal stem can time them.
 //
 // Names: the caller's artist/title (the client's identity chain), else the global identity cache
-// (track_identity), else the community upload title split on " - ", like the client's own fallback.
+// (track_identity), else the community upload title split on " - ", like the client's own fallback,
+// else an auto-generated "Artist - Topic" channel's name with the upload title.
 // So the backfill can pass only ?v= and the server finds the names itself.
 //
 // Outbound: a generic User-Agent naming the app, nothing about the user. Per-IP rate limit
@@ -63,6 +64,16 @@ export function splitUploadTitle(raw: string | null | undefined): { artist: stri
   return m ? { artist: m[1].trim(), title: m[2].trim() } : null;
 }
 
+/** A YouTube auto-generated "Artist - Topic" channel: the upload title IS the song title and the
+ *  channel IS the artist. Measured on the local pool (2026-11-19): 4 of 7 tracks with no identity
+ *  and no " - " in the title were Topic uploads. Any other channel name is an uploader, not an
+ *  artist, and is not guessed at. */
+export function topicChannelName(title: string | null | undefined, channel: string | null | undefined): { artist: string; title: string } | null {
+  const m = (channel ?? "").match(/^(.+?)\s+-\s+Topic$/);
+  const t = (title ?? "").trim();
+  return m && t ? { artist: m[1].trim(), title: t } : null;
+}
+
 function answer(row: LookupRow, cached: boolean): LookupAnswer {
   return { status: row.status, synced: row.synced, plain: row.plain, cached, checkedAt: row.checked_at, artist: row.artist, title: row.title };
 }
@@ -99,7 +110,7 @@ export async function handleLyricsLookup(url: URL, req: Request, env: LookupEnv,
   if (!qArtist || !qTitle || !duration) {
     const [ident, track] = await Promise.all([getTrackId(db, v).catch(() => null), getCommunityTrack(db, v).catch(() => null)]);
     if (!qArtist || !qTitle) {
-      const n = ident?.artist && ident?.title ? { artist: ident.artist, title: ident.title } : splitUploadTitle(track?.title);
+      const n = ident?.artist && ident?.title ? { artist: ident.artist, title: ident.title } : (splitUploadTitle(track?.title) ?? topicChannelName(track?.title, track?.artist));
       if (n) {
         qArtist = cleanText(n.artist, 200);
         qTitle = cleanText(n.title, 200);

@@ -3,7 +3,7 @@
 // FAILED lookup is never stored (operator, 2026-11-19: yes to a server-side lookup and backfill).
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { sqliteD1 } from "./testing/sqliteD1";
-import { handleLyricsLookup, MISS_RETRY_MS, splitUploadTitle } from "./lyricsLookup";
+import { handleLyricsLookup, MISS_RETRY_MS, splitUploadTitle, topicChannelName } from "./lyricsLookup";
 import { getLyrics, putLyrics } from "./db/transcripts";
 
 const V = "dQw4w9WgXcQ";
@@ -141,6 +141,8 @@ describe("lyrics lookup — names the caller didn't give", () => {
   it("splitUploadTitle", () => {
     expect(splitUploadTitle("Daft Punk - One More Time (Official Video)")).toEqual({ artist: "Daft Punk", title: "One More Time" });
     expect(splitUploadTitle("my bedroom jam")).toBeNull();
+    expect(topicChannelName("4ware", "deadmau5 - Topic")).toEqual({ artist: "deadmau5", title: "4ware" });
+    expect(topicChannelName("my bedroom jam", "someone")).toBeNull();
   });
 });
 

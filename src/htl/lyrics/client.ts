@@ -339,6 +339,48 @@ export interface ResolveOpts {
   onStatus?: (msg: string | null) => void;
 }
 
+const upgrading = new Set<string>();
+
+/** A line-timed copy (LRCLIB's clock) → word-timed, from the lines already held, once a vocal stem
+ *  for this track is on this deck. Single-flight per track; gives up within seconds when no stem is
+ *  coming (waitForNeuralVocals), so it costs nothing on a phone with no shared set. */
+async function upgradeLineTimed(o: ResolveOpts, lines: LyricsLine[]): Promise<void> {
+  if (upgrading.has(o.videoId) || !lines.length) return;
+  upgrading.add(o.videoId);
+  const fallbackComing = o.stemsEnabled !== false;
+  const off = addVocalsWaiter(o.videoId, { deck: o.deck, stale: o.stale, stemsComing: o.stemsComing ?? (() => fallbackComing) });
+  try {
+    const vocals = await waitForNeuralVocals(o.videoId, o.onStatus);
+    if (!vocals || o.stale()) return;
+    o.onStatus?.("lyrics — aligning to the vocal…");
+    const duration = o.duration || o.deck.duration || 0;
+    const aligned = await alignOnWorker(vocals, o.sampleRate, { lines }, duration, (_p, pct) => o.onStatus?.(`lyrics — aligning ${pct}%`));
+    o.onStatus?.(null);
+    if (!aligned.lines.length || o.stale()) return;
+    mem.set(o.videoId, aligned.lines);
+    memSource.set(o.videoId, "aligned");
+    void putLyricsLocal(o.videoId, { lines: aligned.lines, model: "aligned", ver: LYRICS_VER });
+    void poolPut({
+      v: 1,
+      videoId: o.videoId,
+      model: "aligned",
+      lang: "und",
+      source: "aligned",
+      conf: aligned.report.confidence,
+      ver: LYRICS_VER,
+      lines: aligned.lines,
+      createdAt: Date.now(),
+    });
+    o.onCues(aligned.lines, "aligned");
+  } catch (err) {
+    console.warn("[htl] lyric upgrade failed:", err);
+    o.onStatus?.(null);
+  } finally {
+    off();
+    upgrading.delete(o.videoId);
+  }
+}
+
 /**
  * Resolve a deck's lyrics.
  *   0) the best transcript already on hand — local cache, else the community pool (version-gated).
@@ -395,7 +437,16 @@ export async function resolveLyrics(o: ResolveOpts): Promise<void> {
   if (best) {
     o.onCues(best.lines, best.source);
     o.onStatus?.(null);
-    if (!plan.decode) return;
+    if (!plan.decode) {
+      // ★ A LINE-TIMED COPY IS NOT THE END (2026-11-19). LRCLIB's line clock is stored at the current
+      // format version, so the version rule above says "nothing to do" — and a track first played
+      // before any vocal stem existed stayed line-timed forever, on every device. When the best copy
+      // on hand is line-timed and a vocal stem turns up for this deck, place its words on that stem
+      // from the lines already held: no second LRCLIB lookup, and nothing at all if no stem comes.
+      const lineTimed = best.source === "lrclib" || (plan.show === "pool" && pooled?.model === "lrclib");
+      if (lineTimed && o.enabled) void upgradeLineTimed(o, best.lines);
+      return;
+    }
   }
   if (!plan.decode) return; // lyrics off
 
@@ -509,7 +560,23 @@ export async function resolveLyrics(o: ResolveOpts): Promise<void> {
         mem.set(o.videoId, lines);
         memSource.set(o.videoId, "lrclib");
         void putLyricsLocal(o.videoId, { lines, model: "lrclib", ver: LYRICS_VER });
-        return finish(lines); // line-level. Good enough to sing along to; not pooled (not our best).
+        // ★ POOLED, at the bottom of the ranking (2026-11-19). It used to stay on this device ("not
+        // our best"), so every device and every phone paid LRCLIB's 4-9 s lookup again for the same
+        // line clock, and the pool held only the 81 tracks a desktop had word-aligned out of 1552.
+        // The pool ranks aligned > estimated > lrclib, so a word-timed row still wins the moment one
+        // exists, and a line-timed copy upgrades itself when a stem turns up (upgradeLineTimed).
+        void poolPut({
+          v: 1,
+          videoId: o.videoId,
+          model: "lrclib",
+          lang: "und",
+          source: "lrclib",
+          conf: 0,
+          ver: LYRICS_VER,
+          lines,
+          createdAt: Date.now(),
+        });
+        return finish(lines); // line-level. Good enough to sing along to.
       }
       o.onStatus?.("lyrics — aligning to the vocal…");
       const aligned = await alignOnWorker(

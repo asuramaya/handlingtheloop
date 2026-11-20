@@ -5,7 +5,7 @@
 .caption-bar {
   position: relative;
   flex: 0 0 auto;
-  height: 19px;
+  height: 20px;
   overflow: hidden;
   background: color-mix(in srgb, var(--surface) 80%, #000);
   border-top: 1px solid var(--line);
@@ -57,33 +57,37 @@
 /* Provenance tag, pinned to the ribbon's right edge. Whisper/pool vs YouTube. */
 .caption-tools {
   position: absolute;
-  right: 4px;
-  top: 50%;
-  transform: translateY(-50%);
+  right: 0;
+  top: 0;
+  bottom: 0;
   z-index: 2;
   display: flex;
   align-items: center;
   gap: 3px;
+  padding: 0 4px 0 28px;
+  /* the words scroll UNDER the tag and fade out before it, rather than being cut by a box */
+  background: linear-gradient(to right, transparent, color-mix(in srgb, var(--surface) 80%, #000) 24px);
 }
 .caption-source {
-  font-size: 10px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
   line-height: 1;
-  opacity: 0.5;
-  pointer-events: none;
-  background: color-mix(in srgb, var(--surface) 70%, #000);
-  padding: 1px 2px;
+  color: var(--muted);
+  padding: 2px 4px;
   border-radius: 3px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 80%, #000);
+  cursor: help;
 }
 /* Reprocess controls — appear on hover so they don't clutter the ribbon; the
    user reaches for them only when the lyrics are wrong. */
 .caption-reprocess {
-  display: flex;
+  display: none; /* takes no room until wanted: the tag sits flush at the edge */
   gap: 2px;
-  opacity: 0;
-  transition: opacity 0.12s;
 }
 .caption-bar:hover .caption-reprocess {
-  opacity: 1;
+  display: flex;
 }
 .caption-redo {
   font-size: 9px;
@@ -118,14 +122,18 @@
   height: 100%;
 }
 
-/* --- WORD layer: a tick at every word's EXACT time (the musical cheat) + a label. --- */
+/* ★ ONE LAYER AT A TIME (operator, 2026-11-19: the strip "looks and breaks"). WORD mode shows the
+   words at their onsets and hides the lines; LINE mode (.line-mode, set when zoomed out so far that
+   most words would be dots) shows the lines and hides the words. Which word labels show is decided
+   in CaptionBar from their measured widths, so they never run into each other. */
+
+/* --- WORD layer: the word's text at its exact onset; a dot when there is no room for it. --- */
 .caption-word {
   position: absolute;
   top: 0;
   height: 100%;
   display: flex;
   align-items: center;
-  gap: 3px;
   margin: 0;
   padding: 0;
   border: 0;
@@ -133,73 +141,67 @@
   font: inherit;
   font-size: 11px;
   line-height: 1;
-  color: var(--text); /* past + future words are standard colour, NOT greyed out */
+  color: color-mix(in srgb, var(--text) 82%, transparent);
   cursor: pointer;
   white-space: nowrap;
-  overflow: visible; /* the duration bar can extend past the label */
 }
-.cw-tick {
-  flex: 0 0 auto;
-  width: 2px;
-  align-self: stretch;
-  margin: 3px 0;
-  border-radius: 1px;
-  background: color-mix(in srgb, var(--accent) 30%, transparent); /* faint comb = vocal rhythm */
+.cw-dot {
+  display: none;
+  width: 3px;
+  height: 3px;
+  margin-left: -1px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--text) 35%, transparent);
 }
 .cw-label {
-  transition: color 0.1s;
+  position: relative;
+  padding-bottom: 2px;
 }
-/* Duration bar: a thin underline from the word's onset spanning HOW LONG it's held — a
-   sustained word reads as a long bar, a clipped one as a stub. The current word's fill
-   advances with the playhead, so you watch a long word being held out. */
-.cw-bar {
+/* The fill under the word being sung: how far through its held length the playhead is. */
+.cw-fill {
   position: absolute;
   left: 0;
-  bottom: 1px;
+  bottom: 0;
   height: 2px;
   width: 0;
   border-radius: 1px;
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  pointer-events: none;
-}
-.cw-fill {
-  display: block;
-  height: 100%;
-  width: 0;
-  border-radius: 1px;
   background: var(--accent);
 }
-/* Per-word LOD: hide ONLY a word's label when there's no room before the next word. The tick +
-   duration bar stay, so the marker style is identical at every zoom (dense → clean tick comb). */
 .caption-word.no-label .cw-label {
   display: none;
 }
-/* The word being sung — deck-coloured tick + label, at any zoom. */
-.caption-word.cw-on .cw-tick {
-  width: 2px;
-  background: var(--accent);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 60%, transparent);
+.caption-word.no-label .cw-dot {
+  display: block;
 }
-.caption-word.cw-on .cw-label {
+/* A line's first word: a faint mark before it, so the phrasing reads without repeating the text. */
+.caption-word.cw-line::before {
+  content: "";
+  position: absolute;
+  left: -5px;
+  top: 4px;
+  bottom: 4px;
+  width: 1px;
+  background: color-mix(in srgb, var(--text) 22%, transparent);
+}
+/* The word being sung: the deck accent, label or dot. */
+.caption-word.cw-on {
   color: var(--accent);
   font-weight: 700;
+}
+.caption-word.cw-on .cw-dot {
+  background: var(--accent);
+  width: 5px;
+  height: 5px;
+  margin-left: -2px;
+}
+body:not(.no-glow) .caption-word.cw-on .cw-label {
   text-shadow: 0 0 8px color-mix(in srgb, var(--accent) 45%, transparent);
 }
-.caption-word.cw-on .cw-bar {
-  background: color-mix(in srgb, var(--accent) 28%, transparent);
-}
-.caption-word.cw-on .cw-fill {
-  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 55%, transparent);
-}
-body.no-glow .caption-word.cw-on .cw-tick {
-  box-shadow: none;
-}
-body.no-glow .caption-word.cw-on .cw-label {
-  text-shadow: none;
+.caption-track.line-mode .caption-words {
+  display: none;
 }
 
-/* --- PHRASE layer: the line text at its start; shown when zoomed out (LOD), hidden when
-       word labels take over. The line being sung floats as a readable chip at any zoom. --- */
+/* --- LINE layer: each line's text at its start, cut before the next line. Hidden in WORD mode. --- */
 .caption-phrase {
   position: absolute;
   top: 0;
@@ -207,14 +209,15 @@ body.no-glow .caption-word.cw-on .cw-label {
   display: flex;
   align-items: center;
   margin: 0;
-  padding: 0 4px;
+  padding: 0 0 0 4px;
   border: 0;
+  border-left: 1px solid color-mix(in srgb, var(--text) 22%, transparent);
   background: none;
   overflow: hidden;
   font: inherit;
   font-size: 11px;
   line-height: 1;
-  color: var(--text);
+  color: color-mix(in srgb, var(--text) 82%, transparent);
   cursor: pointer;
 }
 .cp-text {
@@ -223,27 +226,18 @@ body.no-glow .caption-word.cw-on .cw-label {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-/* With per-word data the static line text is suppressed — only the ACTIVE line shows as a chip
-   (readability when zoomed out), the word ticks ARE the timeline. The YouTube segment-only path
-   (no word ticks → :not(.has-words)) keeps every line visible. */
-.caption-track.has-words .caption-phrase:not(.on) {
+.caption-phrase.no-label .cp-text {
   display: none;
 }
-/* The line being sung — a readable chip. With per-word data its text stays STANDARD colour
-   (the accent word-tick below marks the current word); for the YouTube segment-only fallback
-   (no word ticks) the whole active line goes accent instead. */
+.caption-track:not(.line-mode) .caption-phrases {
+  display: none;
+}
 .caption-phrase.on {
-  z-index: 5;
-  max-width: none !important;
-  overflow: visible;
-  padding-right: 7px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--surface) 80%, #000);
-}
-.caption-track:not(.has-words) .caption-phrase.on {
   color: var(--accent);
-  font-weight: 600;
+  font-weight: 700;
+  border-left-color: var(--accent);
 }
+
 /* Lyric processing / failure tell — a small pill so it's never silent. */
 .caption-status {
   position: absolute;

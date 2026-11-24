@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { SHEET_QUERY, useMediaQuery } from "../htl/state/usePhone";
 
 // ★ ON A PHONE, A MENU TAKES OVER ITS SECTION (operator, 2026-11-17: the effects selector "breaks on mobile,
@@ -90,6 +91,32 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
     };
   }, []);
 
+  // ★ THE BOTTOM CARD ON AN iPHONE (operator, 2026-11-23: "on iphone with filter on i noticed the load
+  // song menu glitches out and does not fully open"). Two things stood between the card and the bottom
+  // of the screen there, neither of which a desktop Chromium shows:
+  //   · the keyboard. A tap on a row does not blur the library's filter field on iOS, so the keyboard
+  //     stayed up and the card, pinned to the bottom of the LAYOUT viewport, slid in underneath it. The
+  //     card now drops focus as it opens, and until the keyboard is gone it sits on top of whatever the
+  //     visual viewport says is hidden (`--sheet-lift`).
+  //   · the library's own layers (`container-type`, its stacking tier). The card is portalled to <body>,
+  //     as the filter panel already is, so `position: fixed` means the screen and nothing else.
+  const [lift, setLift] = useState(0);
+  useEffect(() => {
+    if (!sheeting) return;
+    const a = document.activeElement as HTMLElement | null;
+    if (a && a !== document.body && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) a.blur();
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const fit = () => setLift(Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)));
+    fit();
+    vv.addEventListener("resize", fit);
+    vv.addEventListener("scroll", fit);
+    return () => {
+      vv.removeEventListener("resize", fit);
+      vv.removeEventListener("scroll", fit);
+    };
+  }, [sheeting]);
+
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -121,7 +148,7 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
     }
     setPos({ left, top, flipped });
   }, [x, y, children, covering, cover, phone, sheeting]);
-  return (
+  const menu = (
     <>
       <div className={`fx-menu-backdrop ${layer ? `layer-${layer}` : ""} ${sheeting ? "fx-sheet-scrim" : ""}`} onClick={onClose} onContextMenu={(e) => { e.preventDefault(); onClose(); }} />
       <div
@@ -136,7 +163,7 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
         // the cursor before jumping is the same flicker this is meant to remove.
         style={
           sheeting
-            ? { transform: dragY ? `translateY(${dragY}px)` : undefined }
+            ? { transform: dragY ? `translateY(${dragY}px)` : undefined, bottom: lift || undefined }
             : pos ? { left: pos.left, top: pos.top, ...(pos.w ? { width: pos.w, height: pos.h } : {}) } : { left: x, top: y, visibility: "hidden" }
         }
       >
@@ -219,6 +246,7 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
       </div>
     </>
   );
+  return sheeting ? createPortal(menu, document.body) : menu;
 }
 
 // ★ THE CHIN. A menu that scrolls carries EVERYTHING away, including the one row that is not part

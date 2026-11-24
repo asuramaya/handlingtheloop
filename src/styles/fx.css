@@ -4211,9 +4211,13 @@ body:not(.no-glow) .fx-mix-fill::after {
   box-shadow: 0 -18px 50px rgba(0, 0, 0, 0.55);
   overflow-y: auto;
   animation: sheet-up 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
-  transition: transform 0.18s ease-out;
+  transition: transform 0.18s ease-out, bottom 0.18s ease-out;
+  z-index: 6101;
 }
 .fx-menu-backdrop.fx-sheet-scrim {
+  /* The card is portalled to <body> (ContextMenu), so these are the page's tiers: over the library's
+     layer and over the filter sheet (6000) it may be opened beside. */
+  z-index: 6100;
   background: rgba(0, 0, 0, 0.45);
   animation: sheet-fade 0.18s ease-out;
 }

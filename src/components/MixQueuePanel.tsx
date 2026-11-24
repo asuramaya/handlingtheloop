@@ -1,6 +1,7 @@
 import { displayTrack } from "../util/format";
 import { Ticker } from "./lib/Ticker";
-import { useContext, useMemo, useState, type DragEvent } from "react";
+import { useContext, useEffect, useMemo, useState, type DragEvent } from "react";
+import { SpineContext } from "../App/spine";
 import { createPortal } from "react-dom";
 import { ToolbarHostContext } from "./lib/toolbarHost";
 import type { Library } from "@htl";
@@ -87,6 +88,65 @@ const mmss = (sec: number | null | undefined): string | null => {
   const m = Math.floor(sec / 60);
   return `${m}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
 };
+
+// ★ THE MIX TIMELINE (operator, 2026-11-24: the middle of the stage "is a bit uncanny, and hard to keep
+// balanced, wastes a lot of space"; chose "Mix timeline" over a badge on NEXT or one joined card). The
+// pill on a wire between the cards is gone. One slim strip says WHAT the move is (name, bars), WHEN
+// (where it starts and ends in the playing track, drawn on that track's length) and HOW LONG until
+// it starts, or how long it has left. Before the mix the window is outlined; as the blend runs it
+// fills from the playing deck's colour to the incoming one's.
+function MixTimeline({
+  name,
+  bars,
+  dur,
+  pos,
+  mixAt,
+  blendSec,
+  progress,
+  status,
+  soon,
+  title,
+}: {
+  name: string;
+  bars: number | null | undefined;
+  dur: number | null;
+  pos: number | null;
+  mixAt: number | null;
+  blendSec: number | null;
+  progress: number | null;
+  status: string | null;
+  soon: boolean;
+  title?: string;
+}) {
+  const pct = (t: number) => (dur && dur > 0 ? `${Math.max(0, Math.min(100, (t / dur) * 100))}%` : "0%");
+  const end = mixAt != null && blendSec != null && dur ? Math.min(dur, mixAt + blendSec) : null;
+  return (
+    <div className={`mixq-line${progress != null ? " is-mixing" : ""}${soon ? " is-soon" : ""}`} title={title}>
+      <span className="mixq-line-move">
+        <span className="mixq-line-name">{name}</span>
+        {bars ? <span className="mixq-line-bars">{bars} bars</span> : null}
+      </span>
+      <span className="mixq-line-track" aria-hidden="true">
+        {pos != null && dur ? <span className="mixq-line-played" style={{ width: pct(pos) }} /> : null}
+        {mixAt != null && dur ? (
+          <span className="mixq-line-window" style={{ left: pct(mixAt), width: end != null ? `calc(${pct(end)} - ${pct(mixAt)})` : "3px" }}>
+            {progress != null && <span className="mixq-line-blend" style={{ width: `${Math.round(progress * 100)}%` }} />}
+          </span>
+        ) : null}
+        {pos != null && dur ? <span className="mixq-line-head" style={{ left: pct(pos) }} /> : null}
+      </span>
+      <span className="mixq-line-when">
+        {status && <span className="mixq-line-clock">{status}</span>}
+        {mixAt != null && (
+          <span className="mixq-line-span">
+            {mmss(mixAt)}
+            {end != null ? ` → ${mmss(end)}` : ""}
+          </span>
+        )}
+      </span>
+    </div>
+  );
+}
 
 // One side of the stage. Both cards share ONE structure so they read as a pair (operator,
 // 2026-11-05: "lots of empty space wasted in these cards, need a more standardized structured
@@ -226,6 +286,13 @@ export function MixQueuePanel({ queue, status, library, mirror, edit, canEdit, c
   //      shows nothing here — the AUTO button in the top bar is the way in.
   //   3. Tracks (Suggestions | Playlist) and Energy on ONE row; what each means is its tooltip.
   const next = upcoming[0] ?? null;
+  const engine = useContext(SpineContext)?.engine ?? null; // null outside the app (tests)
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    if (!current) return;
+    const id = setInterval(() => redraw((n) => n + 1), 500);
+    return () => clearInterval(id);
+  }, [current]);
   const line = autoLine(st, next ? displayTrack(next.title, next.artist).title || next.videoId : null);
   const progress = st.phase === "mixing" && st.mixProgress != null ? st.mixProgress : null;
   const playlistHint =
@@ -249,6 +316,26 @@ export function MixQueuePanel({ queue, status, library, mirror, edit, canEdit, c
   const planName = enabled && st.planLabel ? st.planLabel : pv?.plan.confident ? transitionLabel(pv.plan) : null;
   const tone = enabled ? line.tone : "idle";
   const clock = enabled && st.countdownSec != null && !st.held && tone !== "wait" && tone !== "manual" ? fmtClock(st.countdownSec) : null;
+  // The timeline's numbers. The live track's length and playhead (read every half second while the
+  // stage is up), the blend's length — measured once it runs, estimated from its bars until then —
+  // and what the right end says: the clock, or what AUTO is waiting on.
+  const liveId = (enabled ? st.liveDeck : null) ?? nowDeck;
+  const liveDur = (enabled ? st.liveDuration : null) ?? current?.duration ?? null;
+  const livePos = liveId && engine ? engine.deck(liveId).position() : null;
+  const planBars = st.plan?.bars ?? (pv?.plan.confident ? pv.plan.bars : null);
+  const blendSec =
+    progress != null && st.countdownSec != null && progress < 0.98
+      ? st.countdownSec / (1 - progress)
+      : planBars && current?.bpm
+        ? (planBars * 4 * 60) / current.bpm
+        : null;
+  const statusText = !enabled
+    ? null
+    : tone === "mix" && clock
+      ? `${clock} left`
+      : clock
+        ? `in ${clock}`
+        : kickerFor(tone, line.chip ?? line.headline);
   // The approach: how far the live track has come toward its mix point (0 → 1), then the blend.
   const approach =
     progress != null ? 1 : st.mixOutTime != null && st.countdownSec != null && st.mixOutTime > 0 ? Math.max(0, Math.min(1, 1 - st.countdownSec / st.mixOutTime)) : 0;
@@ -375,27 +462,18 @@ export function MixQueuePanel({ queue, status, library, mirror, edit, canEdit, c
       )}
       <div className="mixq-stage">
         <TrackCard t={current} side="now" deck={nowDeck} empty={mirror ? "Host isn’t playing yet" : "Nothing playing"} />
-        {/* The CONNECTOR: a line from one card to the other in the two decks' colours, the approach
-            and then the blend running along it, and in the middle a pill naming the move, with the
-            clock. It is the transition, drawn as what it is: a bridge from this track to that one. */}
-        <div
-          className="mixq-bridge"
-          data-soon={clock && (st.countdownSec ?? 99) <= 8 ? "" : undefined}
+        <MixTimeline
+          name={planName ?? (next ? "Mix" : "—")}
+          bars={st.plan?.bars ?? (pv?.plan.confident ? pv.plan.bars : null)}
+          dur={liveDur}
+          pos={livePos}
+          mixAt={enabled ? st.mixOutTime : null}
+          blendSec={blendSec}
+          progress={progress}
+          status={statusText}
+          soon={!!clock && (st.countdownSec ?? 99) <= 8}
           title={[enabled ? line.headline : null, enabled ? line.detail : null, pv?.why ?? null].filter(Boolean).join(" — ") || undefined}
-        >
-          <span className="mixq-wire" aria-hidden="true">
-            <span className="mixq-wire-fill" />
-          </span>
-          {enabled && <span className="mixq-kicker">{kickerFor(tone, line.chip ?? line.headline)}</span>}
-          <span className="mixq-pill">
-            <svg className="mixq-pill-ico" viewBox="0 0 20 12" aria-hidden="true">
-              <path className="out" d="M1 2 C8 2 12 10 19 10" />
-              <path className="in" d="M1 10 C8 10 12 2 19 2" />
-            </svg>
-            <span className="mixq-pill-name">{planName ?? (next ? "Mix" : "—")}</span>
-            {clock && <span className="mixq-pill-clock">{clock}</span>}
-          </span>
-        </div>
+        />
         <TrackCard t={next} side="next" deck={nextDeck} empty="Queue empty" />
       </div>
     </div>

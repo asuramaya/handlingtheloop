@@ -1584,12 +1584,21 @@ function AppBody() {
       // (e.g. a menu's range slider, a fader, a panel knob) must keep letting the board keys
       // through, or interacting with one silently kills every shortcut until you click away (the
       // "an open menu hijacks the board" pathology). So bail only for a real typing target.
+      // ★ WHERE THE KEY WAS TYPED, NOT ONLY WHAT HAS FOCUS NOW (operator, 2026-11-24: "in search, enter
+      // presses or loads the song in the library, instead of triggering search"). The search box
+      // commits on Enter and then blurs itself to hand the keyboard back, and its React handler runs
+      // before this window listener: by the time we looked, focus was on <body>, so the same Enter
+      // also fell through to the library's "Enter loads the highlighted track".
+      const isTyping = (n: EventTarget | null): n is HTMLElement => {
+        const h = n as HTMLElement | null;
+        return (
+          !!h &&
+          typeof h.tagName === "string" &&
+          (h.tagName === "TEXTAREA" || h.isContentEditable || (h.tagName === "INPUT" && !NON_TEXT_INPUT_TYPES.has((h as HTMLInputElement).type)))
+        );
+      };
       const el = document.activeElement as HTMLElement | null;
-      const typingTarget =
-        !!el &&
-        (el.tagName === "TEXTAREA" ||
-          el.isContentEditable ||
-          (el.tagName === "INPUT" && !NON_TEXT_INPUT_TYPES.has((el as HTMLInputElement).type)));
+      const typingTarget = isTyping(el) || isTyping(e.target);
       if (typingTarget) {
         // …but give the keyboard a way OUT of a lingering field (e.g. the Library filter box,
         // which keeps focus after you click it and otherwise swallows every board key with no

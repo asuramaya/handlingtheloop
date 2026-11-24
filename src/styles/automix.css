@@ -779,7 +779,8 @@
 /* ★ BPM AND KEY ARE THE CARD'S BIG NUMBERS (operator, 2026-11-17: "make key and bpm larger and more colorful,
    let the color take over and cover a larger square / section"). Each is a filled tile in its own colour
    (KEY in its Camelot hue, BPM in the card's deck colour), not a thin outlined pill. */
-.mixq-card-stats .mixq-stat:not(.stat-time) dd .mchip {
+/* TIME is a tile too, in a neutral grey (operator, 2026-11-24: "time needs to look like key and bpm"). */
+.mixq-card-stats .mixq-stat dd .mchip {
   display: grid;
   place-items: center;
   min-width: 3.4em;
@@ -796,15 +797,23 @@
 .mixq-card-stats .mixq-stat dd .mchip-bpm {
   --mc: var(--col);
 }
+.mixq-card-stats .mixq-stat.stat-time dd .mchip {
+  --mc: color-mix(in srgb, var(--text) 45%, var(--muted));
+  font-weight: 700;
+}
 .mixq-card-stats .mixq-stat dd .mchip.empty {
   color: var(--muted);
   background: color-mix(in srgb, var(--text) 6%, transparent);
 }
+/* The columns are as wide as their tiles: they were fixed at 2.7em while a tile is 3.4em at least, so
+   BPM and KEY ran into each other with no gap (same day's screenshot). */
 .mixq-card-stats {
+  grid-template-columns: none;
+  grid-auto-flow: column; /* one column per tile that shows: a narrow card hides TIME (and KEY) */
   column-gap: 8px;
 }
 @container (max-width: 680px) {
-  .mixq-card-stats .mixq-stat:not(.stat-time) dd .mchip {
+  .mixq-card-stats .mixq-stat dd .mchip {
     font-size: 17px;
     min-width: 3.6em;
     min-height: 2.1em;

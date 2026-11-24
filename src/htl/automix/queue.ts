@@ -216,7 +216,9 @@ export function useMixQueue(): MixQueue {
     const patch = (t: TrackMeta): TrackMeta => {
       const a = ana[t.videoId];
       if (!a) return t;
-      return { ...t, bpm: t.bpm ?? a.bpm, key: t.key ?? a.key, energy: t.energy ?? a.energy ?? null };
+      // `||`, not `??`: a key of "" is no key, and it used to survive the patch (the table shows "" as —
+      // too, but the table's row comes from the library, which had the key).
+      return { ...t, bpm: t.bpm || a.bpm, key: t.key || a.key, energy: t.energy ?? a.energy ?? null };
     };
     write((cur) => cur.map(patch));
     setCurrentState((c) => (c ? patch(c) : c));
@@ -292,6 +294,11 @@ export function useMixQueue(): MixQueue {
       write((cur) => (cur.some((x) => sameSong(x, t)) ? cur.filter((x) => !sameSong(x, t)) : cur));
     }
     setCurrentState(t);
+    // ★ THE PLAYING TRACK GETS ITS KEY TOO (operator, 2026-11-24: "some songs have missing key indicator
+    // but it shows up on playlist"). Only QUEUED rows were ever looked up, so a track loaded straight
+    // from the library or a deck kept whatever its snapshot carried, and NOW showed — for a key the
+    // server had all along. The transition preview reads the same object, so it planned without a key.
+    if (t && (!t.bpm || !t.key)) void enrichAnalysis([t.videoId]);
     return queued;
   }, []);
 
@@ -561,8 +568,8 @@ export function useMixQueue(): MixQueue {
         t.videoId === videoId
           ? {
               ...t,
-              bpm: t.bpm ?? a.bpm ?? null,
-              key: t.key ?? a.key ?? null,
+              bpm: t.bpm || a.bpm || null,
+              key: t.key || a.key || null,
               isrc: t.isrc ?? a.isrc ?? null,
               energy: t.energy ?? a.energy ?? null,
             }

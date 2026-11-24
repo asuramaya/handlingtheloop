@@ -127,7 +127,7 @@
    most words would be dots) shows the lines and hides the words. Which word labels show is decided
    in CaptionBar from their measured widths, so they never run into each other. */
 
-/* --- WORD layer: the word's text at its exact onset; a dot when there is no room for it. --- */
+/* --- WORD layer: every word, at its onset or just after the word before it (CaptionBar flowWords). --- */
 .caption-word {
   position: absolute;
   top: 0;
@@ -145,14 +145,6 @@
   cursor: pointer;
   white-space: nowrap;
 }
-.cw-dot {
-  display: none;
-  width: 3px;
-  height: 3px;
-  margin-left: -1px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--text) 35%, transparent);
-}
 .cw-label {
   position: relative;
   padding-bottom: 2px;
@@ -167,12 +159,6 @@
   border-radius: 1px;
   background: var(--accent);
 }
-.caption-word.no-label .cw-label {
-  display: none;
-}
-.caption-word.no-label .cw-dot {
-  display: block;
-}
 /* A line's first word: a faint mark before it, so the phrasing reads without repeating the text. */
 .caption-word.cw-line::before {
   content: "";
@@ -183,16 +169,10 @@
   width: 1px;
   background: color-mix(in srgb, var(--text) 22%, transparent);
 }
-/* The word being sung: the deck accent, label or dot. */
+/* The word being sung: the deck accent. */
 .caption-word.cw-on {
   color: var(--accent);
   font-weight: 700;
-}
-.caption-word.cw-on .cw-dot {
-  background: var(--accent);
-  width: 5px;
-  height: 5px;
-  margin-left: -2px;
 }
 body:not(.no-glow) .caption-word.cw-on .cw-label {
   text-shadow: 0 0 8px color-mix(in srgb, var(--accent) 45%, transparent);
@@ -201,7 +181,7 @@ body:not(.no-glow) .caption-word.cw-on .cw-label {
   display: none;
 }
 
-/* --- LINE layer: each line's text at its start, cut before the next line. Hidden in WORD mode. --- */
+/* --- LINE layer: whole lines at their starts, the sung one always (CaptionBar placeLines). Hidden in WORD mode. --- */
 .caption-phrase {
   position: absolute;
   top: 0;
@@ -226,7 +206,8 @@ body:not(.no-glow) .caption-word.cw-on .cw-label {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.caption-phrase.no-label .cp-text {
+/* A line with no room is left out whole: no stub, no stray mark inside the line that is showing. */
+.caption-phrase.no-label {
   display: none;
 }
 .caption-track:not(.line-mode) .caption-phrases {

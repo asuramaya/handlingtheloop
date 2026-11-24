@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useContext, useEffect, useRef } from "react";
+import { SpineContext } from "../App/spine";
 import type { Deck } from "@htl/audio";
 import type { LyricsSource, LyricsLine } from "@htl/lyrics";
 
@@ -44,6 +45,57 @@ export function placeLabels(x: number[], w: number[], gap = LABEL_GAP): { show: 
   return { show, shown };
 }
 
+// ★ EVERY WORD, NONE ON TOP OF ANOTHER (operator, 2026-11-23, with screenshots: words went missing,
+// "All this running around" read "♪ this running around", and the dots left for the dropped words
+// "fight for space with the lyrics"). Words FLOW like text: each starts at its onset, or just after
+// the word before it when that one is still in the way, so a dense run of words reads as a phrase a
+// little behind the beat instead of losing half of itself. The drift is how far a word was pushed.
+const WORD_SPACE = 4; // px between words of one line
+const LINE_SPACE = 10; // px before a new line's first word (room for its line mark)
+export const WORD_DRIFT_MAX = 36; // px a word may sit after its own onset and still read as "on it"
+export const WORD_DRIFT_SHARE = 0.15; // past this share of words drifted further, the strip reads by lines
+
+/** Word positions, flowed: x = onsets (px), w = widths, lineStart = whether a word begins a line. */
+export function flowWords(x: number[], w: number[], lineStart: boolean[]): { left: number[]; drift: number[]; drifted: number } {
+  const left = new Array<number>(x.length);
+  const drift = new Array<number>(x.length);
+  let right = -Infinity;
+  let drifted = 0;
+  for (let i = 0; i < x.length; i++) {
+    const l = Math.max(x[i], right + (lineStart[i] ? LINE_SPACE : WORD_SPACE));
+    left[i] = l;
+    drift[i] = l - x[i];
+    if (drift[i] > WORD_DRIFT_MAX) drifted++;
+    right = l + w[i];
+  }
+  return { left, drift, drifted };
+}
+
+// ★ WHOLE LINES OR NONE (same day: zoomed out, every line was cut to "All this runni…", "Tryin' to
+// cove…", which reads as nothing). The line being sung always shows in full; working out from it,
+// a line shows in full where it fits before the next shown one, and is left out where it does not.
+/** Which lines show: s = line starts (px), w = full widths, active = the line being sung (-1: none). */
+export function placeLines(s: number[], w: number[], active: number, gap = LABEL_GAP): boolean[] {
+  const show = new Array<boolean>(s.length).fill(false);
+  const a = active >= 0 && active < s.length ? active : -1;
+  if (a >= 0) show[a] = true;
+  let right = a >= 0 ? s[a] + w[a] : -Infinity;
+  for (let i = a + 1; i < s.length; i++) {
+    if (s[i] >= right + gap) {
+      show[i] = true;
+      right = s[i] + w[i];
+    }
+  }
+  let left = a >= 0 ? s[a] : Infinity;
+  for (let i = a - 1; i >= 0; i--) {
+    if (s[i] + w[i] + gap <= left) {
+      show[i] = true;
+      left = s[i];
+    }
+  }
+  return show;
+}
+
 // A per-deck LYRIC TIMELINE on the SAME time axis as the waveform above. Every WORD is a tick
 // at its EXACT time (the musical cheat — see precisely when each word lands vs the beats);
 // LOD collapses them into phrases as you zoom:
@@ -72,6 +124,10 @@ export function CaptionBar({
   onReprocess?: () => void; // wrong lyrics → re-resolve from scratch (LRCLIB again, then the vocal stem)
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
+  // null outside the app (tests): no engine, no latency to take off.
+  const spine = useContext(SpineContext);
+  const engineRef = useRef(spine?.engine ?? null);
+  engineRef.current = spine?.engine ?? null;
   const trackRef = useRef<HTMLDivElement>(null);
   const phrasesRef = useRef<HTMLDivElement>(null);
   const wordsRef = useRef<HTMLDivElement>(null);
@@ -110,7 +166,10 @@ export function CaptionBar({
     if (measureCtx) measureCtx.font = `${cs.fontWeight} 11px ${cs.fontFamily}`;
     const textW = (t: string) => (measureCtx ? measureCtx.measureText(t).width : t.length * 6);
     const wordW = words.map((w) => textW(w.w));
-    const lineW = cues.map((c) => textW(c.text) + 8);
+    // Lines are measured BOLD: the one being sung is drawn bold, and measured in the regular weight it
+    // came out a word short ("…as soon as I stepped in the …"). The rest just get a hair more room.
+    if (measureCtx) measureCtx.font = `700 11px ${cs.fontFamily}`;
+    const lineW = cues.map((c) => Math.ceil(textW(c.text)) + 10); // + the 4 px pad, the mark, a hair
 
     let raf = 0;
     let laidPps = -1;
@@ -118,6 +177,10 @@ export function CaptionBar({
     let activeWord = -2;
     let activePhrase = -2;
     let lineModeNow = false;
+    let laidLines = -2;
+    let lineShow: boolean[] = [];
+    let lineFull: number[] = [];
+    const wordIsLineStart = words.map((_, i) => lineStarts.has(i));
 
     const loop = () => {
       let w = widthRef.current;
@@ -128,31 +191,51 @@ export function CaptionBar({
         const pps = w / window; // px per second — identical scale to the waveform's toX
         const pos = deck.visualPosition();
 
-        // Layout (positions + which labels show) only when the scale changes — not per frame.
+        // ★ THE KARAOKE FOLLOWS WHAT YOU HEAR, NOT WHAT IS COMPUTED (operator, 2026-11-23: "at detail
+        // level the karaoke is off timing"). The playhead is the audio clock, which runs ahead of the
+        // speaker by the output latency, the stretch cushion and any Bluetooth offset (audibleLatency);
+        // on a wireless output that lit each word a fifth of a second before it was sung. The strip
+        // still scrolls with the waveform; only WHICH word is lit, and its fill, come from `heard`.
+        const lat = deck.playing ? (engineRef.current?.audibleLatency() ?? 0) * rate : 0;
+        const heard = Math.max(0, pos - lat);
+
+        // Current PHRASE (the line being sung) — the line layout is laid out around it.
+        let pi = -1;
+        for (let i = 0; i < cues.length; i++) {
+          if (cues[i].start <= heard) pi = i;
+          else break;
+        }
+
+        // Layout only when the scale (or, in line mode, the line being sung) changes — not per frame.
         if (Math.abs(pps - laidPps) > 1e-4 || w !== laidW) {
-          const placed = placeLabels(wordT.map((t) => t * pps), wordW);
+          const flowed = flowWords(wordT.map((t) => t * pps), wordW, wordIsLineStart);
           for (let i = 0; i < wordT.length; i++) {
             const el = wordsEl.children[i] as HTMLElement | undefined;
-            if (!el) continue;
-            el.style.left = `${wordT[i] * pps}px`;
-            el.classList.toggle("no-label", !placed.show[i]);
+            if (el) el.style.left = `${flowed.left[i]}px`;
           }
-          const lineMode = wordT.length === 0 || placed.shown / wordT.length < WORD_MODE_MIN;
+          const lineMode = wordT.length === 0 || flowed.drifted / wordT.length > WORD_DRIFT_SHARE;
           track.classList.toggle("line-mode", lineMode);
           lineModeNow = lineMode;
-          // Lines: at their start, never past the next line's start.
           for (let i = 0; i < cues.length; i++) {
             const el = phrasesEl.children[i] as HTMLElement | undefined;
-            if (!el) continue;
-            const left = cues[i].start * pps;
-            const next = i + 1 < cues.length ? cues[i + 1].start * pps : left + lineW[i];
-            el.style.left = `${left}px`;
-            const room = next - left - LABEL_GAP;
-            el.style.width = `${Math.max(0, Math.min(lineW[i], room))}px`;
-            el.classList.toggle("no-label", room < 28);
+            if (el) el.style.left = `${cues[i].start * pps}px`;
           }
           laidPps = pps;
           laidW = w;
+          laidLines = -2; // re-place the lines at the new scale
+        }
+        if (lineModeNow && pi !== laidLines) {
+          const cap = Math.max(40, w * 0.9); // one line never wider than the strip
+          lineFull = lineW.map((lw) => Math.min(lw, cap));
+          lineShow = placeLines(cues.map((c) => c.start * pps), lineFull, pi);
+          for (let i = 0; i < cues.length; i++) {
+            const el = phrasesEl.children[i] as HTMLElement | undefined;
+            if (!el) continue;
+            el.classList.toggle("no-label", !lineShow[i]);
+            el.style.width = `${lineFull[i]}px`;
+            el.style.transform = "";
+          }
+          laidLines = pi;
         }
 
         // Scroll so NOW sits at centre — one transform write per frame.
@@ -163,7 +246,7 @@ export function CaptionBar({
         // cue), a quick word snaps full.
         let wi = -1;
         for (let i = 0; i < wordT.length; i++) {
-          if (wordT[i] <= pos) wi = i;
+          if (wordT[i] <= heard) wi = i;
           else break;
         }
         const fillOf = (i: number) => (wordsEl.children[i] as HTMLElement | undefined)?.querySelector<HTMLElement>(".cw-fill") ?? null;
@@ -176,38 +259,34 @@ export function CaptionBar({
         }
         if (activeWord >= 0) {
           const d = wordD[activeWord];
-          const pct = d > 0 ? Math.max(0, Math.min(1, (pos - wordT[activeWord]) / d)) : 1;
+          const pct = d > 0 ? Math.max(0, Math.min(1, (heard - wordT[activeWord]) / d)) : 1;
           const fill = fillOf(activeWord);
           if (fill) fill.style.width = `${pct * 100}%`;
         }
-        // Current PHRASE → readable chip (the zoom-out grace).
-        let pi = -1;
-        for (let i = 0; i < cues.length; i++) {
-          if (cues[i].start <= pos) pi = i;
-          else break;
-        }
         if (pi !== activePhrase) {
-          const prev = phrasesEl.children[activePhrase] as HTMLElement | undefined;
-          if (prev) {
-            prev.classList.remove("on");
-            prev.style.transform = "";
-            prev.style.width = `${Math.max(0, Math.min(lineW[activePhrase], (activePhrase + 1 < cues.length ? cues[activePhrase + 1].start * pps : Infinity) - cues[activePhrase].start * pps - LABEL_GAP))}px`;
-          }
+          (phrasesEl.children[activePhrase] as HTMLElement | undefined)?.classList.remove("on");
           (phrasesEl.children[pi] as HTMLElement | undefined)?.classList.add("on");
           activePhrase = pi;
         }
         // ★ THE LINE BEING SUNG STAYS IN VIEW. Zoomed in, a line's start scrolls off the left long
         // before it ends, and the strip went blank mid-line. The active line slides to the view's
-        // left edge (never past where the next line starts), like a sticky header.
+        // left edge, like a sticky header, never into the next line that is showing.
         if (lineModeNow && activePhrase >= 0) {
           const el = phrasesEl.children[activePhrase] as HTMLElement | undefined;
           if (el) {
             const viewLeft = pos * pps - w / 2 + 4;
             const start = cues[activePhrase].start * pps;
-            const end = activePhrase + 1 < cues.length ? cues[activePhrase + 1].start * pps - LABEL_GAP : start + lineW[activePhrase];
-            const shift = Math.max(0, Math.min(viewLeft - start, end - start - 28));
+            let next = Infinity;
+            for (let i = activePhrase + 1; i < cues.length; i++) {
+              if (lineShow[i]) {
+                next = cues[i].start * pps;
+                break;
+              }
+            }
+            const full = lineFull[activePhrase] ?? lineW[activePhrase];
+            const shift = Math.max(0, Math.min(viewLeft - start, next - LABEL_GAP - start - 28));
             el.style.transform = shift > 0 ? `translateX(${shift}px)` : "";
-            el.style.width = `${Math.max(0, Math.min(lineW[activePhrase], end - start - shift))}px`;
+            el.style.width = `${Math.max(0, Math.min(full, next - LABEL_GAP - start - shift))}px`;
           }
         }
       }
@@ -283,7 +362,6 @@ export function CaptionBar({
         <div className="caption-words" ref={wordsRef}>
           {words.map((wd, i) => (
             <button key={i} className={`caption-word${lineStarts.has(i) ? " cw-line" : ""}`} title={wd.w} onClick={() => onSeek?.(wd.t)}>
-              <span className="cw-dot" />
               <span className="cw-label">
                 {wd.w}
                 <span className="cw-fill" />

@@ -175,8 +175,11 @@ function MixLane({ now, next, incPos, swapAt, nextTitle, pos, mixAt, blendSec, p
       g.globalAlpha = 1;
     };
     const end = mixAt + blendSec;
-    // NOW: full until the window, fading out across it, gone after.
-    drawWave(peaksIn(now, t0, t1, cols), -Infinity, nowCol, (t) => (t < mixAt ? 0.9 : t < end ? 0.9 - (0.75 * (t - mixAt)) / blendSec : 0));
+    // NOW: bright where it has played, softer ahead, fading out across the window, gone after. The
+    // window reads as what it is — a crossfade — without a word drawn on it (operator, 2026-11-25:
+    // "the title in the waveform does not look good, just need to show transition points").
+    const ahead = (t: number) => (pos != null && t > pos ? 0.6 : 0.9);
+    drawWave(peaksIn(now, t0, t1, cols), -Infinity, nowCol, (t) => (t < mixAt ? ahead(t) : t < end ? ahead(t) * (1 - (0.85 * (t - mixAt)) / blendSec) : 0));
     // NEXT: from the mix point, at its own position (its cue before the mix, its playhead during it).
     if (next && incPos != null) {
       const ref0 = progress != null && pos != null ? pos : mixAt; // the NOW-time incPos corresponds to
@@ -186,25 +189,17 @@ function MixLane({ now, next, incPos, swapAt, nextTitle, pos, mixAt, blendSec, p
       drawWave(peaksIn(next, n0, n1, cols), mixAt, nextCol, (t) => (t < end ? 0.25 + (0.6 * (t - mixAt)) / blendSec : 0.85));
       g.globalCompositeOperation = "source-over";
     }
-    // NEXT not on a deck yet (no waveform to draw): its colour rising out of the window, and its name.
+    // NEXT not on a deck yet (no waveform to draw): a stand-in in its colour, fading in across the
+    // window and steady after it, so the crossfade is visible before its real shape is known.
     if (!next && nextTitle) {
-      const gx0 = x(mixAt);
-      const grad = g.createLinearGradient(gx0, 0, w, 0);
-      grad.addColorStop(0, "transparent");
-      grad.addColorStop(Math.min(1, (x(mixAt + blendSec) - gx0) / Math.max(1, w - gx0)), nextCol);
-      grad.addColorStop(1, nextCol);
-      g.globalAlpha = 0.28;
-      g.fillStyle = grad;
-      for (let i = Math.floor(gx0 / step); i < cols; i++) {
-        const v = amp * (0.55 + 0.2 * Math.sin(i * 0.9) * Math.sin(i * 0.23));
+      g.fillStyle = nextCol;
+      for (let i = 0; i < cols; i++) {
+        const t = t0 + ((i + 0.5) / cols) * (t1 - t0);
+        if (t < mixAt) continue;
+        g.globalAlpha = t < end ? 0.08 + (0.42 * (t - mixAt)) / blendSec : 0.5;
+        const v = amp * (0.5 + 0.22 * Math.sin(i * 0.9) * Math.sin(i * 0.23));
         g.fillRect(i * step, mid - v, step - 1, v * 2);
       }
-      g.globalAlpha = 0.9;
-      g.fillStyle = nextCol;
-      g.font = "600 11px Inter, system-ui, sans-serif";
-      g.textBaseline = "middle";
-      const label = nextTitle.length > 28 ? nextTitle.slice(0, 27) + "…" : nextTitle;
-      g.fillText(label, Math.min(w - g.measureText(label).width - 4, x(mixAt + blendSec) + 6), mid);
       g.globalAlpha = 1;
     }
     // The window: filled up to the playhead during the mix, outlined either way.

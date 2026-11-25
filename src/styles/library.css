@@ -238,6 +238,8 @@
   padding: 28px;
   color: var(--muted);
   font-size: 13px;
+  /* the message and its "Search everywhere" button, one centred column (operator, 2026-11-25) */
+  text-align: center;
 }
 .lib-empty.error {
   color: #ff8a99;

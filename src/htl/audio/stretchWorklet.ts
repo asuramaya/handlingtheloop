@@ -221,10 +221,19 @@ class Stretch extends AudioWorkletProcessor {
       // desktop sends raw Float32Arrays (int16:false → scale 1; RAM is plentiful, and
       // the float .slice is far cheaper than an int16 pack loop on the load path).
       // Indexing returns numbers either way, so the search/mono/flux code is agnostic.
+      // SEAMLESS (a stem set landing under a playing deck — the same audio at the same position):
+      // swap the arrays and keep playing. The queued output, the read/write heads and the clock all
+      // stay; the next grain simply reads the new arrays. Falls back to the full reset below when the
+      // lengths disagree (then it is not the same audio).
+      const swap = !!d.seamless && this.loaded && this.playing && Math.abs(d.length - this.length) < this.sr * 0.05;
       this.gL = d.gL; this.gR = d.gR; this.nG = d.gL.length; this.length = d.length;
       this.pcmScale = d.int16 === false ? 1 : INV16;
       for (let g = 0; g < 4; g++) this.gain_[g] = g < this.nG ? 1 : 0;
       this.loaded = true;
+      if (swap) {
+        globalThis.__htlPcm.set(this.deckId, { gL: this.gL, gR: this.gR, length: this.length, pcmScale: this.pcmScale });
+        return;
+      }
       // A new source invalidates any grains ALREADY synthesised from the OLD PCM that are
       // still queued in the output FIFO — drop them so the previous track can't bleed through
       // before the next start/seek re-seats the read head. (start/seek reset these anyway, but

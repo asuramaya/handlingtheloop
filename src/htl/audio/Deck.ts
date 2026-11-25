@@ -684,7 +684,10 @@ export class Deck {
   // gain-weighted sum and overlap-adds all groups, so there's no per-stem stretch
   // duplication — the stems are resident once. The engine owns playback from here;
   // this is the only place it gets audio.
-  private loadEnginePcm() {
+  /** `seamless`: the new PCM is the SAME audio at the same position (a stem set landing under a playing
+   *  deck: all stems at unity sum to the mix), so the engine swaps it in and keeps playing — see the
+   *  worklet's loadPcm. */
+  private loadEnginePcm(seamless = false) {
     const node = this.stretchNode;
     const buf = this.buffer;
     const useStems = !!this.stems;
@@ -826,7 +829,7 @@ export class Deck {
       const mixB = this.buffer ? this.buffer.length * this.buffer.numberOfChannels * 4 : 0;
       pcmMark(`deck${this._meterId} stempack`, f32 + this._stemBytes + mixB);
     }
-    node.port.postMessage({ type: "loadPcm", gL, gR, length, int16: packInt16 }, transfer);
+    node.port.postMessage({ type: "loadPcm", gL, gR, length, int16: packInt16, seamless }, transfer);
     // Steady state after the handoff: int16 lives in the worklet, the float32 stems get freed next
     // (setStems). This is what each deck contributes to the resident total for the next load's peak.
     if (useStems) pcmResident(this._meterId, this._stemBytes);
@@ -1372,9 +1375,16 @@ export class Deck {
     // the engine REPLAYED the gap (the "repeats a few times then plays" stutter on
     // every stem swap). all-on === the mix, so re-seating at the live position is
     // seamless.
-    this.loadEnginePcm();
+    // ★ A SET LANDING UNDER A PLAYING DECK DOES NOT RESTART IT (operator, 2026-11-25: "when stems are
+    // lowered or I'm transitioning to another song the current song briefly resets and plays… so it
+    // overlaps and makes unwanted noise"). Measured in the app: every set that landed mid-play sent the
+    // engine loadPcm and then a hard `start` at the playhead — the queued output thrown away and the
+    // grain machinery restarted with no fade, an audible jolt. AUTO defers a set that misses the cue
+    // to just after the landing, so it hit right as a transition finished. The set is the same audio
+    // at the same position, so the engine swaps it in and carries on; no start.
+    const seamless = this._playing;
+    this.loadEnginePcm(seamless);
     for (const name of STEM_NAMES) this.rampStem(name); // re-assert current stem gains
-    if (this._playing) this.spawnSource(this.position());
     // Applying a set copies every stem to the engine on THIS thread (hundreds of MB on desktop):
     // time it, so a capture can tell a stem landing from anything else that stalls a frame.
     perfWork("stems.apply", performance.now() - applyT0);

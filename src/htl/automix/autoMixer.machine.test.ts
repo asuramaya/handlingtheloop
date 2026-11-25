@@ -2165,3 +2165,33 @@ describe("AutoMixer machine — an unlocked incoming starts on its body section 
     expect(Math.abs(r.engine.B.position() - 20)).toBeLessThan(bar); // on (the downbeat at) its body
   });
 });
+
+describe("AutoMixer machine — a stem upgrade only joins the mashup's first phrase (2026-11-24)", () => {
+  test("stems landing after the first phrase, still before the bass swap, do not upgrade", async () => {
+    const r = new Rig();
+    r.setup("t1", { duration: 60, bpm: 120, hasStems: true });
+    r.setup("t2", { duration: 60, bpm: 120, hasStems: false });
+    r.loadAndPlay("A", mkTrack("t1"));
+    r.queue.upcoming = [mkTrack("t2")];
+    r.autoAdvance = true;
+    r.mixer.enable();
+    let landedAt: number | null = null;
+    let sawStemswap = false;
+    for (let i = 0; i < 600; i++) {
+      await r.tick(500);
+      if (r.phase === "mixing") {
+        const st = r.mixer.getStatus();
+        const progress = st.mixProgress ?? 0; // the mixer's own p, the quantity the guard reads
+        const swapStart = (st.plan?.bassSwapBar ?? 0) / Math.max(1, st.plan?.bars ?? 1);
+        if (landedAt == null && progress > 0.3 && progress < swapStart) {
+          landedAt = progress;
+          r.engine.B.hasStems = true; // separation lands in the second phrase
+        }
+        if (landedAt != null && st.plan?.style === "stemswap") sawStemswap = true;
+      }
+      if (r.live === "B" && r.phase === "armed") break;
+    }
+    expect(landedAt).not.toBeNull(); // the scenario actually happened
+    expect(sawStemswap).toBe(false);
+  });
+});

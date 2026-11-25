@@ -1803,8 +1803,12 @@ export class AutoMixer {
       // UPGRADE only BEFORE the bass swap starts. After it the low end is already part-way across
       // on the EQ path and switching would jump it; before it, both paths agree the incoming has no
       // bass yet, so the change is inaudible.
+      // …and only inside the mashup's FIRST phrase (2026-11-24, from the transition map). The stem
+      // arrangement runs in four phrases; joining it in the second or later jumps straight to where
+      // the outgoing's melody has already been taken down — gone in one tick, where on the EQ path it
+      // was still playing. In the first phrase only the incoming's drums are moving, from nothing.
       const swapStart = this.plan.bassSwapBar / Math.max(1, this.plan.bars);
-      if (p >= swapStart) return;
+      if (p >= Math.min(swapStart, 0.25)) return;
       live.setEqLow(0);
       live.setEqHigh(0);
       live.setFilter(0);

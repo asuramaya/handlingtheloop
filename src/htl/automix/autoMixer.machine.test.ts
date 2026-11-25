@@ -1775,6 +1775,7 @@ describe("AutoMixer machine — the jog under AUTO", () => {
     const r = rig();
     r.setPos("A", 100);
     await r.tick();
+    await r.tick(); // the next track is preloaded by now: its plan has set the exit (plan first, 2026-11-24)
     const before = r.mixer.getStatus().countdownSec!;
     r.setPos("A", 40);
     await r.tick();
@@ -2044,5 +2045,25 @@ describe("AutoMixer machine — a transition that throws still lands", () => {
     expect(r.engine.A.playing).toBe(false);
     expect(r.mixer.getStatus().liveDeck).toBe("B");
     expect(["armed", "preload", "cueing"]).toContain(r.phase);
+  });
+});
+
+describe("AutoMixer machine — plan the length, then the exit (2026-11-24)", () => {
+  test("a well-matched pair leaving after an 8-bar hook keeps a long blend over the outro", async () => {
+    // 120 bpm → 2 s a bar. A's last hook "C" runs 116–132 (8 bars), then a long outro to the end.
+    // Before: the exit was planned for 12 bars and the blend capped by the hook BEHIND the exit → 8.
+    const r = new Rig();
+    r.setup("t1", { duration: 260, bpm: 120, hasStems: false, phrases: [0, 20, 52, 84, 116, 132], labels: ["I", "V", "C", "V", "C", "O"] });
+    r.setup("t2", { duration: 260, bpm: 120, hasStems: false, phrases: [0, 20, 52, 84], labels: ["I", "V", "C", "V"] });
+    r.loadAndPlay("A", { ...mkTrack("t1"), key: "8A" });
+    r.queue.upcoming = [{ ...mkTrack("t2"), key: "8A" }];
+    r.setPos("A", 30);
+    r.autoAdvance = true;
+    r.mixer.enable();
+    for (let i = 0; i < 1200 && r.phase !== "mixing"; i++) await r.tick(250);
+    expect(r.phase).toBe("mixing");
+    const st = r.mixer.getStatus();
+    expect(st.mixOutTime!).toBeCloseTo(132, 0); // leaves on the last hook's end
+    expect(st.plan!.bars).toBeGreaterThanOrEqual(16);
   });
 });

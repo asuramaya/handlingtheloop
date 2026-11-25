@@ -156,29 +156,25 @@ export function phraseBars(n: number): number {
   return best || Math.max(1, Math.floor(n));
 }
 
-/** Fit the blend to the section it will actually happen in, capped by the planner's request.
- *  Returns bars. Falls back to `requested` when there is no section to measure. */
+/** Fit the blend to the music AFTER the exit, capped by the planner's request. Returns bars.
+ *
+ *  The blend runs from `mixOut` forward, so that is what is measured (2026-11-24: it used to measure
+ *  the section BEFORE the exit — a blend leaving at the end of an 8-bar hook got 8 bars even with a
+ *  32-bar outro ahead of it). Of the phrase lengths that fit before the musical end, the longest one
+ *  whose END lands on a section seam (within a bar) wins — the new track takes over where the old
+ *  one changes anyway. With no seam in reach, the longest phrase that fits before the next seam, so
+ *  a blend never straddles one. Falls back to `requested` when there is nothing to measure. */
 export function blendBarsFor(s: Sections, mixOut: number, bpm: number, requested: number): number {
   if (!bpm || bpm <= 0 || !s.starts.length) return requested;
   const secPerBar = (4 * 60) / bpm;
-
-  // The section the mix-out sits at the end of — measure BACK from it, since that is the material
-  // the outgoing track has left to give.
-  let span = 0;
-  for (let i = s.starts.length - 1; i >= 0; i--) {
-    if (s.starts[i] <= mixOut - 0.05) {
-      span = mixOut - s.starts[i];
-      break;
-    }
-  }
-  // Also never plan a blend longer than the runway to the musical end.
-  const runway = s.lastSound - mixOut;
-  const fitBars = Math.min(span, runway) / secPerBar;
-  if (!(fitBars > 0)) return requested;
-
+  const runway = (s.lastSound - mixOut) / secPerBar;
+  if (!(runway > 0)) return requested;
+  const seams = [...s.starts.filter((t) => t > mixOut + 0.05), s.lastSound];
+  const onSeam = (bars: number) => seams.some((t) => Math.abs(mixOut + bars * secPerBar - t) <= secPerBar);
+  const fits = BLEND_STEPS.filter((b) => b <= requested && b <= runway + 0.5);
+  for (let i = fits.length - 1; i >= 0; i--) if (onSeam(fits[i])) return fits[i];
+  const toSeam = (seams[0] - mixOut) / secPerBar;
   let best = BLEND_STEPS[0];
-  for (const b of BLEND_STEPS) {
-    if (b <= fitBars && b <= requested) best = b;
-  }
-  return best;
+  for (const b of fits) if (b <= toSeam + 0.5) best = b;
+  return Math.min(best, Math.max(1, Math.floor(runway)));
 }

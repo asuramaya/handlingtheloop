@@ -349,6 +349,9 @@ export class AutoMixer {
   // A double drop planned while armed (the incoming is already decoded on the idle deck): the
   // videoId it was planned for, and the cue points — taken at preload only if still the next track.
   private dd: { videoId: string; mixOut: number; mixIn: number } | null = null;
+  /** The exit tickArmed chose for the next track at its planned length: `key` = "<videoId>:<requested
+   *  bars>", `bars` = the length after fitting it to the track's sections. Preload keeps that exit. */
+  private exitPlan: { key: string; bars: number } | null = null;
   private ddChecked = "";
   private ddDropped = false;
   private incPending = false; // unmatched pair: the incoming starts at the cut, not at mix start
@@ -783,6 +786,27 @@ export class AutoMixer {
 
   // Shorten the planned blend to what the track has left after `exitAt` (same rule Mix now always
   // used): a 24-bar blend that starts 10 bars before the end runs the outgoing into silence.
+  /** The transition for this pair, before it is fitted to the track: the planner's choice, cut to 4
+   *  bars when the tempos cannot lock, raised to 32 when both will have stems, banded by tempo. One
+   *  function, so the exit chosen while armed and the plan made at preload ask for the same length. */
+  private planFor(live: Deck, inc: Deck, idle: DeckId, next: TrackMeta): TransitionPlan {
+    let plan = pickTransition(deckDescriptor(live, this.deps.queue.getCurrent()), deckDescriptor(inc, next));
+    const bpm = live.effectiveBpm ?? live.beatgrid?.bpm ?? 0;
+    if (!tempoLockable(bpm, inc.beatgrid?.bpm)) {
+      // Too far apart to beat-match: a 4-bar gesture with one cut (see faderX / cutPoint).
+      plan = { ...plan, bars: 4, bassSwapBar: 0 };
+    }
+    // A PAIR THAT WILL GET STEMS gets the room a mashup needs (mashup.ts): four phrases, so 32
+    // bars, or 16 where the track cannot give that much (the section fitting shortens it).
+    // The incoming's stems may still be separating; pending counts, since the mix waits for them.
+    if (tempoLockable(bpm, inc.beatgrid?.bpm) && live.hasStems && (inc.hasStems || !!this.deps.stemsPending?.(idle)) && plan.bars < 32) {
+      plan = { ...plan, bars: 32, bassSwapBar: phraseSwapBar(32) };
+    }
+    const banded = bandBars(bpm, plan.bars);
+    if (banded !== plan.bars) plan = { ...plan, bars: banded, bassSwapBar: plan.bassSwapBar ? phraseSwapBar(banded) : 0 };
+    return plan;
+  }
+
   private fitBlendToRoom(live: Deck, exitAt: number): void {
     if (!this.plan) return;
     const bpm = live.effectiveBpm ?? live.beatgrid?.bpm ?? 0;
@@ -1063,9 +1087,40 @@ export class AutoMixer {
     // warm throws away. Fire-and-forget every armed tick — warmStems latches on its own (one
     // speculative job at a time, skipped entirely if the deck path already claimed the track).
     this.warmAhead();
-    if (this.mixOutTime == null) {
-      this.barsSeconds = barsToSeconds(12, live.effectiveBpm ?? live.beatgrid?.bpm ?? 0);
-      this.mixOutTime = this.computeMixOut(live, this.barsSeconds, live.position() + CUE_LEAD_S);
+    // ★ PLAN THE LENGTH, THEN THE EXIT (2026-11-24, from the transition map: "the best pairs get the
+    // shortest mixes"). The exit used to be chosen for a fixed 12 bars and the real plan made only at
+    // preload, a lead before that exit; a 32-bar plan then no longer fit ahead of the playhead and fell
+    // back to ~8 bars. Once the next track sits on the idle deck (ensurePreload, early in the track),
+    // its plan is known: the exit is chosen for THAT length, and preload keeps it (see exitPlan).
+    {
+      const bpmNow = live.effectiveBpm ?? live.beatgrid?.bpm ?? 0;
+      const idle = other(this.liveId!);
+      const pre = this.preloadedId === idle ? this.preloadedTrack : null;
+      const inc = this.deps.engine.deck(idle);
+      const want = pre?.videoId && inc.beatgrid ? this.planFor(live, inc, idle, pre).bars : 12;
+      const key = `${pre?.videoId ?? ""}:${want}`;
+      const ddOwns = !!this.dd && this.dd.videoId === pre?.videoId;
+      // A plan that changes late never moves an exit that is already due: inside the lead (the blend
+      // plus the cue lead) preload is about to fire, or has, and re-planning would push it 8 s out.
+      const due = this.mixOutTime != null && this.mixOutTime - live.position() <= this.barsSeconds + CUE_LEAD_S + 8;
+      const free = !this.forced && !ddOwns && !live.loop?.active && !due;
+      if (this.mixOutTime == null || (free && this.exitPlan?.key !== key)) {
+        const notBefore = live.position() + CUE_LEAD_S;
+        let bars = want;
+        this.barsSeconds = barsToSeconds(bars, bpmNow);
+        let exit = this.computeMixOut(live, this.barsSeconds, notBefore);
+        const sec = this.sectionsOf(live);
+        if (sec && pre?.videoId) {
+          const fitted = blendBarsFor(sec, exit, bpmNow, bars);
+          if (fitted !== bars) {
+            bars = fitted;
+            this.barsSeconds = barsToSeconds(bars, bpmNow);
+            exit = this.computeMixOut(live, this.barsSeconds, notBefore);
+          }
+        }
+        this.mixOutTime = exit;
+        this.exitPlan = pre?.videoId ? { key, bars } : null;
+      }
     }
     this.maybePlanDoubleDrop(live);
     // ★ CLEAR THE GPU BEFORE THE MIX, NOT AT IT. The quiet window only stops NEW separations; one
@@ -1218,22 +1273,9 @@ export class AutoMixer {
       this.nextTrack = next;
       const live = this.deps.engine.deck(this.liveId);
       const inc = this.deps.engine.deck(idle);
-      this.plan = pickTransition(deckDescriptor(live, this.deps.queue.getCurrent()), deckDescriptor(inc, next));
+      this.plan = this.planFor(live, inc, idle, next);
       const bpm = live.effectiveBpm ?? live.beatgrid?.bpm ?? 0;
-      if (!tempoLockable(bpm, inc.beatgrid?.bpm)) {
-        // Too far apart to beat-match: a 4-bar gesture with one cut (see faderX / cutPoint).
-        this.plan = { ...this.plan, bars: 4, bassSwapBar: 0 };
-      }
-      // A PAIR THAT WILL GET STEMS gets the room a mashup needs (mashup.ts): four phrases, so 32
-      // bars, or 16 where the track cannot give that much (the section fitting below shortens it).
-      // The incoming's stems may still be separating; pending counts, since the mix waits for them.
-      if (tempoLockable(bpm, inc.beatgrid?.bpm) && live.hasStems && (inc.hasStems || !!this.deps.stemsPending?.(idle)) && this.plan.bars < 32) {
-        this.plan = { ...this.plan, bars: 32, bassSwapBar: phraseSwapBar(32) };
-      }
-      {
-        const banded = bandBars(bpm, this.plan.bars);
-        if (banded !== this.plan.bars) this.plan = { ...this.plan, bars: banded, bassSwapBar: this.plan.bassSwapBar ? phraseSwapBar(banded) : 0 };
-      }
+      const requestedBars = this.plan.bars;
       // FIT THE BLEND TO THE SECTION. The planner asks for a length based on how compatible the
       // pair is; the track decides whether it has that much to give. A 24-bar blend that starts
       // 12 bars before the outro ends straddles the seam and sounds like a mistake, so the
@@ -1267,16 +1309,26 @@ export class AutoMixer {
         this.mixOutTime = live.position();
       } else {
         const here = live.position() + 0.5; // the load may have taken a while: never an exit behind us
-        if (liveSections) {
-          const provisional = this.computeMixOut(live, this.barsSeconds, here);
-          const fitted = blendBarsFor(liveSections, provisional, bpm, this.plan.bars);
-          if (fitted !== this.plan.bars) {
-            this.plan = { ...this.plan, bars: fitted, bassSwapBar: this.plan.bassSwapBar ? phraseSwapBar(fitted) : 0 };
-            this.barsSeconds = barsToSeconds(fitted, bpm);
+        const planned = this.exitPlan;
+        if (planned && planned.key === `${next.videoId}:${requestedBars}` && this.mixOutTime != null && this.mixOutTime >= here) {
+          // ★ THE EXIT WAS ALREADY CHOSEN FOR THIS LENGTH (tickArmed, planned once the next track was
+          // preloaded). Re-choosing it from here, a lead before it, is what squeezed a 32-bar plan into
+          // 8: from this close, a 32-bar exit no longer fits ahead of the playhead.
+          if (planned.bars !== this.plan.bars) this.plan = { ...this.plan, bars: planned.bars, bassSwapBar: this.plan.bassSwapBar ? phraseSwapBar(planned.bars) : 0 };
+          this.barsSeconds = barsToSeconds(this.plan.bars, bpm);
+          this.fitBlendToRoom(live, this.mixOutTime);
+        } else {
+          if (liveSections) {
+            const provisional = this.computeMixOut(live, this.barsSeconds, here);
+            const fitted = blendBarsFor(liveSections, provisional, bpm, this.plan.bars);
+            if (fitted !== this.plan.bars) {
+              this.plan = { ...this.plan, bars: fitted, bassSwapBar: this.plan.bassSwapBar ? phraseSwapBar(fitted) : 0 };
+              this.barsSeconds = barsToSeconds(fitted, bpm);
+            }
           }
+          this.mixOutTime = this.computeMixOut(live, this.barsSeconds, here);
+          this.fitBlendToRoom(live, this.mixOutTime);
         }
-        this.mixOutTime = this.computeMixOut(live, this.barsSeconds, here);
-        this.fitBlendToRoom(live, this.mixOutTime);
       }
       const mixIn = this.computeMixIn(inc, this.barsSeconds);
       inc.seek(mixIn);

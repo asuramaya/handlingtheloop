@@ -1806,10 +1806,16 @@ export class AudioEngine {
     slave.setPitch(shift);
     this.keyPropagating = false;
   }
+  /** A deck's key shift changed, from anywhere: a KEY match (engage, reload, the master's key moving),
+   *  its release, AUTO's own key match and its reset at the end of a mix, a session peer. App: redraw,
+   *  so that deck's KEY readout shows it (operator, 2026-11-25: "key match does not show the pitch
+   *  knob changing" — the readout only redrew when a press happened to refresh the app). */
+  onPitchShown?: (id: DeckId) => void;
 
   // Deck pitch hook: master key moves → slave re-matches; the user moving the
   // SLAVE's own key takes it off the leash → release the lock.
   private onDeckPitch(id: DeckId) {
+    this.onPitchShown?.(id);
     if (this.keyPropagating || this.keySlaveId == null) return;
     if (id === this.keySlaveId) {
       this.keySlaveId = null;

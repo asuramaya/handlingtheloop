@@ -3333,7 +3333,12 @@ function AppBody() {
       cancel: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
     });
     engine.onRolesAuto = (what, cause) => {
-      if (!shouldAnnounceAutoRole({ isAnchor: isAnchor(), cause })) return;
+      // Redraw whether or not this side announces it: a reassert outside a session changed the
+      // follower's pitch too, and returned before the refresh (the KEY readout stayed stale).
+      if (!shouldAnnounceAutoRole({ isAnchor: isAnchor(), cause })) {
+        refresh();
+        return;
+      }
       const out = what === "sync" ? syncStateIntents(engine, engine.takeAlignSeek()) : keyStateIntents(engine);
       if (what === "sync" && engine.syncSlave == null) gate.reset();
       for (const i of out) emitRef.current(i);
@@ -3342,9 +3347,20 @@ function AppBody() {
     engine.onFollowTempo = (id, pct) => {
       if (isAnchor()) gate.note(id, pct);
     };
+    // Every key shift redraws the KEY readouts, coalesced to one refresh a frame.
+    let pitchFrame = 0;
+    engine.onPitchShown = () => {
+      if (pitchFrame) return;
+      pitchFrame = requestAnimationFrame(() => {
+        pitchFrame = 0;
+        refresh();
+      });
+    };
     return () => {
       engine.onRolesAuto = undefined;
       engine.onFollowTempo = undefined;
+      engine.onPitchShown = undefined;
+      if (pitchFrame) cancelAnimationFrame(pitchFrame);
       gate.reset();
     };
   }, [engine, emitRef, roomRef, refresh]);

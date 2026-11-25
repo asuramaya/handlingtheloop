@@ -105,7 +105,7 @@ type LaneWaves = {
 // where they will actually play: NEXT starts at the mix point, from its cue. The overlap is the
 // blend window, outlined before and filling during the mix; the bass swap is a tick on it and the
 // playhead a white line. Drawn on a canvas each time the panel redraws (every half second).
-function MixLane({ now, next, incPos, swapAt, pos, mixAt, blendSec, progress }: LaneWaves & { pos: number | null; mixAt: number; blendSec: number; progress: number | null }) {
+function MixLane({ now, next, incPos, swapAt, pos, mixAt, blendSec, progress, dur }: LaneWaves & { pos: number | null; mixAt: number | null; blendSec: number | null; progress: number | null; dur: number | null }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const c = ref.current;
@@ -125,16 +125,38 @@ function MixLane({ now, next, incPos, swapAt, pos, mixAt, blendSec, progress }: 
     const cs = getComputedStyle(c);
     const nowCol = cs.getPropertyValue("--now-col").trim() || "#2fd0f0";
     const nextCol = cs.getPropertyValue("--next-col").trim() || "#ff5aa8";
+    const step = 3; // px per column: a bar 2 px wide and a 1 px gap
+    const cols = Math.floor(w / step);
+    const mid = h / 2;
+    const amp = h / 2 - 3;
+    // ★ NO MIX PLANNED YET (AUTO off, or no exit chosen): the whole playing track, played part bright,
+    // the rest dim, and the playhead (operator, 2026-11-24, screenshot of the lane as a bare bar).
+    if (mixAt == null || !blendSec) {
+      const len = dur && dur > 0 ? dur : now.length / now.sampleRate;
+      const peaks = peaksIn(now, 0, len, cols);
+      const playedTo = pos != null ? (pos / len) * w : 0;
+      g.fillStyle = nowCol;
+      for (let i = 0; i < cols; i++) {
+        const v = Math.max(0.04, peaks[i]) * amp;
+        g.globalAlpha = i * step < playedTo ? 0.9 : 0.35;
+        g.fillRect(i * step, mid - v, step - 1, v * 2);
+      }
+      g.globalAlpha = 1;
+      if (pos != null) {
+        g.fillStyle = "#ffffff";
+        g.shadowColor = "rgba(255, 255, 255, 0.6)";
+        g.shadowBlur = 6;
+        g.fillRect(Math.round(playedTo) - 1, 0, 2, h);
+        g.shadowBlur = 0;
+      }
+      return;
+    }
     // The view: a run-up before the window, the window, and some of NEXT after it.
     const pre = Math.max(12, blendSec * 1.1);
     const post = Math.max(8, blendSec * 0.6);
     const t0 = mixAt - pre;
     const t1 = mixAt + blendSec + post;
     const x = (t: number) => ((t - t0) / (t1 - t0)) * w;
-    const step = 3; // px per column: a bar 2 px wide and a 1 px gap
-    const cols = Math.floor(w / step);
-    const mid = h / 2;
-    const amp = h / 2 - 3;
     const drawWave = (peaks: Float32Array, from: number, col: string, alpha: (t: number) => number) => {
       g.fillStyle = col;
       for (let i = 0; i < cols; i++) {
@@ -247,8 +269,8 @@ function MixTimeline({
         <span className="mixq-line-name">{bars ? name.replace(/\s+\d+$/, "") : name}</span>
         {bars ? <span className="mixq-line-bars">{bars} bars</span> : null}
       </span>
-      {lane && mixAt != null && blendSec ? (
-        <MixLane {...lane} pos={pos} mixAt={mixAt} blendSec={blendSec} progress={progress} />
+      {lane ? (
+        <MixLane {...lane} pos={pos} mixAt={mixAt} blendSec={blendSec} progress={progress} dur={dur} />
       ) : (
       <span className="mixq-line-track" aria-hidden="true">
         {pos != null && dur ? <span className="mixq-line-played" style={{ width: pct(pos) }} /> : null}
@@ -470,7 +492,10 @@ export function MixQueuePanel({ queue, status, library, mirror, edit, canEdit, c
       }
     : null;
   const statusText = !enabled
-    ? null
+    ? // AUTO off: no mix to count down to, so the time the playing track has left
+      livePos != null && liveDur
+      ? `−${fmtClock(Math.max(0, liveDur - livePos))}`
+      : null
     : tone === "mix" && clock
       ? `${clock} left`
       : clock

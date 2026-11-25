@@ -2507,6 +2507,7 @@ function AppBody() {
         for (const aid of new Set([vid, track.videoId].filter(Boolean) as string[])) {
           if (cached.analysis.bpm != null) library.setBpm(aid, cached.analysis.bpm);
           if (cached.analysis.key) library.setKey(aid, cached.analysis.key.camelot);
+          if (Number.isFinite(cached.analysis.energy)) energyByVid.current.set(aid, cached.analysis.energy);
         }
         // Album-art palette (Phase B) + the analysis contribution, in ONE self-healing post. Read the
         // stored palette; if none yet, extract it from the same-origin /api/art image (canvas-untainted
@@ -3867,6 +3868,11 @@ function AppBody() {
 
   // The TrackMeta currently on a deck (so the mixer can adopt a manually-started
   // deck and seed radio from it), enriched with analyzed key/bpm from the library.
+  // ★ THE MIXER SEES EACH DECK'S ENERGY (2026-11-24, from the transition map). deckTrack carried BPM
+  // and key but never `energy`, so the arc's lift/drop read as unknown on every pair: the double drop
+  // (which needs both energies) could never plan, and every blend in the default arc took the
+  // riseIn entry. The analysis computes it on every load (trackEnergy); it is kept here per video.
+  const energyByVid = useRef(new Map<string, number>());
   const deckTrack = useCallback(
     (id: DeckId): TrackMeta | null => {
       const m = meta[id];
@@ -3883,6 +3889,7 @@ function AppBody() {
         key: lib?.key ?? null,
         isrc: lib?.isrc ?? null, // carries TIDAL radio seeding when known
         provider: lib?.provider,
+        energy: energyByVid.current.get(m.videoId) ?? lib?.energy ?? null,
       };
     },
     [meta, library.collection],

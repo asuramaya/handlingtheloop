@@ -2824,8 +2824,13 @@ export function entryRamp(
     // ★ THE OPPOSITE. A long swell with the low end arriving late, so the incoming grows into the
     // room instead of turning up in it — for a wind-down, where a clean arrival would sound like
     // the set restarting.
+    // ★ ITS BASS FOLLOWS THE SWAP (2026-11-24, from the transition map). It opened linearly from 45 %
+    // to the end while the outgoing's bass left at the swap bar, mid-blend: from there on the room had
+    // the bass of neither track (the incoming was ~−21 dB at p = .55, −12 dB at .75), so the back half
+    // of every such blend sounded thin. The swell stays; the low end hands over on the swap, exactly
+    // mirroring the outgoing's, so one track owns the bass at every moment.
     case "riseIn":
-      return { filter: lerp(-0.9, 0, p), eqLow: lerp(EQ_KILL, 0, clamp((p - 0.45) / 0.55, 0, 1)) };
+      return { filter: lerp(-0.9, 0, p), eqLow: bassSwapDb(s).in };
     default:
       return { filter: null, eqLow: 0 }; // "open" — just arrive
   }

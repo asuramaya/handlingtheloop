@@ -19,7 +19,7 @@ const pyr = (): Pyramid => {
 describe("peaksIn — the mix lane's waveform columns", () => {
   it("follows the track's shape, scaled to its own peak", () => {
     const p = peaksIn(pyr(), 0, 10, 10);
-    expect(p[0]).toBeCloseTo(0.125, 3); // 0.1 of a 0.8 peak
+    expect(p[0]).toBeCloseTo(Math.pow(0.1 / 0.8, 1.6), 3); // a quiet passage stays low: (level / typical)^1.6
     expect(p[9]).toBeCloseTo(1, 6);
   });
   it("is silent outside the track", () => {

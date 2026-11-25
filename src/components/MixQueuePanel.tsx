@@ -479,8 +479,16 @@ export function MixQueuePanel({ queue, status, library, mirror, edit, canEdit, c
   // The lane's waveforms: the live deck's track and, once it sits on the other deck, the next one.
   const waves = useDeckWaves();
   const incId: "A" | "B" | null = st.nextOnDeck?.deck ?? nextDeck;
-  const nowWave = liveId && current && waves[liveId].videoId === current.videoId ? waves[liveId].pyramid : null;
-  const nextWave = incId && next && waves[incId].videoId === next.videoId ? waves[incId].pyramid : null;
+  // ★ FIND THE TRACK'S WAVEFORM ON WHICHEVER DECK HOLDS IT (operator, 2026-11-25, a screenshot of AUTO
+  // on with the lane fallen back to a bare bar). Matching only `liveId` against the queue's id lost it
+  // whenever the two disagreed, so: the deck that holds the track, else the deck the mixer says is live
+  // (for NOW) or is cueing (for NEXT).
+  const waveOf = (vid: string | undefined, fallback: "A" | "B" | null) => {
+    if (vid) for (const d of ["A", "B"] as const) if (waves[d].videoId === vid && waves[d].pyramid) return waves[d].pyramid;
+    return fallback ? waves[fallback].pyramid : null;
+  };
+  const nowWave = current ? waveOf(current.videoId, liveId) : null;
+  const nextWave = next ? waveOf(next.videoId, incId && incId !== liveId ? incId : null) : null;
   const barSec = current?.bpm ? 240 / current.bpm : null;
   const swapBar = st.plan?.bassSwapBar ?? null;
   const laneWaves: LaneWaves | null = nowWave

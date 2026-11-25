@@ -1925,6 +1925,15 @@ export class AutoMixer {
     // …and how the incoming ARRIVES, which is now a separate decision from how the outgoing leaves.
     this.plan.entry = caps.lock ? resolveEntry(style, caps, shape) : "open"; // a cut lands whole
     this.unlocked = !caps.lock;
+    // ★ AN UNLOCKED INCOMING STARTS ON A HIT (2026-11-24, from the transition map). It only starts at
+    // the cut, so the cue chosen for a long blend — its quietest phrase, timed to rise under the
+    // outgoing — opened every echo out, wash out or cut into a lull. Like the tempo bridge, it lands
+    // on its body section, the part the track is built around.
+    if (!caps.lock && style !== "tempoBridge" && inc.beatgrid) {
+      const s = this.sectionsOf(inc);
+      const body = s ? firstBodySection(s) : null;
+      if (body != null && s) inc.seek(nearestDownbeat(inc.beatgrid, s.starts[body]));
+    }
     if (style === "tempoBridge") this.beginBridge(live, inc);
     // The acapella hold, when the harmony actually permits it. keyKnown is the load-bearing half:
     // pickTransition reports keyMatch:true for an UNKNOWN pair too (a neutral guess), and holding

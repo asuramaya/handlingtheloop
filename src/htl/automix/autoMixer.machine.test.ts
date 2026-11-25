@@ -2148,3 +2148,20 @@ describe("AutoMixer machine — after a stem wait the mix starts on a bar line (
     expect(r.engine.A.position() - at).toBeLessThan(0.3); // and the mix began there, not seconds later
   });
 });
+
+describe("AutoMixer machine — an unlocked incoming starts on its body section (2026-11-24)", () => {
+  test("a pair too far apart to lock lands the incoming on the part it is built around, not a lull", async () => {
+    const r = new Rig();
+    r.setup("t1", { duration: 120, bpm: 120, hasStems: false });
+    // B at 170 bpm (no lock with 120): intro 0–20, its body "V" from 20 s (it comes back at 84).
+    r.setup("t2", { duration: 200, bpm: 170, hasStems: false, phrases: [0, 20, 52, 84], labels: ["I", "V", "C", "V"] });
+    r.loadAndPlay("A", mkTrack("t1"));
+    r.queue.upcoming = [mkTrack("t2")];
+    r.autoAdvance = true;
+    r.mixer.enable();
+    for (let i = 0; i < 2000 && r.phase !== "mixing"; i++) await r.tick(150);
+    expect(r.phase).toBe("mixing");
+    const bar = 240 / 170;
+    expect(Math.abs(r.engine.B.position() - 20)).toBeLessThan(bar); // on (the downbeat at) its body
+  });
+});

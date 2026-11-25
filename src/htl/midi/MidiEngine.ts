@@ -34,7 +34,7 @@ const nowMs = () => (typeof performance !== "undefined" ? performance.now() : Da
 
 // OS loopback / virtual MIDI ports that aren't a real controller — skip them when
 // auto-picking the device and when sending output (they echo back as fake input).
-function isVirtualPort(name: string | null): boolean {
+export function isVirtualPort(name: string | null): boolean {
   if (!name) return false;
   return /midi through|through port|rtmidi|\biac\b|virtual/i.test(name);
 }

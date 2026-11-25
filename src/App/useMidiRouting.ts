@@ -19,6 +19,7 @@ import { deckAccess } from "./deckAccess";
 import { fxParamIntent } from "@htl/room/fxWire";
 import { showPress } from "../components/hwPress";
 import { isGridEditing } from "@htl/audio/gridShift";
+import { noteBrowse } from "../htl/state/browseCue";
 
 /** Quantized loop-edge adjust on the jog: platter roll (track-seconds at 0.0025 s/tick) per beat
  *  step. 0.15 s = 60 ticks ≈ 30° of platter. */
@@ -809,6 +810,7 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
           break;
         case "browse":
           // Browse encoder → step the library row cursor (opens the panel if it was shut).
+          noteBrowse();
           libRef.current?.browse(ev.delta);
           break;
         case "library":

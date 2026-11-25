@@ -1,6 +1,6 @@
 export { useMidi } from "./useMidi";
 export type { UseMidi } from "./useMidi";
-export { MidiEngine } from "./MidiEngine";
+export { MidiEngine, isVirtualPort } from "./MidiEngine";
 export type { MonMsg, OutMsg, MidiCapture } from "./MidiEngine";
 export { LEARN_CONTROLS, LEARN_GROUPS, learnControl } from "./controls";
 export type { LearnControl } from "./controls";

@@ -49,6 +49,7 @@ import { EXIT_LABEL, exitHistory, lastExit } from "@htl/debug/lifecycle";
 import { setPerfAudioProbe } from "@htl/debug/perfCapture";
 import { escapeAction, trackOpenOrder } from "./App/escapeKey";
 import { libraryKeyAction } from "./App/libraryKeys";
+import { noteBrowse, setBrowseHardware } from "./htl/state/browseCue";
 import { SocialScreen } from "./components/SocialScreen";
 import { PeopleScreen } from "./components/PeopleScreen";
 import { INITIAL_PEOPLE_VIEW, clearGraphCache, viewForPane, type PeopleView, type PeoplePane } from "@htl/account";
@@ -59,7 +60,7 @@ import { deviceId } from "@htl/room/client";
 import type { PadsSnapshot } from "@htl/state/session";
 import { boardFingerprint, decideRepublish, nextRev, touchField, type OwnLoad, type TouchMap } from "@htl/room/snapshotRepair";
 import { ReplayBar } from "./components/ReplayBar";
-import { useMidi, type DeckFeedback } from "@htl/midi";
+import { isVirtualPort, useMidi, type DeckFeedback } from "@htl/midi";
 import { useGamepad } from "@htl/gamepad";
 import {
   AudioEngine,
@@ -1636,7 +1637,10 @@ function AppBody() {
         e.preventDefault();
         const lib = libRef.current;
         if (!lib) return;
-        if (libAct.kind === "browse") lib.browse(libAct.delta);
+        if (libAct.kind === "browse") {
+          noteBrowse();
+          lib.browse(libAct.delta);
+        }
         else if (libAct.kind === "sources") lib.setSourceNav(libAct.on);
         else {
           const target: DeckId = libAct.toOther ? (focused === "A" ? "B" : "A") : focused;
@@ -3607,6 +3611,11 @@ function AppBody() {
     onEvent: onMidiEvent,
     onLearnChange: (next) => setSettings((s) => ({ ...s, midiBindings: next })),
   });
+  // The library's browse cursor shows while a REAL controller is connected (browseCue.ts). Linux Chrome
+  // lists "Midi Through Port-0" with nothing plugged in, and the engine falls back to it as the device.
+  const midiHardware =
+    settings.midiEnabled && midi.status.state === "connected" && !!midi.status.device && !isVirtualPort(midi.status.device);
+  useEffect(() => setBrowseHardware(midiHardware), [midiHardware]);
 
   // 🎮 An Xbox/standard gamepad as a control surface — emits the SAME MidiEvents as the MIDI
   // layer into onMidiEvent (so it inherits focus / shift / room-sync / jog). Live whenever a

@@ -18,6 +18,7 @@ import { activeCount, passes, type TrackFilter } from "./lib/trackFilter";
 import { TrackFilterPanel } from "./lib/TrackFilterPanel";
 import { useDeckPlaying } from "./lib/deckPlaying";
 import { MetaChip } from "./MetaChip";
+import { useBrowseCue } from "../htl/state/browseCue";
 import {
   TRACK_DND_MIME,
   ROW_INDEX_MIME,
@@ -173,6 +174,7 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
   // correctly (state would read stale); `cursor` only drives the highlight render.
   const cursorRef = useRef(-1);
   const [cursor, setCursor] = useState(-1);
+  const browseCue = useBrowseCue(); // the cursor row is drawn only while a controller or the arrows drive it
   const [sortKey, setSortKey] = useState<SortKey>(saved.sortKey ?? "index");
   const [sortDir, setSortDir] = useState<1 | -1>(saved.sortDir ?? 1);
   // `initialQuery` still wins: a SEARCH table's text belongs to whoever ran the search, and this
@@ -884,7 +886,7 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
                 data-ix={i}
                 // A loaded row reads in ITS DECK's colour (it was a fixed green whatever the deck was).
                 style={onDeck && deckColors?.[onDeck] ? ({ ["--row-deck" as string]: deckColors[onDeck] } as CSSProperties) : undefined}
-                className={`${onDecks.length || loadedIds?.has(t.videoId) ? "loaded" : ""} ${playing ? "playing" : ""} ${selected.has(rowKey) ? "selected" : ""} ${reorderOver === i ? "reorder-over" : ""} ${i === cursor ? "tt-cursor" : ""}`}
+                className={`${onDecks.length || loadedIds?.has(t.videoId) ? "loaded" : ""} ${playing ? "playing" : ""} ${selected.has(rowKey) ? "selected" : ""} ${reorderOver === i ? "reorder-over" : ""} ${browseCue && i === cursor ? "tt-cursor" : ""}`}
                 draggable
                 onClick={(e) => {
                   // Left click → the "Load to Deck A / B" menu (pick a deck). Modifier-

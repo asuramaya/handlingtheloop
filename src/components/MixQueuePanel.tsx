@@ -183,6 +183,16 @@ function MixLane({ now, next, incPos, swapAt, pos, mixAt, blendSec, progress }: 
       g.fillStyle = "rgba(232, 233, 238, 0.55)";
       g.fillRect(Math.round(sx), 3, 1, h - 6);
     }
+    // Still on its way: a small arrow at the left edge says the playhead is coming from off-screen.
+    if (pos != null && pos < t0) {
+      g.fillStyle = "rgba(255, 255, 255, 0.7)";
+      g.beginPath();
+      g.moveTo(2, mid);
+      g.lineTo(8, mid - 5);
+      g.lineTo(8, mid + 5);
+      g.closePath();
+      g.fill();
+    }
     // The playhead, where it is on screen.
     if (pos != null && pos >= t0 && pos <= t1) {
       const px = x(pos);

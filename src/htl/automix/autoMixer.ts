@@ -642,7 +642,7 @@ export class AutoMixer {
       mixProgress: mixing ? this.mixProgress() : null,
       liveDuration: live && live.duration > 0 ? live.duration : null,
       nextOnDeck: this.nextOnDeck(),
-      planLabel: this.plan ? transitionLabel(this.plan) : null,
+      planLabel: this.plan ? transitionLabel(this.planResolved ? this.plan : this.previewResolved() ?? this.plan) : null,
       planResolved: this.planResolved,
       manual: this.phase === "manual",
       forced: this.forced,
@@ -1523,6 +1523,22 @@ export class AutoMixer {
   // What the decks can actually do RIGHT NOW. The planner works from track metadata; these are
   // engine facts, and they are only true at the instant the mix starts (stems may have finished
   // separating since preload; the user may have pulled a delay out of the rack).
+  /** ★ THE LABEL NAMES WHAT WILL PLAY (2026-11-24, from the transition map). The plan made at preload
+   *  is the planner's first guess; the gesture is only chosen at startMix, from what the decks can do,
+   *  the last move and the energy step. While cued, the queue showed the guess, so an unlocked pair
+   *  read "Blend" and then played an echo out. This runs the same choice, read-only, so the label is
+   *  the move startMix would pick right now. */
+  private previewResolved(): TransitionPlan | null {
+    if (!this.plan || !this.liveId || this.phase !== "cueing") return null;
+    const idle = other(this.liveId);
+    const caps = this.capabilities(this.liveId, idle);
+    const style =
+      this.plan.style === "doubleDrop" && caps.lock && caps.grid
+        ? "doubleDrop"
+        : resolveStyle({ ...this.plan, style: this.plan.style === "doubleDrop" ? "blend" : this.plan.style }, caps, this.lastStyle, { shape: this.styleShape(idle) });
+    return { ...this.plan, style };
+  }
+
   private capabilities(liveId: DeckId, idleId: DeckId): StyleCapabilities {
     const live = this.deps.engine.deck(liveId);
     const inc = this.deps.engine.deck(idleId);

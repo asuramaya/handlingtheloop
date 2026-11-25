@@ -2110,3 +2110,21 @@ describe("AutoMixer machine — a blend never runs into the dead tail (2026-11-2
     expect(st.mixOutTime! + st.plan!.bars * 2).toBeLessThanOrEqual(190 + 0.01);
   });
 });
+
+describe("AutoMixer machine — the label while cued names the move that plays (2026-11-24)", () => {
+  test("an unlocked pair does not read as a blend and then play something else", async () => {
+    const r = new Rig();
+    r.setup("t1", { duration: 120, bpm: 120, hasStems: false });
+    r.setup("t2", { duration: 120, bpm: 170, hasStems: false });
+    r.loadAndPlay("A", mkTrack("t1"));
+    r.queue.upcoming = [mkTrack("t2")];
+    r.autoAdvance = true;
+    r.mixer.enable();
+    for (let i = 0; i < 600 && r.phase !== "cueing"; i++) await r.tick(500);
+    expect(r.phase).toBe("cueing");
+    const cued = r.mixer.getStatus().planLabel;
+    for (let i = 0; i < 600 && r.phase !== "mixing"; i++) await r.tick(150);
+    expect(r.phase).toBe("mixing");
+    expect(r.mixer.getStatus().planLabel).toBe(cued);
+  });
+});

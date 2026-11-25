@@ -375,6 +375,7 @@ export class AutoMixer {
   private kickoffPlay = false; // set by enable(): the AUTO press may start a loaded, stopped deck ONCE
   private landUntil = 0; // ms (deps.now) — the post-settle landing; 0 = none
   private stemHold = false; // cueing is holding at the mix point for stems (status only)
+  private stemWaitDone = false; // the stem wait for this cue has ended: never hold again, start on the bar
   private planResolved = false;
   // THE IDLE DECK'S TRACK — may AUTO overwrite it? Holds, per deck, the videoId AUTO is free to
   // replace: a track AUTO loaded itself, or one that has already been the live track. Anything
@@ -533,6 +534,7 @@ export class AutoMixer {
     // start onto the same deck while the first was still landing.
     this.forced = false;
     this.stemHold = false;
+    this.stemWaitDone = false;
     this.planResolved = false;
     this.mixStarted = false;
     this.mixElapsed = 0;
@@ -1441,8 +1443,29 @@ export class AutoMixer {
       }
       // Reached mix-out: prefer a stem swap. If the incoming deck is still separating its
       // stems, hold a moment (bounded) rather than drop to an EQ blend.
-      this.stemHold = this.shouldHoldForStems(live, idle);
-      if (this.stemHold) return;
+      const holding = !this.stemWaitDone && this.shouldHoldForStems(live, idle);
+      if (holding) {
+        this.stemHold = true;
+        return;
+      }
+      if (this.stemHold) {
+        // ★ THE WAIT ENDED: START ON THE NEXT BAR LINE, NOT HERE (2026-11-24, from the transition map).
+        // The stems landed (or the wait ran out) somewhere inside a bar, and the mix began right there:
+        // every bar-timed move (the bass swap, the cut, the mashup's phrases) counted from the old
+        // exit, seconds behind, so they all fell off the bar. The mix point moves to the next downbeat
+        // and the cue waits for it; the wait does not start again.
+        this.stemHold = false;
+        this.stemWaitDone = true;
+        const grid = live.beatgrid;
+        const at = live.position();
+        if (grid) {
+          const next = nearestDownbeat(grid, at, at + 0.02);
+          if (next > at + 0.02) {
+            this.mixOutTime = next;
+            return;
+          }
+        }
+      }
       try {
         this.startMix();
       } catch (err) {
@@ -1520,9 +1543,6 @@ export class AutoMixer {
     return true;
   }
 
-  // What the decks can actually do RIGHT NOW. The planner works from track metadata; these are
-  // engine facts, and they are only true at the instant the mix starts (stems may have finished
-  // separating since preload; the user may have pulled a delay out of the rack).
   /** ★ THE LABEL NAMES WHAT WILL PLAY (2026-11-24, from the transition map). The plan made at preload
    *  is the planner's first guess; the gesture is only chosen at startMix, from what the decks can do,
    *  the last move and the energy step. While cued, the queue showed the guess, so an unlocked pair
@@ -1539,6 +1559,9 @@ export class AutoMixer {
     return { ...this.plan, style };
   }
 
+  // What the decks can actually do RIGHT NOW. The planner works from track metadata; these are
+  // engine facts, and they are only true at the instant the mix starts (stems may have finished
+  // separating since preload; the user may have pulled a delay out of the rack).
   private capabilities(liveId: DeckId, idleId: DeckId): StyleCapabilities {
     const live = this.deps.engine.deck(liveId);
     const inc = this.deps.engine.deck(idleId);

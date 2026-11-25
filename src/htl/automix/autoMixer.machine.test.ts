@@ -2128,3 +2128,23 @@ describe("AutoMixer machine — the label while cued names the move that plays (
     expect(r.mixer.getStatus().planLabel).toBe(cued);
   });
 });
+
+describe("AutoMixer machine — after a stem wait the mix starts on a bar line (2026-11-24)", () => {
+  test("the wait runs out mid-bar: the mix point moves to the next downbeat, and the mix starts there", async () => {
+    const r = new Rig();
+    // 120 bpm, first beat at 0 → a bar every 2 s, downbeats on even seconds.
+    r.setup("t1", { duration: 200, bpm: 120, hasStems: true });
+    r.setup("t2", { duration: 200, bpm: 120, hasStems: false });
+    r.loadAndPlay("A", mkTrack("t1"));
+    r.queue.upcoming = [mkTrack("t2")];
+    r.stemsPending.add("B"); // B's stems are separating and never arrive
+    r.autoAdvance = true;
+    r.mixer.enable();
+    r.setPos("A", 120);
+    for (let i = 0; i < 2000 && r.phase !== "mixing"; i++) await r.tick(130); // 130 ms ticks: never bar-aligned
+    expect(r.phase).toBe("mixing");
+    const at = r.mixer.getStatus().mixOutTime!;
+    expect(Math.abs(at / 2 - Math.round(at / 2))).toBeLessThan(0.01); // on a downbeat
+    expect(r.engine.A.position() - at).toBeLessThan(0.3); // and the mix began there, not seconds later
+  });
+});

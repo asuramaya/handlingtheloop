@@ -3,6 +3,8 @@ import { Ticker } from "./lib/Ticker";
 import { useContext, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { SpineContext } from "../App/spine";
 import { peaksIn, useDeckWaves } from "../htl/state/deckWaves";
+import { chooseMixOut } from "../htl/automix/mixPoints";
+import { nearestDownbeat } from "../htl/analysis";
 import type { Pyramid } from "../htl/analysis/analyze";
 import { createPortal } from "react-dom";
 import { ToolbarHostContext } from "./lib/toolbarHost";
@@ -98,6 +100,8 @@ type LaneWaves = {
   incPos: number | null;
   /** Seconds into the blend where the bass changes hands (null: no swap). */
   swapAt: number | null;
+  /** NEXT's title, drawn where its waveform would be while it is not on a deck yet. */
+  nextTitle?: string | null;
 };
 
 // ★ THE TWO TRACKS ON ONE TIME AXIS (operator, 2026-11-24, on the mockup: "the overlapping waveforms
@@ -105,7 +109,7 @@ type LaneWaves = {
 // where they will actually play: NEXT starts at the mix point, from its cue. The overlap is the
 // blend window, outlined before and filling during the mix; the bass swap is a tick on it and the
 // playhead a white line. Drawn on a canvas each time the panel redraws (every half second).
-function MixLane({ now, next, incPos, swapAt, pos, mixAt, blendSec, progress, dur }: LaneWaves & { pos: number | null; mixAt: number | null; blendSec: number | null; progress: number | null; dur: number | null }) {
+function MixLane({ now, next, incPos, swapAt, nextTitle, pos, mixAt, blendSec, progress, dur }: LaneWaves & { pos: number | null; mixAt: number | null; blendSec: number | null; progress: number | null; dur: number | null }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const c = ref.current;
@@ -181,6 +185,27 @@ function MixLane({ now, next, incPos, swapAt, pos, mixAt, blendSec, progress, du
       g.globalCompositeOperation = "lighter";
       drawWave(peaksIn(next, n0, n1, cols), mixAt, nextCol, (t) => (t < end ? 0.25 + (0.6 * (t - mixAt)) / blendSec : 0.85));
       g.globalCompositeOperation = "source-over";
+    }
+    // NEXT not on a deck yet (no waveform to draw): its colour rising out of the window, and its name.
+    if (!next && nextTitle) {
+      const gx0 = x(mixAt);
+      const grad = g.createLinearGradient(gx0, 0, w, 0);
+      grad.addColorStop(0, "transparent");
+      grad.addColorStop(Math.min(1, (x(mixAt + blendSec) - gx0) / Math.max(1, w - gx0)), nextCol);
+      grad.addColorStop(1, nextCol);
+      g.globalAlpha = 0.28;
+      g.fillStyle = grad;
+      for (let i = Math.floor(gx0 / step); i < cols; i++) {
+        const v = amp * (0.55 + 0.2 * Math.sin(i * 0.9) * Math.sin(i * 0.23));
+        g.fillRect(i * step, mid - v, step - 1, v * 2);
+      }
+      g.globalAlpha = 0.9;
+      g.fillStyle = nextCol;
+      g.font = "600 11px Inter, system-ui, sans-serif";
+      g.textBaseline = "middle";
+      const label = nextTitle.length > 28 ? nextTitle.slice(0, 27) + "…" : nextTitle;
+      g.fillText(label, Math.min(w - g.measureText(label).width - 4, x(mixAt + blendSec) + 6), mid);
+      g.globalAlpha = 1;
     }
     // The window: filled up to the playhead during the mix, outlined either way.
     const wx0 = x(mixAt);
@@ -469,13 +494,31 @@ export function MixQueuePanel({ queue, status, library, mirror, edit, canEdit, c
   const liveId = (enabled ? st.liveDeck : null) ?? nowDeck;
   const liveDur = (enabled ? st.liveDuration : null) ?? current?.duration ?? null;
   const livePos = liveId && engine ? engine.deck(liveId).position() : null;
-  const planBars = st.plan?.bars ?? (pv?.plan.confident ? pv.plan.bars : null);
+  // AUTO off still has a next track: plan the move the panel would name (8 bars when unsure).
+  const planBars = st.plan?.bars ?? (pv?.plan.confident ? pv.plan.bars : next ? 8 : null);
+  const liveBpm = current?.bpm ?? (liveId && engine ? engine.deck(liveId).beatgrid?.bpm ?? null : null);
   const blendSec =
     progress != null && st.countdownSec != null && progress < 0.98
       ? st.countdownSec / (1 - progress)
-      : planBars && current?.bpm
-        ? (planBars * 4 * 60) / current.bpm
+      : planBars && liveBpm
+        ? (planBars * 4 * 60) / liveBpm
         : null;
+  // ★ A TO B EVEN WITHOUT AUTO (operator, 2026-11-25: "even with no auto it should show a more lively
+  // song a to song b situation for the main song and the upcoming song"). Where AUTO WOULD leave the
+  // playing track for the next one: the same rule it uses (mixPoints.chooseMixOut — the last chorus's
+  // end, else the latest section that leaves room), on a bar line, from the deck's own structure.
+  const previewMixAt = (() => {
+    if (enabled || !next || !engine || !liveId || !blendSec) return null;
+    const d = engine.deck(liveId);
+    const g = d.beatgrid;
+    const dur = d.duration;
+    if (!dur) return null;
+    const lastSound = g?.lastSound && g.lastSound > dur * 0.5 ? g.lastSound : dur;
+    const sections = { starts: g?.phrases ? Array.from(g.phrases) : [], labels: g?.phraseLabels ?? [], firstSound: g?.firstSound ?? 0, lastSound, duration: dur };
+    const floor = (livePos ?? 0) + 8;
+    const t = chooseMixOut(sections, blendSec, 4, floor);
+    return g ? nearestDownbeat(g, t, floor) : t;
+  })();
   // The lane's waveforms: the live deck's track and, once it sits on the other deck, the next one.
   const waves = useDeckWaves();
   const incId: "A" | "B" | null = st.nextOnDeck?.deck ?? nextDeck;
@@ -490,12 +533,13 @@ export function MixQueuePanel({ queue, status, library, mirror, edit, canEdit, c
   const nowWave = current ? waveOf(current.videoId, liveId) : null;
   const nextWave = next ? waveOf(next.videoId, incId && incId !== liveId ? incId : null) : null;
   const barSec = current?.bpm ? 240 / current.bpm : null;
-  const swapBar = st.plan?.bassSwapBar ?? null;
+  const swapBar = st.plan?.bassSwapBar ?? (pv?.plan.confident ? pv.plan.bassSwapBar : null);
   const laneWaves: LaneWaves | null = nowWave
     ? {
         now: nowWave,
         next: nextWave,
         incPos: nextWave && incId && engine ? engine.deck(incId).position() : null,
+        nextTitle: next ? displayTrack(next.title, next.artist).title || null : null,
         swapAt: swapBar != null && swapBar > 0 && barSec ? swapBar * barSec : null,
       }
     : null;
@@ -640,7 +684,7 @@ export function MixQueuePanel({ queue, status, library, mirror, edit, canEdit, c
           bars={st.plan?.bars ?? (pv?.plan.confident ? pv.plan.bars : null)}
           dur={liveDur}
           pos={livePos}
-          mixAt={enabled ? st.mixOutTime : null}
+          mixAt={enabled ? st.mixOutTime : previewMixAt}
           blendSec={blendSec}
           progress={progress}
           status={statusText}

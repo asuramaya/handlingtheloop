@@ -170,6 +170,11 @@ export function pickTransition(a: TrackMeta, b: TrackMeta): TransitionPlan {
     style, bars, bassSwapBar: phraseSwapBar(bars), keyMatch: km, score, keyKnown, confident,
   });
   if (!confident) return plan("filter", 8);
+  // ★ A KNOWN CLASH IS NOT A BLEND (2026-11-24, from the transition map). Equal tempos and keys three
+  // or more steps apart score ~.63 — "blend 16": sixteen bars of both harmonies at half fader. The
+  // filter move keeps them apart (the outgoing high-passed, the incoming under a low-pass) for half
+  // the time. A stem pair still becomes a stem swap at mix time; this only stops the long blend.
+  if (keyKnown && keyDistance != null && keyDistance >= 3 && score >= 0.38) return plan("filter", 8, false);
   if (score >= 0.75) return plan("blend", 32);
   if (score >= 0.55) return plan("blend", 16);
   if (score >= 0.38) return plan("filter", 8);

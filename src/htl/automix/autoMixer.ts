@@ -810,7 +810,13 @@ export class AutoMixer {
   private fitBlendToRoom(live: Deck, exitAt: number): void {
     if (!this.plan) return;
     const bpm = live.effectiveBpm ?? live.beatgrid?.bpm ?? 0;
-    const room = (live.duration || 0) - END_GUARD - exitAt;
+    // Room to the MUSICAL end, not the file's (2026-11-24, from the transition map): measured against
+    // the file, a blend fitted into a dead tail held the fader at the halfway point over silence and
+    // then cut. lastSound is trusted where it lands in the back half, as everywhere else here.
+    const grid = live.beatgrid;
+    const dur = live.duration || 0;
+    const musicalEnd = grid?.lastSound && grid.lastSound > dur * 0.5 ? grid.lastSound : dur - END_GUARD;
+    const room = musicalEnd - exitAt;
     if (room > 0 && this.barsSeconds > room && bpm > 0) {
       const bars = phraseBars(Math.max(2, room / barsToSeconds(1, bpm)));
       if (bars < this.plan.bars) {
@@ -951,6 +957,10 @@ export class AutoMixer {
         if (!this.landed(next.videoId, this.deps.deckTrack(target)?.videoId === next.videoId)) return; // didn't land → drop + try a different track
       }
       this.claimable[target] = next.videoId;
+      // ★ A CUE ON THIS DECK IS NOT A MIX ANY MORE (2026-11-24, from the transition map). The outgoing
+      // ran out while the next track sat cued — its bass killed, its tempo locked for a blend that will
+      // not happen — and it played the whole song like that. Undo the cue before it is heard.
+      if (this.cuedIdle === target) this.abandonCue();
       this.stageGain(target); // level it BEFORE it is audible
       this.deps.engine.deck(target).play();
       const sign = target === "A" ? -1 : 1;

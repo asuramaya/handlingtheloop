@@ -85,7 +85,11 @@ class FakeDeck {
     this.keylockPinnedOff = on;
     if (on) this.keylock = false;
   }
-  setEqLow(): void {}
+  // The low EQ IS recorded: a cue kills it, and a cue that is abandoned must give it back.
+  eqLowDb = 0;
+  setEqLow(db: number): void {
+    this.eqLowDb = db;
+  }
   setEqHigh(): void {}
   setFilter(): void {}
   // Stem gains ARE recorded — the stem race asserts that a degrade actually hands them back.
@@ -93,7 +97,9 @@ class FakeDeck {
   setStemGain(name: string, v: number): void {
     this.stemGains[name] = v;
   }
-  resetEq(): void {}
+  resetEq(): void {
+    this.eqLowDb = 0;
+  }
   stemResets = 0;
   resetStems(): void {
     this.stemResets++;
@@ -2065,5 +2071,42 @@ describe("AutoMixer machine — plan the length, then the exit (2026-11-24)", ()
     const st = r.mixer.getStatus();
     expect(st.mixOutTime!).toBeCloseTo(132, 0); // leaves on the last hook's end
     expect(st.plan!.bars).toBeGreaterThanOrEqual(16);
+  });
+});
+
+describe("AutoMixer machine — the outgoing ends while the next track is cued (2026-11-24)", () => {
+  test("the cued track plays with its bass back and no cue lock, not cut for the whole song", async () => {
+    const r = new Rig();
+    await driveTo(r, "cueing");
+    const inc = r.engine.deck(r.live === "A" ? "B" : "A");
+    expect(inc.eqLowDb).toBeLessThan(-10); // the cue holds the incoming's bass down
+    // The outgoing runs out before its exit (a short track, a seek near the end): it stops.
+    r.autoAdvance = false;
+    const live = r.engine.deck(r.live!);
+    live.setPos(live.duration);
+    r.pause(r.live!);
+    for (let i = 0; i < 6; i++) await r.tick(500);
+    expect(inc.playing).toBe(true);
+    expect(inc.eqLowDb).toBe(0);
+  });
+});
+
+describe("AutoMixer machine — a blend never runs into the dead tail (2026-11-24)", () => {
+  test("Mix now near the end fits the blend before the music stops, not the file", async () => {
+    const r = new Rig();
+    // 200 s files whose music ends at 190 s (mkGrid: lastSound = 95 %). 120 bpm → 2 s a bar.
+    r.setup("t1", { duration: 200, bpm: 120, hasStems: false });
+    r.setup("t2", { duration: 200, bpm: 120, hasStems: false });
+    r.loadAndPlay("A", mkTrack("t1"));
+    r.queue.upcoming = [mkTrack("t2")];
+    r.autoAdvance = true;
+    r.mixer.enable();
+    r.setPos("A", 176);
+    await r.tick();
+    r.mixer.mixNow();
+    for (let i = 0; i < 40 && r.phase !== "mixing"; i++) await r.tick(150);
+    expect(r.phase).toBe("mixing");
+    const st = r.mixer.getStatus();
+    expect(st.mixOutTime! + st.plan!.bars * 2).toBeLessThanOrEqual(190 + 0.01);
   });
 });

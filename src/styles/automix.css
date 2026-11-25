@@ -405,6 +405,8 @@
 .mixq-top.is-mixing .mixq-card.next {
   border-color: color-mix(in srgb, var(--col) calc(var(--p) * 55%), var(--line));
   background: color-mix(in srgb, var(--col) calc(var(--p) * 8%), var(--panel));
+  /* it glows as it takes the room over (the mockup's "arriving" card) */
+  box-shadow: 0 0 calc(var(--p) * 36px) color-mix(in srgb, var(--col) 32%, transparent);
 }
 .mixq-card-art {
   width: clamp(36px, 3.4cqi, 52px);
@@ -773,4 +775,90 @@
 @container (max-width: 480px) {
   .mixq-line { gap: 8px; }
   .mixq-line-span { display: none; }
+}
+
+/* ★ ONE UNIT SIZES THE STAGE (operator, 2026-11-24: the queue "feels disproportionate across layouts,
+   needs more life and better more consistent proportions"; tried as the "Queue Stage Redesign" mockup,
+   then "let's try that but without the left side edge accents"). Every part is a multiple of --u, so
+   wide, docked and phone are the same object at three sizes: card 10u, cover 8u, number tiles 5u × 7u,
+   title 2.25u, lane 9u. Only --u changes (8 px; 7 px at 680 and under), and on a phone the cards stack. */
+.mixq-stage { --u: 8px; gap: calc(var(--u) * 2); }
+@container (max-width: 680px) {
+  .mixq-stage { --u: 7px; }
+}
+.mixq-stage .mixq-card {
+  height: calc(var(--u) * 10);
+  box-sizing: border-box;
+  padding: var(--u) calc(var(--u) * 2) var(--u) var(--u);
+  gap: calc(var(--u) * 2);
+  border-radius: calc(var(--u) * 1.5);
+  grid-template-columns: calc(var(--u) * 8) minmax(0, 1fr) auto;
+}
+.mixq-stage .mixq-card.is-empty { padding-left: calc(var(--u) * 2); }
+.mixq-stage .mixq-card-art {
+  display: block;
+  width: calc(var(--u) * 8);
+  height: calc(var(--u) * 8);
+  border-radius: var(--u);
+}
+.mixq-stage .mixq-card-art.is-blank { display: grid; }
+.mixq-stage .mixq-card-kicker { font-size: calc(var(--u) * 1.375); }
+.mixq-stage .mixq-card-title { font-size: calc(var(--u) * 2.25); }
+.mixq-stage .mixq-card-artist { font-size: calc(var(--u) * 1.75); }
+.mixq-stage .mixq-card-stats { column-gap: var(--u); }
+/* The tiles say what they are by their colour and shape; the labels stay for screen readers. */
+.mixq-stage .mixq-stat dt {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.mixq-stage .mixq-card-stats .mixq-stat dd .mchip {
+  box-sizing: border-box;
+  min-width: calc(var(--u) * 7);
+  min-height: calc(var(--u) * 5);
+  padding: 0 calc(var(--u) * 0.75);
+  border-radius: var(--u);
+  font-size: calc(var(--u) * 2);
+}
+
+/* The lane: a panel the cards' width, 9u tall — the move, the two waveforms, the clock. */
+.mixq-stage .mixq-line {
+  height: calc(var(--u) * 9);
+  box-sizing: border-box;
+  padding: 0 calc(var(--u) * 2);
+  gap: calc(var(--u) * 2);
+  border-radius: calc(var(--u) * 1.5);
+  background: color-mix(in srgb, var(--panel) 80%, #000);
+  border: 1px solid var(--line);
+}
+.mixq-stage .mixq-line-move { flex-direction: column; align-items: flex-start; gap: calc(var(--u) * 0.5); }
+.mixq-stage .mixq-line-name { font-size: calc(var(--u) * 1.625); }
+.mixq-stage .mixq-line-bars,
+.mixq-stage .mixq-line-span { font-size: calc(var(--u) * 1.5); }
+.mixq-stage .mixq-line-when { flex-direction: column; align-items: flex-end; gap: calc(var(--u) * 0.5); }
+.mixq-stage .mixq-line-clock { font-size: calc(var(--u) * 2.5); font-weight: 800; }
+.mixq-lane {
+  display: block;
+  width: 100%;
+  height: calc(var(--u) * 7);
+  min-width: 0;
+}
+/* A phone: the move and the clock on one row, the waveforms the full width under them. */
+@container (max-width: 480px) {
+  .mixq-stage .mixq-line {
+    height: auto;
+    padding: calc(var(--u) * 1.25) calc(var(--u) * 1.5);
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "move when" "lane lane";
+    row-gap: var(--u);
+  }
+  .mixq-stage .mixq-line-move { grid-area: move; flex-direction: row; align-items: baseline; gap: var(--u); }
+  .mixq-stage .mixq-line-when { grid-area: when; }
+  .mixq-stage .mixq-line > .mixq-lane,
+  .mixq-stage .mixq-line > .mixq-line-track { grid-area: lane; }
+  .mixq-lane { height: calc(var(--u) * 6); }
+  .mixq-stage .mixq-line-span { display: none; }
 }

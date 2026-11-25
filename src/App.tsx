@@ -50,6 +50,7 @@ import { setPerfAudioProbe } from "@htl/debug/perfCapture";
 import { escapeAction, trackOpenOrder } from "./App/escapeKey";
 import { libraryKeyAction } from "./App/libraryKeys";
 import { noteBrowse, setBrowseHardware } from "./htl/state/browseCue";
+import { setDeckWave } from "./htl/state/deckWaves";
 import { SocialScreen } from "./components/SocialScreen";
 import { PeopleScreen } from "./components/PeopleScreen";
 import { INITIAL_PEOPLE_VIEW, clearGraphCache, viewForPane, type PeopleView, type PeoplePane } from "@htl/account";
@@ -342,6 +343,9 @@ function AppBody() {
   const [remoteAutomix, setRemoteAutomix] = useState<AutoMixMirror | null>(null);
 
   const [meta, setMeta] = useState<Record<DeckId, DeckMeta>>({ A: EMPTY_META, B: EMPTY_META });
+  // The queue's mix lane draws both decks' waveforms (deckWaves.ts): publish each deck's as it changes.
+  useEffect(() => setDeckWave("A", meta.A.videoId ?? null, meta.A.pyramid ?? null), [meta.A.videoId, meta.A.pyramid]);
+  useEffect(() => setDeckWave("B", meta.B.videoId ?? null, meta.B.pyramid ?? null), [meta.B.videoId, meta.B.pyramid]);
   const [, setLoading] = useState<Record<DeckId, boolean>>({ A: false, B: false });
   const [status, setStatus] = useState<Record<DeckId, StemStatus | null>>({ A: null, B: null });
   const [crossfade, setCrossfade] = useState(0);

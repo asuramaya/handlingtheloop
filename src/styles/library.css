@@ -2600,3 +2600,18 @@ td.col-num {
     background: var(--accent, #36c2ff);
   }
 }
+
+/* An import / re-sync status shown under the row it belongs to (LibraryPanel statusUnder). */
+.lib-import-msg.is-inline {
+  margin-top: 0;
+  padding: 2px 10px 6px 34px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  line-height: 1.35;
+}
+.lib-import-msg.is-inline .link-btn {
+  font-size: 11px;
+  padding: 0;
+}

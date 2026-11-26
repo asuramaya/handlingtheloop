@@ -18,6 +18,7 @@ import {
   syncReadSource,
   syncSearch,
 } from "@htl/account";
+import { cleanPlaylistName } from "./lib/libraryUtils";
 
 // Source can be either connected service OR the in-app library ("htl"): your
 // Collection and htl playlists, pushed straight out to a streaming service.
@@ -45,6 +46,32 @@ const CONF: Record<Confidence, { label: string; cls: string }> = {
 };
 
 type Step = "pick" | "matching" | "review" | "committing" | "done";
+
+// ★ A REVIEW SURVIVES THE YOUTUBE GRANT. Writing to YouTube needs a scope sign-in did not ask for; the
+// grant is a full-page redirect, which threw away a review the user may have spent minutes fixing.
+// It is parked here on the way out and picked up when the tab next opens (once, within the hour).
+const PARKED = "htl:syncReview";
+interface Parked {
+  at: number;
+  source: SyncSource;
+  dest: SyncSource;
+  selected: ServicePlaylist;
+  name: string;
+  rows: MatchRow[];
+  picks: Record<number, Pick>;
+  searchHits: Record<number, Candidate[]>;
+  made: Made | null; // a playlist the failed transfer already created, so the retry fills it
+}
+type Made = { key: string; playlistId: string; url: string; sent: number; added: number };
+function readParked(): Parked | null {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(PARKED) ?? "null") as Parked | null;
+    return v && Date.now() - v.at < 3600_000 ? v : null;
+  } catch {
+    return null;
+  }
+}
+const label = (t: string) => cleanPlaylistName(t) || t;
 interface Pick {
   id: string | null; // chosen candidate id (videoId/uri), or null = skip
   include: boolean;
@@ -61,6 +88,7 @@ export function SyncPanel({
   onClose,
   onImport,
   onOpenPlaylist,
+  preset,
   embedded = false,
 }: {
   me: Me;
@@ -71,6 +99,8 @@ export function SyncPanel({
   onImport: (service: Service, sourceListId: string, title: string, pairs: { track: TrackMeta; source: SourceLike }[]) => string;
   /** Show a library playlist (Done after an import lands you on it). */
   onOpenPlaylist?: (id: string) => void;
+  /** Open straight on this list's review (a one-click import that missed songs). */
+  preset?: { service: Service; list: ServicePlaylist };
   embedded?: boolean; // render inline (taking over its parent), not as a full-screen modal
 }) {
   const hasYouTube = me.connections.includes("google");
@@ -85,14 +115,15 @@ export function SyncPanel({
     [hasYouTube, hasSpotify, hasTidal],
   );
 
-  const [step, setStep] = useState<Step>("pick");
+  const [parked] = useState(readParked);
+  const [step, setStep] = useState<Step>(parked ? "review" : "pick");
   // Default to pushing your own library out — that's the new capability and it's
   // always available; otherwise start from whichever service is connected.
-  const [source, setSource] = useState<SyncSource>("htl");
+  const [source, setSource] = useState<SyncSource>(parked?.source ?? preset?.service ?? "htl");
   // Destination is a streaming service OR the in-app Library ("htl" = IMPORT, service →
   // your library). Picking a service source auto-targets the Library below, so import is
   // just "sync into Library" — no separate tab, no connect step (accounts live in Settings).
-  const [dest, setDest] = useState<SyncSource>(connected[0] ?? "htl");
+  const [dest, setDest] = useState<SyncSource>(parked?.dest ?? (preset ? "htl" : connected[0] ?? "htl"));
   const destOptions = useMemo<SyncSource[]>(
     () => (["htl", ...connected] as SyncSource[]).filter((s) => s !== source),
     [connected, source],
@@ -111,7 +142,7 @@ export function SyncPanel({
   const nativeLists = useMemo<ServicePlaylist[]>(
     () => [
       { id: COLLECTION_ID, title: "Collection", count: library.collection.length, thumbnail: null },
-      ...library.playlists.map((p) => ({ id: p.id, title: p.name, count: p.trackKeys.length, thumbnail: null })),
+      ...library.playlists.map((p) => ({ id: p.id, title: label(p.name), count: p.trackKeys.length, thumbnail: null })),
     ],
     [library],
   );
@@ -119,16 +150,20 @@ export function SyncPanel({
   const [playlists, setPlaylists] = useState<ServicePlaylist[]>([]);
   const [plState, setPlState] = useState<"idle" | "loading" | "error">("idle");
   const [plErr, setPlErr] = useState("");
-  const [selected, setSelected] = useState<ServicePlaylist | null>(null);
-  const [name, setName] = useState("");
+  const [selected, setSelected] = useState<ServicePlaylist | null>(parked?.selected ?? null);
+  const [name, setName] = useState(parked?.name ?? "");
+  // The list the first playlist load should select instead of clearing (a preset or a parked review),
+  // and whether to start matching it straight away (a preset: the user asked for its review).
+  const pendingSelect = useRef<ServicePlaylist | null>(parked?.selected ?? preset?.list ?? null);
+  const autoRun = useRef(false);
 
   const [progress, setProgress] = useState({ done: 0, total: 0 });
-  const [rows, setRows] = useState<MatchRow[]>([]);
-  const [picks, setPicks] = useState<Record<number, Pick>>({});
+  const [rows, setRows] = useState<MatchRow[]>(parked?.rows ?? []);
+  const [picks, setPicks] = useState<Record<number, Pick>>(parked?.picks ?? {});
   const [expanded, setExpanded] = useState<number | null>(null);
   // Per-row free-text re-search: query text + returned candidates, keyed by row.
   const [searchText, setSearchText] = useState<Record<number, string>>({});
-  const [searchHits, setSearchHits] = useState<Record<number, Candidate[]>>({});
+  const [searchHits, setSearchHits] = useState<Record<number, Candidate[]>>(parked?.searchHits ?? {});
   const [searchBusy, setSearchBusy] = useState<number | null>(null);
   const [report, setReport] = useState<{ url: string; added: number; total: number } | null>(null);
   const [err, setErr] = useState("");
@@ -137,16 +172,27 @@ export function SyncPanel({
   const [importedId, setImportedId] = useState<string | null>(null);
   // The service playlist a transfer created, kept so a retry (after granting YouTube write, or a
   // failure part-way) fills THAT playlist from where it stopped instead of creating another one.
-  const made = useRef<{ key: string; playlistId: string; url: string; sent: number; added: number } | null>(null);
+  const made = useRef<Made | null>(parked?.made ?? null);
   // Leaving the tab mid-match unmounts this; the loop checks and stops rather than spending the
   // rest of the search quota on results nobody will see.
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
+    if (parked) sessionStorage.removeItem(PARKED); // picked up once
     return () => {
       alive.current = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  function parkForGrant() {
+    if (!selected) return;
+    const v: Parked = { at: Date.now(), source, dest, selected, name, rows, picks, searchHits, made: made.current };
+    try {
+      sessionStorage.setItem(PARKED, JSON.stringify(v));
+    } catch {
+      /* storage full or blocked: the grant still works, the review is just not kept */
+    }
+  }
 
   const lists = source === "htl" ? nativeLists : playlists;
 
@@ -167,7 +213,10 @@ export function SyncPanel({
   // Load the chosen source's playlists (service sources only — native lists are
   // derived synchronously above).
   useEffect(() => {
-    setSelected(null);
+    const pre = pendingSelect.current;
+    pendingSelect.current = null;
+    setSelected(pre);
+    if (pre && preset && pre.id === preset.list.id && !parked) autoRun.current = true;
     if (source === "htl") {
       setPlState("idle");
       setPlErr("");
@@ -185,6 +234,15 @@ export function SyncPanel({
       cancelled = true;
     };
   }, [source, reloadNonce]);
+
+  // A preset starts matching as soon as its list is selected.
+  useEffect(() => {
+    if (autoRun.current && selected) {
+      autoRun.current = false;
+      void findMatches();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected]);
 
   const includedCount = useMemo(
     () => Object.values(picks).filter((p) => p.include && p.id).length,
@@ -338,7 +396,6 @@ export function SyncPanel({
     }
   }
 
-  const noDest = destOptions.length === 0;
 
   const inner = (
       <div
@@ -363,8 +420,8 @@ export function SyncPanel({
 
         {connected.length === 0 ? (
           <p className="settings-hint">
-            Connect <strong>YouTube</strong> or <strong>Spotify</strong> in your <strong>Profile</strong> (🌐) to transfer
-            playlists.
+            Connect <strong>YouTube</strong>, <strong>Spotify</strong> or <strong>TIDAL</strong> in your <strong>Profile</strong> (🌐)
+            to import or transfer playlists.
           </p>
         ) : step === "pick" ? (
           <div className="sync-body">
@@ -394,11 +451,7 @@ export function SyncPanel({
                 )}
               </label>
             </div>
-            {noDest ? (
-              <p className="settings-hint">
-                Connect a second service to sync into — {source === "spotify" ? "YouTube" : "Spotify"} isn't linked yet.
-              </p>
-            ) : (
+            {(
               <>
                 <div className="sync-picker">
                   {plState === "loading" && <div className="lib-mine-msg">Loading {LABEL[source]} playlists…</div>}
@@ -428,7 +481,7 @@ export function SyncPanel({
                             {p.id === COLLECTION_ID ? "💿" : "♪"}
                           </span>
                         )}
-                        <span className="sync-pl-name">{p.title}</span>
+                        <span className="sync-pl-name">{label(p.title)}</span>
                         {p.ownedByMe === false && (
                           <span
                             className="sync-pl-tag"
@@ -515,7 +568,7 @@ export function SyncPanel({
             {writeNeeded && (
               <div className="sync-write-prompt">
                 <span>YouTube needs your permission to create &amp; edit playlists.</span>
-                <a className="hw-btn signin" href="/api/auth/google/start?write=1">
+                <a className="hw-btn signin" href="/api/auth/google/start?write=1" onClick={parkForGrant}>
                   Grant access →
                 </a>
               </div>

@@ -36,6 +36,11 @@ export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
   const [importing, setImporting] = useState(false);
   const [syncingId, setSyncingId] = useState<string | null>(null); // the playlist whose ⇄ resync is in flight (per-row spinner, not a global one)
   const [importMsg, setImportMsg] = useState<string | null>(null);
+  // Which row the status belongs to (a source list id), so it is shown under the row you clicked
+  // rather than at the foot of the sidebar.
+  const [msgFor, setMsgFor] = useState<string | null>(null);
+  // A one-click import that left songs unmatched offers its review (the Sync tab, on that list).
+  const [reviewOffer, setReviewOffer] = useState<{ service: "spotify" | "tidal"; list: ServicePlaylist } | null>(null);
   const msgTimer = useRef<number | null>(null);
 
   // Set the status line. `ttl` (ms) auto-clears it — but only if it's STILL the same message, so a
@@ -106,8 +111,14 @@ export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
     if (existing && !existing.sourceListId) library.linkSource(existing.id, sourceListId, service);
     const map = normalizeSourceMatch(existing?.sourceMatch);
     for (const { track, source } of pairs) {
+      const sk = sourceTrackKey(source);
+      const k = trackKey(track); // membership id space (yt:ID), as re-sync compares
+      // Re-importing a song as a DIFFERENT video (a fix made in review) replaces the one it brought
+      // in before, rather than leaving both. A video the song never brought in is not touched.
+      const prev = map[sk];
+      if (prev && prev !== k && existing?.trackKeys.includes(prev)) library.removeFromPlaylist(id, prev);
       library.addToPlaylist(id, track);
-      map[sourceTrackKey(source)] = trackKey(track); // membership id space (yt:ID), as re-sync compares
+      map[sk] = k;
     }
     library.setSourceMatch(id, map);
     library.markSynced(id, Date.now());
@@ -121,6 +132,8 @@ export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
   async function importServicePlaylist(service: "spotify" | "tidal", sp: ServicePlaylist) {
     const label = service === "tidal" ? "TIDAL" : "Spotify";
     setImporting(true);
+    setMsgFor(sp.id);
+    setReviewOffer(null);
     setImportMsg(`Reading “${sp.title}” from ${label}…`);
     try {
       const { name, tracks } = await syncReadSource(service, sp.id);
@@ -134,8 +147,10 @@ export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
       // Unmatched source tracks are dropped silently otherwise — surface the shortfall so a partial
       // import (and any resulting under-count) is visible, not a mystery.
       const dropped = tracks.length - matched.length;
-      if (dropped > 0) flash(`Imported ${matched.length} of ${tracks.length} from ${label} — ${dropped} had no YouTube match.`, 5000);
-      else setImportMsg(null);
+      if (dropped > 0) {
+        setReviewOffer({ service, list: sp });
+        flash(`Imported ${matched.length} of ${tracks.length} from ${label} — ${dropped} had no YouTube match.`, 12000);
+      } else setImportMsg(null);
     } catch (e) {
       flash(`${label} import failed — ${friendlySyncError((e as Error).message)}`, 6000);
     } finally {
@@ -159,6 +174,8 @@ export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
     const service = pl.sourceService;
     setImporting(true);
     setSyncingId(pl.id);
+    setMsgFor(pl.sourceListId);
+    setReviewOffer(null);
     setImportMsg(`Re-syncing “${cleanPlaylistName(pl.name)}”…`);
     try {
       // An EMPTY source read — private / deleted / region-blocked, or a transient 200 with no
@@ -286,6 +303,8 @@ export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
 
   async function importPlaylistId(listId: string, fallbackTitle: string) {
     setImporting(true);
+    setMsgFor(listId);
+    setReviewOffer(null);
     setImportMsg(`Importing “${fallbackTitle}”…`);
     try {
       await ingestPlaylist(listId, fallbackTitle);
@@ -297,5 +316,18 @@ export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
     }
   }
 
-  return { importing, syncingId, importMsg, importServicePlaylist, resyncPlaylist, ingestPlaylist, importPlaylistId, fileImport };
+  // The status line has cleared: the review offer goes with it.
+  const reviewShown = importMsg ? reviewOffer : null;
+  return {
+    importing,
+    syncingId,
+    importMsg,
+    msgFor,
+    reviewOffer: reviewShown,
+    importServicePlaylist,
+    resyncPlaylist,
+    ingestPlaylist,
+    importPlaylistId,
+    fileImport,
+  };
 }

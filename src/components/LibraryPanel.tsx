@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
 import { RowsStepper } from "./lib/RowsStepper";
 import { useLandscapePhone } from "../htl/state/usePhone";
 import { ToolbarHostContext } from "./lib/toolbarHost";
@@ -304,8 +304,13 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
     }
   }, [view, searchView, syncOpen]);
   // Playlist import / re-sync engine (owns the importing/importMsg status).
-  const { importing, syncingId, importMsg, importServicePlaylist, resyncPlaylist, ingestPlaylist, importPlaylistId, fileImport } =
+  const { importing, syncingId, importMsg, msgFor, reviewOffer, importServicePlaylist, resyncPlaylist, ingestPlaylist, importPlaylistId, fileImport } =
     useLibraryImport(library, setView);
+  // The Sync tab opened on one list to review its matches (a one-click import that missed songs).
+  const [syncPreset, setSyncPreset] = useState<{ service: "spotify" | "tidal"; list: ServicePlaylist } | null>(null);
+  useEffect(() => {
+    if (!syncOpen) setSyncPreset(null); // leaving the tab ends the review; the Sync entry opens it fresh
+  }, [syncOpen]);
 
   // Selecting any library section (Collection / Community / a playlist…) returns to the
   // song list by leaving every overlay view — the queue, Search, and Sync are all just
@@ -408,14 +413,36 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
   // dead-ends — are tucked into a collapsed disclosure with how-to-fix guidance instead of
   // cluttering the list with rows that fail. (TIDAL doesn't report ownership, so its rows
   // are all treated as owned; its large-playlist failures are 429s, handled by retry.)
+  // ★ THE STATUS GOES UNDER THE ROW YOU CLICKED (operator, 2026-11-26: sync cleanup): an import or
+  // ⇄ re-sync reports in place, not at the foot of the sidebar; a one-click import that missed songs
+  // offers their review right there.
+  const statusUnder = (sourceListId: string | undefined) =>
+    importMsg && sourceListId && msgFor === sourceListId ? (
+      <div className="lib-import-msg is-inline" role="status">
+        <span>{importMsg}</span>
+        {reviewOffer && reviewOffer.list.id === sourceListId && (
+          <button
+            className="link-btn"
+            onClick={() => {
+              closeQueue();
+              setSyncPreset(reviewOffer);
+              setSyncOpen(true);
+            }}
+          >
+            Review matches
+          </button>
+        )}
+      </div>
+    ) : null;
+
   const renderImportList = (service: "spotify" | "tidal", mine: ServicePlaylist[]) => {
     const pending = mine.filter((p) => !library.playlists.some((pl) => pl.sourceListId === p.id));
     const owned = pending.filter((p) => p.ownedByMe !== false);
     const shared = pending.filter((p) => p.ownedByMe === false);
     const label = service === "tidal" ? "TIDAL" : "Spotify";
     const importBtn = (p: ServicePlaylist) => (
+      <Fragment key={p.id}>
       <button
-        key={p.id}
         className="lib-nav small"
         title={`Import “${p.title}” from ${label} (matches tracks to YouTube)`}
         disabled={importing}
@@ -425,6 +452,8 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
         <span className="lib-pl-name">{cleanPlaylistName(p.title) || p.title}</span>
         {p.count > 0 && <span className="lib-count">{p.count}</span>}
       </button>
+      {statusUnder(p.id)}
+      </Fragment>
     );
     return (
       <>
@@ -675,8 +704,8 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
   // synced playlists that live under their service section (MY YOUTUBE / …). Click =
   // view, right-click / long-press = rename·delete menu, and it's a drag drop-target.
   const renderPlaylistItem = (p: Playlist) => (
+    <Fragment key={p.id}>
     <button
-      key={p.id}
       className={`lib-nav small ${!auto?.queueOpen && activePlaylistId === p.id ? "active" : ""} ${dragPl === p.id ? "drag-over" : ""}`}
       onClick={() => {
         if (plSuppress.current) {
@@ -784,6 +813,8 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
         ✕
       </span>
     </button>
+    {statusUnder(p.sourceListId)}
+    </Fragment>
   );
   // Local playlists split by where they belong: untethered ones in PLAYLISTS, ones
   // synced to a service under that service's section. (Only YouTube sources exist
@@ -794,6 +825,13 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
   );
   const spotifyPlaylists = library.playlists.filter((p) => p.sourceService === "spotify");
   const tidalPlaylists = library.playlists.filter((p) => p.sourceService === "tidal");
+  // Source list ids that have a row in the sidebar right now (statusUnder can show under them).
+  const statusRows = new Set<string>([
+    ...library.playlists.flatMap((p) => (p.sourceListId ? [p.sourceListId] : [])),
+    ...(ytConnected ? mine.map((p) => p.id) : []),
+    ...(spotifyConnected ? spotMine.map((p) => p.id) : []),
+    ...(tidalConnected ? tidalMine.map((p) => p.id) : []),
+  ]);
 
   // Header label for the current view: name + where it's "from".
   const headInfo: { name: string; from: string | null } = (() => {
@@ -801,7 +839,7 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
     // filled the content area, because it only ever looked at the table view underneath them.
     if (auto?.queueOpen) return { name: "Queue", from: null };
     if (searchView) return { name: "Search", from: "YouTube" };
-    if (syncOpen) return { name: "Sync", from: null };
+    if (syncOpen && me?.user) return { name: "Sync", from: null }; // signed out, the tab shows the Collection
     if (view === "collection") return { name: "Collection", from: null };
     if (view === "community") return { name: "Community", from: "shared pool" };
     const p = library.playlists.find((pl) => pl.id === activePlaylistId);
@@ -943,6 +981,7 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
             className={`lib-nav lib-sync-nav ${syncOpen ? "active" : ""}`}
             onClick={() => {
               closeQueue();
+              setSyncPreset(null);
               setSyncOpen(true);
             }}
           >
@@ -992,8 +1031,8 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
                   {mine
                     .filter((p) => !library.playlists.some((pl) => pl.sourceListId === p.id))
                     .map((p) => (
+                      <Fragment key={p.id}>
                       <button
-                        key={p.id}
                         className="lib-nav small"
                         title={`Import “${p.title}” into your library`}
                         disabled={importing}
@@ -1003,6 +1042,8 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
                         <span className="lib-pl-name">{cleanPlaylistName(p.title) || p.title}</span>
                         {p.count > 0 && <span className="lib-count">{p.count}</span>}
                       </button>
+                      {statusUnder(p.id)}
+                      </Fragment>
                     ))}
                 </>
               )}
@@ -1060,7 +1101,8 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
           </>
         )}
 
-        {importMsg && <div className="lib-import-msg">{importMsg}</div>}
+        {/* Only when no row on screen owns the status (a pasted list, a collapsed section). */}
+        {importMsg && !(msgFor && statusRows.has(msgFor)) && <div className="lib-import-msg">{importMsg}</div>}
       </aside>
 
       {/* The Library's OWN sidebar splitter, which is not the dock handle and so was not covered
@@ -1130,6 +1172,8 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
           // (embedded, no separate modal) so the top chin stays clean. Import lives here
           // too: pick a connected service as the source and "Library" as the destination.
           <SyncPanel
+            key={syncPreset ? `review:${syncPreset.list.id}` : "sync"}
+            preset={syncPreset ?? undefined}
             embedded
             me={me}
             library={library}

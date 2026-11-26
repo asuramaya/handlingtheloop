@@ -2618,3 +2618,22 @@ td.col-num {
   font-size: 11px;
   padding: 0;
 }
+
+/* A synced playlist's unmatched songs: a small count that opens their review. */
+.lib-pl-miss {
+  margin-left: 6px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 8px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--warn, #e8b04a);
+  background: color-mix(in srgb, var(--warn, #e8b04a) 16%, transparent);
+  cursor: pointer;
+}
+.lib-pl-miss:hover {
+  background: color-mix(in srgb, var(--warn, #e8b04a) 28%, transparent);
+}

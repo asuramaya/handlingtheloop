@@ -109,6 +109,7 @@ export function useLibraryImport(
     sourceListId: string,
     title: string,
     pairs: { track: TrackMeta; source: SourceLike }[],
+    missing = 0,
   ): string {
     const cleanTitle = cleanPlaylistName(title);
     const sameService = (p: Playlist) => (service === "youtube" ? !p.sourceService || p.sourceService === "youtube" : p.sourceService === service);
@@ -129,7 +130,7 @@ export function useLibraryImport(
       map[sk] = k;
     }
     library.setSourceMatch(id, map);
-    library.markSynced(id, Date.now());
+    library.markSynced(id, Date.now(), missing);
     return id;
   }
 
@@ -150,7 +151,7 @@ export function useLibraryImport(
         setImportMsg(`Matching ${done}/${total} from ${label}…`),
       );
       if (!matched.length) throw new Error("no YouTube matches found");
-      const id = fileImport(service, sp.id, name || sp.title, matched);
+      const id = fileImport(service, sp.id, name || sp.title, matched, tracks.length - matched.length);
       setView({ playlistId: id });
       // Unmatched source tracks are dropped silently otherwise — surface the shortfall so a partial
       // import (and any resulting under-count) is visible, not a mystery.
@@ -297,7 +298,7 @@ export function useLibraryImport(
         if (truncated) {
           // The source was too large to read in full (provider page guard) — this is NOT the whole
           // playlist, so NOTHING was pruned (a prune would delete tracks the user never removed).
-          library.markSynced(pl.id, Date.now());
+          library.markSynced(pl.id, Date.now(), unmatched);
           flash(`Synced “${cleanPlaylistName(pl.name)}”: +${added}${missing(unmatched)} · playlist too large to read fully — nothing removed.`, 6000);
           return;
         }
@@ -305,7 +306,7 @@ export function useLibraryImport(
         return; // unknown service — nothing to re-sync
       }
 
-      library.markSynced(pl.id, Date.now());
+      library.markSynced(pl.id, Date.now(), service === "youtube" ? 0 : unmatched);
       // Make removals EXPLICIT and give them time to read — a re-sync can legitimately nuke a
       // playlist (the source was emptied) and that must never be a silent surprise.
       const changed = added || removed || unmatched || held || kept;

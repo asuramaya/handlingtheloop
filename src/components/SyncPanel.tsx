@@ -102,7 +102,13 @@ export function SyncPanel({
   onClose: () => void;
   /** File reviewed matches into the library — the same path every import takes (useLibraryImport's
    *  fileImport: link, name, source map). Returns the playlist id. */
-  onImport: (service: Service, sourceListId: string, title: string, pairs: { track: TrackMeta; source: SourceLike }[]) => string;
+  onImport: (
+    service: Service,
+    sourceListId: string,
+    title: string,
+    pairs: { track: TrackMeta; source: SourceLike }[],
+    missing?: number,
+  ) => string;
   /** Show a library playlist (Done after an import lands you on it). */
   onOpenPlaylist?: (id: string) => void;
   /** Open straight on this list's review (a one-click import that missed songs). */
@@ -254,6 +260,30 @@ export function SyncPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected]);
 
+  // Review filter: every row, the ones worth a look (Weak / Not found / nothing picked), the skipped.
+  const [filter, setFilter] = useState<"all" | "check" | "skipped">("all");
+  const needsLook = (r: MatchRow) => r.confidence === "low" || r.confidence === "none" || !picks[r.index]?.id;
+  const counts = useMemo(
+    () => ({
+      check: rows.filter(needsLook).length,
+      skipped: rows.filter((r) => !picks[r.index]?.include).length,
+      weak: rows.filter((r) => r.confidence === "low" && picks[r.index]?.include).length,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rows, picks],
+  );
+  const shownRows = filter === "all" ? rows : filter === "check" ? rows.filter(needsLook) : rows.filter((r) => !picks[r.index]?.include);
+  // Set every row's include in one go (a row with nothing picked can never be included).
+  const bulk = (include: (r: MatchRow, p: Pick) => boolean) =>
+    setPicks((prev) => {
+      const next = { ...prev };
+      for (const r of rows) {
+        const p = prev[r.index] ?? { id: null, include: false };
+        next[r.index] = { ...p, include: !!p.id && include(r, p) };
+      }
+      return next;
+    });
+
   const includedCount = useMemo(
     () => Object.values(picks).filter((p) => p.include && p.id).length,
     [picks],
@@ -403,7 +433,9 @@ export function SyncPanel({
           const cand = candidateFor(r);
           if (cand && cand.kind === "video") pairs.push({ track: candidateToTrack(cand), source: r.source });
         }
-        setImportedId(onImport(source, selected.id, name.trim() || selected.title, pairs));
+        // Missing = songs with no match at all (a row the user chose to skip is not missing).
+        const missing = rows.filter((r) => !candidateFor(r)).length;
+        setImportedId(onImport(source, selected.id, name.trim() || selected.title, pairs, missing));
         setReport({ url: "", added: pairs.length, total: rows.length });
         setStep("done");
         return;
@@ -657,12 +689,42 @@ export function SyncPanel({
           // review
           <>
             <div className="sync-review-head">
+              <button className="link-btn sync-back" onClick={() => setStep("pick")} title="Back to the playlist picker">
+                ← Back
+              </button>
               <span>
-                {includedCount} of {rows.length} will transfer — fix or skip any below.
+                {includedCount} of {rows.length} will {dest === "htl" ? "import" : "transfer"} — fix or skip any below.
               </span>
               <button className="sync-go" onClick={commit} disabled={includedCount === 0}>
                 {dest === "htl" ? "Import" : "Transfer"} {includedCount} →
               </button>
+            </div>
+            {/* ★ A LONG REVIEW IS WORKABLE (operator, 2026-11-26: sync cleanup): see only the rows that
+                need a look, and settle the rest in one click instead of three hundred. */}
+            <div className="sync-tools" role="toolbar" aria-label="Review">
+              {(
+                [
+                  ["all", `All ${rows.length}`],
+                  ["check", `Needs a look ${counts.check}`],
+                  ["skipped", `Skipped ${counts.skipped}`],
+                ] as const
+              ).map(([f, text]) => (
+                <button key={f} className={`sync-chip${filter === f ? " on" : ""}`} onClick={() => setFilter(f)}>
+                  {text}
+                </button>
+              ))}
+              <span className="sync-tools-gap" />
+              <button className="link-btn" onClick={() => bulk((r) => !!candidateFor(r))}>
+                Select all
+              </button>
+              <button className="link-btn" onClick={() => bulk(() => false)}>
+                None
+              </button>
+              {counts.weak > 0 && (
+                <button className="link-btn" onClick={() => bulk((r, p) => p.include && r.confidence !== "low")} title="Leave out every Weak match">
+                  Skip {counts.weak} weak
+                </button>
+              )}
             </div>
             {dest === "youtube" && includedCount > YT_DAILY_SAFE && (
               <p className="sync-quota">
@@ -680,7 +742,8 @@ export function SyncPanel({
             )}
             {err && <p className="signin-err">{err}</p>}
             <div className="sync-review">
-              {rows.map((row) => {
+              {shownRows.length === 0 && <div className="lib-mine-msg">Nothing here — every row is settled.</div>}
+              {shownRows.map((row) => {
                 const pick = picks[row.index] ?? { id: null, include: false };
                 const chosen = candidateFor(row);
                 return (
@@ -739,8 +802,8 @@ export function SyncPanel({
                           </button>
                         </div>
                         {(searchHits[row.index] ?? row.alternatives).map((c) => (
+                          <div key={c.id} className="sync-alt-row">
                           <button
-                            key={c.id}
                             className={`sync-alt ${pick.id === c.id ? "active" : ""}`}
                             onClick={() => {
                               setPick(row.index, { id: c.id, include: true });
@@ -752,6 +815,19 @@ export function SyncPanel({
                               {c.title} <em>{c.artist}</em> {fmtDur(c.duration)}
                             </span>
                           </button>
+                          {matchDest === "youtube" && c.kind === "video" && (
+                            <a
+                              className="sync-alt-open"
+                              href={`https://www.youtube.com/watch?v=${encodeURIComponent(c.id)}`}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                              title="Listen on YouTube (new tab)"
+                              aria-label={`Listen to ${c.title} on YouTube`}
+                            >
+                              ▶
+                            </a>
+                          )}
+                          </div>
                         ))}
                         {(searchHits[row.index] ?? row.alternatives).length === 0 && (
                           <div className="lib-mine-msg">No results — try a different search.</div>

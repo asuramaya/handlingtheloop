@@ -42,6 +42,7 @@ export interface Playlist {
   sourceListId?: string; // YouTube/Spotify playlist id this was imported from (dedup re-imports)
   sourceService?: string; // "youtube" | "spotify" | … — which service section it belongs to
   lastSynced?: number; // epoch ms of the last re-sync from the source provider
+  missing?: number; // source songs with no YouTube match at the last import / re-sync (Spotify / TIDAL)
   // Spotify/TIDAL only: stable SOURCE-track key (isrc / spotifyId / artist|title) → the matched
   // track's `trackKey` (was the raw videoId; migrated with membership, and it must stay in the
   // same id space as trackKeys or re-sync dedup compares across two spaces and never matches). Lets re-sync dedup by SOURCE identity instead of the fuzzy match (which drifts

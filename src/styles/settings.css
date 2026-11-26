@@ -2917,3 +2917,62 @@
   color: var(--warn, #e8b04a);
   background: color-mix(in srgb, var(--warn, #e8b04a) 10%, transparent);
 }
+
+/* Review: Back, the filter chips and bulk actions; a match row with its listen link. */
+.sync-back {
+  flex: none;
+  font-size: 13px;
+}
+.sync-review-head > span {
+  flex: 1;
+  min-width: 0;
+}
+.sync-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin: 0 0 8px;
+  font-size: 12px;
+  flex: none;
+}
+.sync-tools-gap {
+  flex: 1;
+}
+.sync-chip {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.sync-chip.on {
+  border-color: var(--accent);
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.sync-alt-row {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+}
+.sync-alt-row .sync-alt {
+  flex: 1;
+  min-width: 0;
+}
+.sync-alt-open {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 11px;
+}
+.sync-alt-open:hover {
+  color: var(--text);
+}

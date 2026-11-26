@@ -451,6 +451,14 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
   // dead-ends — are tucked into a collapsed disclosure with how-to-fix guidance instead of
   // cluttering the list with rows that fail. (TIDAL doesn't report ownership, so its rows
   // are all treated as owned; its large-playlist failures are 429s, handled by retry.)
+  // The Sync tab on one linked playlist's review.
+  function openReview(p: Playlist) {
+    if (!p.sourceListId || (p.sourceService !== "spotify" && p.sourceService !== "tidal")) return;
+    closeQueue();
+    setSyncPreset({ service: p.sourceService, list: { id: p.sourceListId, title: cleanPlaylistName(p.name) || p.name, count: p.trackKeys.length, thumbnail: null } });
+    setSyncOpen(true);
+  }
+
   // ★ THE STATUS GOES UNDER THE ROW YOU CLICKED (operator, 2026-11-26: sync cleanup): an import or
   // ⇄ re-sync reports in place, not at the foot of the sidebar; a one-click import that missed songs
   // offers their review right there.
@@ -806,6 +814,29 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
           }}
         >
           ⚠
+        </span>
+      )}
+      {/* Songs the last import / re-sync could not find on YouTube: tap to review them. */}
+      {p.sourceListId && !orphaned(p) && (p.sourceService === "spotify" || p.sourceService === "tidal") && (p.missing ?? 0) > 0 && (
+        <span
+          className="lib-pl-miss"
+          role="button"
+          tabIndex={0}
+          aria-label={`${p.missing} without a match — review`}
+          title={`${p.missing} song${p.missing === 1 ? "" : "s"} from ${serviceName(p)} had no YouTube match — tap to review and pick one`}
+          onClick={(e) => {
+            e.stopPropagation();
+            openReview(p);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              e.stopPropagation();
+              openReview(p);
+            }
+          }}
+        >
+          {p.missing}
         </span>
       )}
       {p.sourceListId && !orphaned(p) && (

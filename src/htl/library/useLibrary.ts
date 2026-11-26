@@ -54,7 +54,8 @@ export interface Library {
   addToPlaylist: (playlistId: string, track: TrackMeta) => void;
   /** `key` is a trackKey (identity.ts), NOT a videoId. */
   removeFromPlaylist: (playlistId: string, key: string) => void;
-  markSynced: (id: string, ts: number) => void;
+  /** Stamp a successful sync; `missing` = source songs left without a YouTube match (omit to keep). */
+  markSynced: (id: string, ts: number, missing?: number) => void;
   setSourceMatch: (id: string, sourceMatch: Record<string, string>) => void;
   /** Remember (or forget, with null) the service playlist this one was sent to. */
   setPushTarget: (id: string, service: PushService, target: PushTarget | null) => void;
@@ -198,10 +199,10 @@ export function useLibrary(): Library {
   }, []);
 
   // Stamp the last successful re-sync from the source provider.
-  const markSynced = useCallback((id: string, ts: number) => {
+  const markSynced = useCallback((id: string, ts: number, missing?: number) => {
     setData((d) => ({
       ...d,
-      playlists: d.playlists.map((p) => (p.id === id ? { ...p, lastSynced: ts } : p)),
+      playlists: d.playlists.map((p) => (p.id === id ? { ...p, lastSynced: ts, ...(missing != null ? { missing } : {}) } : p)),
     }));
   }, []);
 

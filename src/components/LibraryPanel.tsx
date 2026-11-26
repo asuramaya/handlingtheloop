@@ -30,7 +30,7 @@ import { drawerAfterSide, loadSide, pickRevealSource, saveSide, selectorHold, se
 // In-app dialog state (replaces window.prompt / window.confirm).
 type DialogState =
   | { kind: "prompt"; title: string; initial: string; submitLabel: string; onSubmit: (v: string) => void }
-  | { kind: "confirm"; title: string; message: string; confirmLabel: string; onConfirm: () => void }
+  | { kind: "confirm"; title: string; message: string; confirmLabel: string; onConfirm: () => void; onDismiss?: () => void }
   | null;
 
 interface LibraryPanelProps {
@@ -304,8 +304,32 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
     }
   }, [view, searchView, syncOpen]);
   // Playlist import / re-sync engine (owns the importing/importMsg status).
-  const { importing, syncingId, importMsg, msgFor, reviewOffer, importServicePlaylist, resyncPlaylist, ingestPlaylist, importPlaylistId, fileImport } =
-    useLibraryImport(library, setView);
+  // A manual ⇄ that would remove tracks the source dropped lists them and asks first.
+  const confirmRemoval = (pl: Playlist, keys: string[]) =>
+    new Promise<boolean>((resolve) => {
+      let done = false;
+      const settle = (v: boolean) => {
+        if (!done) {
+          done = true;
+          resolve(v);
+        }
+      };
+      const names = keys.map((k) => {
+        const t = library.collection.find((x) => trackKey(x) === k);
+        return t ? `${t.title}${t.artist ? ` — ${t.artist}` : ""}` : k;
+      });
+      const shown = names.slice(0, 8).join("\n");
+      setDialog({
+        kind: "confirm",
+        title: `Remove ${keys.length} from “${cleanPlaylistName(pl.name) || pl.name}”?`,
+        message: `${serviceName(pl)} no longer has ${keys.length === 1 ? "this track" : "these tracks"}:\n${shown}${names.length > 8 ? `\n…and ${names.length - 8} more` : ""}\n\nKeep them and they stay here as your own.`,
+        confirmLabel: "Remove",
+        onConfirm: () => settle(true),
+        onDismiss: () => settle(false),
+      });
+    });
+  const { importing, syncingId, importMsg, msgFor, reviewOffer, importServicePlaylist, resyncPlaylist, resyncAll, ingestPlaylist, importPlaylistId, fileImport } =
+    useLibraryImport(library, setView, confirmRemoval);
   // The Sync tab opened on one list to review its matches (a one-click import that missed songs).
   const [syncPreset, setSyncPreset] = useState<{ service: "spotify" | "tidal"; list: ServicePlaylist } | null>(null);
   useEffect(() => {
@@ -348,6 +372,20 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
       onConfirm: () => library.unlinkSource(p.id),
     });
   }
+
+  // Every playlist ⇄ can re-sync now (linked, its service connected).
+  const resyncable = library.playlists.filter((p) => !!p.sourceListId && !!me?.user && serviceUp(p));
+  // ★ A DAILY REFRESH (operator, 2026-11-26: sync cleanup): the first time the library opens in a
+  // session, linked playlists not synced in a day pull in what is new — additions only (an automatic
+  // run never removes; the next ⇄ asks about anything the source dropped). Once per page load.
+  const autoRefreshed = useRef(false);
+  useEffect(() => {
+    if (!open || !me?.user || autoRefreshed.current) return;
+    autoRefreshed.current = true;
+    const stale = resyncable.filter((p) => Date.now() - (p.lastSynced ?? 0) > 24 * 3600_000);
+    if (stale.length) void resyncAll(stale, { auto: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, me?.user]);
 
   // First sign-in with an empty library: auto-open the Sync tab (import lives there now —
   // pick a connected service as the source, Library as the destination). Openable any time
@@ -1179,6 +1217,9 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
             library={library}
             onClose={() => setSyncOpen(false)}
             onImport={fileImport}
+            linkedCount={resyncable.length}
+            onResyncAll={() => void resyncAll(resyncable)}
+            resyncBusy={importing}
             onOpenPlaylist={(id) => {
               closeQueue();
               setView({ playlistId: id });
@@ -1365,7 +1406,10 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
               message={dialog.message}
               confirmLabel={dialog.confirmLabel}
               onConfirm={dialog.onConfirm}
-              onClose={() => setDialog(null)}
+              onClose={() => {
+                dialog.onDismiss?.();
+                setDialog(null);
+              }}
             />
           )}
         </div>

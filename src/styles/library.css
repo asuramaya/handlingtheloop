@@ -1121,6 +1121,9 @@ th.col-thumb {
   font-size: 13px;
   color: var(--muted);
   line-height: 1.5;
+  white-space: pre-line; /* a message may list items, one per line (re-sync removals) */
+  max-height: 50vh;
+  overflow-y: auto;
 }
 .dialog-input {
   width: 100%;

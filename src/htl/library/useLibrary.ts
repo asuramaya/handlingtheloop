@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Store, migrateLegacyKey } from "../persistence";
 import { canonicalizeTrack, trackKey } from "./identity";
 import { migratePlaylists, type StoredPlaylist } from "./playlistKeys";
-import type { Playlist, TrackMeta } from "./types";
+import type { Playlist, PushService, PushTarget, TrackMeta } from "./types";
 
 // Persistent library: the collection (every track you've saved) plus playlists
 // (ordered lists of videoIds). Only metadata is persisted (localStorage) —
@@ -56,6 +56,8 @@ export interface Library {
   removeFromPlaylist: (playlistId: string, key: string) => void;
   markSynced: (id: string, ts: number) => void;
   setSourceMatch: (id: string, sourceMatch: Record<string, string>) => void;
+  /** Remember (or forget, with null) the service playlist this one was sent to. */
+  setPushTarget: (id: string, service: PushService, target: PushTarget | null) => void;
   /** Replace the whole library wholesale — used by cross-device sync when it adopts a
    *  newer remote blob. Bypasses the per-op dedupe (the blob is already canonical). */
   replaceAll: (next: LibraryData) => void;
@@ -212,6 +214,19 @@ export function useLibrary(): Library {
     }));
   }, []);
 
+  const setPushTarget = useCallback((id: string, service: PushService, target: PushTarget | null) => {
+    setData((d) => ({
+      ...d,
+      playlists: d.playlists.map((p) => {
+        if (p.id !== id) return p;
+        const pushedTo = { ...(p.pushedTo ?? {}) };
+        if (target) pushedTo[service] = target;
+        else delete pushedTo[service];
+        return { ...p, pushedTo };
+      }),
+    }));
+  }, []);
+
   const replaceAll = useCallback((next: LibraryData) => {
     setData(ingest(next));
   }, []);
@@ -232,6 +247,7 @@ export function useLibrary(): Library {
     removeFromPlaylist,
     markSynced,
     setSourceMatch,
+    setPushTarget,
     replaceAll,
   };
 }

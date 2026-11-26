@@ -104,6 +104,16 @@ export function normalizeSourceMatch(map: Record<string, string> | undefined): R
   return out;
 }
 
+/** The source map after an AUTOMATIC re-sync that held its removals back: the dropped songs stay in
+ *  the playlist AND in the map, so the next manual re-sync still recognises them as the source's and
+ *  asks about them (rather than taking them for tracks the user added by hand). */
+export function holdRemovals(newMap: Record<string, string>, oldMap: Record<string, string>, removeIds: string[]): Record<string, string> {
+  const map = { ...newMap };
+  const drop = new Set(removeIds);
+  for (const [k, v] of Object.entries(oldMap)) if (drop.has(v) && !(k in map)) map[k] = v;
+  return map;
+}
+
 /** Re-sync of a YouTube-sourced playlist: the source tracks ARE the videos, so each one is its own
  *  match. Same guarantees as `reconcileResync` — above all, a track the user added by hand (never
  *  in the source map) is never pruned; only a track the source itself brought in and then dropped.

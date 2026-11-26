@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import {
+  holdRemovals,
   normalizeSourceMatch,
   reconcileResync,
   reconcileYouTubeResync,
@@ -32,7 +33,12 @@ type ViewToPlaylist = (v: { playlistId: string }) => void;
 // playlist into the local library, matching service tracks to playable YouTube videos
 // (paged to stay under the Worker subrequest cap). Owns the importing/importMsg status the
 // sidebar surfaces. Behaviour identical to the inline version it replaced.
-export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
+export function useLibraryImport(
+  library: Library,
+  setView: ViewToPlaylist,
+  /** Asked before a manual re-sync removes tracks (they are listed); false keeps them as yours. */
+  confirmRemoval?: (pl: Playlist, keys: string[]) => Promise<boolean>,
+) {
   const [importing, setImporting] = useState(false);
   const [syncingId, setSyncingId] = useState<string | null>(null); // the playlist whose ⇄ resync is in flight (per-row spinner, not a global one)
   const [importMsg, setImportMsg] = useState<string | null>(null);
@@ -42,6 +48,8 @@ export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
   // A one-click import that left songs unmatched offers its review (the Sync tab, on that list).
   const [reviewOffer, setReviewOffer] = useState<{ service: "spotify" | "tidal"; list: ServicePlaylist } | null>(null);
   const msgTimer = useRef<number | null>(null);
+  // In-flight guard that a loop can see (the `importing` state is a stale closure inside resyncAll).
+  const busy = useRef(false);
 
   // Set the status line. `ttl` (ms) auto-clears it — but only if it's STILL the same message, so a
   // newer status started meanwhile is never clobbered; any prior auto-clear timer is cancelled first.
@@ -165,12 +173,31 @@ export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
   // any new ones into the local copy (provider playlists have no change hooks). Removed
   // tracks are pruned only for exact-id YouTube sources — matched (Spotify/TIDAL) playlists
   // can re-match to a different video, so we never prune those.
-  async function resyncPlaylist(pl: Playlist) {
+  // ★ NOTHING LEAVES A PLAYLIST WITHOUT BEING SHOWN (operator, 2026-11-26: sync cleanup). A manual ⇄
+  // lists what the source dropped and asks; declined, those tracks stay as the user's own (out of the
+  // source map, so they are not offered again). An automatic refresh never removes: it keeps the
+  // map entries, so the next manual ⇄ asks about them.
+  async function settleRemovals(
+    pl: Playlist,
+    removeIds: string[],
+    newMap: Record<string, string>,
+    oldMap: Record<string, string>,
+    auto: boolean,
+  ): Promise<{ remove: string[]; map: Record<string, string>; held: number; kept: number }> {
+    if (!removeIds.length) return { remove: [], map: newMap, held: 0, kept: 0 };
+    if (auto) return { remove: [], map: holdRemovals(newMap, oldMap, removeIds), held: removeIds.length, kept: 0 };
+    const ok = confirmRemoval ? await confirmRemoval(pl, removeIds) : true;
+    return ok ? { remove: removeIds, map: newMap, held: 0, kept: 0 } : { remove: [], map: newMap, held: 0, kept: removeIds.length };
+  }
+
+  async function resyncPlaylist(pl: Playlist, opts: { auto?: boolean } = {}) {
+    const auto = !!opts.auto;
     if (!pl.sourceListId || !pl.sourceService) return;
-    if (importing) {
-      flash("Hang on — a sync is already running.", 2500); // don't silently swallow the click
+    if (importing || busy.current) {
+      if (!auto) flash("Hang on — a sync is already running.", 2500); // don't silently swallow the click
       return;
     }
+    busy.current = true;
     const service = pl.sourceService;
     setImporting(true);
     setSyncingId(pl.id);
@@ -194,6 +221,8 @@ export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
       // silence, so a playlist that came back "+3" was really "+3, and two you added are missing
       // and always will be" — the same silence, on the path a user repeats every week.
       let unmatched = 0;
+      let held = 0; // dropped by the source, left in place by an automatic refresh
+      let kept = 0; // dropped by the source, kept by the user when asked
 
       if (service === "youtube") {
         // Exact-id source. The fetch is PAGE-CAPPED on both server paths (the OAuth Data API stops at
@@ -218,8 +247,12 @@ export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
           const t = byKey.get(k);
           if (t) { library.addToPlaylist(pl.id, t); added++; }
         }
-        for (const k of removeIds) { library.removeFromPlaylist(pl.id, k); removed++; }
-        library.setSourceMatch(pl.id, newMap);
+        const oldYt = normalizeSourceMatch(pl.sourceMatch);
+        const r = await settleRemovals(pl, removeIds, newMap, oldYt, auto);
+        for (const k of r.remove) { library.removeFromPlaylist(pl.id, k); removed++; }
+        held = r.held;
+        kept = r.kept;
+        library.setSourceMatch(pl.id, r.map);
         if (truncated) {
           library.markSynced(pl.id, Date.now());
           flash(`Synced “${cleanPlaylistName(pl.name)}”: +${added} · playlist too large to read fully — nothing removed.`, 6000);
@@ -256,8 +289,11 @@ export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
           const t = trackByKey.get(k);
           if (t) { library.addToPlaylist(pl.id, t); added++; }
         }
-        for (const k of removeIds) { library.removeFromPlaylist(pl.id, k); removed++; } // always [] on a truncated read
-        library.setSourceMatch(pl.id, newMap);
+        const r = await settleRemovals(pl, removeIds, newMap, oldMap, auto); // removeIds is [] on a truncated read
+        for (const k of r.remove) { library.removeFromPlaylist(pl.id, k); removed++; }
+        held = r.held;
+        kept = r.kept;
+        library.setSourceMatch(pl.id, r.map);
         if (truncated) {
           // The source was too large to read in full (provider page guard) — this is NOT the whole
           // playlist, so NOTHING was pruned (a prune would delete tracks the user never removed).
@@ -272,16 +308,27 @@ export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
       library.markSynced(pl.id, Date.now());
       // Make removals EXPLICIT and give them time to read — a re-sync can legitimately nuke a
       // playlist (the source was emptied) and that must never be a silent surprise.
-      const summary = added || removed || unmatched
-        ? `Synced “${cleanPlaylistName(pl.name)}”: +${added}${removed ? ` · removed ${removed} no longer in the source` : ""}${missing(unmatched)}`
+      const changed = added || removed || unmatched || held || kept;
+      const summary = changed
+        ? `Synced “${cleanPlaylistName(pl.name)}”: +${added}${removed ? ` · removed ${removed} no longer in the source` : ""}` +
+          `${held ? ` · ${held} no longer in the source — ⇄ to review` : ""}${kept ? ` · kept ${kept} the source dropped` : ""}${missing(unmatched)}`
         : "Already up to date";
-      flash(summary, removed || unmatched ? 6000 : 2500);
+      if (auto && !changed) setImportMsg(null); // a quiet refresh says nothing when nothing changed
+      else flash(summary, removed || unmatched || held ? 6000 : 2500);
     } catch (e) {
-      flash(`Re-sync failed — ${friendlySyncError((e as Error).message)}`, 6000);
+      if (auto) setImportMsg(null); // a background refresh failing is not worth a red line; ⇄ says why
+      else flash(`Re-sync failed — ${friendlySyncError((e as Error).message)}`, 6000);
     } finally {
+      busy.current = false;
       setImporting(false);
       setSyncingId(null);
     }
+  }
+
+  // ★ SYNC ALL, and the daily refresh (operator, 2026-11-26: sync cleanup). One playlist at a time —
+  // matching spends a shared search quota, and the status line follows each row in turn.
+  async function resyncAll(pls: Playlist[], opts: { auto?: boolean } = {}) {
+    for (const pl of pls) await resyncPlaylist(pl, opts);
   }
 
   // Pull a YouTube playlist into the library. Re-importing the same source list does NOT
@@ -326,6 +373,7 @@ export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
     reviewOffer: reviewShown,
     importServicePlaylist,
     resyncPlaylist,
+    resyncAll,
     ingestPlaylist,
     importPlaylistId,
     fileImport,

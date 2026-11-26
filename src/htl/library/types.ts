@@ -46,7 +46,21 @@ export interface Playlist {
   // track's `trackKey` (was the raw videoId; migrated with membership, and it must stay in the
   // same id space as trackKeys or re-sync dedup compares across two spaces and never matches). Lets re-sync dedup by SOURCE identity instead of the fuzzy match (which drifts
   // to a different video for the same song across runs and used to accrete duplicates forever), and
-  // prune only tracks whose source row is actually gone — never manual additions. Absent on YouTube
-  // (exact-id) and legacy playlists (they just re-match afresh once).
+  // prune only tracks whose source row is actually gone — never manual additions. YouTube imports
+  // keep one too since 2026-11-26 (each video its own match), so their re-sync spares manual adds;
+  // a playlist without one prunes nothing on its next re-sync and is mapped from then on.
   sourceMatch?: Record<string, string>;
+  /** Where this playlist has been SENT (Sync tab, Library → a service), per service: so sending it
+   *  again adds only what is new, to the same playlist, instead of creating another. */
+  pushedTo?: Partial<Record<PushService, PushTarget>>;
+}
+
+export type PushService = "youtube" | "spotify" | "tidal";
+export interface PushTarget {
+  playlistId: string;
+  url: string;
+  name: string;
+  /** trackKeys already on the service playlist (also the resume point after a quota stop). */
+  sent: string[];
+  at: number;
 }

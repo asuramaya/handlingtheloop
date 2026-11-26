@@ -2886,3 +2886,34 @@
 .panel-swap .modal-backdrop > .panel {
   animation: none !important;
 }
+
+/* Sync tab: Sync all, the push link line, the YouTube quota note (2026-11-26 sync cleanup). */
+.sync-all,
+.sync-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  flex: none;
+}
+.sync-link {
+  margin: 10px 0 0;
+}
+.sync-link a {
+  color: var(--text);
+}
+.sync-quota {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--warn, #e8b04a);
+  background: color-mix(in srgb, var(--warn, #e8b04a) 10%, transparent);
+}

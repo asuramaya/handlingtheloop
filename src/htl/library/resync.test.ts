@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { sourceTrackKey, resyncNeedsMatch, reconcileResync, normalizeSourceMatch, reconcileYouTubeResync, type SourceLike } from "./resync";
+import { sourceTrackKey, resyncNeedsMatch, reconcileResync, normalizeSourceMatch, reconcileYouTubeResync, holdRemovals, type SourceLike } from "./resync";
 
 // The re-sync reconciliation for fuzzy-matched (Spotify/TIDAL) playlists. The bug this guards:
 // re-sync used to dedup by the MATCHED YouTube videoId, but a re-match drifts to a different video
@@ -243,5 +243,22 @@ describe("reconcileYouTubeResync — a YouTube-sourced playlist", () => {
   it("a truncated read prunes nothing", () => {
     const r = reconcileYouTubeResync({ oldMap: { "yt:a": "yt:a", "yt:b": "yt:b" }, currentIds: new Set(["yt:a", "yt:b"]), freshKeys: ["yt:a"], truncated: true });
     expect(r.removeIds).toEqual([]);
+  });
+});
+
+// An automatic (daily) refresh never removes; what it held back must still be the source's, so the
+// next manual re-sync asks about it instead of treating it as a track the user added.
+describe("holdRemovals — an automatic refresh keeps dropped songs mapped", () => {
+  it("a held removal stays in the map and is offered again by the next re-sync", () => {
+    const oldMap = { "yt:a": "yt:a", "yt:b": "yt:b" };
+    const current = new Set(["yt:a", "yt:b"]);
+    const auto = reconcileYouTubeResync({ oldMap, currentIds: current, freshKeys: ["yt:a"], truncated: false });
+    expect(auto.removeIds).toEqual(["yt:b"]);
+    const held = holdRemovals(auto.newMap, oldMap, auto.removeIds);
+    expect(held).toEqual({ "yt:a": "yt:a", "yt:b": "yt:b" });
+    const manual = reconcileYouTubeResync({ oldMap: held, currentIds: current, freshKeys: ["yt:a"], truncated: false });
+    expect(manual.removeIds).toEqual(["yt:b"]); // asked about again
+    // dropped from the map instead (the old behaviour of just storing newMap), it would never be asked about
+    expect(reconcileYouTubeResync({ oldMap: auto.newMap, currentIds: current, freshKeys: ["yt:a"], truncated: false }).removeIds).toEqual([]);
   });
 });

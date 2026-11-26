@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchMyPlaylists } from "@htl/media";
-import { trackKey, type Library, type SourceLike, type TrackMeta } from "@htl/library";
+import { trackKey, type Library, type PushService, type PushTarget, type SourceLike, type TrackMeta } from "@htl/library";
 import {
   type Candidate,
   type Confidence,
@@ -34,6 +34,9 @@ const candidateToTrack = (c: Candidate): TrackMeta => ({
   thumbnail: c.thumbnail,
   views: null,
 });
+// YouTube Data API: 10,000 units a day for the whole app, 50 per playlist insert → ~200 inserts,
+// shared by every user. Past this, warn before the transfer rather than fail part-way silently.
+const YT_DAILY_SAFE = 150;
 const MATCH_SLICE = 15; // tracks matched per request (Worker subrequest budget)
 const COLLECTION_ID = "__collection__"; // sentinel: the whole htl Collection
 const fmtDur = (s: number) => (s > 0 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "");
@@ -89,6 +92,9 @@ export function SyncPanel({
   onImport,
   onOpenPlaylist,
   preset,
+  linkedCount = 0,
+  onResyncAll,
+  resyncBusy = false,
   embedded = false,
 }: {
   me: Me;
@@ -101,6 +107,10 @@ export function SyncPanel({
   onOpenPlaylist?: (id: string) => void;
   /** Open straight on this list's review (a one-click import that missed songs). */
   preset?: { service: Service; list: ServicePlaylist };
+  /** Playlists linked to a connected service, and the one-click re-sync of all of them. */
+  linkedCount?: number;
+  onResyncAll?: () => void;
+  resyncBusy?: boolean;
   embedded?: boolean; // render inline (taking over its parent), not as a full-screen modal
 }) {
   const hasYouTube = me.connections.includes("google");
@@ -250,7 +260,7 @@ export function SyncPanel({
   );
 
   // Native source tracks → SourceTrack shape (videoId is the YouTube stream id).
-  function nativeSourceTracks(listId: string): SourceTrack[] {
+  function nativeSourceTracks(listId: string): { tracks: SourceTrack[]; keys: string[] } {
     let metas: TrackMeta[];
     if (listId === COLLECTION_ID) {
       metas = library.collection;
@@ -259,7 +269,7 @@ export function SyncPanel({
       const byKey = new Map(library.collection.map((t) => [trackKey(t), t]));
       metas = (pl?.trackKeys ?? []).map((k) => byKey.get(k)).filter((t): t is TrackMeta => !!t);
     }
-    return metas.map((t) => ({
+    const tracks = metas.map((t) => ({
       title: t.title,
       artist: t.artist,
       duration: t.duration,
@@ -268,7 +278,21 @@ export function SyncPanel({
       spotifyId: null,
       videoId: t.videoId,
     }));
+    return { tracks, keys: metas.map((t) => trackKey(t)) };
   }
+
+  // ★ SENDING A PLAYLIST OUT IS A LINK, NOT A COPY (operator, 2026-11-26: sync cleanup). A library
+  // playlist remembers the service playlist it was sent to and what it already sent; sending it again
+  // adds only what is new to THAT playlist — and, because progress is saved chunk by chunk, a run that
+  // stopped part-way (YouTube's daily quota) picks up where it stopped. The Collection is not a
+  // playlist and stays a one-off copy.
+  const pushService: PushService | null = dest !== "htl" ? dest : null;
+  const pushFrom = source === "htl" && selected && selected.id !== COLLECTION_ID ? library.playlists.find((p) => p.id === selected.id) ?? null : null;
+  const link: PushTarget | null = pushFrom && pushService ? pushFrom.pushedTo?.[pushService] ?? null : null;
+  const [freshPush, setFreshPush] = useState(false); // "send as a new playlist instead"
+  const useLink = !!link && !freshPush;
+  // index → source trackKey for the rows of a library-sourced run (what gets recorded as sent).
+  const [rowKeys, setRowKeys] = useState<Record<number, string>>({});
 
   // A track that already carries the destination's stream id (htl/YouTube → YouTube)
   // is a guaranteed match — no search, no quota.
@@ -289,11 +313,29 @@ export function SyncPanel({
     setErr("");
     setStep("matching");
     try {
-      const srcTracks =
-        source === "htl" ? nativeSourceTracks(selected.id) : (await syncReadSource(source, selected.id)).tracks;
+      let srcTracks: SourceTrack[];
+      const keysOut: Record<number, string> = {};
+      if (source === "htl") {
+        const native = nativeSourceTracks(selected.id);
+        const sent = useLink && link ? new Set(link.sent) : null;
+        srcTracks = [];
+        native.tracks.forEach((t, i) => {
+          if (sent?.has(native.keys[i])) return; // already on the linked playlist
+          keysOut[srcTracks.length] = native.keys[i];
+          srcTracks.push(t);
+        });
+        if (sent && srcTracks.length === 0 && native.tracks.length > 0) {
+          setErr(`Nothing new to send — “${link!.name}” on ${LABEL[dest]} already has every track.`);
+          setStep("pick");
+          return;
+        }
+      } else {
+        srcTracks = (await syncReadSource(source, selected.id)).tracks;
+      }
       if (!alive.current) return;
+      setRowKeys(keysOut);
       if (srcTracks.length === 0) {
-        setErr(`“${selected.title}” has no tracks to sync.`);
+        setErr(`“${label(selected.title)}” has no tracks to sync.`);
         setStep("pick");
         return;
       }
@@ -367,7 +409,36 @@ export function SyncPanel({
         return;
       }
 
-      // TRANSFER (dest = service): create the playlist on the service and add the ids.
+      // TRANSFER (dest = service), from a library PLAYLIST: into its linked service playlist (created
+      // the first time), recording each chunk as sent the moment the service accepts it.
+      if (pushFrom && pushService) {
+        let target: PushTarget | null = useLink ? link : null;
+        const already = new Set(target?.sent ?? []);
+        const todo = chosen.filter((r) => !already.has(rowKeys[r.index])); // a retry skips what landed
+        if (!target) {
+          const title = name.trim() || defaultName(label(pushFrom.name));
+          const { playlistId, url } = await syncCreate(pushService, title);
+          target = { playlistId, url, name: title, sent: [], at: Date.now() };
+          library.setPushTarget(pushFrom.id, pushService, target);
+          setFreshPush(false);
+        }
+        const chunk = pushService === "youtube" ? 10 : 100;
+        let added = 0;
+        let sent = [...target.sent];
+        for (let i = 0; i < todo.length; i += chunk) {
+          const part = todo.slice(i, i + chunk);
+          added += await syncAdd(pushService, target.playlistId, part.map((r) => picks[r.index].id as string));
+          sent = [...sent, ...part.map((r) => rowKeys[r.index]).filter(Boolean)];
+          target = { ...target, sent, at: Date.now() };
+          library.setPushTarget(pushFrom.id, pushService, target);
+          setProgress({ done: Math.min(i + chunk, todo.length), total: todo.length });
+        }
+        setReport({ url: target.url, added, total: rows.length });
+        setStep("done");
+        return;
+      }
+
+      // TRANSFER (dest = service) from another service or the Collection: a one-off copy.
       const ids = chosen.map((r) => picks[r.index].id as string);
       const key = `${d}:${source}:${selected?.id}:${ids.join(",")}`;
       if (made.current?.key !== key) {
@@ -425,6 +496,16 @@ export function SyncPanel({
           </p>
         ) : step === "pick" ? (
           <div className="sync-body">
+            {linkedCount > 0 && onResyncAll && (
+              <div className="sync-all">
+                <span>
+                  {linkedCount} linked playlist{linkedCount === 1 ? "" : "s"} · each re-syncs from its source with ⇄
+                </span>
+                <button className="hw-btn small" onClick={onResyncAll} disabled={resyncBusy}>
+                  {resyncBusy ? "Syncing…" : "⇄ Sync all"}
+                </button>
+              </div>
+            )}
             <div className="sync-route">
               <label className="sync-route-end">
                 <span className="sync-route-label">From</span>
@@ -495,13 +576,31 @@ export function SyncPanel({
                     ))}
                 </div>
                 {err && <p className="signin-err">{err}</p>}
+                {link && (
+                  <div className="sync-link">
+                    {useLink ? (
+                      <span>
+                        Sends what’s new to{" "}
+                        <a href={link.url} target="_blank" rel="noreferrer noopener">
+                          “{link.name}”
+                        </a>{" "}
+                        on {LABEL[dest]} ({link.sent.length} sent so far).
+                      </span>
+                    ) : (
+                      <span>Sends a new {LABEL[dest]} playlist; “{link.name}” stays as it is.</span>
+                    )}
+                    <button className="link-btn" onClick={() => setFreshPush((v) => !v)}>
+                      {useLink ? "New playlist instead" : "Update the linked one"}
+                    </button>
+                  </div>
+                )}
                 <div className="sync-run">
                   <input
                     className="yt-input sync-name"
                     placeholder={selected ? defaultName(selected.title) : `New ${LABEL[dest]} playlist name…`}
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    disabled={!selected}
+                    disabled={!selected || useLink}
                   />
                   <button className="sync-go" onClick={findMatches} disabled={!selected}>
                     Find matches →
@@ -565,6 +664,12 @@ export function SyncPanel({
                 {dest === "htl" ? "Import" : "Transfer"} {includedCount} →
               </button>
             </div>
+            {dest === "youtube" && includedCount > YT_DAILY_SAFE && (
+              <p className="sync-quota">
+                YouTube allows only about {YT_DAILY_SAFE} additions a day for this app. A larger transfer may stop part-way;
+                {pushFrom ? " run it again tomorrow and it carries on from where it stopped." : " send a playlist from your library to have it carry on later."}
+              </p>
+            )}
             {writeNeeded && (
               <div className="sync-write-prompt">
                 <span>YouTube needs your permission to create &amp; edit playlists.</span>

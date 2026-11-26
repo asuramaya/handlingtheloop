@@ -1027,6 +1027,29 @@ describe("AutoMixer machine — nothing is left behind", () => {
     expect(r.engine.B.trim).toBe(1);
   });
 
+  // Pressing AUTO must not change what you are hearing (operator, 2026-11-25: "when i press auto the
+  // trim gets cut and the volume goes down"). The playing track sets the level; the next one is
+  // brought to IT, not to a fixed reference quieter than most masters.
+  test("pressing AUTO leaves the playing track's level alone and levels the next to it", async () => {
+    const r = new Rig();
+    r.setup("t1", { duration: 60, bpm: 120, hasStems: false });
+    r.setup("t2", { duration: 60, bpm: 120, hasStems: false });
+    r.loadAndPlay("A", mkTrack("t1"));
+    r.engine.A.loudness = 0.28; // a loud modern master, 6 dB over the old fixed reference
+    r.queue.upcoming = [mkTrack("t2")];
+    r.autoAdvance = true;
+    r.engine.B.loudness = 0.14; // the next one 6 dB quieter than what is playing
+    r.mixer.enable();
+    let bTrim = 1;
+    for (let i = 0; i < 600; i++) {
+      await r.tick(500);
+      expect(r.engine.A.trim).toBe(1); // never cut on the press, nor while it plays out
+      if (r.engine.B.trim !== 1) bTrim = r.engine.B.trim;
+      if (r.phase === "mixing") break;
+    }
+    expect(20 * Math.log10(bTrim)).toBeCloseTo(6, 1); // brought UP to the playing track
+  });
+
   // The other half of the gain-staging contract: a hand on the knob outranks AUTO permanently.
   test("a trim the user moves is never touched again", async () => {
     const r = rig(false);

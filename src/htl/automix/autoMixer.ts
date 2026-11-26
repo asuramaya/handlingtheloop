@@ -368,6 +368,13 @@ export class AutoMixer {
   // trim we set last track" from "the user reached over and moved it", so AUTO tunes a channel
   // exactly once per track and never fights a hand on the knob. Cleared on disable.
   private trimSet = new Map<DeckId, number>();
+  // The level this AUTO run stages every track to. The track already playing when AUTO is pressed
+  // sets it (its loudness × its trim), so pressing AUTO never moves what you are hearing; the
+  // fixed GAIN_REF_RMS is only the fallback when nothing is playing (operator, 2026-11-25: "when i
+  // press auto the trim gets cut and the volume goes down" — a loud master playing at −11 dB RMS
+  // was cut to the −17 dB reference on the spot).
+  private gainRef = GAIN_REF_RMS;
+  private gainRefFrom: DeckId | null = null; // the deck that will set gainRef once it has decoded
   // ── control state ──
   private ticking = false; // tick() is NOT re-entrant: the 150 ms interval never overlaps a slow tick
   private held = false; // Hold toggle — see AutoMixStatus.held
@@ -412,7 +419,9 @@ export class AutoMixer {
     // never force-starts a deck again; it waits (waitReason "press-play").
     this.kickoffPlay = !this.liveId;
     this.phase = this.liveId ? "armed" : "idle";
-    if (this.liveId) this.stageGain(this.liveId); // level the deck we're inheriting
+    this.gainRef = GAIN_REF_RMS;
+    this.gainRefFrom = this.liveId;
+    if (this.liveId) this.stageGain(this.liveId); // adopt the deck we're inheriting as the level
     this.emit(true);
   }
 
@@ -588,9 +597,19 @@ export class AutoMixer {
       this.trimSet.delete(id); // a hand on the knob outranks us, permanently
       return;
     }
-    if (owned == null && Math.abs(d.trim - 1) > 1e-3) return; // pre-existing manual trim
     const loud = d.loudness;
-    const t = gainTrim(loud);
+    if (this.gainRefFrom != null && this.gainRefFrom !== this.liveId) this.gainRefFrom = null; // it left before decoding: fall back
+    if (this.gainRefFrom != null) {
+      // The inherited deck has not set the level yet. Until it does, stage nothing: a track
+      // levelled to the fallback would sit at the wrong level once the real one is known.
+      if (id !== this.gainRefFrom || !(loud > 0)) return;
+      this.gainRef = loud * d.trim; // what is audible now, manual trim included
+      this.gainRefFrom = null;
+      event("automix.gainRef", { deck: id, rms: Math.round(this.gainRef * 1000) / 1000 });
+      return; // it IS the reference: nothing to correct and nothing to own
+    }
+    if (owned == null && Math.abs(d.trim - 1) > 1e-3) return; // pre-existing manual trim
+    const t = gainTrim(loud, this.gainRef);
     if (owned == null && t === 1) return; // nothing to correct and nothing to own
     d.setTrim(t);
     this.trimSet.set(id, t);

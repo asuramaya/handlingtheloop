@@ -862,3 +862,22 @@
   .mixq-lane { height: calc(var(--u) * 6); }
   .mixq-stage .mixq-line-span { display: none; }
 }
+
+/* ★ MIX NOW / SKIP / HOLD IN THE TITLE ROW ON A WIDE DESKTOP (operator, 2026-11-25): the head copy shows and
+   the bar under it — which then holds nothing else — goes. Narrower, the head copy hides and the bar stays.
+   Measured on the library panel, not the screen: a 900 px floating library on a wide monitor has no room
+   for three groups between the title and − / ＋ (it pushed them onto a second line). */
+.lib-panel {
+  container: libpanel / inline-size; /* its width is always set (clamp, or 100% docked) */
+}
+.mixq-head-auto {
+  display: none;
+}
+@container libpanel (min-width: 1000px) {
+  .mixq-head-auto {
+    display: contents;
+  }
+  .mixq-bar.has-head-auto {
+    display: none;
+  }
+}

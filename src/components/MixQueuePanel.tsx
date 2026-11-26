@@ -586,6 +586,11 @@ export function MixQueuePanel({ queue, status, library, mirror, edit, canEdit, c
   // The energy arc (Steady / Rising / Peak) goes up there too, beside it (operator: "keep them, just move it
   // to the same place").
   const headHost = useContext(ToolbarHostContext);
+  // ★ ON A WIDE DESKTOP, Mix now / Skip / Hold join that row too, in the middle between the source and
+  // the energy arc (operator, 2026-11-25: "in desktop mode the mix skip hold controls can be on the same
+  // row as suggestion/playlist and steady/rising/peak, in the middle. but this only works on desktop
+  // wide screen"). Rendered in both places; CSS shows exactly one by viewport width.
+  const headAuto = headHost && autoBtns ? <span className="mixq-head-auto">{autoBtns}</span> : null;
   const sourceSwitch = (
     <>
           {ownsSeed && (
@@ -641,6 +646,7 @@ export function MixQueuePanel({ queue, status, library, mirror, edit, canEdit, c
           ))}
         </Menu>
       )}
+      {headAuto}
       {ownsSeed && mode !== "playlist" && (
         <span className="mixq-group mixq-energy" role="group" aria-label="How the energy moves across the set">
           {ARCS.map((a) => (
@@ -663,7 +669,7 @@ export function MixQueuePanel({ queue, status, library, mirror, edit, canEdit, c
         // hold/mix now/skip should be in the middle"): where tracks come from, what AUTO does next,
         // and how the energy moves. Three fixed cells, so each control keeps its place whether or
         // not the others are showing.
-        <div className="mixq-bar">
+        <div className={`mixq-bar${headAuto ? " has-head-auto" : ""}`}>
           <div className="mixq-bar-left">
           {headHost === undefined && sourceSwitch}
           </div>

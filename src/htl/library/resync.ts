@@ -92,3 +92,30 @@ export function reconcileResync(opts: {
   }
   return { newMap, addIds, removeIds };
 }
+
+/** A stored source map in the membership id space. Imports used to write bare videoIds as the
+ *  VALUES while membership (and re-sync) compares trackKeys (`yt:ID`), so the first re-sync after
+ *  an import found none of its songs carried, re-matched the whole list (search quota) and added
+ *  any song that came back as a different video beside the one already there. Idempotent: values
+ *  already carrying an id-space prefix pass through. */
+export function normalizeSourceMatch(map: Record<string, string> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(map ?? {})) out[k] = v.includes(":") ? v : trackKey({ videoId: v, title: "", artist: "" });
+  return out;
+}
+
+/** Re-sync of a YouTube-sourced playlist: the source tracks ARE the videos, so each one is its own
+ *  match. Same guarantees as `reconcileResync` — above all, a track the user added by hand (never
+ *  in the source map) is never pruned; only a track the source itself brought in and then dropped.
+ *  A playlist with no map yet (imported before maps were kept for YouTube) prunes nothing this
+ *  run and is mapped from here on. */
+export function reconcileYouTubeResync(opts: {
+  oldMap: Record<string, string>;
+  currentIds: Set<string>;
+  freshKeys: string[];
+  truncated: boolean;
+}): ResyncReconcile {
+  const matched: Record<string, string> = {};
+  for (const k of opts.freshKeys) matched[k] = k;
+  return reconcileResync({ oldMap: opts.oldMap, currentIds: opts.currentIds, sourceKeys: opts.freshKeys, matched, truncated: opts.truncated });
+}

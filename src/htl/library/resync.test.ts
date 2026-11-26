@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { sourceTrackKey, resyncNeedsMatch, reconcileResync, type SourceLike } from "./resync";
+import { sourceTrackKey, resyncNeedsMatch, reconcileResync, normalizeSourceMatch, reconcileYouTubeResync, type SourceLike } from "./resync";
 
 // The re-sync reconciliation for fuzzy-matched (Spotify/TIDAL) playlists. The bug this guards:
 // re-sync used to dedup by the MATCHED YouTube videoId, but a re-match drifts to a different video
@@ -194,5 +194,54 @@ describe("reconcileResync", () => {
     expect(r.removeIds).toEqual([]); // legacy tracks are never nuked by the migration
     expect(r.addIds).toEqual(["vidNew"]);
     expect(r.newMap).toEqual({ "isrc:X": "vidNew" });
+  });
+});
+
+// Imports wrote the source map's values as bare videoIds while re-sync compares trackKeys (yt:ID):
+// the first re-sync after an import carried nothing, re-matched the whole playlist and could add a
+// second video beside each song (operator, 2026-11-26: "clean up the sync playlist").
+describe("normalizeSourceMatch — a stored map in membership's id space", () => {
+  it("prefixes bare videoIds and leaves keyed values alone", () => {
+    expect(normalizeSourceMatch({ "isrc:A": "abcdefghijk", "isrc:B": "yt:bcdefghijkl" })).toEqual({
+      "isrc:A": "yt:abcdefghijk",
+      "isrc:B": "yt:bcdefghijkl",
+    });
+    expect(normalizeSourceMatch(undefined)).toEqual({});
+  });
+  it("makes an imported playlist's songs carried on its first re-sync — nothing re-matched", () => {
+    const sources = [src({ isrc: "A" }), src({ isrc: "B" })];
+    const stored = { [sourceTrackKey(sources[0])]: "abcdefghijk", [sourceTrackKey(sources[1])]: "bcdefghijkl" };
+    const have = new Set(["yt:abcdefghijk", "yt:bcdefghijkl"]);
+    expect(resyncNeedsMatch(sources, sourceTrackKey, stored, have)).toHaveLength(2); // the bug
+    expect(resyncNeedsMatch(sources, sourceTrackKey, normalizeSourceMatch(stored), have)).toHaveLength(0);
+  });
+});
+
+describe("reconcileYouTubeResync — a YouTube-sourced playlist", () => {
+  it("an unchanged list adds and removes nothing", () => {
+    const keys = ["yt:a", "yt:b"];
+    const r = reconcileYouTubeResync({ oldMap: { "yt:a": "yt:a", "yt:b": "yt:b" }, currentIds: new Set(keys), freshKeys: keys, truncated: false });
+    expect(r.addIds).toEqual([]);
+    expect(r.removeIds).toEqual([]);
+  });
+  it("keeps a track added by hand and prunes only one the source dropped", () => {
+    const r = reconcileYouTubeResync({
+      oldMap: { "yt:a": "yt:a", "yt:b": "yt:b" },
+      currentIds: new Set(["yt:a", "yt:b", "yt:mine"]),
+      freshKeys: ["yt:a", "yt:c"],
+      truncated: false,
+    });
+    expect(r.addIds).toEqual(["yt:c"]);
+    expect(r.removeIds).toEqual(["yt:b"]);
+    expect(r.newMap).toEqual({ "yt:a": "yt:a", "yt:c": "yt:c" });
+  });
+  it("a playlist with no map yet prunes nothing and is mapped from then on", () => {
+    const r = reconcileYouTubeResync({ oldMap: {}, currentIds: new Set(["yt:a", "yt:gone"]), freshKeys: ["yt:a"], truncated: false });
+    expect(r.removeIds).toEqual([]);
+    expect(r.newMap).toEqual({ "yt:a": "yt:a" });
+  });
+  it("a truncated read prunes nothing", () => {
+    const r = reconcileYouTubeResync({ oldMap: { "yt:a": "yt:a", "yt:b": "yt:b" }, currentIds: new Set(["yt:a", "yt:b"]), freshKeys: ["yt:a"], truncated: true });
+    expect(r.removeIds).toEqual([]);
   });
 });

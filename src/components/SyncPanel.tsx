@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchMyPlaylists } from "@htl/media";
-import { trackKey, type Library, type TrackMeta } from "@htl/library";
+import { trackKey, type Library, type SourceLike, type TrackMeta } from "@htl/library";
 import {
   type Candidate,
   type Confidence,
@@ -59,11 +59,18 @@ export function SyncPanel({
   me,
   library,
   onClose,
+  onImport,
+  onOpenPlaylist,
   embedded = false,
 }: {
   me: Me;
   library: Library;
   onClose: () => void;
+  /** File reviewed matches into the library — the same path every import takes (useLibraryImport's
+   *  fileImport: link, name, source map). Returns the playlist id. */
+  onImport: (service: Service, sourceListId: string, title: string, pairs: { track: TrackMeta; source: SourceLike }[]) => string;
+  /** Show a library playlist (Done after an import lands you on it). */
+  onOpenPlaylist?: (id: string) => void;
   embedded?: boolean; // render inline (taking over its parent), not as a full-screen modal
 }) {
   const hasYouTube = me.connections.includes("google");
@@ -127,6 +134,19 @@ export function SyncPanel({
   const [err, setErr] = useState("");
   const [writeNeeded, setWriteNeeded] = useState(false); // YouTube needs the manage scope → prompt incremental auth
   const [reloadNonce, setReloadNonce] = useState(0); // bump to re-fetch the source playlists after an error
+  const [importedId, setImportedId] = useState<string | null>(null);
+  // The service playlist a transfer created, kept so a retry (after granting YouTube write, or a
+  // failure part-way) fills THAT playlist from where it stopped instead of creating another one.
+  const made = useRef<{ key: string; playlistId: string; url: string; sent: number; added: number } | null>(null);
+  // Leaving the tab mid-match unmounts this; the loop checks and stops rather than spending the
+  // rest of the search quota on results nobody will see.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   const lists = source === "htl" ? nativeLists : playlists;
 
@@ -213,6 +233,7 @@ export function SyncPanel({
     try {
       const srcTracks =
         source === "htl" ? nativeSourceTracks(selected.id) : (await syncReadSource(source, selected.id)).tracks;
+      if (!alive.current) return;
       if (srcTracks.length === 0) {
         setErr(`“${selected.title}” has no tracks to sync.`);
         setStep("pick");
@@ -231,6 +252,7 @@ export function SyncPanel({
       for (let i = 0; i < pending.length; i += MATCH_SLICE) {
         const slice = pending.slice(i, i + MATCH_SLICE);
         const r = await syncMatch(matchDest, slice.map((s) => s.track), 0);
+        if (!alive.current) return;
         r.forEach((row, k) => rowsOut.push({ ...row, index: slice[k].index }));
         setProgress({ done: rowsOut.length, total: srcTracks.length });
       }
@@ -253,11 +275,16 @@ export function SyncPanel({
     setPicks((p) => ({ ...p, [index]: { ...p[index], ...patch } }));
 
   // Resolve the Candidate the user settled on for a row (a chosen alternative, or best).
+  // A pick from the row's own search counts too: it used to be looked up only among the original
+  // alternatives, so the row read "No match selected" and an import skipped it.
   const candidateFor = (r: MatchRow): Candidate | null => {
     const id = picks[r.index]?.id;
     if (!id) return null;
-    return r.alternatives.find((c) => c.id === id) ?? (r.best?.id === id ? r.best : null);
+    return r.alternatives.find((c) => c.id === id) ?? searchHits[r.index]?.find((c) => c.id === id) ?? (r.best?.id === id ? r.best : null);
   };
+  // The playlist name when the field is left empty: an import keeps the source's own name; only a
+  // playlist sent OUT to a service is stamped "· via htl".
+  const defaultName = (t: string) => (dest === "htl" ? t : `${t} · via htl`);
 
   async function commit() {
     setErr("");
@@ -270,34 +297,34 @@ export function SyncPanel({
       // IMPORT (dest = Library): write the matched tracks straight into the local library —
       // find/create the playlist (deduped by source list id), no remote write, no quota.
       if (d === "htl") {
-        const existing = selected ? library.playlists.find((p) => p.sourceListId === selected.id) : undefined;
-        const plId = existing
-          ? existing.id
-          : library.createPlaylist(name.trim() || selected?.title || "Imported playlist", selected?.id, source);
-        let added = 0;
+        if (!selected || source === "htl") return;
+        const pairs: { track: TrackMeta; source: SourceLike }[] = [];
         for (const r of chosen) {
           const cand = candidateFor(r);
-          if (cand && cand.kind === "video") {
-            library.addToPlaylist(plId, candidateToTrack(cand));
-            added += 1;
-          }
+          if (cand && cand.kind === "video") pairs.push({ track: candidateToTrack(cand), source: r.source });
         }
-        library.markSynced(plId, Date.now());
-        setReport({ url: "", added, total: rows.length });
+        setImportedId(onImport(source, selected.id, name.trim() || selected.title, pairs));
+        setReport({ url: "", added: pairs.length, total: rows.length });
         setStep("done");
         return;
       }
 
       // TRANSFER (dest = service): create the playlist on the service and add the ids.
       const ids = chosen.map((r) => picks[r.index].id as string);
-      const { playlistId, url } = await syncCreate(d, name.trim() || `${selected?.title} · via htl`);
-      const chunk = d === "youtube" ? 10 : 100;
-      let added = 0;
-      for (let i = 0; i < ids.length; i += chunk) {
-        added += await syncAdd(d, playlistId, ids.slice(i, i + chunk));
-        setProgress({ done: Math.min(i + chunk, ids.length), total: ids.length });
+      const key = `${d}:${source}:${selected?.id}:${ids.join(",")}`;
+      if (made.current?.key !== key) {
+        const { playlistId, url } = await syncCreate(d, name.trim() || defaultName(selected?.title ?? "Playlist"));
+        made.current = { key, playlistId, url, sent: 0, added: 0 };
       }
-      setReport({ url, added, total: rows.length });
+      const target = made.current;
+      const chunk = d === "youtube" ? 10 : 100;
+      for (let i = target.sent; i < ids.length; i += chunk) {
+        target.added += await syncAdd(d, target.playlistId, ids.slice(i, i + chunk));
+        target.sent = Math.min(i + chunk, ids.length);
+        setProgress({ done: target.sent, total: ids.length });
+      }
+      made.current = null; // finished — a new run is a new playlist
+      setReport({ url: target.url, added: target.added, total: rows.length });
       setStep("done");
     } catch (e) {
       const msg = (e as Error).message;
@@ -391,7 +418,7 @@ export function SyncPanel({
                         className={`sync-pl ${selected?.id === p.id ? "active" : ""}`}
                         onClick={() => {
                           setSelected(p);
-                          setName(`${p.title} · via htl`);
+                          setName("");
                         }}
                       >
                         {p.thumbnail ? (
@@ -418,7 +445,7 @@ export function SyncPanel({
                 <div className="sync-run">
                   <input
                     className="yt-input sync-name"
-                    placeholder={`New ${LABEL[dest]} playlist name…`}
+                    placeholder={selected ? defaultName(selected.title) : `New ${LABEL[dest]} playlist name…`}
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     disabled={!selected}
@@ -467,8 +494,11 @@ export function SyncPanel({
                 </a>
               </>
             )}
-            <button className="link-btn" onClick={onClose}>
-              Done
+            <button
+              className="link-btn"
+              onClick={() => (dest === "htl" && importedId && onOpenPlaylist ? onOpenPlaylist(importedId) : onClose())}
+            >
+              {dest === "htl" && importedId ? "Open playlist" : "Done"}
             </button>
           </div>
         ) : (
@@ -494,8 +524,7 @@ export function SyncPanel({
             <div className="sync-review">
               {rows.map((row) => {
                 const pick = picks[row.index] ?? { id: null, include: false };
-                const chosen: Candidate | null =
-                  row.alternatives.find((c) => c.id === pick.id) ?? (pick.id === row.best?.id ? row.best : null);
+                const chosen = candidateFor(row);
                 return (
                   <div key={row.index} className={`sync-row ${pick.include ? "" : "skipped"}`}>
                     <input

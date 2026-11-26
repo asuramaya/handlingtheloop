@@ -1,5 +1,16 @@
 import { useCallback, useRef, useState } from "react";
-import { reconcileResync, trackKey, resyncNeedsMatch, sourceTrackKey, type Library, type Playlist, type TrackMeta } from "@htl/library";
+import {
+  normalizeSourceMatch,
+  reconcileResync,
+  reconcileYouTubeResync,
+  trackKey,
+  resyncNeedsMatch,
+  sourceTrackKey,
+  type Library,
+  type Playlist,
+  type SourceLike,
+  type TrackMeta,
+} from "@htl/library";
 import { fetchPlaylist } from "@htl/media";
 import {
   friendlySyncError,
@@ -9,6 +20,9 @@ import {
   type SourceTrack,
 } from "@htl/account";
 import { cleanPlaylistName } from "./libraryUtils";
+
+/** A YouTube track as a source track: it is its own match. */
+const youTubeSource = (t: TrackMeta): SourceLike => ({ title: t.title, artist: t.artist, isrc: null, spotifyId: null, videoId: t.videoId });
 
 // Navigate to a freshly imported playlist. Narrow stand-in for the panel's setView so the
 // hook doesn't need the full View union.
@@ -66,6 +80,40 @@ export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
     return matched;
   }
 
+  // ★ ONE WAY INTO THE LIBRARY. Every import — the sidebar's one-click rows, the Sync tab's reviewed
+  // import, a pasted YouTube list — files its result here, so they all link the same way, name the
+  // same way and keep the same source map (operator, 2026-11-26: "clean up the sync playlist and its
+  // interactions/tabs"). The map is what lets ⇄ re-sync follow each song by its SOURCE identity; the
+  // Sync tab used to keep none, so the first re-sync after a reviewed import re-matched everything
+  // and could add a second video beside each song fixed by hand.
+  //
+  // Reuses a playlist ONLY if it's the same source list, or an UNLINKED local playlist of this
+  // service with the same name (the "link my local copy to its source" case). Never folds into a
+  // playlist already linked to a DIFFERENT source — otherwise two distinct source playlists that
+  // share a generic name ("Playlist", ".", "Untitled") collapse into one.
+  function fileImport(
+    service: "youtube" | "spotify" | "tidal",
+    sourceListId: string,
+    title: string,
+    pairs: { track: TrackMeta; source: SourceLike }[],
+  ): string {
+    const cleanTitle = cleanPlaylistName(title);
+    const sameService = (p: Playlist) => (service === "youtube" ? !p.sourceService || p.sourceService === "youtube" : p.sourceService === service);
+    const existing =
+      library.playlists.find((p) => p.sourceListId === sourceListId) ??
+      library.playlists.find((p) => !p.sourceListId && sameService(p) && cleanPlaylistName(p.name) === cleanTitle);
+    const id = existing?.id ?? library.createPlaylist(cleanTitle, sourceListId, service);
+    if (existing && !existing.sourceListId) library.linkSource(existing.id, sourceListId, service);
+    const map = normalizeSourceMatch(existing?.sourceMatch);
+    for (const { track, source } of pairs) {
+      library.addToPlaylist(id, track);
+      map[sourceTrackKey(source)] = trackKey(track); // membership id space (yt:ID), as re-sync compares
+    }
+    library.setSourceMatch(id, map);
+    library.markSynced(id, Date.now());
+    return id;
+  }
+
   // Import a streaming-service playlist INTO the library: read its tracks, match each to a
   // playable YouTube video (paged), then file the best matches into a local playlist tagged
   // with the source service so it lives under MY SPOTIFY / MY TIDAL. Auto-picks the top
@@ -81,24 +129,7 @@ export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
         setImportMsg(`Matching ${done}/${total} from ${label}…`),
       );
       if (!matched.length) throw new Error("no YouTube matches found");
-      const cleanTitle = cleanPlaylistName(name || sp.title);
-      // Reuse a playlist ONLY if it's the same source list, or an UNLINKED local playlist of this
-      // service with the same name (the "link my local copy to its source" case). Never fold into a
-      // playlist already linked to a DIFFERENT source — otherwise two distinct source playlists that
-      // share a generic name ("Playlist", ".", "Untitled") collapse into one.
-      const existing =
-        library.playlists.find((p) => p.sourceListId === sp.id) ??
-        library.playlists.find(
-          (p) => !p.sourceListId && p.sourceService === service && cleanPlaylistName(p.name) === cleanTitle,
-        );
-      const id = existing?.id ?? library.createPlaylist(cleanTitle, sp.id, service);
-      if (existing && !existing.sourceListId) library.linkSource(existing.id, sp.id, service);
-      const map: Record<string, string> = { ...(existing?.sourceMatch ?? {}) };
-      for (const { track, source } of matched) {
-        library.addToPlaylist(id, track);
-        map[sourceTrackKey(source)] = track.videoId;
-      }
-      library.setSourceMatch(id, map);
+      const id = fileImport(service, sp.id, name || sp.title, matched);
       setView({ playlistId: id });
       // Unmatched source tracks are dropped silently otherwise — surface the shortfall so a partial
       // import (and any resulting under-count) is visible, not a mystery.
@@ -155,21 +186,35 @@ export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
         // thing. A complete read still prunes (the user may well have cleared it out) — disclosed below.
         const { tracks: fresh, truncated } = await fetchPlaylist(pl.sourceListId);
         if (!fresh.length) { keptLocal(); return; }
-        for (const t of fresh) if (!have.has(t.videoId)) { library.addToPlaylist(pl.id, t); added++; }
+        // Membership is trackKeys (yt:ID): compared against bare videoIds, as it was, nothing ever
+        // matched and every re-sync reported the whole list as new ("+120" on an unchanged list).
+        // And only what the SOURCE brought in is pruned — a track you added here by hand stays,
+        // the same rule Spotify / TIDAL re-sync has always kept.
+        const byKey = new Map(fresh.map((t) => [trackKey(t), t] as const));
+        const { newMap, addIds, removeIds } = reconcileYouTubeResync({
+          oldMap: normalizeSourceMatch(pl.sourceMatch),
+          currentIds: have,
+          freshKeys: [...byKey.keys()],
+          truncated: !!truncated,
+        });
+        for (const k of addIds) {
+          const t = byKey.get(k);
+          if (t) { library.addToPlaylist(pl.id, t); added++; }
+        }
+        for (const k of removeIds) { library.removeFromPlaylist(pl.id, k); removed++; }
+        library.setSourceMatch(pl.id, newMap);
         if (truncated) {
           library.markSynced(pl.id, Date.now());
           flash(`Synced “${cleanPlaylistName(pl.name)}”: +${added} · playlist too large to read fully — nothing removed.`, 6000);
           return;
         }
-        const freshKeys = new Set(fresh.map((t) => trackKey(t)));
-        for (const k of pl.trackKeys) if (!freshKeys.has(k)) { library.removeFromPlaylist(pl.id, k); removed++; }
       } else if (service === "spotify" || service === "tidal") {
         // Spotify / TIDAL: fuzzy-matched. Follow each song by SOURCE identity (the sourceMatch map),
         // so a re-match that drifts to a different video keeps the song once instead of accreting a
         // duplicate, and only a song actually gone from the source is pruned.
         const { tracks: sources, truncated } = await syncReadSource(service, pl.sourceListId);
         if (!sources.length) { keptLocal(); return; }
-        const oldMap = pl.sourceMatch ?? {};
+        const oldMap = normalizeSourceMatch(pl.sourceMatch); // imports before 2026-11-26 stored bare videoIds
         // Only (re)match songs we don't already carry a live video for — a carried song keeps its
         // exact video, so nothing drifts or churns. Every identity/prune DECISION below is pure and
         // unit-tested (src/htl/library/resync.ts); this just does the network and applies the result.
@@ -215,7 +260,7 @@ export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
         : "Already up to date";
       flash(summary, removed || unmatched ? 6000 : 2500);
     } catch (e) {
-      flash(`Re-sync failed: ${(e as Error).message}`, 6000);
+      flash(`Re-sync failed — ${friendlySyncError((e as Error).message)}`, 6000);
     } finally {
       setImporting(false);
       setSyncingId(null);
@@ -233,18 +278,9 @@ export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
   async function ingestPlaylist(listId: string, fallbackTitle: string): Promise<void> {
     const { title, tracks } = await fetchPlaylist(listId);
     if (tracks.length === 0) throw new Error("no tracks found");
-    const cleanTitle = cleanPlaylistName(title || fallbackTitle);
-    // Same rule as the service import: reuse the same source list, else an UNLINKED local/YouTube
-    // playlist of the same name — never a playlist already linked elsewhere (which would fold a
-    // YouTube list into a Spotify/TIDAL one that happens to share a name).
-    const existing =
-      library.playlists.find((p) => p.sourceListId === listId) ??
-      library.playlists.find(
-        (p) => !p.sourceListId && (!p.sourceService || p.sourceService === "youtube") && cleanPlaylistName(p.name) === cleanTitle,
-      );
-    const id = existing?.id ?? library.createPlaylist(cleanTitle, listId, "youtube");
-    if (existing && !existing.sourceListId) library.linkSource(existing.id, listId, "youtube");
-    for (const t of tracks) library.addToPlaylist(id, t);
+    // Each video is its own source track, so the map records what the SOURCE brought in — which is
+    // what lets re-sync keep a track you add to this playlist by hand.
+    const id = fileImport("youtube", listId, title || fallbackTitle, tracks.map((t) => ({ track: t, source: youTubeSource(t) })));
     setView({ playlistId: id });
   }
 
@@ -261,5 +297,5 @@ export function useLibraryImport(library: Library, setView: ViewToPlaylist) {
     }
   }
 
-  return { importing, syncingId, importMsg, importServicePlaylist, resyncPlaylist, ingestPlaylist, importPlaylistId };
+  return { importing, syncingId, importMsg, importServicePlaylist, resyncPlaylist, ingestPlaylist, importPlaylistId, fileImport };
 }

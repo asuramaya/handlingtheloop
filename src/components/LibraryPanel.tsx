@@ -304,7 +304,7 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
     }
   }, [view, searchView, syncOpen]);
   // Playlist import / re-sync engine (owns the importing/importMsg status).
-  const { importing, syncingId, importMsg, importServicePlaylist, resyncPlaylist, ingestPlaylist, importPlaylistId } =
+  const { importing, syncingId, importMsg, importServicePlaylist, resyncPlaylist, ingestPlaylist, importPlaylistId, fileImport } =
     useLibraryImport(library, setView);
 
   // Selecting any library section (Collection / Community / a playlist…) returns to the
@@ -1129,7 +1129,17 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
           // Sync is a SUBSECTION of the library — it takes over this content area
           // (embedded, no separate modal) so the top chin stays clean. Import lives here
           // too: pick a connected service as the source and "Library" as the destination.
-          <SyncPanel embedded me={me} library={library} onClose={() => setSyncOpen(false)} />
+          <SyncPanel
+            embedded
+            me={me}
+            library={library}
+            onClose={() => setSyncOpen(false)}
+            onImport={fileImport}
+            onOpenPlaylist={(id) => {
+              closeQueue();
+              setView({ playlistId: id });
+            }}
+          />
         ) : (
         <>
         {view === "collection" && (

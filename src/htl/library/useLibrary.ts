@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Store, migrateLegacyKey } from "../persistence";
 import { canonicalizeTrack, trackKey } from "./identity";
 import { migratePlaylists, type StoredPlaylist } from "./playlistKeys";
+import { markSkipped, normalizeSourceMatch, SKIP_MATCH } from "./resync";
 import type { Playlist, PushService, PushTarget, TrackMeta } from "./types";
 
 // Persistent library: the collection (every track you've saved) plus playlists
@@ -53,7 +54,7 @@ export interface Library {
   unlinkSource: (id: string) => void;
   addToPlaylist: (playlistId: string, track: TrackMeta) => void;
   /** `key` is a trackKey (identity.ts), NOT a videoId. */
-  removeFromPlaylist: (playlistId: string, key: string) => void;
+  removeFromPlaylist: (playlistId: string, key: string, opts?: { byUser?: boolean }) => void;
   /** Stamp a successful sync; `missing` = source songs left without a YouTube match (omit to keep). */
   markSynced: (id: string, ts: number, missing?: number) => void;
   setSourceMatch: (id: string, sourceMatch: Record<string, string>) => void;
@@ -189,12 +190,21 @@ export function useLibrary(): Library {
   }, []);
 
   // `key` is a trackKey, not a videoId — derive it with trackKey(track) at the call site.
-  const removeFromPlaylist = useCallback((playlistId: string, key: string) => {
+  // `byUser`: the user took it out (not a re-sync pruning it). In a synced playlist the source song
+  // that brought it in is then marked removed, so the next re-sync does not match it and put it back.
+  const removeFromPlaylist = useCallback((playlistId: string, key: string, opts?: { byUser?: boolean }) => {
     setData((d) => ({
       ...d,
-      playlists: d.playlists.map((p) =>
-        p.id === playlistId ? { ...p, trackKeys: p.trackKeys.filter((k) => k !== key) } : p,
-      ),
+      playlists: d.playlists.map((p) => {
+        if (p.id !== playlistId) return p;
+        const trackKeys = p.trackKeys.filter((k) => k !== key);
+        if (!opts?.byUser || !p.sourceListId) return { ...p, trackKeys };
+        const sourceMatch = markSkipped(normalizeSourceMatch(p.sourceMatch), key);
+        // A YouTube source track IS its video, so it can be marked even where no map entry names it
+        // yet (a list imported before YouTube imports kept one).
+        if (p.sourceService !== "spotify" && p.sourceService !== "tidal") sourceMatch[key] = SKIP_MATCH;
+        return { ...p, trackKeys, sourceMatch };
+      }),
     }));
   }, []);
 

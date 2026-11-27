@@ -9,8 +9,12 @@ import {
   fetchMe,
   fetchSpotifyPlaylists,
   fetchTidalPlaylists,
+  startGoogleSignIn,
+  startSpotifyConnect,
+  startTidalConnect,
   usePlaylistSource,
   type Me,
+  type PlaylistSource,
   type ServicePlaylist,
 } from "@htl/account";
 import { isMobileDevice, isResizable, type AutoMixStatus, type AutoMixMirror, type MixQueue, type PanelKey, type PanelPlacement } from "@htl";
@@ -304,16 +308,23 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
     }
   }, [view, searchView, syncOpen]);
   // Playlist import / re-sync engine (owns the importing/importMsg status).
-  // A manual ⇄ that would remove tracks the source dropped lists them and asks first.
+  // A manual ⇄ that would remove tracks the source dropped lists them and asks first. The question
+  // is answered "keep" if the library closes under it — never left hanging with the re-sync waiting.
+  const pendingConfirm = useRef<((v: boolean) => void) | null>(null);
+  useEffect(() => {
+    if (!open) pendingConfirm.current?.(false);
+  }, [open]);
   const confirmRemoval = (pl: Playlist, keys: string[]) =>
     new Promise<boolean>((resolve) => {
       let done = false;
       const settle = (v: boolean) => {
         if (!done) {
           done = true;
+          pendingConfirm.current = null;
           resolve(v);
         }
       };
+      pendingConfirm.current = settle;
       const names = keys.map((k) => {
         const t = library.collection.find((x) => trackKey(x) === k);
         return t ? `${t.title}${t.artist ? ` — ${t.artist}` : ""}` : k;
@@ -354,20 +365,36 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
   const ytConnected = !!me?.connections.includes("google");
   const spotifyConnected = !!me?.connections.includes("spotify");
   const tidalConnected = !!me?.connections.includes("tidal");
+  // Signed out (the answer is in, and there is no user): the account's synced playlists are not shown.
+  const signedOut = !!me && !me.user;
+  // Provider playlist LISTS via the smart cache: shown instantly from the last result, only refetched
+  // when stale (5 min) or when ⟳ forces it. Keyed by ACCOUNT as well as service, so one account's
+  // lists never show under another's on a shared device.
+  const acct = me?.user?.id ?? "anon";
+  const ytSrc = usePlaylistSource<MyPlaylist>(`${acct}:youtube`, fetchMyPlaylists, ytConnected);
+  const spotSrc = usePlaylistSource<ServicePlaylist>(`${acct}:spotify`, fetchSpotifyPlaylists, spotifyConnected);
+  const tidalSrc = usePlaylistSource<ServicePlaylist>(`${acct}:tidal`, fetchTidalPlaylists, tidalConnected);
+  const mine = ytSrc.items;
+  const spotMine = spotSrc.items;
+  const tidalMine = tidalSrc.items;
+  const srcOf = (p: Playlist) => (p.sourceService === "spotify" ? spotSrc : p.sourceService === "tidal" ? tidalSrc : ytSrc);
+  // Connected on paper, but the provider (or htl) says the sign-in is gone.
+  const expiredFor = (p: Playlist) => srcOf(p).state === "expired";
   // ★ A SYNCED PLAYLIST WHOSE SERVICE IS GONE SAYS SO (operator, 2026-11-16: synced playlists "linger
   // even after the oauth connections to spotify and tidal have been severed … nothing warns
   // degradation"). They are local data and stay, by design; what was missing is the warning. An
   // orphan shows ⚠ where its re-sync was (re-sync cannot work without the connection), its section
   // says DISCONNECTED, and the row menu offers to keep it as a plain local playlist.
   const serviceName = (p: Playlist) => (p.sourceService === "spotify" ? "Spotify" : p.sourceService === "tidal" ? "TIDAL" : "YouTube");
-  const serviceUp = (p: Playlist) => (p.sourceService === "spotify" ? spotifyConnected : p.sourceService === "tidal" ? tidalConnected : ytConnected);
+  const serviceUp = (p: Playlist) =>
+    (p.sourceService === "spotify" ? spotifyConnected : p.sourceService === "tidal" ? tidalConnected : ytConnected) && !expiredFor(p);
   // `me` unknown (signed out / still loading) is not "disconnected": no warning without an answer.
   const orphaned = (p: Playlist) => !!p.sourceListId && !!me?.user && !serviceUp(p);
   function keepLocal(p: Playlist) {
     setDialog({
       kind: "confirm",
       title: "Keep as a local playlist?",
-      message: `“${cleanPlaylistName(p.name) || p.name}” stops syncing with ${serviceName(p)} and moves to PLAYLISTS. Its ${p.trackKeys.length} track${p.trackKeys.length === 1 ? "" : "s"} stay.`,
+      message: `“${cleanPlaylistName(p.name) || p.name}” stops syncing with ${serviceName(p)} and moves to Playlists. Its ${p.trackKeys.length} track${p.trackKeys.length === 1 ? "" : "s"} stay.`,
       confirmLabel: "Keep local",
       onConfirm: () => library.unlinkSource(p.id),
     });
@@ -382,7 +409,12 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
   useEffect(() => {
     if (!open || !me?.user || autoRefreshed.current) return;
     autoRefreshed.current = true;
-    const stale = resyncable.filter((p) => Date.now() - (p.lastSynced ?? 0) > 24 * 3600_000);
+    // At most six a day, the longest-unsynced first: a dozen TIDAL lists back to back is exactly what
+    // TIDAL throttles, and it left one stuck "Re-syncing…" in production.
+    const stale = resyncable
+      .filter((p) => Date.now() - (p.lastSynced ?? 0) > 24 * 3600_000)
+      .sort((a, b) => (a.lastSynced ?? 0) - (b.lastSynced ?? 0))
+      .slice(0, 6);
     if (stale.length) void resyncAll(stale, { auto: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, me?.user]);
@@ -400,22 +432,6 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
     }
   }, [me?.user, library.playlists.length, onOpenChange]);
 
-  // Provider playlist LISTS via the smart cache: shown instantly from the last
-  // result, only refetched when stale (5 min) or when ⟳ forces it — no redundant
-  // hammering on every library open.
-  const ytSrc = usePlaylistSource<MyPlaylist>("youtube", fetchMyPlaylists, ytConnected);
-  const spotSrc = usePlaylistSource<ServicePlaylist>("spotify", fetchSpotifyPlaylists, spotifyConnected);
-  const tidalSrc = usePlaylistSource<ServicePlaylist>("tidal", fetchTidalPlaylists, tidalConnected);
-  const mine = ytSrc.items;
-  const mineState = ytSrc.state;
-  const mineErr = ytSrc.err;
-  const loadMine = ytSrc.refresh;
-  const spotMine = spotSrc.items;
-  const spotState = spotSrc.state;
-  const loadSpotify = spotSrc.refresh;
-  const tidalMine = tidalSrc.items;
-  const tidalState = tidalSrc.state;
-  const loadTidal = tidalSrc.refresh;
 
   // The shared community pool (tracks already cached — load instantly, no resolve).
   const community = useCommunityPool(`${deckLoaded?.A ?? ""}|${deckLoaded?.B ?? ""}`);
@@ -481,10 +497,77 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
       </div>
     ) : null;
 
+  // One service's section. Its head names the state: DISCONNECTED (no connection), SIGN-IN EXPIRED (a
+  // connection the provider no longer honours — with Reconnect, and no stale lists under it).
+  function serviceSection(
+    svc: "youtube" | "spotify" | "tidal",
+    label: string,
+    connected: boolean,
+    rows: Playlist[],
+    src: PlaylistSource<MyPlaylist | ServicePlaylist>,
+    connect: () => void,
+  ) {
+    const expired = src.state === "expired";
+    if (!connected && rows.length === 0) return null;
+    // Spotify / TIDAL browsing can fail for reasons the user cannot fix (Spotify's app review); with
+    // nothing imported the section just stays away rather than showing a raw error.
+    if (svc !== "youtube" && rows.length === 0 && src.state === "error") return null;
+    const live = connected && !expired;
+    const head = expired ? `My ${label} · expired` : !connected && me?.user && rows.length > 0 ? `My ${label} · disconnected` : `My ${label}`;
+    const action = expired ? (
+      <button className="lib-add lib-reconnect" onClick={connect}>
+        Reconnect
+      </button>
+    ) : connected ? (
+      <button
+        className="lib-add lib-refresh"
+        onClick={() => void src.refresh()}
+        disabled={src.state === "loading"}
+        title={`Refresh your ${label} playlists`}
+        aria-label="Refresh playlists"
+      >
+        ⟳
+      </button>
+    ) : null;
+    return (
+      <>
+        {sectionHead(svc, head, action)}
+        {!collapsedSections.has(svc) && (
+          <div className="lib-playlists">
+            {rows.map(renderPlaylistItem)}
+            {live && src.state === "loading" && <div className="lib-mine-msg">Loading…</div>}
+            {live && svc === "youtube" && src.state === "error" && (
+              <div className="lib-mine-msg lib-mine-err">Couldn’t load your YouTube playlists — tap ⟳ to retry.</div>
+            )}
+            {live && src.state === "idle" && svc === "youtube" &&
+              (src.items as MyPlaylist[])
+                .filter((p) => !library.playlists.some((pl) => pl.sourceListId === p.id))
+                .map((p) => (
+                  <Fragment key={p.id}>
+                    <button
+                      className="lib-nav small"
+                      title={`Import “${p.title}” into your library`}
+                      disabled={importing}
+                      onClick={() => importPlaylistId(p.id, p.title)}
+                    >
+                      <span className="lib-nav-ico">▶</span>
+                      <span className="lib-pl-name">{cleanPlaylistName(p.title) || p.title}</span>
+                      {p.count > 0 && <span className="lib-count">{p.count}</span>}
+                    </button>
+                    {statusUnder(p.id)}
+                  </Fragment>
+                ))}
+            {live && src.state === "idle" && svc !== "youtube" && renderImportList(svc, src.items as ServicePlaylist[])}
+          </div>
+        )}
+      </>
+    );
+  }
+
   const renderImportList = (service: "spotify" | "tidal", mine: ServicePlaylist[]) => {
-    const pending = mine.filter((p) => !library.playlists.some((pl) => pl.sourceListId === p.id));
-    const owned = pending.filter((p) => p.ownedByMe !== false);
-    const shared = pending.filter((p) => p.ownedByMe === false);
+    // Playlists only SHARED with you are left out: the provider will not let apps read them, so an
+    // import could only fail (operator, 2026-11-26: "just hide shared with if we cant read them").
+    const owned = mine.filter((p) => p.ownedByMe !== false && !library.playlists.some((pl) => pl.sourceListId === p.id));
     const label = service === "tidal" ? "TIDAL" : "Spotify";
     const importBtn = (p: ServicePlaylist) => (
       <Fragment key={p.id}>
@@ -504,16 +587,7 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
     return (
       <>
         {owned.map(importBtn)}
-        {shared.length > 0 && (
-          <details className="lib-shared">
-            <summary>Shared with you · {shared.length}</summary>
-            <div className="lib-shared-note">
-              {label} blocks apps from reading playlists you don’t own. Open one in {label}, add it to your
-              own library (or duplicate it), then import that copy. Importing here will just report this.
-            </div>
-            {shared.map(importBtn)}
-          </details>
-        )}
+
       </>
     );
   };
@@ -800,7 +874,7 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
           role="button"
           tabIndex={0}
           aria-label={`${serviceName(p)} disconnected`}
-          title={`${serviceName(p)} is disconnected: this is the copy saved when it last synced${p.lastSynced ? ` (${new Date(p.lastSynced).toLocaleString()})` : ""}. Reconnect ${serviceName(p)} in your Profile to re-sync, or tap to keep it as a local playlist.`}
+          title={`${serviceName(p)} ${expiredFor(p) ? "sign-in has expired" : "is disconnected"}: this is the copy saved when it last synced${p.lastSynced ? ` (${new Date(p.lastSynced).toLocaleString()})` : ""}. Reconnect ${serviceName(p)} to re-sync, or tap to keep it as a local playlist.`}
           onClick={(e) => {
             e.stopPropagation();
             keepLocal(p);
@@ -1060,7 +1134,7 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
 
         {sectionHead(
           "local",
-          "PLAYLISTS",
+          "Playlists",
           <button className="lib-add" onClick={createPlaylist} aria-label="New playlist">
             +
           </button>,
@@ -1072,103 +1146,17 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
           </div>
         )}
 
-        {/* MY YOUTUBE: playlists synced to YouTube live here (whether or not you're
-            currently connected — they're local data), plus your remaining YouTube
-            playlists to import when connected. */}
-        {(ytConnected || youtubePlaylists.length > 0) && (
-          <>
-            {sectionHead(
-              "youtube",
-              !ytConnected && me?.user && youtubePlaylists.length > 0 ? "MY YOUTUBE · DISCONNECTED" : "MY YOUTUBE",
-              ytConnected && (
-                <button className="lib-add" onClick={loadMine} disabled={mineState === "loading"}>
-                  ⟳
-                </button>
-              ),
+        {/* MY YOUTUBE / MY SPOTIFY / MY TIDAL: the playlists synced from each service (local copies),
+            then that account's other playlists to import. Signed out, none of it shows. */}
+        {signedOut
+          ? library.playlists.some((p) => p.sourceListId) && <div className="lib-mine-msg lib-signin-note">Sign in to see your synced playlists.</div>
+          : me && (
+              <>
+                {serviceSection("youtube", "YouTube", ytConnected, youtubePlaylists, ytSrc, startGoogleSignIn)}
+                {serviceSection("spotify", "Spotify", spotifyConnected, spotifyPlaylists, spotSrc, startSpotifyConnect)}
+                {serviceSection("tidal", "TIDAL", tidalConnected, tidalPlaylists, tidalSrc, startTidalConnect)}
+              </>
             )}
-            {!collapsedSections.has("youtube") && (
-            <div className="lib-playlists">
-              {/* Synced playlists (have a YouTube source) — full local rows. */}
-              {youtubePlaylists.map(renderPlaylistItem)}
-              {/* Your other YouTube playlists, not yet imported. */}
-              {ytConnected && (
-                <>
-                  {mineState === "loading" && <div className="lib-mine-msg">Loading…</div>}
-                  {mineState === "error" && (
-                    <div className="lib-mine-msg lib-mine-err">{mineErr || "Couldn't load."} — tap ⟳ to retry.</div>
-                  )}
-                  {mine
-                    .filter((p) => !library.playlists.some((pl) => pl.sourceListId === p.id))
-                    .map((p) => (
-                      <Fragment key={p.id}>
-                      <button
-                        className="lib-nav small"
-                        title={`Import “${p.title}” into your library`}
-                        disabled={importing}
-                        onClick={() => importPlaylistId(p.id, p.title)}
-                      >
-                        <span className="lib-nav-ico">▶</span>
-                        <span className="lib-pl-name">{cleanPlaylistName(p.title) || p.title}</span>
-                        {p.count > 0 && <span className="lib-count">{p.count}</span>}
-                      </button>
-                      {statusUnder(p.id)}
-                      </Fragment>
-                    ))}
-                </>
-              )}
-            </div>
-            )}
-          </>
-        )}
-
-        {/* MY SPOTIFY: imported Spotify playlists (as local rows) + the rest to
-            import. If browsing isn't available (the Spotify app needs an approved
-            premium owner — a 403), we just hide the import list rather than surface a
-            raw error; the section disappears entirely when nothing's been imported. */}
-        {(spotifyPlaylists.length > 0 || (spotifyConnected && spotState !== "error")) && (
-          <>
-            {sectionHead(
-              "spotify",
-              !spotifyConnected && me?.user && spotifyPlaylists.length > 0 ? "MY SPOTIFY · DISCONNECTED" : "MY SPOTIFY",
-              spotifyConnected && (
-                <button className="lib-add" onClick={loadSpotify} disabled={spotState === "loading"}>
-                  ⟳
-                </button>
-              ),
-            )}
-            {!collapsedSections.has("spotify") && (
-              <div className="lib-playlists">
-                {spotifyPlaylists.map(renderPlaylistItem)}
-                {spotifyConnected && spotState === "loading" && <div className="lib-mine-msg">Loading…</div>}
-                {spotifyConnected && spotState === "idle" && renderImportList("spotify", spotMine)}
-              </div>
-            )}
-          </>
-        )}
-
-        {/* MY TIDAL: imported TIDAL playlists + the rest to import. Mirrors MY
-            SPOTIFY; audio is still the matched YouTube stream (TIDAL is DRM-locked,
-            catalog-only). Hidden unless connected or something's already imported. */}
-        {(tidalPlaylists.length > 0 || (tidalConnected && tidalState !== "error")) && (
-          <>
-            {sectionHead(
-              "tidal",
-              !tidalConnected && me?.user && tidalPlaylists.length > 0 ? "MY TIDAL · DISCONNECTED" : "MY TIDAL",
-              tidalConnected && (
-                <button className="lib-add" onClick={loadTidal} disabled={tidalState === "loading"}>
-                  ⟳
-                </button>
-              ),
-            )}
-            {!collapsedSections.has("tidal") && (
-              <div className="lib-playlists">
-                {tidalPlaylists.map(renderPlaylistItem)}
-                {tidalConnected && tidalState === "loading" && <div className="lib-mine-msg">Loading…</div>}
-                {tidalConnected && tidalState === "idle" && renderImportList("tidal", tidalMine)}
-              </div>
-            )}
-          </>
-        )}
 
         {/* Only when no row on screen owns the status (a pasted list, a collapsed section). */}
         {importMsg && !(msgFor && statusRows.has(msgFor)) && <div className="lib-import-msg">{importMsg}</div>}
@@ -1326,7 +1314,7 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
                 // exact string it stores — no translation, and no boundary left to get wrong.
                 // The row hands over the track; membership takes its trackKey. Each side names the
                 // identity it wants instead of agreeing on an untyped string in the middle.
-                onRemove={(t) => library.removeFromPlaylist(pl.id, trackKey(t))}
+                onRemove={(t) => library.removeFromPlaylist(pl.id, trackKey(t), { byUser: true })}
                 removeTitle="Remove from playlist"
                 emptyHint="Empty playlist. Add tracks from Search or your Collection."
                 emptyAction={{ label: "Search for tracks", onClick: openSearch }}
@@ -1390,6 +1378,20 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
               const pl = library.playlists.find((x) => x.id === plMenu.id);
               return pl?.sourceListId
                 ? [
+                    // A wrong match is fixed by picking the right version in review (the new pick
+                    // replaces the old video); removing the track from the list also keeps it out.
+                    ...((pl.sourceService === "spotify" || pl.sourceService === "tidal") && !orphaned(pl)
+                      ? [
+                          {
+                            glyph: "⇄",
+                            title: "Review matches (fix a wrong version)",
+                            onClick: () => {
+                              openReview(pl);
+                              setPlMenu(null);
+                            },
+                          },
+                        ]
+                      : []),
                     {
                       glyph: "⤓",
                       title: `Keep as a local playlist (stop syncing with ${serviceName(pl)})`,

@@ -1,6 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchMyPlaylists } from "@htl/media";
-import { trackKey, type Library, type PushService, type PushTarget, type SourceLike, type TrackMeta } from "@htl/library";
+import {
+  normalizeSourceMatch,
+  SKIP_MATCH,
+  sourceTrackKey,
+  trackKey,
+  type Library,
+  type Playlist,
+  type PushService,
+  type PushTarget,
+  type SourceLike,
+  type TrackMeta,
+} from "@htl/library";
 import {
   type Candidate,
   type Confidence,
@@ -12,6 +23,9 @@ import {
   fetchSpotifyPlaylists,
   fetchTidalPlaylists,
   friendlySyncError as friendly,
+  startGoogleSignIn,
+  startSpotifyConnect,
+  startTidalConnect,
   syncAdd,
   syncCreate,
   syncMatch,
@@ -210,7 +224,8 @@ export function SyncPanel({
     }
   }
 
-  const lists = source === "htl" ? nativeLists : playlists;
+  // Playlists only shared with you are not offered: the provider will not let apps read them.
+  const lists = source === "htl" ? nativeLists : playlists.filter((p) => p.ownedByMe !== false);
 
   async function reSearch(index: number) {
     const q = (searchText[index] ?? "").trim();
@@ -338,6 +353,17 @@ export function SyncPanel({
     return { index, source: t, best: cand, confidence: "high", alternatives: [cand] };
   }
 
+  // ★ REVIEWING A PLAYLIST YOU ALREADY HAVE starts from what is in it (operator, 2026-11-26: "got
+  // mismatches on some songs"): a song already matched shows the version in the playlist — not a
+  // fresh guess, and without spending a search on it — a song you took out shows unticked, and
+  // unticking one takes it out (and keeps it out of re-syncs).
+  const importInto: Playlist | undefined =
+    dest === "htl" && selected ? library.playlists.find((p) => p.sourceListId === selected.id) : undefined;
+  function currentRow(index: number, t: SourceTrack, cur: TrackMeta): MatchRow {
+    const cand: Candidate = { id: cur.videoId, kind: "video", title: cur.title, artist: cur.artist, duration: cur.duration, thumbnail: cur.thumbnail };
+    return { index, source: t, best: cand, confidence: "high", alternatives: [cand] };
+  }
+
   async function findMatches() {
     if (!selected || !dest) return;
     setErr("");
@@ -373,8 +399,16 @@ export function SyncPanel({
 
       const rowsOut: MatchRow[] = [];
       const pending: { track: SourceTrack; index: number }[] = [];
+      const curMap = normalizeSourceMatch(importInto?.sourceMatch);
+      const inList = new Set(importInto?.trackKeys ?? []);
+      const libByKey = importInto ? new Map(library.collection.map((t) => [trackKey(t), t] as const)) : null;
+      const leftOut = new Set<number>(); // songs the user took out of this playlist
       srcTracks.forEach((t, i) => {
-        if (matchDest === "youtube" && t.videoId) rowsOut.push(directRow(i, t));
+        const cur = curMap[sourceTrackKey(t)];
+        if (cur === SKIP_MATCH) leftOut.add(i);
+        const curTrack = cur && cur !== SKIP_MATCH && inList.has(cur) ? libByKey?.get(cur) : undefined;
+        if (curTrack) rowsOut.push(currentRow(i, t, curTrack));
+        else if (matchDest === "youtube" && t.videoId) rowsOut.push(directRow(i, t));
         else pending.push({ track: t, index: i });
       });
       setProgress({ done: rowsOut.length, total: srcTracks.length });
@@ -390,7 +424,7 @@ export function SyncPanel({
 
       const initial: Record<number, Pick> = {};
       for (const row of rowsOut) {
-        initial[row.index] = { id: row.best?.id ?? null, include: !!row.best && row.confidence !== "none" };
+        initial[row.index] = { id: row.best?.id ?? null, include: !!row.best && row.confidence !== "none" && !leftOut.has(row.index) };
       }
       setRows(rowsOut);
       setPicks(initial);
@@ -436,6 +470,16 @@ export function SyncPanel({
         // Missing = songs with no match at all (a row the user chose to skip is not missing).
         const missing = rows.filter((r) => !candidateFor(r)).length;
         setImportedId(onImport(source, selected.id, name.trim() || selected.title, pairs, missing));
+        // Reviewing a playlist you already have: a song unticked here comes out of it, and stays out.
+        // AFTER the import, whose source map write would otherwise overwrite the "taken out" marks.
+        if (importInto) {
+          const curMap = normalizeSourceMatch(importInto.sourceMatch);
+          for (const r of rows) {
+            if (picks[r.index]?.include) continue;
+            const cur = curMap[sourceTrackKey(r.source)];
+            if (cur && cur !== SKIP_MATCH && importInto.trackKeys.includes(cur)) library.removeFromPlaylist(importInto.id, cur, { byUser: true });
+          }
+        }
         setReport({ url: "", added: pairs.length, total: rows.length });
         setStep("done");
         return;
@@ -570,10 +614,19 @@ export function SyncPanel({
                   {plState === "loading" && <div className="lib-mine-msg">Loading {LABEL[source]} playlists…</div>}
                   {plState === "error" && (
                     <div className="lib-mine-msg lib-mine-err">
-                      {plErr}
-                      <button className="link-btn" onClick={() => setReloadNonce((n) => n + 1)}>
-                        Retry
-                      </button>
+                      {plErr}{" "}
+                      {/expired|signed out/i.test(plErr) && source !== "htl" ? (
+                        <button
+                          className="link-btn"
+                          onClick={source === "tidal" ? startTidalConnect : source === "spotify" ? startSpotifyConnect : startGoogleSignIn}
+                        >
+                          Reconnect
+                        </button>
+                      ) : (
+                        <button className="link-btn" onClick={() => setReloadNonce((n) => n + 1)}>
+                          Retry
+                        </button>
+                      )}
                     </div>
                   )}
                   {plState === "idle" && lists.length === 0 && <div className="lib-mine-msg">No playlists found.</div>}
@@ -595,14 +648,6 @@ export function SyncPanel({
                           </span>
                         )}
                         <span className="sync-pl-name">{label(p.title)}</span>
-                        {p.ownedByMe === false && (
-                          <span
-                            className="sync-pl-tag"
-                            title={`Shared with you${p.ownerName ? ` by ${p.ownerName}` : ""} — Spotify may not let us read its tracks. If it errors, save your own copy and sync that.`}
-                          >
-                            shared
-                          </span>
-                        )}
                         {p.count > 0 && <span className="sync-pl-count">{p.count}</span>}
                       </button>
                     ))}

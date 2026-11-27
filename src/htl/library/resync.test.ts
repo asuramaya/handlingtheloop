@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { sourceTrackKey, resyncNeedsMatch, reconcileResync, normalizeSourceMatch, reconcileYouTubeResync, holdRemovals, type SourceLike } from "./resync";
+import { sourceTrackKey, resyncNeedsMatch, reconcileResync, normalizeSourceMatch, reconcileYouTubeResync, holdRemovals, SKIP_MATCH, withoutSkipped, keepSkips, markSkipped, type SourceLike } from "./resync";
 
 // The re-sync reconciliation for fuzzy-matched (Spotify/TIDAL) playlists. The bug this guards:
 // re-sync used to dedup by the MATCHED YouTube videoId, but a re-match drifts to a different video
@@ -214,6 +214,33 @@ describe("normalizeSourceMatch — a stored map in membership's id space", () =>
     const have = new Set(["yt:abcdefghijk", "yt:bcdefghijkl"]);
     expect(resyncNeedsMatch(sources, sourceTrackKey, stored, have)).toHaveLength(2); // the bug
     expect(resyncNeedsMatch(sources, sourceTrackKey, normalizeSourceMatch(stored), have)).toHaveLength(0);
+  });
+});
+
+// A song the user took out of a synced playlist (a wrong match) stays out: before, the next re-sync —
+// and the daily refresh — matched it again and put it back (operator, 2026-11-26: "i cannot remove
+// them from playlists synced from services").
+describe("user-removed songs in a synced playlist", () => {
+  const a = src({ isrc: "A" });
+  const b = src({ isrc: "B" });
+  const ka = sourceTrackKey(a);
+  const kb = sourceTrackKey(b);
+  it("a removed song is neither re-matched nor re-added, and its marker survives the re-sync", () => {
+    const map = markSkipped({ [ka]: "yt:aaaaaaaaaaa", [kb]: "yt:wrongwrong1" }, "yt:wrongwrong1");
+    expect(map[kb]).toBe(SKIP_MATCH);
+    const have = new Set(["yt:aaaaaaaaaaa"]); // the wrong video is gone from the playlist
+    const sources = withoutSkipped([a, b], sourceTrackKey, map);
+    expect(sources).toEqual([a]);
+    expect(resyncNeedsMatch(sources, sourceTrackKey, map, have)).toEqual([]); // nothing to match → nothing re-added
+    const r = reconcileResync({ oldMap: map, currentIds: have, sourceKeys: sources.map(sourceTrackKey), matched: {}, truncated: false });
+    expect(r.addIds).toEqual([]);
+    expect(r.removeIds).toEqual([]);
+    expect(keepSkips(r.newMap, map)[kb]).toBe(SKIP_MATCH);
+    // without the marker the removed song comes straight back for a re-match (the bug)
+    expect(resyncNeedsMatch([a, b], sourceTrackKey, { [ka]: "yt:aaaaaaaaaaa", [kb]: "yt:wrongwrong1" }, have)).toEqual([b]);
+  });
+  it("the marker is left as-is by normalisation", () => {
+    expect(normalizeSourceMatch({ x: SKIP_MATCH })).toEqual({ x: SKIP_MATCH });
   });
 });
 

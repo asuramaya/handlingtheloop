@@ -1,6 +1,8 @@
 import { useCallback, useRef, useState } from "react";
 import {
   holdRemovals,
+  keepSkips,
+  withoutSkipped,
   normalizeSourceMatch,
   reconcileResync,
   reconcileYouTubeResync,
@@ -191,13 +193,15 @@ export function useLibraryImport(
     return ok ? { remove: removeIds, map: newMap, held: 0, kept: 0 } : { remove: [], map: newMap, held: 0, kept: removeIds.length };
   }
 
-  async function resyncPlaylist(pl: Playlist, opts: { auto?: boolean } = {}) {
+  /** Resolves true when the re-sync finished (changed or not), false when it failed or did not run. */
+  async function resyncPlaylist(pl: Playlist, opts: { auto?: boolean } = {}): Promise<boolean> {
     const auto = !!opts.auto;
-    if (!pl.sourceListId || !pl.sourceService) return;
+    if (!pl.sourceListId || !pl.sourceService) return false;
     if (importing || busy.current) {
       if (!auto) flash("Hang on — a sync is already running.", 2500); // don't silently swallow the click
-      return;
+      return false;
     }
+    let ok = false;
     busy.current = true;
     const service = pl.sourceService;
     setImporting(true);
@@ -232,14 +236,15 @@ export function useLibraryImport(
         // delete every track past the cap — so prune ONLY when the server confirms it read the whole
         // thing. A complete read still prunes (the user may well have cleared it out) — disclosed below.
         const { tracks: fresh, truncated } = await fetchPlaylist(pl.sourceListId);
-        if (!fresh.length) { keptLocal(); return; }
+        if (!fresh.length) { keptLocal(); return false; }
         // Membership is trackKeys (yt:ID): compared against bare videoIds, as it was, nothing ever
         // matched and every re-sync reported the whole list as new ("+120" on an unchanged list).
         // And only what the SOURCE brought in is pruned — a track you added here by hand stays,
         // the same rule Spotify / TIDAL re-sync has always kept.
-        const byKey = new Map(fresh.map((t) => [trackKey(t), t] as const));
+        const ytMap = normalizeSourceMatch(pl.sourceMatch);
+        const byKey = new Map(withoutSkipped(fresh, (t) => trackKey(t), ytMap).map((t) => [trackKey(t), t] as const));
         const { newMap, addIds, removeIds } = reconcileYouTubeResync({
-          oldMap: normalizeSourceMatch(pl.sourceMatch),
+          oldMap: ytMap,
           currentIds: have,
           freshKeys: [...byKey.keys()],
           truncated: !!truncated,
@@ -248,24 +253,24 @@ export function useLibraryImport(
           const t = byKey.get(k);
           if (t) { library.addToPlaylist(pl.id, t); added++; }
         }
-        const oldYt = normalizeSourceMatch(pl.sourceMatch);
-        const r = await settleRemovals(pl, removeIds, newMap, oldYt, auto);
+        const r = await settleRemovals(pl, removeIds, newMap, ytMap, auto);
         for (const k of r.remove) { library.removeFromPlaylist(pl.id, k); removed++; }
         held = r.held;
         kept = r.kept;
-        library.setSourceMatch(pl.id, r.map);
+        library.setSourceMatch(pl.id, keepSkips(r.map, ytMap));
         if (truncated) {
           library.markSynced(pl.id, Date.now());
           flash(`Synced “${cleanPlaylistName(pl.name)}”: +${added} · playlist too large to read fully — nothing removed.`, 6000);
-          return;
+          return true; // synced, if not in full
         }
       } else if (service === "spotify" || service === "tidal") {
         // Spotify / TIDAL: fuzzy-matched. Follow each song by SOURCE identity (the sourceMatch map),
         // so a re-match that drifts to a different video keeps the song once instead of accreting a
         // duplicate, and only a song actually gone from the source is pruned.
-        const { tracks: sources, truncated } = await syncReadSource(service, pl.sourceListId);
-        if (!sources.length) { keptLocal(); return; }
+        const { tracks: read, truncated } = await syncReadSource(service, pl.sourceListId);
+        if (!read.length) { keptLocal(); return false; }
         const oldMap = normalizeSourceMatch(pl.sourceMatch); // imports before 2026-11-26 stored bare videoIds
+        const sources = withoutSkipped(read, sourceTrackKey, oldMap); // songs the user took out stay out
         // Only (re)match songs we don't already carry a live video for — a carried song keeps its
         // exact video, so nothing drifts or churns. Every identity/prune DECISION below is pure and
         // unit-tested (src/htl/library/resync.ts); this just does the network and applies the result.
@@ -294,16 +299,16 @@ export function useLibraryImport(
         for (const k of r.remove) { library.removeFromPlaylist(pl.id, k); removed++; }
         held = r.held;
         kept = r.kept;
-        library.setSourceMatch(pl.id, r.map);
+        library.setSourceMatch(pl.id, keepSkips(r.map, oldMap));
         if (truncated) {
           // The source was too large to read in full (provider page guard) — this is NOT the whole
           // playlist, so NOTHING was pruned (a prune would delete tracks the user never removed).
           library.markSynced(pl.id, Date.now(), unmatched);
           flash(`Synced “${cleanPlaylistName(pl.name)}”: +${added}${missing(unmatched)} · playlist too large to read fully — nothing removed.`, 6000);
-          return;
+          return true; // synced, if not in full
         }
       } else {
-        return; // unknown service — nothing to re-sync
+        return false; // unknown service — nothing to re-sync
       }
 
       library.markSynced(pl.id, Date.now(), service === "youtube" ? 0 : unmatched);
@@ -314,6 +319,7 @@ export function useLibraryImport(
         ? `Synced “${cleanPlaylistName(pl.name)}”: +${added}${removed ? ` · removed ${removed} no longer in the source` : ""}` +
           `${held ? ` · ${held} no longer in the source — ⇄ to review` : ""}${kept ? ` · kept ${kept} the source dropped` : ""}${missing(unmatched)}`
         : "Already up to date";
+      ok = true;
       if (auto && !changed) setImportMsg(null); // a quiet refresh says nothing when nothing changed
       else flash(summary, removed || unmatched || held ? 6000 : 2500);
     } catch (e) {
@@ -324,12 +330,18 @@ export function useLibraryImport(
       setImporting(false);
       setSyncingId(null);
     }
+    return ok;
   }
 
   // ★ SYNC ALL, and the daily refresh (operator, 2026-11-26: sync cleanup). One playlist at a time —
   // matching spends a shared search quota, and the status line follows each row in turn.
+  // The automatic run stops at the first failure: a throttling or signed-out provider fails every
+  // playlist the same way, and pressing on only digs the rate limit deeper.
   async function resyncAll(pls: Playlist[], opts: { auto?: boolean } = {}) {
-    for (const pl of pls) await resyncPlaylist(pl, opts);
+    for (const pl of pls) {
+      const ok = await resyncPlaylist(pl, opts);
+      if (!ok && opts.auto) return;
+    }
   }
 
   // Pull a YouTube playlist into the library. Re-importing the same source list does NOT

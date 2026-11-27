@@ -33,9 +33,11 @@ type Props = {
   total: number;
   /** Each deck's colour, for the MATCH buttons, the tempo marks and the key badges. */
   deckColors?: { A?: string; B?: string };
+  /** Duplicate uploads folded into one row per song: how many, and the switch to show them all. */
+  versions?: { hidden: number; all: boolean; onToggle: () => void };
 };
 
-export function TrackFilterPanel({ filter, onChange, shown, total, deckColors }: Props) {
+export function TrackFilterPanel({ filter, onChange, shown, total, deckColors, versions }: Props) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLSpanElement>(null);
   // ★ On a phone the panel is a full-screen SHEET, rendered at the top of the page: inside the
@@ -227,6 +229,24 @@ export function TrackFilterPanel({ filter, onChange, shown, total, deckColors }:
                 <span className="pip pip-stems" />
                 <span className="tt-chip-label">Stemmed</span>
               </button>
+              {/* ★ EVERY UPLOAD lives here, with the other ways to narrow or widen the list — not as its
+                  own toolbar button (operator, 2026-11-26: "+95 uploads … having a dedicated button
+                  doesn't really work for it"). Off: one row per song, the rest under its row menu. */}
+              {versions && versions.hidden > 0 && (
+                <button
+                  className={`tt-chip ${versions.all ? "on" : ""}`}
+                  aria-pressed={versions.all}
+                  title={
+                    versions.all
+                      ? "Showing every upload of each song. Turn off for one row per song."
+                      : `${versions.hidden} extra upload${versions.hidden === 1 ? "" : "s"} (lyric videos, Topic copies…) are folded into their song's row. Show them all.`
+                  }
+                  onClick={versions.onToggle}
+                >
+                  <span className="tt-chip-label">Every upload</span>
+                  <span className="tt-filters-n">{versions.hidden}</span>
+                </button>
+              )}
               {/* On the sheet the foot holds Done, so Clear moves in here (operator, 2026-11-17: "move done
                   to where clear is and place clear somewhere in the inner screen"). */}
               {sheet && (
@@ -273,7 +293,8 @@ export function TrackFilterPanel({ filter, onChange, shown, total, deckColors }:
           <path d="M2 3.5h12M4.5 8h7M7 12.5h2" />
         </svg>
         <span className="tt-chip-label">Filters</span>
-        {n > 0 && <span className="tt-filters-n">{n}</span>}
+        {/* Every upload, when on, is a widening the toolbar should still show — counted like a filter. */}
+        {n + (versions?.all ? 1 : 0) > 0 && <span className="tt-filters-n">{n + (versions?.all ? 1 : 0)}</span>}
       </button>
       {open && (sheet ? createPortal(<div className="tf-sheet-root">{panel}</div>, document.body) : panel)}
     </span>

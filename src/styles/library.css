@@ -2667,3 +2667,13 @@ td.col-num {
 .lib-pl-miss:hover {
   background: color-mix(in srgb, var(--warn, #e8b04a) 28%, transparent);
 }
+
+/* Every upload (Filters panel): the count of folded uploads in the Filters badge's shape — quiet while
+   off (it is a count, not an active filter), lit when every upload is showing. */
+.tf-pool .tt-chip .tt-filters-n {
+  margin-left: 6px;
+}
+.tf-pool .tt-chip:not(.on) .tt-filters-n {
+  background: var(--line);
+  color: var(--text);
+}

@@ -770,22 +770,15 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
                 </span>
               )}
               {/* The Cached / Stemmed chips live inside the advanced filter now (TrackFilterPanel). */}
-              {cacheFilter && !onReorder && <TrackFilterPanel filter={filter} onChange={setFilter} shown={view.length} total={shownRows.length} deckColors={deckColors ?? undefined} />}
-              {grouped && grouped.hidden > 0 && !hideVersionsChip && (
-                <button
-                  className={`tt-chip tt-chip-versions ${allVersions ? "on" : ""}`}
-                  aria-pressed={allVersions}
-                  aria-label="Show every upload"
-                  title={
-                    allVersions
-                      ? "Showing every upload. Click to show one row per song (the uncensored / album version)."
-                      : `${grouped.hidden} duplicate upload${grouped.hidden === 1 ? "" : "s"} folded into their best version. Click to show every upload.`
-                  }
-                  onClick={() => setAllVersions((v) => !v)}
-                >
-                  <span className="tt-chip-glyph" aria-hidden="true">+{grouped.hidden}</span>
-                  <span className="tt-chip-label">uploads</span>
-                </button>
+              {cacheFilter && !onReorder && (
+                <TrackFilterPanel
+                  filter={filter}
+                  onChange={setFilter}
+                  shown={view.length}
+                  total={shownRows.length}
+                  deckColors={deckColors ?? undefined}
+                  versions={grouped && !hideVersionsChip ? { hidden: grouped.hidden, all: allVersions, onToggle: () => setAllVersions((v) => !v) } : undefined}
+                />
               )}
               {toolbarHost && <RowsStepper inField />}
             </span>

@@ -513,9 +513,9 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
     // nothing imported the section just stays away rather than showing a raw error.
     if (svc !== "youtube" && rows.length === 0 && src.state === "error") return null;
     const live = connected && !expired;
-    const head = expired ? `My ${label} · expired` : !connected && me?.user && rows.length > 0 ? `My ${label} · disconnected` : `My ${label}`;
+    const head = expired ? `My ${label}` : !connected && me?.user && rows.length > 0 ? `My ${label} · disconnected` : `My ${label}`;
     const action = expired ? (
-      <button className="lib-add lib-reconnect" onClick={connect}>
+      <button className="lib-add lib-reconnect" onClick={connect} title={`Your ${label} sign-in has expired — reconnect to sync again`}>
         Reconnect
       </button>
     ) : connected ? (
@@ -826,7 +826,7 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
   const renderPlaylistItem = (p: Playlist) => (
     <Fragment key={p.id}>
     <button
-      className={`lib-nav small ${!auto?.queueOpen && activePlaylistId === p.id ? "active" : ""} ${dragPl === p.id ? "drag-over" : ""}`}
+      className={`lib-nav small ${!auto?.queueOpen && activePlaylistId === p.id ? "active" : ""} ${dragPl === p.id ? "drag-over" : ""}${orphaned(p) ? " is-orphan" : ""}`}
       onClick={() => {
         if (plSuppress.current) {
           plSuppress.current = false;
@@ -860,7 +860,11 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
       <span className="lib-nav-ico">🎵</span>
       <span
         className="lib-pl-name"
-        title={`${p.name} — double-click to rename`}
+        title={
+          orphaned(p)
+            ? `${p.name} — ${serviceName(p)} ${expiredFor(p) ? "sign-in expired" : "disconnected"}: the copy saved when it last synced. Right-click for options.`
+            : `${p.name}${p.lastSynced ? ` — synced ${new Date(p.lastSynced).toLocaleString()}` : ""}. Double-click to rename, right-click for more.`
+        }
         onDoubleClick={(e) => {
           e.stopPropagation();
           renamePlaylist(p.id, p.name);
@@ -868,93 +872,17 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
       >
         {cleanPlaylistName(p.name) || p.name}
       </span>
-      {p.sourceListId && orphaned(p) && (
-        <span
-          className="lib-pl-src orphan"
-          role="button"
-          tabIndex={0}
-          aria-label={`${serviceName(p)} disconnected`}
-          title={`${serviceName(p)} ${expiredFor(p) ? "sign-in has expired" : "is disconnected"}: this is the copy saved when it last synced${p.lastSynced ? ` (${new Date(p.lastSynced).toLocaleString()})` : ""}. Reconnect ${serviceName(p)} to re-sync, or tap to keep it as a local playlist.`}
-          onClick={(e) => {
-            e.stopPropagation();
-            keepLocal(p);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              e.stopPropagation();
-              keepLocal(p);
-            }
-          }}
-        >
-          ⚠
-        </span>
-      )}
-      {/* Songs the last import / re-sync could not find on YouTube: tap to review them. */}
-      {p.sourceListId && !orphaned(p) && (p.sourceService === "spotify" || p.sourceService === "tidal") && (p.missing ?? 0) > 0 && (
-        <span
-          className="lib-pl-miss"
-          role="button"
-          tabIndex={0}
-          aria-label={`${p.missing} without a match — review`}
-          title={`${p.missing} song${p.missing === 1 ? "" : "s"} from ${serviceName(p)} had no YouTube match — tap to review and pick one`}
-          onClick={(e) => {
-            e.stopPropagation();
-            openReview(p);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              e.stopPropagation();
-              openReview(p);
-            }
-          }}
-        >
-          {p.missing}
-        </span>
-      )}
-      {p.sourceListId && !orphaned(p) && (
-        <span
-          className="lib-pl-src"
-          role="button"
-          tabIndex={0}
-          aria-label="Re-sync from source"
-          title={`Re-sync from ${p.sourceService === "spotify" ? "Spotify" : p.sourceService === "tidal" ? "TIDAL" : "YouTube"}${p.lastSynced ? ` — last synced ${new Date(p.lastSynced).toLocaleString()}` : ""}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            void resyncPlaylist(p);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              e.stopPropagation();
-              void resyncPlaylist(p);
-            }
-          }}
-        >
-          {syncingId === p.id ? "⟳" : "⇄"}
+      {/* ★ A ROW IS ITS NAME AND ITS SIZE (operator, 2026-11-26: "a lot of those counts and numbers do
+          not have to be persistent elements that cover up or fight with the name … sync and remove can be
+          second layer on the right click/pop menu, and the two count thing orange numbers is a bit
+          weird"). Re-sync, review, keep-local and delete live in the row menu (right-click / long
+          press); only a sync actually running shows, while it runs. */}
+      {syncingId === p.id && (
+        <span className="lib-pl-syncing" role="status" aria-label="Syncing">
+          ⟳
         </span>
       )}
       <span className="lib-count">{p.trackKeys.length}</span>
-      <span
-        className="lib-del"
-        role="button"
-        tabIndex={0}
-        aria-label={`Delete playlist ${p.name}`}
-        onClick={(e) => {
-          e.stopPropagation();
-          deletePlaylist(p.id, p.name);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            e.stopPropagation();
-            deletePlaylist(p.id, p.name);
-          }
-        }}
-      >
-        ✕
-      </span>
     </button>
     {statusUnder(p.sourceListId)}
     </Fragment>
@@ -1363,9 +1291,12 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
           sheet
           x={plMenu.x}
           y={plMenu.y}
-          head={plMenu.name}
+          head={cleanPlaylistName(plMenu.name) || plMenu.name}
           onClose={() => setPlMenu(null)}
-          acts={[
+        >
+          {/* Labelled rows, not an icon strip: this menu now carries what used to sit on the row
+              (re-sync, review, delete), so each says what it does. */}
+          {([
             {
               glyph: "✎",
               title: "Rename playlist",
@@ -1380,11 +1311,23 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
                 ? [
                     // A wrong match is fixed by picking the right version in review (the new pick
                     // replaces the old video); removing the track from the list also keeps it out.
+                    ...(!orphaned(pl)
+                      ? [
+                          {
+                            glyph: "⟳",
+                            title: `Re-sync from ${serviceName(pl)}`,
+                            onClick: () => {
+                              void resyncPlaylist(pl);
+                              setPlMenu(null);
+                            },
+                          },
+                        ]
+                      : []),
                     ...((pl.sourceService === "spotify" || pl.sourceService === "tidal") && !orphaned(pl)
                       ? [
                           {
                             glyph: "⇄",
-                            title: "Review matches (fix a wrong version)",
+                            title: (pl.missing ?? 0) > 0 ? `Fix ${pl.missing} unmatched` : "Review matches",
                             onClick: () => {
                               openReview(pl);
                               setPlMenu(null);
@@ -1394,7 +1337,7 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
                       : []),
                     {
                       glyph: "⤓",
-                      title: `Keep as a local playlist (stop syncing with ${serviceName(pl)})`,
+                      title: "Keep as local playlist",
                       onClick: () => {
                         keepLocal(pl);
                         setPlMenu(null);
@@ -1412,9 +1355,13 @@ export const LibraryPanel = forwardRef<LibraryHandle, LibraryPanelProps>(functio
                 setPlMenu(null);
               },
             },
-          ]}
-        >
-          {null}
+          ] as { glyph: string; title: string; note?: string; danger?: boolean; onClick: () => void }[]).map((a) => (
+            <button key={a.title} className={`fx-palette-item pl-menu-item${a.danger ? " is-danger" : ""}`} role="menuitem" onClick={a.onClick}>
+              <span className="pl-menu-glyph" aria-hidden="true">{a.glyph}</span>
+              <span className="pl-menu-title">{a.title}</span>
+              {a.note && <span className="pl-menu-note">{a.note}</span>}
+            </button>
+          ))}
         </Menu>
         </div>
       )}

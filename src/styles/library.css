@@ -2677,3 +2677,53 @@ td.col-num {
   background: var(--line);
   color: var(--text);
 }
+
+/* Playlist rows: the name and the count; a sync shows only while it runs (LibraryPanel renderPlaylistItem). */
+.lib-pl-syncing {
+  margin-left: 6px;
+  color: var(--accent);
+  font-size: 12px;
+  display: inline-block;
+  animation: lib-spin 1s linear infinite;
+}
+@keyframes lib-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lib-pl-syncing {
+    animation: none;
+  }
+}
+/* A synced copy whose service is gone or expired: the name dims a step (its section head says why). */
+.lib-nav.is-orphan .lib-pl-name {
+  opacity: 0.6;
+}
+
+/* The playlist row menu: labelled rows with a fixed glyph column; Delete in the warning colour. */
+.pl-menu-glyph {
+  display: inline-block;
+  width: 1.4em;
+  text-align: center;
+  margin-right: 6px;
+  opacity: 0.8;
+}
+.fx-palette-item.is-danger {
+  color: var(--danger, #ff6b6b);
+}
+.pl-menu-item {
+  display: flex;
+  align-items: center;
+}
+.pl-menu-title {
+  flex: 1;
+  min-width: 0;
+}
+.pl-menu-note {
+  margin-left: 10px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}

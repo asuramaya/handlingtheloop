@@ -2,32 +2,46 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { watchBox } from "./canvasBox";
 import { COMP_MODES, type Deck, type CompFx } from "@htl/audio";
 
-// The compressor's instrument — a transfer curve you GRAB (drag the bend for threshold+ratio,
-// drag the knee to round it), not a row of number cells describing one.
+// The compressor's instrument — a transfer curve you GRAB, not a row of number cells describing one.
 //
-//   • THE GR HISTORY is a WASH filling the plot from the ceiling down, drawn first so the grid,
-//     the curve and the live dot all sit on top of it — the last ~4s of gain reduction as the
-//     field's own weather, not a meter bolted on beside it.
-//   • THE LIVE DOT rides the curve at (own level, own level − live GR). Under SC:INT that lands
-//     back on the curve, because the detector agrees with what's on screen. Under SC:EXT it
-//     doesn't — a hollow ring marks where the dot would sit from its OWN level, a dashed line
-//     connects it to where it actually is, and that gap IS the sidechain, made visible instead of
-//     asserted by a label.
-//   • THE SC-HP/LP RIBBON IS NOT HERE. It lives in CompHead, the full-panel-width strip above
-//     this row, because a frequency ruler has to span the panel to line its 20 Hz / 1 k / 20 k up
-//     with every other ribbon in the rack — and this canvas is the MIDDLE column of three. See
-//     CompHead.tsx for the whole argument.
+// ★ WHAT IS DRAWN, AND WHAT YOU HOLD (operator, 2026-11-29: "knee is still wrong … some modes like
+// thresh break and leave most of the line unusable … ratio/makeup limits feel broken"). The curve
+// used to be drawn with makeup folded in, and AUTO makeup is derived from threshold × ratio, so
+// every handle moved every other one: the threshold node drifted off the diagonal as it slid, the
+// ratio end had 0.45× of its travel (the lift cancelled most of the squash) and pinned against the
+// plot's ceiling, makeup ran into the floor two dB from where it started, and the knee grip was
+// parked 16 px off the bend, so touching it jumped the knee to wherever "16 px" happened to mean.
 //
-// The own-level trace is read from real audio (an AnalyserNode on the device's own input) — the
-// gain reduction itself comes straight from the worklet's real detector, filtered sidechain and
-// all, so the dot's divergence from the curve needs no separate approximation of the sidechain.
-// ATTACK/RELEASE is its own small XY pad (CompArPad), to the LEFT of this canvas — the curve has
-// exactly one axis pair (input dB → output dB) and ballistics have none of their own.
+// Now the picture has two parts, and each control moves one thing:
+//   • THE CURVE is the gain computer alone — threshold, ratio, knee, nothing else. The threshold
+//     NODE rides the 1:1 diagonal from corner to corner (tap it: next mode). The line ABOVE it is
+//     the ratio: grab it anywhere, or by the square on its end, and it turns about the node to pass
+//     through the pointer, between 1:1 (the diagonal) and flat (a limiter) — limits you can see,
+//     because they are the geometry. Sideways counts as much as up and down: the ratio is literally
+//     "dB across per dB up" from the node, which is what gives a short plot its fine control.
+//     The KNEE is two grips flanking the node, like the EQ's width grips; the rounded part of the
+//     curve between them is drawn lighter.
+//   • THE OUTPUT is a thin line above (or below) the curve: the curve plus makeup, auto makeup and
+//     the dry mix — what actually leaves the device. MAKEUP is a fader in the right margin: its
+//     track is its whole range (-12 … +24 dB) over the plot's whole height, with a notch at 0. Tap
+//     the cap: auto makeup.
+// Every grab keeps the offset it was pressed with, so nothing jumps under the pointer.
+//
+//   • THE GR HISTORY is a WASH filling the plot from the ceiling down, drawn first so the grid, the
+//     curve and the handles all sit on top of it — the last ~4s of gain reduction as the field's
+//     own weather, not a meter bolted on beside it.
+//   • THE SC-HP/LP RIBBON IS NOT HERE. It lives in CompHead, the full-panel-width strip above this
+//     row, because a frequency ruler has to span the panel to line its 20 Hz / 1 k / 20 k up with
+//     every other ribbon in the rack. See CompHead.tsx for the whole argument.
+//
+// The own-level trace is read from real audio (an AnalyserNode on the device's own input); the gain
+// reduction comes straight from the worklet's real detector, filtered sidechain and all.
+// ATTACK/RELEASE is its own small XY pad (CompArPad) — the curve has exactly one axis pair (input
+// dB → output dB) and ballistics have none of their own.
 //
 // ★ `dev` is re-fetched from deck.fxDeviceAt(slot) at the TOP of every draw()/hit-test/drag call,
-// never captured once and closed over — the one thing DelayViz's own draw loop does that this
-// component's siblings (GateViz/SatViz/NoiseViz/CrushViz/ModViz) don't. Cheap, and it means a
-// stale device reference can never silently freeze the picture.
+// never captured once and closed over. Cheap, and it means a stale device reference can never
+// silently freeze the picture.
 
 interface CompVizProps {
   deck: Deck;
@@ -36,204 +50,188 @@ interface CompVizProps {
   set: (param: string, value: number) => void;
   setHot: (v: string | null) => void; // names the control under the pointer — see CompHead
   left?: ReactNode; // the ATTACK/RELEASE pad, rendered before the canvas
-  children?: ReactNode; // the side column (MAKEUP/LOOK), rendered after the canvas
+  children?: ReactNode;
 }
 
 const DB_MIN = -60,
   DB_MAX = 0;
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
-
-// Ratio has no natural position on the bend handle — the bend always sits ON the 1:1 diagonal at
-// (threshold, threshold), whatever the ratio is, so its vertical position can never STAND FOR
-// ratio the way an EQ node's height stands for gain (the law DelayViz's own comments spell out:
-// "a handle may only be dragged absolutely if its position actually stands for the value"). So
-// ratio rides a RELATIVE vertical drag, same idiom as ValueCell's own knob gesture — up = more,
-// down = less, independent of where the drag started.
-// Under this the plot stops carrying its optional furniture (axis names, the ratio caption) —
-// on a phone those are the first things to collide with the handles they sit between.
-const NARROW_PLOT_PX = 250;
-
-// ★ ONE definition of the plot's padding, shared by the draw loop, the hit-test, the hover test
-// and the drag. It became width-dependent when the left gutter had to hold a meter as well as the
-// dB scale, and a hit-test still computing `l: 28` against a plot drawn at `l: 32` would put every
-// handle six pixels away from where you can see it — the class of bug this file's own comments
-// keep warning about ("the control lies about where the value actually is").
-function padOf(w: number, h: number) {
-  const narrow = w < NARROW_PLOT_PX;
-  void h;
-  // ★ ROOM FOR A WHOLE HANDLE AT EVERY EDGE (operator, 2026-11-29: "the curve is clumsy and hard to
-  // reach at the edges"). The bend handle is 12.5 px to its outer ring; with 8 px above the plot and
-  // 6 px to its right, a threshold at 0 dB put half of it outside the canvas — clipped, and only half
-  // a target. Top and right now clear the whole ring.
-  return { l: narrow ? 26 : 32, r: 14, t: 14, b: narrow ? 9 : 13 };
-}
-
-/** ★ ONE PLACE THAT KNOWS WHERE THE HANDLES ARE — drawing, hit-testing and hover all read this.
- *  They used to each recompute it, which is exactly how they drifted apart: the labels were given
- *  a separation rule and the hit targets were not.
- *
- *  It also enforces the two things the raw maths cannot:
- *
- *  ① THE KNEE IS PARKED OFF THE BEND. The knee sits at threshold + knee/2, so at knee = 0 it is
- *     EXACTLY on the bend handle — under it, invisible, and (nearest-wins being a tie it won) it
- *     stole every press meant for THRESH. So a knee of zero could never be widened and a threshold
- *     could never be grabbed: both controls lost, at the one setting a compressor most often has.
- *     It is held at least KNEE_MIN_SEP px along the curve instead. That makes the DOT a handle
- *     rather than a readout, which is why its drag became relative — see applyDrag.
- *  ② IT STAYS CLEAR OF MAKEUP. Push the threshold up near 0 dB and the knee runs into the curve's
- *     output end, where the makeup ring lives.
- *
- *  Makeup sits just inside the right edge, on the curve, because the curve is drawn WITH makeup
- *  folded in (outputDb) — the height of that end IS the makeup. */
-const KNEE_MIN_SEP = 16;
-
-// ★ THE HANDLES GET A LANE, AND THE PLOT KEEPS ITS MARGINS.
-//
-// The threshold could be dragged to within 1 dB of either end of the plot, which is what kept
-// pushing it into the corners where the other two handles live — and then every rule about
-// separation is fighting a gesture that is trying to stack them. Every fix so far has been
-// downstream of that: park the knee, hide the knee, step makeup aside.
-//
-// So the DRAG stops short of the ends instead. What it costs is the last few dB at either
-// extreme, where a compressor is barely doing anything anyway (a threshold at −1 dB is a no-op,
-// at −60 it is crushing everything); what it buys is that the bend can NEVER reach the corners,
-// so the knee always has room to its right and makeup always has room to its left. The plot still
-// DRAWS the full −60…0 transfer — only the handle has a lane.
-//
-// The parameter itself is not capped: a preset, a MIDI map or a synced session can still put the
-// threshold anywhere, and the curve renders it correctly. This is a limit on the gesture.
-// The margins are sized in dB but the constraint is in PIXELS: at a 340px panel the plot is ~187px
-// over 60 dB, so ~3.1 px/dB. 8 dB of margin is ~25px each side — comfortably past KNEE_MIN_SEP, so
-// neither the knee's parking nor makeup's yield-guard ever has to fire in normal use. (First cut
-// used 4 and 6 dB. Both measured under 16px, and both fired.)
-// ★ THE HANDLES GO WHERE THE POINTER GOES (operator, 2026-11-29: "the curve thresholds and interactions
-// feel alien and capped like the knee and ceiling, it feels boxed in because the limits of movement
-// are counter intuitive"). The threshold ran in a -50 … -8 lane and RATIO was an invisible vertical
-// drag on it — the handle stayed on the diagonal while the pointer went up and down. Now the
-// threshold slides along the curve over the device's whole range, RATIO has a handle of its own at
-// the curve's right end (pull it down and the curve squashes, to wherever you put it), the knee grip
-// sits where the knee ends and follows the pointer, and LIMIT's ceiling draws its -12 … 0 lane so
-// the stop is visible before you meet it.
-const THRESH_DRAG_MIN = DB_MIN; // the device's own range: -60 … 0
-const THRESH_DRAG_MAX = 0;
-
-// ★ MAKEUP LIVES ON THE CURVE'S LEFT END, and it is not only about staying clear of the bend.
-// The right end runs out of ROOM: the compressed output at full-scale input already sits near the
-// top of the plot, so a +24 dB makeup drives the handle off the ceiling and the ring stops moving
-// with the gesture — the control goes numb at exactly the values you reached for it. At the left
-// end the curve sits near the floor, so the whole plot height is available to travel through.
-// Makeup shifts the ENTIRE curve, so this end reads it just as truly as the other did.
-const MAKEUP_AT = DB_MIN + 2; // −58
-
-interface Handles {
-  bend: { x: number; y: number };
-  /** `shown` false = there is genuinely no room for it between the bend and the plot's edge
-   *  (threshold pushed to the top of the range). It is then neither DRAWN nor HIT — a handle you
-   *  cannot see must not silently eat presses, and the bend is right there to drag back with. */
-  knee: { x: number; y: number; shown: boolean };
-  makeup: { x: number; y: number };
-  /** The curve's right end (input 0 dB): drag it down for more ratio. Not shown when the threshold
-   *  is up against it — above the threshold there is then nothing for a ratio to act on, and the
-   *  two handles would sit on each other (the bend must win that press). */
-  ratio: { x: number; y: number; shown: boolean };
-}
-
-function handleGeometry(w: number, h: number, cp: CurveParams): Handles {
-  const PAD = padOf(w, h);
-  const plotBottom = h - PAD.b;
-  const span = w - PAD.l - PAD.r;
-  const dbToX = (db: number) => PAD.l + ((db - DB_MIN) / (DB_MAX - DB_MIN)) * span;
-  const xToDb = (px: number) => DB_MIN + ((px - PAD.l) / span) * (DB_MAX - DB_MIN);
-  const yOf = (db: number) => PAD.t + ((DB_MAX - clamp(outputDb(db, cp), DB_MIN, DB_MAX)) / (DB_MAX - DB_MIN)) * (plotBottom - PAD.t);
-
-  const bendX = dbToX(cp.thresh);
-  const plotRight = PAD.l + span;
-  // Makeup sits at the curve's LEFT end (see MAKEUP_AT). With the threshold's lane keeping the
-  // bend off the ends, the two cannot meet — the guard below is a belt-and-braces for a threshold
-  // set from OUTSIDE the drag (a preset, a MIDI map, a synced session), which has no such lane.
-  const makeupHome = dbToX(MAKEUP_AT);
-  const makeupX = bendX - makeupHome < KNEE_MIN_SEP ? bendX + KNEE_MIN_SEP : makeupHome;
-  // Between its own bend and the plot's edge, and always ON the curve wherever it lands. Push the
-  // threshold to the top of its range and that gap closes completely — the knee lives at a HIGHER
-  // input dB than the threshold by definition, so there is nowhere left for it to be.
-  const kneeX = clamp(dbToX(cp.thresh + cp.knee / 2), bendX + KNEE_MIN_SEP, plotRight - 6);
-  return {
-    bend: { x: bendX, y: yOf(cp.thresh) },
-    knee: { x: kneeX, y: yOf(xToDb(kneeX)), shown: kneeX - bendX >= KNEE_MIN_SEP - 1 },
-    makeup: { x: makeupX, y: yOf(xToDb(makeupX)) },
-    ratio: { x: plotRight, y: yOf(DB_MAX), shown: plotRight - bendX >= 24 },
-  };
-}
-
 const RATIO_MIN = 1,
   RATIO_MAX = 20;
+const KNEE_MAX = 24;
+const MAKEUP_MIN = -12,
+  MAKEUP_MAX = 24;
+const CEIL_MIN = -12;
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+const r1 = (v: number) => Math.round(v * 10) / 10;
 
-// Soft-knee transfer: input dB → output dB. Pure, so both the draw loop and the live dot share
-// exactly one definition of "what this curve does" — the picture can't drift from the math.
+// Under this the plot is a phone's: slimmer gutters.
+const NARROW_PLOT_PX = 250;
 
-// ★ WHAT THE DEVICE ACTUALLY DOES TO A LEVEL — transfer() is only the DETECTOR's half of it.
-// The worklet then adds makeup (compWorklet.ts:116) and the device crossfades the result against
-// the dry signal (CompFx.applyDry — an insert, so mix < 1 IS parallel compression). The curve used
-// to draw transfer() alone, which made it wrong by the makeup and wrong again by the mix, and
-// AUTO makeup is ON BY DEFAULT and derived from threshold × ratio: at thresh −40 / ratio 17.7 it
-// is +20.8 dB, so the biggest thing on the panel was drawn 21 dB below the truth. Every consumer
-// of this picture — the polyline, both handles, and the hit-tests that must land on them — goes
-// through this one function.
+// The knee grips start this far from the node's centre (its ring is 12.5 px), and the knee's half
+// width is added to that. So a knee of 0 has its grips just outside the node, where they can be
+// seen and held, and from there the grip moves exactly with the pointer: one mapping, both ways.
+const KNEE_GRIP_R0 = 24;
+// The ratio needs some line to turn: under this many px of it, there is no handle (and nothing for
+// a ratio to act on — the threshold is at the top).
+const RATIO_MIN_LINE = 24;
+
+// ★ ONE dB SCALE FOR BOTH AXES, AND IT SPENDS ITS PIXELS WHERE A COMPRESSOR WORKS. The plot is a
+// letterbox — measured 507 × 118 px on a desktop deck and 312 × 76 on a phone — so a linear
+// -60 … 0 gave the vertical axis 2 px (1.3 on a phone) per dB: the whole ratio range, 1:1 to
+// 20:1, was 34 px of travel at the default threshold, and 4:1 → 20:1 was 9 of them. Linear down
+// to -24 dB, then easing smoothly to the floor (the EQ's own scale, same shape): the top 24 dB
+// get 70% of each axis. Both axes use it, so 1:1 is still the straight corner-to-corner diagonal.
+const WARP_KNEE = -24,
+  WARP_SOFT = 5;
+const warp = (db: number) => (db >= WARP_KNEE ? db : WARP_KNEE - WARP_SOFT * Math.log(1 + (WARP_KNEE - db) / WARP_SOFT));
+const unwarp = (v: number) => (v >= WARP_KNEE ? v : WARP_KNEE - WARP_SOFT * (Math.exp((WARP_KNEE - v) / WARP_SOFT) - 1));
+const W_BOT = warp(DB_MIN);
+const GRID_DB = [0, -6, -12, -18, -24, -36, -60];
+const LABEL_DB = [0, -12, -24, -60];
+
+// ★ ONE definition of the plot's padding, shared by the draw loop, the hit-test and the drag. Room
+// for a whole handle at every edge: the node is 12.5 px to its outer ring and can sit in any corner
+// of the plot. The RIGHT gutter holds the makeup fader, the LEFT the dB scale and the GR meter, the
+// BOTTOM the input meter.
+function padOf(w: number) {
+  const narrow = w < NARROW_PLOT_PX;
+  return { l: narrow ? 26 : 32, r: narrow ? 30 : 32, t: 14, b: 13 };
+}
+
+// ── what the device does to a level ──────────────────────────────────────────────────────────
 export interface CurveParams {
-  thresh: number;
+  limit: boolean;
+  thresh: number; // LIMIT: the ceiling
   ratio: number;
   knee: number;
-  makeup: number; // total, auto-makeup already folded in
+  makeup: number; // total, auto makeup folded in
+  auto: number; // the auto part of `makeup` alone (0 when off, and always 0 in LIMIT)
   mix: number;
 }
 
 function curveParamsOf(dev: CompFx): CurveParams {
-  // LIMIT hardwires its own ballistics in the worklet (ratio ≈ 1000:1, knee ≈ 1), bites at
-  // CEILING rather than THRESHOLD, and takes NO auto-makeup — a limiter must never invent gain.
-  const isLimit = Math.round(dev.getParam("mode")) === 3;
+  // LIMIT hardwires its own corner in the worklet (ratio ≈ 1000:1, knee ≈ 1), bites at CEILING
+  // rather than THRESHOLD, and takes NO auto makeup — a limiter must never invent gain.
+  const limit = Math.round(dev.getParam("mode")) === 3;
   const rawThresh = dev.getParam("threshold");
   const rawRatio = dev.getParam("ratio");
-  const makeupDb = dev.getParam("makeup");
+  // Mirrors compWorklet.ts exactly, including that it reads the STORED threshold and ratio.
+  const auto = limit || dev.getParam("auto") < 0.5 ? 0 : -rawThresh * (1 - 1 / Math.max(1, rawRatio)) * 0.55;
   return {
-    thresh: isLimit ? dev.getParam("ceiling") : rawThresh,
-    ratio: isLimit ? 1000 : rawRatio,
-    knee: isLimit ? 1 : dev.getParam("knee"),
-    // Mirrors compWorklet.ts:116 exactly, including that it reads the STORED threshold/ratio and
-    // not LIMIT's substituted ones.
-    makeup: isLimit || dev.getParam("auto") < 0.5 ? makeupDb : makeupDb + -rawThresh * (1 - 1 / Math.max(1, rawRatio)) * 0.55,
+    limit,
+    thresh: limit ? dev.getParam("ceiling") : rawThresh,
+    ratio: limit ? 1000 : rawRatio,
+    knee: limit ? 1 : dev.getParam("knee"),
+    makeup: dev.getParam("makeup") + auto,
+    auto,
     mix: dev.getParam("mix"),
   };
 }
 
 const lin = (db: number) => Math.pow(10, db / 20);
 
-function outputDb(inDb: number, p: CurveParams): number {
-  const wet = transfer(inDb, p.thresh, p.ratio, p.knee) + p.makeup;
-  if (p.mix >= 0.999) return wet;
-  // The two legs are the same signal at two gains, so they sum coherently — an amplitude blend,
-  // not a power one.
-  return 20 * Math.log10(Math.max(1e-9, (1 - p.mix) * lin(inDb) + p.mix * lin(wet)));
-}
-
-function transfer(inDb: number, thresh: number, ratio: number, knee: number): number {
+// The gain computer: input dB → output dB, soft knee. Pure, and the same quadratic the worklet's
+// computeGr runs, so the picture cannot drift from the sound.
+function transfer(inDb: number, p: CurveParams): number {
+  const { thresh, ratio, knee } = p;
   const kneeLo = thresh - knee / 2,
     kneeHi = thresh + knee / 2;
   if (inDb <= kneeLo) return inDb;
   if (inDb >= kneeHi) return thresh + (inDb - thresh) / ratio;
   const t = (inDb - kneeLo) / (knee || 1e-6);
-  const slope = 1 - 1 / ratio;
-  return inDb - (slope * (inDb - kneeLo) * t) / 2;
+  return inDb - ((1 - 1 / ratio) * (inDb - kneeLo) * t) / 2;
 }
 
-type DragState = ({ kind: "bend"; startY: number; startRatio: number } | { kind: "knee"; startX: number; startKnee: number } | { kind: "makeup"; startY: number; startMakeup: number } | { kind: "ratio" }) & {
-  // A press ON a handle that never moves is a TAP (the bend's tap steps the mode, the makeup's
-  // switches auto makeup); `onHandle` says which handle the press landed on, null for a press out in
-  // the plot, which grabs the bend and jumps it there at once.
-  moved?: boolean;
-  x0?: number;
-  y0?: number;
-  onHandle?: "bend" | "knee" | "makeup" | "ratio" | null;
-};
+// What LEAVES the device: the worklet adds makeup after the gain computer (LIMIT then clamps at the
+// ceiling), and the device crossfades the result against the dry signal (CompFx.applyDry — an
+// insert, so mix < 1 IS parallel compression).
+function outputDb(inDb: number, p: CurveParams): number {
+  let wet = transfer(inDb, p) + p.makeup;
+  if (p.limit) wet = Math.min(wet, p.thresh);
+  if (p.mix >= 0.999) return wet;
+  // The two legs are the same signal at two gains, so they sum coherently — an amplitude blend.
+  return 20 * Math.log10(Math.max(1e-9, (1 - p.mix) * lin(inDb) + p.mix * lin(wet)));
+}
+
+// ── ONE PLACE THAT KNOWS WHERE EVERYTHING IS — drawing, hit-testing, hover and the drags all read
+// this, so the picture and the grip cannot drift apart.
+type Target = "bend" | "kneeL" | "kneeR" | "ratio" | "makeup";
+
+function geometry(w: number, h: number, cp: CurveParams, manualMakeup: number) {
+  const PAD = padOf(w);
+  const L = PAD.l,
+    R = w - PAD.r,
+    T = PAD.t,
+    B = h - PAD.b;
+  const dbToX = (db: number) => R - (warp(db) / W_BOT) * (R - L);
+  const xToDb = (px: number) => unwarp(((R - px) / (R - L)) * W_BOT);
+  const dbToY = (db: number) => T + (warp(db) / W_BOT) * (B - T);
+  const yToDb = (py: number) => unwarp(((py - T) / (B - T)) * W_BOT);
+  const onCurve = (x: number) => dbToY(transfer(xToDb(x), cp));
+
+  const bendX = dbToX(cp.thresh);
+  const ratioShown = !cp.limit && R - bendX >= RATIO_MIN_LINE;
+  // A grip sits KNEE_GRIP_R0 px outside its end of the knee. One that would be off the plot (or
+  // under the ratio's end) is not drawn and not hit; the other does the same job, and at least one
+  // always fits.
+  const kneeLX = dbToX(cp.thresh - cp.knee / 2) - KNEE_GRIP_R0,
+    kneeRX = dbToX(cp.thresh + cp.knee / 2) + KNEE_GRIP_R0;
+  const gx = w - 9; // clear of the ratio's end, which lives on the plot's own right edge
+  // The makeup fader runs the plot's whole height on its own linear scale: the track IS the range.
+  const mkY = (db: number) => B - ((db - MAKEUP_MIN) / (MAKEUP_MAX - MAKEUP_MIN)) * (B - T);
+  return {
+    L,
+    R,
+    T,
+    B,
+    dbToX,
+    xToDb,
+    dbToY,
+    yToDb,
+    onCurve,
+    bend: { x: bendX, y: dbToY(transfer(cp.thresh, cp)) },
+    kneeL: { x: kneeLX, y: onCurve(kneeLX), shown: !cp.limit && kneeLX >= L + 2 },
+    kneeR: { x: kneeRX, y: onCurve(kneeRX), shown: !cp.limit && kneeRX <= R - 12 },
+    ratio: { x: R, y: dbToY(transfer(DB_MAX, cp)), shown: ratioShown },
+    makeup: { x: gx, y: mkY(manualMakeup), top: T, zero: mkY(0), bot: B, dbPerPx: (MAKEUP_MAX - MAKEUP_MIN) / Math.max(1, B - T) },
+  };
+}
+type Geo = ReturnType<typeof geometry>;
+
+/** What a press at (x, y) takes hold of. `on` = on the handle itself (a press there that never moves
+ *  is a TAP); otherwise it is the line or the fader's track. Nearest handle wins; then the fader's
+ *  gutter; then the curve itself — below the node it is the threshold, above it the ratio. Away
+ *  from all of them: nothing, so a stray touch cannot change the level. */
+function pick(G: Geo, cp: CurveParams, x: number, y: number, coarse: boolean): { target: Target; on: boolean } | null {
+  const k = coarse ? 1.3 : 1;
+  const dBend = Math.hypot(x - G.bend.x, y - G.bend.y);
+  if (dBend <= 13) return { target: "bend", on: true }; // on the node's own disc: the node, always
+  const cands: [Target, number, number][] = [["bend", dBend, 20 * k]];
+  if (G.kneeL.shown) cands.push(["kneeL", Math.hypot(x - G.kneeL.x, y - G.kneeL.y), 15 * k]);
+  if (G.kneeR.shown) cands.push(["kneeR", Math.hypot(x - G.kneeR.x, y - G.kneeR.y), 15 * k]);
+  if (G.ratio.shown) cands.push(["ratio", Math.hypot(x - G.ratio.x, y - G.ratio.y), 16 * k]);
+  cands.push(["makeup", Math.hypot(x - G.makeup.x, y - G.makeup.y), 13 * k]);
+  let best: [Target, number, number] | null = null;
+  for (const c of cands) if (c[1] <= c[2] && (!best || c[1] < best[1])) best = c;
+  if (best) return { target: best[0], on: true };
+  if (x > G.R + 10 && y > G.makeup.top - 14 && y < G.makeup.bot + 14) return { target: "makeup", on: false };
+  if (x < G.L - 8 || x > G.R + 6) return null;
+  if (Math.abs(y - G.onCurve(clamp(x, G.L, G.R))) > 16 * k) return null;
+  if (x <= G.bend.x) return { target: "bend", on: false };
+  // LIMIT's flat top is the ceiling itself: pull it down. Otherwise the upper line is the ratio.
+  if (cp.limit) return { target: "bend", on: false };
+  return G.ratio.shown ? { target: "ratio", on: false } : null;
+}
+
+type DragState = (
+  | { kind: "bend"; dx: number } // node follows pointer x, less the offset it was pressed with
+  | { kind: "ceil"; dy: number } // LIMIT's flat top: follows pointer y
+  | { kind: "ratio"; dx: number; dy: number; at?: number } // the line passes through the pointer; `at` = where it is held (px)
+  | { kind: "knee"; side: -1 | 1; dx: number }
+  | { kind: "makeup"; startY: number; startMakeup: number }
+) & { moved: boolean; x0: number; y0: number; tap: "bend" | "makeup" | null };
+type Hover = "bend" | "knee" | "ratio" | "makeup" | null;
+const hoverOf = (t: Target | undefined): Hover => (t === "kneeL" || t === "kneeR" ? "knee" : (t ?? null));
 
 // ★ THE MODE LIVES IN THE BEND (operator, 2026-11-29: "remove this strip somehow and make it more like
 // the eq where the ux and interaction is all part of the design"). The foot strip's MODE cycler is
@@ -290,7 +288,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
   // used to wait out the 330 ms double-tap window first). If a second press lands inside the window
   // it is a double-tap: the first tap's step is put back before the reset, so nothing is lost.
   const tapUndo = useRef<{ param: string; prev: number; at: number } | null>(null);
-  const hover = useRef<"bend" | "knee" | "makeup" | "ratio" | null>(null);
+  const hover = useRef<Hover>(null);
 
   useEffect(() => {
     const canvas = mainRef.current;
@@ -359,10 +357,10 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       // ── geometry: the plot owns the whole canvas, minus a LEFT GUTTER that carries both the
       // dB scale and the gain-reduction meter (see below) ──────────────────────────────────
       const narrow = w < NARROW_PLOT_PX;
-      const PAD = padOf(w, h);
-      const plotBottom = h - PAD.b;
-      const dbToX = (db: number) => PAD.l + ((db - DB_MIN) / (DB_MAX - DB_MIN)) * (w - PAD.l - PAD.r);
-      const dbToY = (db: number) => PAD.t + ((DB_MAX - db) / (DB_MAX - DB_MIN)) * (plotBottom - PAD.t);
+      const PAD = padOf(w);
+      const G = geometry(w, h, cp, dev.getParam("makeup"));
+      const { dbToX, dbToY } = G;
+      const plotBottom = G.B;
 
       // ── live level — real audio, not simulated. `gr` (the worklet's own detector) already
       // reflects whatever the sidechain actually did, filtered or not — the dot's divergence
@@ -408,27 +406,23 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
         ctx.stroke();
       }
 
-      // ── grid ──────────────────────────────────────────────────────────────────────────────
+      // ── grid, on the plot's own (non-linear) dB scale ───────────────────────────────────
       ctx.strokeStyle = "rgba(255,255,255,0.05)";
       ctx.lineWidth = 1;
-      for (let db = -60; db <= 0; db += 10) {
-        const x = dbToX(db);
+      for (const db of GRID_DB) {
+        const x = Math.round(dbToX(db)) + 0.5,
+          y = Math.round(dbToY(db)) + 0.5;
         ctx.beginPath();
         ctx.moveTo(x, PAD.t);
         ctx.lineTo(x, plotBottom);
-        ctx.stroke();
-      }
-      for (let db = -60; db <= 0; db += 20) {
-        const y = dbToY(db);
-        ctx.beginPath();
         ctx.moveTo(PAD.l, y);
         ctx.lineTo(w - PAD.r, y);
         ctx.stroke();
-        ctx.fillStyle = "rgba(255,255,255,0.28)";
-        ctx.font = "8px ui-monospace, monospace";
-        ctx.textAlign = "right";
-        ctx.fillText(String(db), PAD.l - 9, y + 3);
       }
+      ctx.fillStyle = "rgba(255,255,255,0.28)";
+      ctx.font = "8px ui-monospace, monospace";
+      ctx.textAlign = "right";
+      for (const db of LABEL_DB) ctx.fillText(String(db), PAD.l - 9, dbToY(db) + 3);
       // ── THE GAIN-REDUCTION METER, in the axis gutter. It hangs DOWN from 0 dB on the plot's
       // OWN scale, so the bar's length and the curve's vertical squash are literally the same
       // measurement — read straight across and the meter's foot sits at the output level the
@@ -480,111 +474,190 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // ── the curve — thickness + glow breathe with live GR ────────────────────────────────
+      const d0 = drag.current;
+      const held = d0?.kind;
+      const bendOn = hover.current === "bend" || held === "bend" || held === "ceil";
+      const kneeOn = hover.current === "knee" || held === "knee";
+      const ratioOn = hover.current === "ratio" || held === "ratio";
+      const mkOn = hover.current === "makeup" || held === "makeup";
+      // A curve, sampled per pixel across the plot (the dB scale is not linear, so even steps in
+      // dB would be uneven on screen). `from`/`to` in px; `cont` continues the current path.
+      const trace = (f: (db: number) => number, from = G.L, to = G.R, cont = false) => {
+        const step = to >= from ? 1 : -1;
+        for (let px = from, i = 0; step > 0 ? px < to : px > to; px += step, i++) {
+          const y = dbToY(f(G.xToDb(px)));
+          if (i === 0 && !cont) ctx.moveTo(px, y);
+          else ctx.lineTo(px, y);
+        }
+        ctx.lineTo(to, dbToY(f(G.xToDb(to))));
+      };
+      const curve = (db: number) => transfer(db, cp);
+
+      // LIMIT's ceiling can only sit between -12 and 0 dB: that lane is drawn on the diagonal, so
+      // the stop is something you can see rather than something you hit.
+      // And the ceiling itself is a LID across the whole plot — nothing comes out above it — so the
+      // mode shows as what it is even while the ceiling is at the top and the curve is the diagonal.
+      if (isLimit) {
+        ctx.strokeStyle = `color-mix(in srgb, ${accent} 26%, transparent)`;
+        ctx.lineWidth = 9;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(dbToX(CEIL_MIN), dbToY(CEIL_MIN));
+        ctx.lineTo(dbToX(0), dbToY(0));
+        ctx.stroke();
+        ctx.lineCap = "butt";
+        const lidY = Math.round(dbToY(cp.thresh)) + 0.5;
+        ctx.fillStyle = `color-mix(in srgb, ${accent} 9%, transparent)`;
+        ctx.fillRect(G.L, G.T - 3, G.R - G.L, lidY - (G.T - 3));
+        ctx.strokeStyle = `color-mix(in srgb, ${accent} 70%, transparent)`;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        ctx.moveTo(G.L, lidY);
+        ctx.lineTo(G.bend.x, lidY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // ── THE OUTPUT — the curve plus makeup (auto makeup and the dry mix included): what leaves
+      // the device. A thin line, and a faint band between it and the curve it was lifted from, so
+      // AUTO and the makeup fader both have something to move. Clipped to the plot: over 0 dB it
+      // leaves through the top, which is exactly what the signal is doing.
+      if (Math.abs(cp.makeup) > 0.2 || cp.mix < 0.999) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(G.L, G.T - 1, G.R - G.L, G.B - G.T + 2);
+        ctx.clip();
+        // It fades out below -24 dB in: down there the scale is squeezed, so a constant lift would
+        // be drawn as a narrowing wedge — a picture of makeup shrinking, which it does not.
+        const fade = (pct: number) => {
+          const g = ctx.createLinearGradient(dbToX(-48), 0, dbToX(WARP_KNEE), 0);
+          g.addColorStop(0, `color-mix(in srgb, ${accent} 0%, transparent)`);
+          g.addColorStop(1, `color-mix(in srgb, ${accent} ${pct}%, transparent)`);
+          return g;
+        };
+        ctx.beginPath();
+        trace((db) => outputDb(db, cp));
+        ctx.strokeStyle = fade(mkOn ? 90 : 50);
+        ctx.lineWidth = mkOn ? 1.6 : 1.1;
+        ctx.stroke();
+        trace(curve, G.R, G.L, true);
+        ctx.closePath();
+        ctx.fillStyle = fade(mkOn ? 14 : 7);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // ── the curve: the gain computer. Thickness + glow breathe with live GR ───────────────
       const curveW = 2 + Math.min(5, grSmooth * 0.35);
       ctx.beginPath();
-      for (let db = DB_MIN; db <= DB_MAX; db += 0.5) {
-        const x = dbToX(db),
-          y = dbToY(clamp(outputDb(db, cp), DB_MIN, DB_MAX));
-        if (db === DB_MIN) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
+      trace(curve);
       ctx.strokeStyle = accent;
       ctx.lineWidth = curveW;
+      ctx.lineJoin = "round";
       ctx.shadowColor = accent;
       ctx.shadowBlur = 4 + Math.min(18, grSmooth * 1.1);
       ctx.stroke();
       ctx.shadowBlur = 0;
-
-      // ── the handles, PERMANENTLY NAMED. Reverb's dome learned this the hard way: naming was
-      // hover-only in its first version, and an unlabelled dot is a dot. A compressor's two grips
-      // do completely different things and neither is guessable from a circle.
-      ctx.font = "700 7px ui-sans-serif, system-ui, sans-serif";
-      ctx.textAlign = "center";
-
-      const H = handleGeometry(w, h, cp);
-      const kneeOn = hover.current === "knee" || drag.current?.kind === "knee";
-      const bendOn = hover.current === "bend" || drag.current?.kind === "bend";
-      const mkOn = hover.current === "makeup" || drag.current?.kind === "makeup";
-
-      // ★ NO NAMES ON THE PLOT (operator, 2026-11-29: "text can also be removed because the info strip
-      // shows the numbers anyway and is much more classy"). THRESH / KNEE / MAKEUP / RATIO and the
-      // ratio caption on the limb are gone; the readout above names what you hover and what you hold.
-
-      // knee handle — LIMIT's knee is hardwired (~1dB) and not a user control, so there's
-      // nothing here to grab in that mode.
-      if (!isLimit && H.knee.shown) {
-        const kp = H.knee;
+      // The ratio's line lights when it is the thing under the pointer — the whole of it is the
+      // handle — and while it is held, a bead marks where.
+      if (ratioOn && G.ratio.shown) {
         ctx.beginPath();
-        ctx.arc(kp.x, kp.y, kneeOn ? 5.5 : 4, 0, Math.PI * 2);
-        ctx.fillStyle = kneeOn ? "#fff" : "rgba(255,255,255,0.5)";
-        ctx.fill();
-
-      }
-
-      // RATIO, at the curve's right end — a hollow square, so it never reads as a second threshold.
-      const ratioOn = hover.current === "ratio" || drag.current?.kind === "ratio";
-      if (!isLimit && H.ratio.shown) {
-        const rp = H.ratio;
-        const rs = ratioOn ? 6 : 4.5;
-        ctx.strokeStyle = ratioOn ? "#fff" : `color-mix(in srgb, ${accent} 70%, transparent)`;
-        ctx.lineWidth = ratioOn ? 1.8 : 1.3;
-        ctx.strokeRect(rp.x - rs, rp.y - rs, rs * 2, rs * 2);
-
-      } else if (isLimit) {
-        // LIMIT's ceiling can only sit between -12 and 0 dB: draw that lane on the diagonal, so the
-        // stop is something you can see rather than something you hit.
-        ctx.strokeStyle = `color-mix(in srgb, ${accent} 35%, transparent)`;
-        ctx.lineWidth = 5;
-        ctx.lineCap = "round";
-        ctx.beginPath();
-        ctx.moveTo(dbToX(-12), dbToY(-12));
-        ctx.lineTo(dbToX(0), dbToY(0));
+        trace(curve, G.bend.x, G.R);
+        ctx.strokeStyle = "rgba(255,255,255,0.8)";
+        ctx.lineWidth = 1.4;
         ctx.stroke();
-        ctx.lineCap = "butt";
+        if (d0?.kind === "ratio" && d0.at != null && d0.at < G.R - 8) {
+          ctx.beginPath();
+          ctx.arc(d0.at, G.onCurve(d0.at), 3.5, 0, Math.PI * 2);
+          ctx.fillStyle = "#fff";
+          ctx.fill();
+        }
       }
 
-      // bend handle — the threshold (slides along the curve), or (in LIMIT) the ceiling
-      const bp = H.bend;
-      const bodyR = bendOn ? 9 : 8;
-      ctx.beginPath();
-      ctx.arc(bp.x, bp.y, bodyR, 0, Math.PI * 2);
-      ctx.fillStyle = accent;
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(bp.x, bp.y, bodyR + 3.5, 0, Math.PI * 2);
-      ctx.strokeStyle = accent;
-      ctx.lineWidth = bendOn ? 1.6 : 1;
-      ctx.stroke();
-      drawModeGlyph(ctx, Math.round(dev.getParam("mode")), bp.x, bp.y, bodyR, "#07090c");
-
-
-      // ── MAKEUP, on the end of the curve it moves. The quietest of the three on purpose: THRESH
-      // and KNEE are shaping gestures you hunt for mid-mix, makeup is a level you set once. A
-      // hollow ring rather than a filled dot, and its name only while you are near it — which is
-      // the rule the other two now borrow when they get crowded.
-      {
-        const mp = H.makeup;
-        const autoOn = !isLimit && dev.getParam("auto") >= 0.5;
-        const mr = autoOn ? (mkOn ? 7.5 : 6.5) : mkOn ? 6 : 4.5;
-        ctx.beginPath();
-        ctx.arc(mp.x, mp.y, mr, 0, Math.PI * 2);
-        if (autoOn) {
-          // AUTO makeup on: a filled ring with an A — the gain this end is lifted by is the device's
-          // own estimate, and a tap hands it back to you.
-          ctx.fillStyle = `color-mix(in srgb, ${accent} 80%, transparent)`;
+      // ── THE KNEE: the part of the curve that is rounded, drawn lighter, and a grip at each end.
+      if (!isLimit) {
+        if (cp.knee > 0.2) {
+          ctx.beginPath();
+          trace(curve, dbToX(Math.max(DB_MIN, cp.thresh - cp.knee / 2)), dbToX(Math.min(DB_MAX, cp.thresh + cp.knee / 2)));
+          ctx.strokeStyle = kneeOn ? "#fff" : "rgba(255,255,255,0.6)";
+          ctx.lineWidth = Math.max(1.3, curveW * 0.5);
+          ctx.stroke();
+        }
+        for (const kp of [G.kneeL, G.kneeR]) {
+          if (!kp.shown) continue;
+          const bw = kneeOn ? 5 : 4,
+            bh = kneeOn ? 17 : 13;
+          ctx.beginPath();
+          if (ctx.roundRect) ctx.roundRect(kp.x - bw / 2, kp.y - bh / 2, bw, bh, 2);
+          else ctx.rect(kp.x - bw / 2, kp.y - bh / 2, bw, bh);
+          ctx.fillStyle = kneeOn ? "#fff" : `color-mix(in srgb, ${accent} 55%, #fff 45%)`;
           ctx.fill();
+          ctx.strokeStyle = "rgba(7,9,12,0.85)";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+      }
+
+      // RATIO's end — a hollow square, so it never reads as a second threshold.
+      if (G.ratio.shown) {
+        const rp = G.ratio;
+        const rs = ratioOn ? 6 : 4.5;
+        ctx.fillStyle = "#07090c";
+        ctx.fillRect(rp.x - rs, rp.y - rs, rs * 2, rs * 2);
+        ctx.strokeStyle = ratioOn ? "#fff" : accent;
+        ctx.lineWidth = ratioOn ? 1.8 : 1.4;
+        ctx.strokeRect(rp.x - rs, rp.y - rs, rs * 2, rs * 2);
+      }
+
+      // The node — the threshold (in LIMIT, the ceiling), wearing the mode as its glyph.
+      {
+        const bp = G.bend;
+        const bodyR = bendOn ? 9 : 8;
+        ctx.beginPath();
+        ctx.arc(bp.x, bp.y, bodyR, 0, Math.PI * 2);
+        ctx.fillStyle = accent;
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(bp.x, bp.y, bodyR + 3.5, 0, Math.PI * 2);
+        ctx.strokeStyle = bendOn ? "#fff" : accent;
+        ctx.lineWidth = bendOn ? 1.6 : 1;
+        ctx.stroke();
+        drawModeGlyph(ctx, Math.round(dev.getParam("mode")), bp.x, bp.y, bodyR, "#07090c");
+      }
+
+      // ── MAKEUP — a fader in the right gutter. The track is the whole range over the plot's whole
+      // height, the notch is 0, the bar is what you have added or taken. The cap wears an A while
+      // auto makeup is on (a limiter has none).
+      {
+        const m = G.makeup;
+        const autoOn = !isLimit && dev.getParam("auto") >= 0.5;
+        ctx.fillStyle = `rgba(255,255,255,${mkOn ? 0.18 : 0.09})`;
+        ctx.fillRect(m.x - 1, m.top, 2, m.bot - m.top);
+        ctx.fillRect(m.x - 3, m.top, 6, 1);
+        ctx.fillRect(m.x - 3, m.bot - 1, 6, 1);
+        ctx.fillStyle = "rgba(255,255,255,0.45)";
+        ctx.fillRect(m.x - 4, m.zero - 0.5, 8, 1);
+        if (Math.abs(m.y - m.zero) > 0.5) {
+          ctx.fillStyle = `color-mix(in srgb, ${accent} 80%, transparent)`;
+          ctx.fillRect(m.x - 1, Math.min(m.y, m.zero), 2, Math.abs(m.y - m.zero));
+        }
+        const mr = autoOn ? (mkOn ? 7 : 6) : mkOn ? 6 : 4.5;
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, mr, 0, Math.PI * 2);
+        ctx.fillStyle = autoOn ? accent : "#07090c";
+        ctx.fill();
+        ctx.strokeStyle = mkOn ? "#fff" : accent;
+        ctx.lineWidth = mkOn ? 1.8 : 1.3;
+        ctx.stroke();
+        if (autoOn) {
           ctx.fillStyle = "#07090c";
-          ctx.font = `800 ${Math.round(mr * 1.25)}px ui-sans-serif, system-ui, sans-serif`;
+          ctx.font = `800 ${Math.round(mr * 1.3)}px ui-sans-serif, system-ui, sans-serif`;
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
-          ctx.fillText("A", mp.x, mp.y + 0.5);
+          ctx.fillText("A", m.x, m.y + 0.5);
           ctx.textBaseline = "alphabetic";
-          ctx.font = "700 7px ui-sans-serif, system-ui, sans-serif";
         }
-        ctx.strokeStyle = mkOn ? "#fff" : `color-mix(in srgb, ${accent} 55%, transparent)`;
-        ctx.lineWidth = mkOn ? 1.8 : 1.2;
-        ctx.stroke();
       }
 
       // ── INPUT LEVEL, in the BOTTOM gutter — the x-axis mirror of the GR meter in the left
@@ -620,19 +693,6 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
         }
       }
 
-      // axis names — the plot is dB-in against dB-out and nothing said so. Furniture, though:
-      // on a narrow panel they crowd the scale and the curve's own right-hand end, and the axes
-      // are already implied by the numbers running down the gutter.
-      if (!narrow) {
-        ctx.fillStyle = "rgba(255,255,255,0.22)";
-        ctx.font = "7px ui-sans-serif, system-ui, sans-serif";
-        ctx.textAlign = "right";
-        // ABOVE the baseline now, not below it — the bottom gutter belongs to the input meter.
-        ctx.fillText("IN dB →", w - PAD.r - 2, plotBottom - 3);
-        ctx.textAlign = "left";
-        ctx.fillText("OUT", 2, PAD.t + 7);
-      }
-
       raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
@@ -648,171 +708,137 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
   }, [deck, slot, accent]);
 
   // ── gestures ────────────────────────────────────────────────────────────────────────────
-  // hit-testing needs the same geometry the draw loop uses — recomputed here from the canvas's
-  // OWN rect rather than shared state, since it only runs on a press, not every frame.
-  const hitTest = (e: React.PointerEvent): DragState | null => {
+  // Everything a gesture needs, from the canvas's OWN rect and the device as it is right now —
+  // the same geometry() the draw loop uses, so a handle is always where it is drawn.
+  const scene = (e: { clientX: number; clientY: number }) => {
     const canvas = mainRef.current;
     const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
     if (!canvas || !dev) return null;
     const r = canvas.getBoundingClientRect();
-    const w = r.width,
-      h = r.height;
-    const x = e.clientX - r.left,
-      y = e.clientY - r.top;
-
-    const isLimit = Math.round(dev.getParam("mode")) === 3;
     const cp = curveParamsOf(dev);
-    const H = handleGeometry(w, h, cp);
-    // ★ NEAREST HANDLE WINS, and none of them can hide under another — handleGeometry holds them
-    // apart (see KNEE_MIN_SEP). Before that pair of rules the knee sat exactly on the bend at
-    // knee = 0 and won every tie, so THRESH could not be grabbed at all; and on a narrow panel a
-    // fixed 16px knee circle tested FIRST swallowed the threshold handle whole. Comparing
-    // distances means the closer one always answers, whichever side of the midpoint you touch.
-    const dKnee = isLimit || !H.knee.shown ? Infinity : Math.hypot(x - H.knee.x, y - H.knee.y);
-    const dBend = Math.hypot(x - H.bend.x, y - H.bend.y);
-    const dMk = Math.hypot(x - H.makeup.x, y - H.makeup.y);
-    const dRatio = isLimit || !H.ratio.shown ? Infinity : Math.hypot(x - H.ratio.x, y - H.ratio.y);
-    if (dRatio < 18 && dRatio <= dBend && dRatio <= dKnee && dRatio <= dMk) return { kind: "ratio" };
-    if (dKnee < 16 && dKnee <= dBend && dKnee <= dMk) {
-      // RELATIVE, like ratio: the dot is parked off the bend when the knee is narrow, so its
-      // position is a handle and not a readout — only the MOVEMENT can be trusted to mean dB.
-      return { kind: "knee", startX: x, startKnee: dev.getParam("knee") };
+    return { dev, cp, G: geometry(r.width, r.height, cp, dev.getParam("makeup")), x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+  type Scene = NonNullable<ReturnType<typeof scene>>;
+
+  // ★ A GRAB REMEMBERS WHERE IT WAS PRESSED. Each drag below is "the handle is at the pointer, less
+  // the offset it was picked up with", so a press never moves anything and from then on the handle
+  // travels exactly as far as the pointer does. (A press on the bare line below the node has no
+  // offset: it asks for the threshold THERE.)
+  const grab = (s: Scene, hit: { target: Target; on: boolean }, clientY: number) => {
+    const { G, cp, dev, x, y } = s;
+    if (hit.target === "bend") {
+      if (cp.limit && !hit.on && x > G.bend.x) return { kind: "ceil" as const, dy: y - G.bend.y };
+      return { kind: "bend" as const, dx: hit.on ? x - G.bend.x : 0 };
     }
-    if (dMk < 18 && dMk <= dBend) {
-      return { kind: "makeup", startY: e.clientY, startMakeup: dev.getParam("makeup") };
+    if (hit.target === "ratio") {
+      // Held where it was pressed (the square: at the line's end) — never so near the node that a
+      // pixel is a whole ratio. The offset is to the STRAIGHT line the ratio describes, which is
+      // what the drag solves for; inside a soft knee the drawn curve sits a little above it.
+      const at = hit.on ? G.R : clamp(x, Math.min(G.R, G.bend.x + RATIO_MIN_LINE), G.R);
+      const lineY = G.dbToY(cp.thresh + (G.xToDb(at) - cp.thresh) / cp.ratio);
+      return { kind: "ratio" as const, dx: x - at, dy: y - lineY, at };
     }
-    return { kind: "bend", startY: e.clientY, startRatio: dev.getParam("ratio") }; // no dead zone
+    if (hit.target === "makeup") return { kind: "makeup" as const, startY: clientY, startMakeup: dev.getParam("makeup") };
+    const side = hit.target === "kneeL" ? (-1 as const) : (1 as const);
+    return { kind: "knee" as const, side, dx: x - (side < 0 ? G.kneeL.x : G.kneeR.x) };
   };
 
   const applyDrag = (e: React.PointerEvent) => {
-    const canvas = mainRef.current;
     const d = drag.current;
-    if (!canvas || !d) return;
-    const r = canvas.getBoundingClientRect();
-    const w = r.width,
-      h = r.height;
-    const x = e.clientX - r.left;
-    const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
-    if (!dev) return;
-
-    const PAD = padOf(w, h);
-    const xToDb = (px: number) => DB_MIN + ((px - PAD.l) / (w - PAD.l - PAD.r)) * (DB_MAX - DB_MIN);
-    const isLimit = Math.round(dev.getParam("mode")) === 3;
-
+    const s = scene(e);
+    if (!d || !s) return;
+    const { G, cp, x, y } = s;
     if (d.kind === "bend") {
-      if (isLimit) {
-        // LIMIT drags CEILING alone — ratio/knee are hardwired in the worklet, so there's
-        // nothing for a second axis to mean here.
-        set("ceiling", clamp(xToDb(x), -12, 0));
-        return;
-      }
-      // The threshold slides along the curve: x only. Ratio is the right end's own handle now.
-      set("threshold", clamp(xToDb(x), THRESH_DRAG_MIN, THRESH_DRAG_MAX));
-    } else if (d.kind === "ratio" && !isLimit) {
-      // Put the curve's right end where the pointer is: at input 0 dB the output (before makeup) is
-      // thresh + (0 − thresh)/ratio, so ratio = −thresh / (out − thresh). At or under the threshold
-      // line it is the hardest ratio there is.
-      const PAD2 = padOf(w, h);
-      const yToDb = (py: number) => DB_MAX - ((py - PAD2.t) / Math.max(1, h - PAD2.b - PAD2.t)) * (DB_MAX - DB_MIN);
-      const cp = curveParamsOf(dev);
-      const out = yToDb(e.clientY - r.top) - cp.makeup;
-      const t = dev.getParam("threshold");
-      set("ratio", out <= t + 0.05 ? RATIO_MAX : clamp(-t / Math.max(0.05, out - t), RATIO_MIN, RATIO_MAX));
-    } else if (d.kind === "knee" && !isLimit) {
-      // The grip sits where the knee ENDS (threshold + knee/2): put it under the pointer.
-      set("knee", clamp(2 * (xToDb(x) - dev.getParam("threshold")), 0, 24));
-    } else if (d.kind === "makeup") {
-      // Vertical, in the plot's OWN dB — drag the end of the curve to where you want it and the
-      // number follows, rather than the number moving and the curve following it.
-      const PAD2 = padOf(w, h);
-      const dbPerPx = (DB_MAX - DB_MIN) / Math.max(1, h - PAD2.t - PAD2.b);
-      set("makeup", clamp(d.startMakeup + (d.startY - e.clientY) * dbPerPx, -12, 24));
+      const db = G.xToDb(x - d.dx);
+      if (cp.limit) set("ceiling", r1(clamp(db, CEIL_MIN, 0)));
+      else set("threshold", r1(clamp(db, DB_MIN, DB_MAX)));
+    } else if (d.kind === "ceil") {
+      set("ceiling", r1(clamp(G.yToDb(y - d.dy), CEIL_MIN, 0)));
+    } else if (d.kind === "ratio") {
+      if (cp.limit) return;
+      // ★ THE LINE PASSES THROUGH THE POINTER. From the node, the pointer is `across` dB to the
+      // right and `up` dB above the threshold: the ratio is across ÷ up, which is all a ratio ever
+      // was. On or above the diagonal it is 1:1; at or under the threshold's own level it is as
+      // flat as the device goes. Sideways movement counts as much as vertical — and in a plot this
+      // short it is the sideways movement that has the pixels.
+      d.at = clamp(x - d.dx, G.bend.x, G.R);
+      const across = G.xToDb(d.at) - cp.thresh;
+      const up = G.yToDb(y - d.dy) - cp.thresh;
+      const ratio = up <= 0 ? RATIO_MAX : across <= up ? RATIO_MIN : clamp(across / up, RATIO_MIN, RATIO_MAX);
+      set("ratio", Math.round(ratio * 100) / 100);
+    } else if (d.kind === "knee") {
+      if (cp.limit) return;
+      // The grip is KNEE_GRIP_R0 px outside the knee's own end: take that off, and what is left is
+      // where the knee ends, in dB.
+      const end = G.xToDb(x - d.dx - d.side * KNEE_GRIP_R0);
+      set("knee", r1(clamp(2 * d.side * (end - cp.thresh), 0, KNEE_MAX)));
+    } else {
+      const v = clamp(d.startMakeup + (d.startY - e.clientY) * G.makeup.dbPerPx, MAKEUP_MIN, MAKEUP_MAX);
+      set("makeup", Math.abs(v) < 0.5 ? 0 : r1(v)); // 0 is a detent
     }
   };
 
-  // Which handle the pointer is NEAR — for hover naming and the grow-on-approach affordance.
-  // Deliberately NOT hitTest(): that one has no dead zone (a press anywhere grabs the bend, which
-  // is right for a gesture and wrong for a label — "you are hovering THRESH" 400px from it is a
-  // lie).
-  const near = (e: React.PointerEvent): "bend" | "knee" | "makeup" | "ratio" | null => {
-    const canvas = mainRef.current;
-    const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
-    if (!canvas || !dev) return null;
-    const r = canvas.getBoundingClientRect();
-    const w = r.width,
-      h = r.height;
-    const x = e.clientX - r.left,
-      y = e.clientY - r.top;
-    const isLimit = Math.round(dev.getParam("mode")) === 3;
-    const cp = curveParamsOf(dev);
-    const H = handleGeometry(w, h, cp);
-    // Same order and the same geometry as hitTest — the hover ring must light on whatever a press
-    // would actually grab, or the affordance is a lie.
-    const dKnee = isLimit || !H.knee.shown ? Infinity : Math.hypot(x - H.knee.x, y - H.knee.y);
-    const dBend = Math.hypot(x - H.bend.x, y - H.bend.y);
-    const dMk = Math.hypot(x - H.makeup.x, y - H.makeup.y);
-    const dRatio = isLimit || !H.ratio.shown ? Infinity : Math.hypot(x - H.ratio.x, y - H.ratio.y);
-    if (dRatio < 18 && dRatio <= dBend && dRatio <= dKnee && dRatio <= dMk) return "ratio";
-    if (dKnee < 16 && dKnee <= dBend && dKnee <= dMk) return "knee";
-    if (dMk < 18 && dMk <= dBend) return "makeup";
-    return dBend < 26 ? "bend" : null;
-  };
-
-  // The middle readout zone, written every frame of a gesture. HELD → the live value; HOVERED →
-  // the GESTURE ITSELF, with its axis, because "what does this do and when do I touch it" is a
-  // question you have before you drag, not after.
+  // The readout's middle zone. HELD → the live value; HOVERED → the gesture itself, with its axis,
+  // because "what does this do" is a question you have before you drag, not after.
   const report = () => {
     const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
     if (!dev) return;
-    const isLimit = Math.round(dev.getParam("mode")) === 3;
+    const cp = curveParamsOf(dev);
     const d = drag.current;
-    if (d?.kind === "bend") {
-      setHot(isLimit ? `CEILING ${dev.getParam("ceiling").toFixed(1)} dB` : `THRESH ${dev.getParam("threshold").toFixed(1)} dB`);
-    } else if (d?.kind === "ratio") {
-      setHot(`RATIO ${dev.getParam("ratio").toFixed(1)}:1`);
-    } else if (d?.kind === "knee") {
-      setHot(`KNEE ${dev.getParam("knee").toFixed(1)} dB`);
-    } else if (d?.kind === "makeup") {
-      const m = dev.getParam("makeup");
-      setHot(`MAKEUP ${m > 0 ? "+" : ""}${m.toFixed(1)} dB`);
+    const mode = COMP_MODES[Math.round(dev.getParam("mode"))] ?? "";
+    const signed = (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`;
+    const held = d?.moved ? d.kind : null;
+    if (held === "bend" || held === "ceil") {
+      setHot(cp.limit ? `CEILING ${cp.thresh.toFixed(1)} dB` : `THRESH ${cp.thresh.toFixed(1)} dB`);
+    } else if (held === "ratio") {
+      setHot(`RATIO ${cp.ratio.toFixed(1)}:1`);
+    } else if (held === "knee") {
+      setHot(`KNEE ${cp.knee.toFixed(1)} dB`);
+    } else if (held === "makeup") {
+      setHot(`MAKEUP ${signed(dev.getParam("makeup"))} dB${cp.auto ? `  ·  AUTO ${signed(cp.auto)}` : ""}`);
     } else if (hover.current === "bend") {
-      const m = COMP_MODES[Math.round(dev.getParam("mode"))] ?? "";
-      setHot(isLimit ? `CEILING ⇄  -12 … 0 dB  ·  tap: ${m} → next mode` : `THRESH ⇄ along the curve  ·  tap: ${m} → next mode`);
+      setHot(`${cp.limit ? "CEILING" : "THRESH"} ⇄  ·  tap: ${mode} → next mode`);
     } else if (hover.current === "ratio") {
-      setHot("RATIO ⇅  pull the end down to squash harder");
+      setHot("RATIO  ·  swing the line: down or right squashes harder");
     } else if (hover.current === "knee") {
-      setHot("KNEE  ⇄  soften the corner");
+      setHot("KNEE ⇄  pull apart to soften the corner");
     } else if (hover.current === "makeup") {
-      setHot(isLimit ? "MAKEUP  ⇅  lift the whole output" : `MAKEUP ⇅  ·  tap: auto makeup ${dev.getParam("auto") >= 0.5 ? "ON → off" : "OFF → on"}`);
+      setHot(cp.limit ? "MAKEUP ⇅  drive into the ceiling" : `MAKEUP ⇅  ·  tap: auto ${dev.getParam("auto") >= 0.5 ? "ON → off" : "OFF → on"}`);
     } else {
       setHot(null);
     }
   };
 
+  const CURSOR: Record<string, string> = { bend: "ew-resize", knee: "ew-resize", ratio: "ns-resize", makeup: "ns-resize" };
+  const setHover = (hv: Hover) => {
+    hover.current = hv;
+    if (mainRef.current) mainRef.current.style.cursor = hv ? CURSOR[hv] : "";
+  };
+
   const onDown = (e: React.PointerEvent) => {
-    const d = hitTest(e);
-    if (!d) return;
     const undo = tapUndo.current;
     tapUndo.current = null;
     if (undo && e.timeStamp - undo.at < 320) set(undo.param, undo.prev); // a double-tap: take the tap back
+    const s = scene(e);
+    if (!s) return;
+    const hit = pick(s.G, s.cp, s.x, s.y, e.pointerType === "touch");
     // ★ DOUBLE-TAP RESETS, AND IT IS DETECTED HERE — on POINTERDOWN, the same 320ms rule ValueCell
-    // and the reverb dome already use. It used to hang off onDoubleClick, which is a MOUSE event:
-    // a phone never sends one, so reset simply did not exist on touch. Right-click still resets
-    // too, for the desktop hand that reaches for it.
+    // and the reverb dome use (onDoubleClick is a MOUSE event: a phone never sends one). Right-click
+    // resets too, for the desktop hand that reaches for it.
     if (e.timeStamp - lastTap.current < 320) {
       lastTap.current = 0;
       drag.current = null;
-      resetAt(e);
+      resetAt(hit?.target);
       report();
       return;
     }
     lastTap.current = e.timeStamp;
-    const onHandle = near(e);
-    drag.current = { ...d, moved: false, x0: e.clientX, y0: e.clientY, onHandle };
+    if (!hit) return;
+    drag.current = { ...grab(s, hit, e.clientY), moved: false, x0: e.clientX, y0: e.clientY, tap: hit.on && (hit.target === "bend" || hit.target === "makeup") ? hit.target : null };
+    setHover(hoverOf(hit.target));
     mainRef.current?.setPointerCapture(e.pointerId);
-    // A press out in the plot jumps the bend there at once; a press ON a handle waits to see whether
-    // it is a drag or a tap.
-    if (!onHandle) {
+    // A press on the bare line below the node asks for the threshold there, at once.
+    if (hit.target === "bend" && !hit.on && drag.current.kind === "bend") {
       drag.current.moved = true;
       applyDrag(e);
     }
@@ -821,13 +847,16 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
   const onMove = (e: React.PointerEvent) => {
     const d = drag.current;
     if (d) {
-      if (!d.moved && Math.hypot(e.clientX - (d.x0 ?? 0), e.clientY - (d.y0 ?? 0)) < 4) return report();
+      if (!d.moved && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 4) return;
       d.moved = true;
       applyDrag(e);
-    } else hover.current = near(e);
+    } else {
+      const s = scene(e);
+      setHover(s ? hoverOf(pick(s.G, s.cp, s.x, s.y, e.pointerType === "touch")?.target) : null);
+    }
     report();
   };
-  // The taps: the bend steps the mode, the makeup ring switches auto makeup (a limiter has none).
+  // The taps: the node steps the mode, the makeup cap switches auto makeup (a limiter has none).
   const tapAction = (which: "bend" | "makeup", at: number) => {
     const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
     if (!dev) return;
@@ -842,37 +871,35 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     }
   };
   // ── RESET, the gesture every other control in this rack has: put the handle you are ON back to
-  // its default. Away from all of them it resets the whole curve. A control you can dial but not
-  // undial is a control you experiment with once.
-  //
-  // ★ THE DEFAULTS COME FROM THE DEVICE, not from numbers restated here. They were spelled out as
-  // literals (-18, 4, 6) that happened to match CompFx's registered defs — the kind of agreement
-  // that holds until someone retunes the device and never thinks to look in a canvas for a second
-  // copy. paramDefault IS the device's own considered resting value.
-  const resetAt = (e: React.MouseEvent) => {
+  // its default. Away from all of them it resets the whole curve (not the makeup).
+  // ★ THE DEFAULTS COME FROM THE DEVICE (paramDefault), not from numbers restated here.
+  const resetAt = (target: Target | undefined) => {
     const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
     if (!dev) return;
     const def = (id: string) => dev.paramDefault(id);
+    if (target === "makeup") return set("makeup", def("makeup"));
     if (Math.round(dev.getParam("mode")) === 3) return set("ceiling", def("ceiling"));
-    const which = near(e as unknown as React.PointerEvent);
-    if (which === "makeup") return set("makeup", def("makeup"));
-    if (which === "knee") return set("knee", def("knee"));
-    if (which === "ratio") return set("ratio", def("ratio"));
-    if (which !== "bend") set("knee", def("knee"));
+    if (target === "kneeL" || target === "kneeR") return set("knee", def("knee"));
+    if (target === "ratio") return set("ratio", def("ratio"));
     set("threshold", def("threshold"));
+    if (target === "bend") return;
     set("ratio", def("ratio"));
+    set("knee", def("knee"));
   };
   const onContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
-    resetAt(e);
+    const s = scene(e);
+    if (s) resetAt(pick(s.G, s.cp, s.x, s.y, false)?.target);
   };
 
   const onUp = (e: React.PointerEvent) => {
     const d = drag.current;
-    if (d && !d.moved && (d.onHandle === "bend" || d.onHandle === "makeup")) tapAction(d.onHandle, e.timeStamp);
+    if (d && !d.moved && d.tap) tapAction(d.tap, e.timeStamp);
     drag.current = null;
-    hover.current = null;
-    setHot(null);
+    // A mouse is still over what it just let go of; a finger is not over anything.
+    const s = e.type === "pointerup" && e.pointerType === "mouse" ? scene(e) : null;
+    setHover(s ? hoverOf(pick(s.G, s.cp, s.x, s.y, false)?.target) : null);
+    report();
     try {
       mainRef.current?.releasePointerCapture(e.pointerId);
     } catch {

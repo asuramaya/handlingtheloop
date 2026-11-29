@@ -3,7 +3,7 @@
 > **Status: conceptual plan, nothing built.** metron (`seat:e0209e36`), 2026-11-29,
 > against `worktree-ytclient-watch-roster` @ d9879d9. Core tech is deckard's lane.
 >
-> **v4**, after the operator's full statement of intent. §11 records what changed across
+> **v4**, after the operator's full statement of intent. §12 records what changed across
 > versions and what I got wrong. Citations: htl by file + symbol (the branch is 335
 > commits ahead of `main`; line numbers drift). MPC by printed page of the Standalone OS
 > User Guide v3.10.1.
@@ -231,11 +231,22 @@ problem, on a substrate already serving audio and stems.
 |---|---|
 | **Source music** | **Referenced.** Each device fetches it and extracts **locally**. |
 | **The user's own takes** (voice, resamples of their own arrangement) | **Uploaded to R2, fetched by peers.** Their audio; no third-party exposure. |
-| **Materialized regions** (derived from source music) | **Local cache only. Never shipped.** Each device derives its own from its own fetch. |
+| **Materialized regions** (derived from source music) | **Mostly local**, by economics rather than by rule — see the correction below. |
 
-That third line is what keeps `46f36f97` satisfied: no device ever sends another device
-a piece of someone else's record. Everyone derives independently from a source they
-fetched themselves — which is precisely what htl already does for stems.
+> **★ Correction to an earlier draft of this section.** I wrote that derived third-party
+> audio must *never* leave the device. That was wrong, and it contradicted htl's own
+> practice: **stems are already host-separated and redistributed via R2** — that is the
+> operator's stated architecture and the reason phones can use stems at all. So the
+> posture question was settled by the stems precedent, not by me, and derived audio can
+> travel on the same footing inside the same access control.
+>
+> What actually differs is **reuse**, and that is an economics argument, not a legal
+> one: a stem is *track-level* and reused by everyone who ever loads that track, so
+> shipping it pays for itself many times over. A materialized block is
+> *arrangement-specific* — this region, these stems, this tempo — so its cache-hit rate
+> across users is near zero and shipping it rarely pays. Hence: **stems are the shared
+> derived layer; materialized blocks are local by default, with R2 as an assist for a
+> device that cannot bake them itself.**
 
 **Consistency model:** an arrangement is *strictly* consistent in control data and
 *eventually* consistent in audio. Blocks carry a readiness state. htl already has this
@@ -322,36 +333,137 @@ the thing that makes the audio small, then share it.
 
 ---
 
-## 6. Staged path
+## 6. Building it multiplayer from commit one
 
-Ordered so the operator's worked example is reachable as early as possible.
+> **Operator directive, 2026-11-29:** *"all devices are to be treated as primary, with
+> exception of stem processing due to browser limitations on mobile which will be
+> supported in the future… how to build this from the start so it is possible to
+> maintain a multiplayer real time timeline and playback without breaking?"*
 
-| # | Stage | What becomes possible |
+This retires "desktop-first". Two consequences before anything else:
+
+**Materialization is not stage 6. It is the lane playback path, on every device, from
+the first commit.** A phone cannot hold several source tracks resident, so the baked
+path *is* the phone's path — and if desktop keeps a separate realtime-stretch fast path,
+you have two playback engines that will diverge exactly where it is hardest to debug.
+**One path, all devices.** Desktop's advantage is a bigger cache, nothing more.
+
+**The decks stay realtime everywhere** (they already are). The only capability split in
+the whole design is stem *separation*, which is the operator's stated exception — and
+that split is already absorbed by R2 redistribution, so it never reaches the document.
+
+### The seven invariants you cannot retrofit
+
+Build these into stage 1 even while the UI is single-player. Each is nearly free now and
+expensive-to-impossible later.
+
+**I1 — The document is control data. Audio is never document state.** Already htl's law
+for sets; make it law for arrangements.
+
+**I2 — Every edit is an absolute setpoint on a stably-identified object. Never a delta.**
+Not "move block right one bar" — `block/<id>.startBar = 17`. htl already holds this line
+for intents (`protocol.ts`: every intent is an absolute setpoint *by design*, which is
+exactly what makes `rebuildAt()` possible). Extend it to the arrangement: stable block
+ids, last-writer-wins per field, tombstones for deletes. That is the simplest correct
+CRDT and htl is already most of the way into it.
+
+**I3 — Transport is a function, not a stream.** `position = f(epoch, tempoMap, playing)`
+over the shared clock, computed independently by every device. Nobody is *told* the
+playhead.
+
+> **★ htl already has the hard half of this.** `src/htl/room/clockSync.ts` is a real
+> NTP-style room clock — four-timestamp exchange, `offset = s − (c + rtt/2)`, and the
+> smallest-RTT sample wins because "queueing only ever lengthens a leg, it never
+> shortens one". Ticks are already stamped with **when the value was true** in
+> room-server ms, so a follower computes where the host is *now* rather than comparing
+> against a value of unknown age. A musical timeline is that same mechanism lifted from
+> seconds to bars:beats:ticks. This is the single biggest reason the answer to "can this
+> be multiplayer without breaking" is yes.
+
+**I4 — ★ Readiness must never gate time.** A block whose audio is not ready is
+**silent, and visibly so** — never buffering, never stalling, never waiting. The instant
+one device pauses for audio, devices diverge in *time*, and that is the failure from
+which a real-time timeline does not recover. Precedent exists and should be reused
+rather than reinvented: the broadcast plane already degrades "uncached → graceful
+full-track mix for everyone", and the rack already surfaces `chainIsDeaf`.
+
+**I5 — Capability differences never enter the document.** The document says
+`stems: ["drums"]`. Whether *this* device has that stem is a local availability
+question answered by R2. A phone that cannot separate must still be able to open,
+edit, and play the arrangement — just with some blocks silent until the cache warms.
+This is precisely the operator's stem exception, generalised.
+
+**I6 — Derived audio is content-addressed.**
+`key = hash(sourceId, region, stems, tempo, stretchAlgo, engineVersion)`. This cannot be
+retrofitted cheaply and buys three things at once: cache hits that are reliable rather
+than hopeful; automatic invalidation when the engine changes (the `ENGINE_VERSION`
+problem solved for free at the cache layer); and the *option* to serve a bake from R2
+later without redesigning anything.
+
+**I7 — Edits apply on a bar boundary.** An edit to a block that is currently sounding
+takes effect at the next bar — launch-quantized, exactly as clip launch works. Two
+people editing the same arrangement while it plays then converge **at the same musical
+instant** on every device, with no locking and no mid-block glitch. This is what makes
+"real-time timeline" tractable rather than a distributed-systems research project.
+
+### What this costs in stage 1
+Stable ids, absolute setpoints, LWW + tombstones, a transport computed from
+`clockSync` rather than streamed, content-addressed bake keys, and a readiness state
+that is cosmetic rather than temporal. None of it needs the sync UI to exist. All of it
+is painful to add to a design that assumed otherwise.
+
+### What R2 carries
+The operator's point stands — R2 already absorbs htl's audio bottlenecks, and this layer
+adds one new category rather than a new mechanism:
+
+| | On R2 today | Added |
 |---|---|---|
-| 1 | **Song clock + `when`-scheduled pads** | Pads land *on* the beat. **Note repeat with swing.** Worth shipping even if nothing follows. |
-| 2 | **Blocks own their source** (§3.2) | A grabbed slice plays regardless of what's loaded. Unlocks everything after. |
-| 3 | **Loop range + take recording → auto-overdub** | "Loop the performance." The first moment you are building rather than playing. |
-| 4 | **The arrangement: lanes × bars, blocks, copy/repeat/move/trim** | *Melody from Terra Beppin in one layer, drums from Hard Cocktail over it.* |
-| 5 | **Audio lanes + vocal takes** | *Record a vocal on top.* The worked example is complete here. |
-| 6 | **Materialization** (§5): offline extract + warp to project tempo, IndexedDB cache, budget + eviction, readiness states | Arrangements open on a phone. Steady-state CPU stops growing with lane count. |
-| 7 | **Kit depth + chop-to-pads** (banks, choke, amp envelope; chop by beat/bar/transient/**phrase**) | Building a kit stops being manual. |
-| 8 | **Edit inside a block** (step/grid, velocity, probability, ratchet, TC apply) | "Change the hat on step 7." |
-| 9 | **Multiplayer studio** (score over the existing bus; takes via R2; readiness UI) | Two people build one arrangement. |
-| 10 | **Publish + fork** | Arrangements are forkable scores (+ your own take audio). |
-| 11 | **Render** *(gated)* | Bounce to a file. Last, and gated on licensed sources. |
-
-**Stages 1–5 are the product**; the worked example lands at 5. Stage 2 is the cheap one
-everyone will skip and shouldn't.
-
-**On stage 6's position:** materialization is listed sixth because 1–5 are reachable
-without it on a desktop with two or three source tracks, and shipping something playable
-early is worth more than shipping it scalable. But it is **not optional and not late** —
-it is what makes the layer work on a phone at all, and it is the precondition for stage
-9. If phone support is wanted in the first release, 6 moves ahead of 4.
+| Source audio by `videoId` | ✓ | — |
+| Stems, host-separated | ✓ | — |
+| Global sampler clips by `sampleId` | ✓ | — |
+| **Vocal/resample takes** | — | **new, same shape as a global clip** |
+| Materialized blocks | — | optional assist only (§5, C1) |
 
 ---
 
-## 7. What not to copy
+## 7. Staged path
+
+Reordered for "all devices primary" (§6). Materialization moved from sixth to **second**
+— it is the lane playback path on every device, not a scaling optimization, and the
+earlier ordering quietly assumed a desktop.
+
+**Stage 0 is not a stage — it is a set of rules that applies to every commit below:** the
+seven invariants of §6. Absolute setpoints, stable ids, transport as a function of
+`clockSync`, content-addressed bake keys, readiness that is cosmetic rather than
+temporal, and bar-quantized edit application. They cost almost nothing to honour from
+the start and cannot be added afterwards.
+
+| # | Stage | What becomes possible |
+|---|---|---|
+| 1 | **Song clock + `when`-scheduled pads**, transport computed from `clockSync` | Pads land *on* the beat. **Note repeat with swing.** Worth shipping even if nothing follows — and it is already multiplayer-shaped. |
+| 2 | **Blocks own their source** (§3.2) **+ materialization** (§5): offline extract + warp to project tempo, content-addressed IndexedDB cache, budget and eviction | A grabbed slice plays regardless of what's loaded, on a phone, at rate 1.0. Everything after rests on this. |
+| 3 | **Loop range + take recording → auto-overdub** | "Loop the performance." The first moment you are building rather than playing. |
+| 4 | **The arrangement: lanes × bars, blocks, copy/repeat/move/trim** | *Melody from Terra Beppin in one layer, drums from Hard Cocktail over it.* |
+| 5 | **Audio lanes + vocal takes** (R2, same shape as a global clip) | *Record a vocal on top.* The worked example is complete here. |
+| 6 | **Multiplayer studio** (score over the existing bus; takes via R2; readiness UI) | Two people build one arrangement. Small, because §6 was honoured from stage 1. |
+| 7 | **Kit depth + chop-to-pads** (banks, choke, amp envelope; chop by beat/bar/transient/**phrase**) | Building a kit stops being manual. |
+| 8 | **Edit inside a block** (step/grid, velocity, probability, ratchet, TC apply) | "Change the hat on step 7." |
+| 9 | **Publish + fork** | Arrangements are forkable scores (+ your own take audio). |
+| 10 | **Render** *(gated)* | Bounce to a file. Last, and gated on licensed sources. |
+
+**Stages 1–5 are the product**; the worked example lands at 5, and it lands on a phone
+rather than only on a desktop.
+
+**Why multiplayer is stage 6 and not stage 1.** Not because it is deferred — because by
+stage 5 almost all of it is already done. The score is control data on a bus that
+already carries absolute setpoints; the clock is already shared and already stamped; the
+takes ride the global-clip path. Stage 6 is the UI for a capability the invariants
+granted for free. **The way to not break multiplayer is to obey §6 from commit one, not
+to build multiplayer first.**
+
+---
+
+## 8. What not to copy
 
 - **Keygroup tracks, 8 layers/pad, 1024-sample patches** — ruled out by "no generators".
 - **The arpeggiator's full surface** (patterns, progressions, 19 scales, four modifier
@@ -368,7 +480,7 @@ it is what makes the layer work on a phone at all, and it is the precondition fo
 
 ---
 
-## 8. Where it runs
+## 9. Where it runs
 
 The MPC half is phone-native — a 4×4 pad grid plus transport fits a phone. **The
 arrangement half is the first thing in htl that genuinely may not.** Suggested split:
@@ -382,7 +494,7 @@ consumers.**
 
 ---
 
-## 9. Risks and open tensions
+## 10. Risks and open tensions
 
 **The clock is the whole bet**, and it has no precedent in the codebase to copy.
 
@@ -416,10 +528,10 @@ tempo/grid when their panel is closed (see §3.0).
 
 ---
 
-## 10. Open questions for the operator
+## 11. Open questions for the operator
 
 1. **Reshape the 24 pads into banked kits, or add a separate studio pad set?** I'd
-   reshape — but it touches MIDI learn (§8).
+   reshape — but it touches MIDI learn (§9).
 2. **How much kit?** Choke groups + amp envelope are the minimum for believable drums.
    Filters and LFOs are real scope. Where's the line?
 3. **Does the arrangement have to leave htl as a file?** Stage 9 is the licensing-exposed
@@ -428,7 +540,7 @@ tempo/grid when their panel is closed (see §3.0).
 
 ---
 
-## 11. Version history, and what I got wrong
+## 12. Version history, and what I got wrong
 
 - **v1** — a linear timeline editing the recorded-set log. Its own worst problem: that
   log is a diff stream of intents against mutable engine state, so editing it is surgery.
@@ -457,7 +569,7 @@ never shipped; don't widen `DeckId`; and performing and arranging must be the sa
 
 ---
 
-## 12. The answer
+## 13. The answer
 
 **It is already a DAW wearing a DJ layer.** The operator's own sentence is the finding,
 and the tree agrees: two tempo- and key-independent audio tracks, stems as sub-tracks, a

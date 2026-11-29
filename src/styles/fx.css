@@ -1431,9 +1431,7 @@ body:not(.no-glow) .fx-chip.on {
    .eq-curve-canvas carries the cursor's freq/level in its middle zone now — see EqCurve.tsx.) */
 .eq-curve {
   position: relative;
-  /* The curve is the surplus-absorber inside .eq-pro (which owns --fx-body-h): it fills
-     whatever height is left after the band-edit subrow below. The nodes still control
-     freq/gain/Q by drag; the subrow is the Pro-Q-style numeric companion. */
+  /* The curve fills .eq-pro (which owns --fx-body-h): every control is on its nodes now. */
   flex: 1 1 0;
   min-height: 48px;
   border: 1px solid var(--line);
@@ -1447,66 +1445,12 @@ body:not(.no-glow) .fx-chip.on {
   inset: 0;
   display: block;
 }
-/* Pro-Q-style band-edit subrow: precise numeric cells for the SELECTED node's
-   secondary params (freq / gain / Q-or-resonance), coloured in the band's hue. A fixed
-   short row so the curve keeps the bulk of --fx-body-h. */
-.eq-subrow {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: stretch;
-  gap: 7px;
-  min-height: 0;
-  height: 38px;
-  /* Each cell's ValueCell knob-dot rides on the cell's BOTTOM edge (KnobBorder traces
-     from bottom-centre; dot r=4 + glow ≈ 6px below the box). The subrow is the last
-     child of .eq-pro, which clips at a fixed --fx-body-h (overflow:hidden) — so the
-     dot's lower half was shaved off against the BYPASS/RESET/COPY toolbar. Lift the
-     row off the clip edge so the dot clears (the curve, flex:1, yields the room). */
-  margin-bottom: 6px;
-}
-.eq-subrow .vcell {
-  flex: 1 1 0;
-  min-width: 0;
-}
-/* The EQ's band-edit cells live inside .eq-row too, so the `.eq-row .vcell{height:50px}`
-   foot-row rule was inflating FREQ/GAIN/Q to 50px inside the 38px subrow — they spilled
-   DOWN over the BYPASS/RESET/COPY toolbar. Pin them to the subrow height so they match
-   the MID band chip (which just stretches to it). Higher specificity (0,3,0) beats the
-   50px rule (0,2,0) on every breakpoint. The curve (flex 1 1 0) yields the room. */
-.eq-row .eq-subrow .vcell {
-  height: 100%;
-}
 /* No band selector lives down here: the curve's NODES are the selector. A rail of band chips
    was built and cut — it was a second selector for a job the nodes already do. */
 /* The currently-edited node reads as selected (a brighter ring) so the subrow's
    band is unambiguous. */
 .eq-node.selected::before {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--node) 70%, #fff 30%), 0 0 10px var(--node);
-}
-/* SHAPE is a SWITCH (discrete: bell / lo-shelf / hi-shelf / notch) — it cycles on tap. It sits
-   in the band rail, in the SELECTED band's hue, because it describes that band. Absent
-   entirely for HP/LP, which have no shape to choose. */
-.eq-shape-btn {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 52px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid color-mix(in srgb, var(--band) 45%, transparent);
-  background: color-mix(in srgb, var(--band) 12%, transparent);
-  color: var(--band);
-  cursor: pointer;
-  font-size: 9.5px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  font-variant-numeric: tabular-nums;
-  transition: background 0.1s, border-color 0.1s;
-}
-.eq-shape-btn:hover {
-  border-color: var(--band);
-  background: color-mix(in srgb, var(--band) 22%, transparent);
 }
 /* A draggable band node: a ringed dot in the band's colour, sitting on the curve. */
 /* ★ THE HIT BOX AND THE DOT ARE DIFFERENT THINGS. They used to be the same element, which forces
@@ -3733,14 +3677,10 @@ body:not(.no-glow) .fx-mix-fill::after {
     --eq-dot: 15px;
     --eq-hit: 30px;
   }
-  /* SHAPE stops hogging the band row — the three cells beside it need the width more than it does. */
-  .eq-shape-btn {
-    min-width: 40px;
-    padding: 0 5px;
-    font-size: 8.5px;
-  }
-  .eq-subrow {
-    gap: 5px;
+  /* The node tag stays a thumb-sized target on a phone (its Q is the touch route to width). */
+  .eq-tag {
+    height: 24px;
+    font-size: 10.5px;
   }
   /* The delay's chips CANNOT be allowed to clip: FREEZE was running off the right edge of a phone,
      which made a performance control literally unreachable. The row slides instead — same pattern
@@ -4242,4 +4182,60 @@ body:not(.no-glow) .fx-mix-fill::after {
 .fx-menu-sheet .fx-palette-item {
   min-height: 48px;
   font-size: 16px;
+}
+
+/* ★ THE SELECTED NODE'S TAG (EqCurve): its shape (tap cycles) and width (drag sideways / wheel), in
+   the band's hue, placed beside the node by the draw loop. Replaces the band-edit row that sat under
+   the curve (operator, 2026-11-29: "build the controls into the eq nodes"). */
+.eq-tag {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: stretch;
+  height: 20px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--node) 55%, transparent);
+  background: color-mix(in srgb, var(--surface, #0b0d12) 82%, var(--node) 10%);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--node);
+  white-space: nowrap;
+  touch-action: none;
+}
+.eq-tag-shape,
+.eq-tag-name,
+.eq-tag-q {
+  display: flex;
+  align-items: center;
+  padding: 0 7px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+}
+.eq-tag-shape {
+  cursor: pointer;
+}
+.eq-tag-shape:hover {
+  background: color-mix(in srgb, var(--node) 20%, transparent);
+}
+.eq-tag-q {
+  cursor: ew-resize;
+  border-left: 1px solid color-mix(in srgb, var(--node) 35%, transparent);
+  color: color-mix(in srgb, var(--node) 75%, #fff 25%);
+  user-select: none;
+}
+.eq-tag-q:hover {
+  background: color-mix(in srgb, var(--node) 16%, transparent);
+}
+/* Keyboard focus selects the node (EqCurve onFocus), so the selected ring is the focus ring. */
+.eq-node:focus-visible {
+  outline: none;
 }

@@ -1654,7 +1654,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
         ) : !selDev ? (
           <div className="fx-panel fx-unknown">Loading effects…</div>
         ) : selDev.kind === "eq" ? (
-          <EqCurve deck={deck} id={id} accent={accent} otherDeck={otherDeck} otherAccent={otherAccent} />
+          <EqCurve deck={deck} id={id} accent={accent} otherDeck={otherDeck} otherAccent={otherAccent} locked={locked} />
         ) : selDev.kind === "delay" ? (
           <DelayPanel deck={deck} id={id} slot={cur} accent={accent} />
         ) : selDev.kind === "reverb" ? (

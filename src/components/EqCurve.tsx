@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useEmit } from "../App/spine";
 import type { Deck } from "@htl/audio";
 import { EQ_MIN_DB, EQ_MAX_DB, EQ_OUT_DB, EQ_HP, EQ_LP, EQ_Q_MIN, EQ_Q_MAX, EQ_SHAPE_TYPES, EQ_SHAPE_LABELS, EQ_SHAPE_DEFAULT, qToFrac } from "@htl/audio";
-import { ValueCell } from "./ValueCell";
 import { drawReadout, READOUT_H } from "./Readout";
 import { clamp } from "../util/math";
 import { fmtHz, fmtDb } from "../util/format";
@@ -72,8 +71,19 @@ const NODES: NodeDef[] = [
   { key: "lp", label: "LP", color: "#7dffd6", vert: "q", fMin: EQ_LP.min, fMax: EQ_LP.max, fDefault: EQ_LP.freq, getFreq: (d) => d.eqLpFreq, setFreq: (d, v) => d.setEqLpFreq(v), getGain: () => 0, setGain: () => {}, getQ: (d) => d.eqLpQ, setQ: (d, v) => d.setEqLpQ(v), fParam: "eqLpFreq", qParam: "eqLpQ" },
 ];
 
-// Subrow cell formatter (the Pro-Q-style numeric companion under the curve).
 const fmtQ = (q: number) => q.toFixed(1);
+// ★ THE CONTROLS ARE IN THE NODES (operator, 2026-11-29: "i want these buttons to go away, and somehow
+// build the controls into the eq nodes"). The band-edit row under the curve (SHAPE · FREQ · GAIN · Q)
+// is gone; everything it did is on the node itself:
+//   drag             frequency (x) and gain (y) — below the floor the drag keeps going, down to the
+//                    full cut (EQ_MIN_DB), with the node pinned to the bottom edge
+//   SHIFT + drag     fine: a fifth of the movement
+//   wheel on a node  width (Q) — no modifier needed where the pointer is on a node
+//   the node's tag   the selected node wears a small tag: its SHAPE (tap to cycle, right-click resets)
+//                    and its Q (drag sideways or wheel it; double-click resets) — the touch route
+//   keys             a focused node: ←/→ a semitone, ↑/↓ 0.5 dB, [ / ] width; SHIFT = finer
+//   double-click / right-click   reset the band
+const KILL_PX = 48; // dragging this far below the graph's floor reaches the full cut
 const xFromFreq = (hz: number, w: number) => (Math.log10(hz / F_MIN) / F_SPAN) * w;
 const freqFromX = (x: number, w: number) => F_MIN * Math.pow(10, (x / w) * F_SPAN);
 const yFromDb = (db: number, h: number) => ((DB_TOP - db) / (DB_TOP - DB_BOT)) * h;
@@ -105,9 +115,22 @@ interface EqCurveProps {
   accent: string;
   otherDeck: Deck;
   otherAccent: string;
+  /** Watch-only (a listener in someone's session): the curve is shown, nothing on it moves. */
+  locked?: boolean;
 }
 
-export function EqCurve({ deck, id, accent, otherDeck, otherAccent }: EqCurveProps) {
+/** Does this band's width (Q) do anything right now? A cut always (it is its resonance); a bell or a
+ *  notch yes; a shelf no. */
+function qLive(n: NodeDef, d: Deck): boolean {
+  if (!n.qParam) return false;
+  if (!n.getShape) return true;
+  const t = EQ_SHAPE_TYPES[clamp(Math.round(n.getShape(d)), 0, EQ_SHAPE_TYPES.length - 1)];
+  return t === "peaking" || t === "notch";
+}
+
+export function EqCurve({ deck, id, accent, otherDeck, otherAccent, locked = false }: EqCurveProps) {
+  const lockedRef = useRef(locked);
+  lockedRef.current = locked;
   const emit = useEmit();
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -128,9 +151,13 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent }: EqCurvePro
   const dirty = useRef(true);
   const eqSig = useRef(0); // cheap signature of the EQ params → redraw when it changes (e.g. a MIDI knob while paused)
   // active gesture on a node: a drag (sweep).
-  const drag = useRef<{ i: number } | null>(null);
+  // vx/vy: the VIRTUAL pointer (client px) the node follows — it moves a fifth as far while SHIFT is
+  // held, so a fine adjustment never jumps when SHIFT goes down or up. px/py: the real one, last seen.
+  const drag = useRef<{ i: number; vx: number; vy: number; px: number; py: number } | null>(null);
+  const tagRef = useRef<HTMLDivElement>(null); // the selected node's tag (shape + Q)
+  const tagLast = useRef("");
   const outDrag = useRef(false); // dragging the output baseline
-  const [sel, setSel] = useState(2); // band whose numeric subrow is shown (default MID)
+  const [sel, setSel] = useState(2); // the band whose tag is shown (default MID)
   // The rAF draw loop is created once (deps: deck/accent), so it would close over the FIRST `sel`
   // forever — the resonance rail drew for whatever band happened to be selected at mount. Mirror it
   // in a ref: the loop is imperative, so it must read live values, not render-time snapshots.
@@ -191,29 +218,40 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent }: EqCurvePro
     const wrap = wrapRef.current;
     if (!wrap) return;
     const onWheel = (e: WheelEvent) => {
-      if (!e.shiftKey) return; // plain wheel scrolls as usual
+      if (lockedRef.current) return;
+      // Over a node (or the selected node's tag) the wheel IS that node's width. Elsewhere on the
+      // curve plain wheel still scrolls the page, and SHIFT+wheel reaches the nearest band.
+      const t = e.target as HTMLElement | null;
+      const onNode = t?.closest<HTMLElement>("[data-eq-node]");
+      const onTag = !!t?.closest(".eq-tag");
+      if (!onNode && !onTag && !e.shiftKey) return;
       const { w } = size.current;
       if (w === 0) return;
       const delta = e.deltaY || e.deltaX;
       if (!delta) return;
-      const rect = wrap.getBoundingClientRect();
-      const hz = freqFromX(clamp(e.clientX - rect.left, 0, w), w);
       let best: NodeDef | null = null;
-      let bestD = Infinity;
-      for (const n of NODES) {
-        if (!n.qParam) continue;
-        const d = Math.abs(Math.log(n.getFreq(deck)) - Math.log(hz));
-        if (d < bestD) {
-          bestD = d;
-          best = n;
+      if (onNode) best = NODES[Number(onNode.dataset.eqNode)] ?? null;
+      else if (onTag) best = NODES[selRef.current] ?? null;
+      else {
+        const rect = wrap.getBoundingClientRect();
+        const hz = freqFromX(clamp(e.clientX - rect.left, 0, w), w);
+        let bestD = Infinity;
+        for (const n of NODES) {
+          if (!n.qParam) continue;
+          const d = Math.abs(Math.log(n.getFreq(deck)) - Math.log(hz));
+          if (d < bestD) {
+            bestD = d;
+            best = n;
+          }
         }
       }
-      if (!best || !best.qParam) return;
+      if (!best || !best.qParam || !qLive(best, deck)) return;
       e.preventDefault();
       const q = clamp(best.getQ(deck) * (delta < 0 ? 1.12 : 0.89), EQ_Q_MIN, EQ_Q_MAX);
       best.setQ(deck, q);
       emit({ kind: "control", deck: id, param: best.qParam, value: q });
       dirty.current = true;
+      bumpNow();
     };
     wrap.addEventListener("wheel", onWheel, { passive: false });
     return () => wrap.removeEventListener("wheel", onWheel);
@@ -223,7 +261,7 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent }: EqCurvePro
   useEffect(() => {
     let raf = 0;
     const eqSigOf = () =>
-      deck.eqLow + deck.eqMid * 7 + deck.eqHigh * 13 + deck.eqLowFreq + deck.eqMidFreq * 3 + deck.eqHighFreq * 5 + deck.eqMidQ * 17 + deck.eqHpFreq + deck.eqLpFreq + deck.eqOut * 23 + (deck.eqBypassed ? 1e6 : 0);
+      deck.eqLow + deck.eqMid * 7 + deck.eqHigh * 13 + deck.eqLowFreq + deck.eqMidFreq * 3 + deck.eqHighFreq * 5 + deck.eqMidQ * 17 + deck.eqLowQ * 19 + deck.eqHighQ * 29 + deck.eqHpQ * 31 + deck.eqLpQ * 37 + deck.eqLowShape * 41 + deck.eqMidShape * 43 + deck.eqHighShape * 47 + deck.eqHpFreq + deck.eqLpFreq + deck.eqOut * 23 + (deck.eqBypassed ? 1e6 : 0);
     // ★ THE CURVE ONLY CHANGES WHEN THE EQ DOES. While either deck plays this panel redraws every
     // frame for the live spectrum, and it used to re-ask the filter chain for its whole frequency
     // response (getFrequencyResponse per pixel column, every filter) on each of those frames: the
@@ -455,7 +493,7 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent }: EqCurvePro
       }
 
       // reposition node dots to match the live filter (only when the filter or the box moved)
-      const dk = `${sigNow}:${w}:${h}`;
+      const dk = `${sigNow}:${w}:${h}:${selRef.current}`;
       if (dk === dotsKey) return;
       dotsKey = dk;
       for (let i = 0; i < NODES.length; i++) {
@@ -469,7 +507,26 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent }: EqCurvePro
         // offset by the trim), and a node that didn't would float off the curve it's meant to be
         // sitting on the moment you moved the baseline. The cut nodes (HP/LP) are on the Q axis,
         // not the dB axis, so the trim doesn't move them.
-        el.style.top = `${READOUT_H + (n.vert === "gain" ? yFromDb(n.getGain(deck) + deck.eqOut, h) : yFromQ(n.getQ(deck), h, yFromDb(deck.eqOut, h)))}px`;
+        // A gain past the graph's floor (the kill range) pins to the bottom edge rather than leaving it.
+        const ny = n.vert === "gain" ? clamp(yFromDb(n.getGain(deck) + deck.eqOut, h), 0, h - 6) : yFromQ(n.getQ(deck), h, yFromDb(deck.eqOut, h));
+        el.style.top = `${READOUT_H + ny}px`;
+        // The selected node's tag sits just above it — below it when the node is near the top.
+        if (i === selRef.current) {
+          const tag = tagRef.current;
+          if (tag) {
+            const tw = tag.offsetWidth || 60;
+            const nx = clamp(xFromFreq(n.getFreq(deck), w), 11, w - 11);
+            const left = clamp(nx - tw / 2, 4, w - tw - 4);
+            const above = ny > 34;
+            const top = READOUT_H + (above ? ny - 34 : ny + 16);
+            const key = `${left}:${top}`;
+            if (key !== tagLast.current) {
+              tag.style.left = `${left}px`;
+              tag.style.top = `${top}px`;
+              tagLast.current = key;
+            }
+          }
+        }
       }
     };
     raf = requestAnimationFrame(tick);
@@ -487,13 +544,15 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent }: EqCurvePro
     const rect = wrap.getBoundingClientRect();
     const { w, vh: h } = size.current;
     const y = clientY - rect.top - READOUT_H; // the graph starts below the readout strip
-    const hz = clamp(freqFromX(clientX - rect.left, w), n.fMin, n.fMax);
+    const hz = clamp(freqFromX(clamp(clientX - rect.left, 0, w), w), n.fMin, n.fMax);
     n.setFreq(deck, hz);
     emit({ kind: "control", deck: id, param: n.fParam, value: n.getFreq(deck) });
     if (n.vert === "gain" && n.gParam) {
       // The node is drawn relative to the output baseline, so read its drag back relative to it
       // too — otherwise, with the trim off zero, the dot jumps out from under the cursor.
-      const db = clamp(dbFromY(y, h) - deck.eqOut, DB_BOT, EQ_MAX_DB);
+      // Past the floor the drag keeps going: KILL_PX more pixels reach the full cut (EQ_MIN_DB).
+      const floor = DB_BOT - deck.eqOut;
+      const db = y <= h ? clamp(dbFromY(y, h) - deck.eqOut, floor, EQ_MAX_DB) : clamp(floor - ((y - h) / KILL_PX) * (floor - EQ_MIN_DB), EQ_MIN_DB, floor);
       n.setGain(deck, db);
       emit({ kind: "control", deck: id, param: n.gParam, value: n.getGain(deck) });
     } else if (n.vert === "q" && n.qParam) {
@@ -520,6 +579,7 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent }: EqCurvePro
     // both written imperatively in the rAF tick, so an OUT drag is already live.
   };
   const resetOut = () => {
+    if (locked) return;
     deck.setEqOut(0);
     emit({ kind: "control", deck: id, param: "eqOut", value: 0 });
     dirty.current = true;
@@ -545,14 +605,21 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent }: EqCurvePro
     }
     const g = drag.current;
     if (!g) return;
-    applyDrag(NODES[g.i], e.clientX, e.clientY);
+    const k = e.shiftKey ? 0.2 : 1; // SHIFT = fine
+    g.vx += (e.clientX - g.px) * k;
+    g.vy += (e.clientY - g.py) * k;
+    g.px = e.clientX;
+    g.py = e.clientY;
+    applyDrag(NODES[g.i], g.vx, g.vy);
   };
 
   const startDrag = (i: number, e: React.PointerEvent) => {
     e.preventDefault();
+    setSel(i);
+    if (locked) return;
     (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
-    drag.current = { i };
-    setSel(i); // touching a node selects its band for the numeric subrow
+    drag.current = { i, vx: e.clientX, vy: e.clientY, px: e.clientX, py: e.clientY };
+    setSel(i); // touching a node selects it: its tag (shape, width) moves to it
   };
   const endDrag = (e: React.PointerEvent) => {
     if (outDrag.current) {
@@ -570,7 +637,32 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent }: EqCurvePro
     dirty.current = true;
   };
 
+  // Arrow keys on a focused node: a semitone / half a dB / a width step; SHIFT is finer.
+  const nudge = (n: NodeDef, e: React.KeyboardEvent) => {
+    if (locked) return;
+    const fine = e.shiftKey;
+    let handled = true;
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      const st = Math.pow(2, (fine ? 0.25 : 1) / 12) ** (e.key === "ArrowRight" ? 1 : -1);
+      n.setFreq(deck, clamp(n.getFreq(deck) * st, n.fMin, n.fMax));
+      emit({ kind: "control", deck: id, param: n.fParam, value: n.getFreq(deck) });
+    } else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && n.vert === "gain" && n.gParam) {
+      const d = (fine ? 0.1 : 0.5) * (e.key === "ArrowUp" ? 1 : -1);
+      n.setGain(deck, clamp(n.getGain(deck) + d, EQ_MIN_DB, EQ_MAX_DB));
+      emit({ kind: "control", deck: id, param: n.gParam, value: n.getGain(deck) });
+    } else if ((e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "[" || e.key === "]") && n.qParam && qLive(n, deck)) {
+      const up = e.key === "ArrowUp" || e.key === "]";
+      n.setQ(deck, clamp(n.getQ(deck) * (fine ? 1.03 : 1.12) ** (up ? 1 : -1), EQ_Q_MIN, EQ_Q_MAX));
+      emit({ kind: "control", deck: id, param: n.qParam, value: n.getQ(deck) });
+    } else handled = false;
+    if (!handled) return;
+    e.preventDefault();
+    dirty.current = true;
+    bumpNow();
+  };
+
   const resetNode = (n: NodeDef) => {
+    if (locked) return;
     n.setFreq(deck, n.fDefault);
     emit({ kind: "control", deck: id, param: n.fParam, value: n.getFreq(deck) });
     if (n.vert === "gain" && n.gParam) {
@@ -607,7 +699,7 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent }: EqCurvePro
           ref={outRef}
           className="eq-out"
           onPointerDown={(e) => {
-            if (e.button !== 0) return;
+            if (e.button !== 0 || locked) return;
             e.preventDefault();
             (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
             outDrag.current = true;
@@ -635,8 +727,12 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent }: EqCurvePro
             ref={(el) => {
               handleRefs.current[i] = el;
             }}
+            data-eq-node={i}
             className={`eq-node ${n.vert === "q" ? "cut" : ""} ${i === sel ? "selected" : ""}`}
-            title={`${n.label} · ${Math.round(n.getFreq(deck))} Hz${n.vert === "gain" ? ` · ${n.getGain(deck) > 0 ? "+" : ""}${n.getGain(deck).toFixed(1)} dB` : ` · Q ${n.getQ(deck).toFixed(1)}`} — right-click to reset`}
+            aria-label={`${n.label} band`}
+            title={`${n.label} · ${fmtHz(n.getFreq(deck))} Hz${n.vert === "gain" ? ` · ${fmtDb(n.getGain(deck))} dB` : ` · Q ${fmtQ(n.getQ(deck))}`}\nDrag: ${n.vert === "gain" ? "frequency / gain" : "cutoff / resonance"} · SHIFT fine${qLive(n, deck) && n.vert === "gain" ? " · wheel: width" : ""}\nDouble-click: reset`}
+            onFocus={() => setSel(i)}
+            onKeyDown={(e) => nudge(n, e)}
             style={{ ["--node" as string]: n.color } as CSSProperties}
             onPointerDown={(e) => startDrag(i, e)}
             onDoubleClick={() => resetNode(n)}
@@ -646,103 +742,90 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent }: EqCurvePro
             }}
           />
         ))}
+        {/* THE SELECTED NODE'S TAG — what the band-edit row used to hold that a drag cannot say:
+            its SHAPE (tap cycles bell / lo-shelf / hi-shelf / notch, right-click resets) and its
+            WIDTH (drag sideways or wheel; double-click resets). Placed beside the node in the rAF
+            tick. A cut (HP/LP) has neither — its resonance IS its vertical — so it wears its name. */}
+        {(() => {
+          const n = NODES[clamp(sel, 0, NODES.length - 1)];
+          const shapeIdx = n.getShape ? clamp(Math.round(n.getShape(deck)), 0, EQ_SHAPE_LABELS.length - 1) : -1;
+          const showQ = qLive(n, deck) && n.vert === "gain";
+          const qReset = n.key === "mid" ? 0.9 : 1;
+          const setQ = (q: number) => {
+            if (locked) return;
+            n.setQ(deck, clamp(q, EQ_Q_MIN, EQ_Q_MAX));
+            if (n.qParam) emit({ kind: "control", deck: id, param: n.qParam, value: n.getQ(deck) });
+            dirty.current = true;
+            bumpNow();
+          };
+          return (
+            <div ref={tagRef} className="eq-tag" style={{ ["--node" as string]: n.color } as CSSProperties}>
+              {n.sParam && n.getShape && n.setShape ? (
+                <button
+                  className="eq-tag-shape"
+                  title="Shape — tap to cycle bell / lo-shelf / hi-shelf / notch · right-click resets"
+                  disabled={locked}
+                  onClick={() => {
+                    if (locked) return;
+                    n.setShape!(deck, (shapeIdx + 1) % EQ_SHAPE_TYPES.length);
+                    emit({ kind: "control", deck: id, param: n.sParam!, value: n.getShape!(deck) });
+                    dirty.current = true;
+                    bump((x) => x + 1);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    if (locked) return;
+                    n.setShape!(deck, n.sDefault ?? 0);
+                    emit({ kind: "control", deck: id, param: n.sParam!, value: n.getShape!(deck) });
+                    dirty.current = true;
+                    bump((x) => x + 1);
+                  }}
+                >
+                  {EQ_SHAPE_LABELS[shapeIdx]}
+                </button>
+              ) : (
+                <span className="eq-tag-name">{n.label}</span>
+              )}
+              {showQ && (
+                <span
+                  className="eq-tag-q"
+                  role="slider"
+                  aria-label={`${n.label} width`}
+                  aria-valuemin={EQ_Q_MIN}
+                  aria-valuemax={EQ_Q_MAX}
+                  aria-valuenow={n.getQ(deck)}
+                  title="Width (Q) — drag sideways or wheel · double-click resets"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (locked) return;
+                    const el = e.currentTarget;
+                    el.setPointerCapture?.(e.pointerId);
+                    let px = e.clientX;
+                    const move = (ev: PointerEvent) => {
+                      const k = ev.shiftKey ? 0.2 : 1;
+                      setQ(n.getQ(deck) * Math.pow(2, ((ev.clientX - px) * k) / 60)); // 60 px per doubling
+                      px = ev.clientX;
+                    };
+                    const up = () => {
+                      el.removeEventListener("pointermove", move);
+                      el.removeEventListener("pointerup", up);
+                      el.removeEventListener("pointercancel", up);
+                    };
+                    el.addEventListener("pointermove", move);
+                    el.addEventListener("pointerup", up);
+                    el.addEventListener("pointercancel", up);
+                  }}
+                  onDoubleClick={() => setQ(qReset)}
+                >
+                  Q {fmtQ(n.getQ(deck))}
+                </span>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
-      {/* The band-edit row, for the SELECTED node — the node you last touched ON THE CURVE. The
-          nodes ARE the selector; there is deliberately no second one down here (a band rail was
-          tried and cut as redundant). What's left is only what the selection reassigns:
-          (1) SHAPE leads the row, in the band's hue — it isn't a value, it's what the other cells
-              MEAN, and its colour is how the row says whose values these are.
-          (2) Cells appear and disappear with the shape instead of greying out. A shelf has no Q,
-              a notch has no gain — an inert-but-present cell eats width and makes you read a
-              label to find out it's dead. What's on screen is what's live.
-          Freq/gain/Q stay drag-able on the curve; these are the numeric companion (and a harder
-          kill / finer Q than the 2D drag allows). They emit the same `control` intents as the
-          nodes, so session-sync + MIDI converge 1:1. */}
-      {(() => {
-        const n = NODES[clamp(sel, 0, NODES.length - 1)];
-        const commit = (param: NonNullable<NodeDef["fParam"] | NodeDef["gParam"] | NodeDef["qParam"] | NodeDef["sParam"]>, getNow: () => number) => {
-          emit({ kind: "control", deck: id, param, value: getNow() });
-          dirty.current = true;
-          bump((x) => x + 1);
-        };
-        const qReset = n.key === "mid" ? 0.9 : n.key === "hp" ? EQ_HP.q : n.key === "lp" ? EQ_LP.q : 1;
-        const shapeType = n.getShape ? EQ_SHAPE_TYPES[clamp(Math.round(n.getShape(deck)), 0, EQ_SHAPE_TYPES.length - 1)] : null;
-        // A shelf's Q is meaningless; a notch's gain is meaningless. Don't render them.
-        const showQ = !!n.qParam && (shapeType == null || shapeType === "peaking" || shapeType === "notch");
-        const showGain = !!n.gParam && shapeType !== "notch";
-        return (
-          <div className="eq-subrow" style={{ ["--band" as string]: n.color } as CSSProperties}>
-            {/* SHAPE — what the band IS, so it leads the row rather than sitting out among the
-                band's values. Carries the band's hue, which is also how the row says WHOSE values
-                these are. Absent for HP/LP, which have no shape to choose. */}
-            {n.sParam && n.getShape && n.setShape && (
-              <button
-                className="eq-shape-btn"
-                title={`${n.label} band shape — tap to cycle bell / lo-shelf / hi-shelf / notch · right-click resets`}
-                onClick={() => {
-                  const next = (Math.round(n.getShape!(deck)) + 1) % EQ_SHAPE_TYPES.length;
-                  n.setShape!(deck, next);
-                  commit(n.sParam!, () => n.getShape!(deck));
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  n.setShape!(deck, n.sDefault ?? 0);
-                  commit(n.sParam!, () => n.getShape!(deck));
-                }}
-              >
-                {EQ_SHAPE_LABELS[clamp(Math.round(n.getShape(deck)), 0, EQ_SHAPE_LABELS.length - 1)]}
-              </button>
-            )}
-            <ValueCell
-              label="FREQ"
-              value={n.getFreq(deck)}
-              min={n.fMin}
-              max={n.fMax}
-              step={1}
-              reset={n.fDefault}
-              format={fmtHz}
-              onChange={(v) => {
-                n.setFreq(deck, v);
-                commit(n.fParam, () => n.getFreq(deck));
-              }}
-            />
-            {showGain && (
-              <ValueCell
-                label="GAIN"
-                value={n.getGain(deck)}
-                min={EQ_MIN_DB}
-                max={EQ_MAX_DB}
-                step={0.5}
-                pivot={0}
-                format={fmtDb}
-                onChange={(v) => {
-                  n.setGain(deck, v);
-                  commit(n.gParam!, () => n.getGain(deck));
-                }}
-              />
-            )}
-            {showQ && (
-              <ValueCell
-                label={n.sParam ? "Q" : "RES"}
-                value={n.getQ(deck)}
-                min={EQ_Q_MIN}
-                max={EQ_Q_MAX}
-                step={0.1}
-                reset={qReset}
-                format={fmtQ}
-                onChange={(v) => {
-                  n.setQ(deck, v);
-                  commit(n.qParam!, () => n.getQ(deck));
-                }}
-              />
-            )}
-            {/* No OUT cell, and no wet/dry: neither is a property of the selected BAND. OUT is
-                now the draggable baseline on the graph (it always WAS the graph's zero — the
-                curve is drawn sitting on it); wet/dry lives in the shared device foot. */}
-          </div>
-        );
-      })()}
     </div>
   );
 }

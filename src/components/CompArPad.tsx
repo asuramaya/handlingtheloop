@@ -24,11 +24,18 @@ const ATTACK_MIN = 0.02,
   ATTACK_MAX = 100;
 const RELEASE_MIN = 20,
   RELEASE_MAX = 3000;
+// ★ LOOKAHEAD IS THE PAD'S FLOOR (operator, 2026-11-29: the foot strip goes; "make it more like the
+// eq where the ux and interaction is all part of the design"). It is a time too — how early the
+// detector hears the peak — so it lives with attack and release: a slim strip along the pad's bottom,
+// 0 (off) at the left to 10 ms at the right. Drag along it; double-tap it for off.
+const LOOK_H = 12;
+const LOOK_MAX = 10; // CompFx clamps lookahead to 0..10 ms
 
 export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const dragging = useRef(false);
+  const dragging = useRef<null | "ar" | "look">(null);
   const lastTap = useRef(0); // double-tap / double-click reset — see onDown
+  const hoverLook = useRef(false);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -55,7 +62,7 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
 
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const w = box.w;
-      const h = box.h;
+      let h = box.h;
       if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
         canvas.width = Math.round(w * dpr);
         canvas.height = Math.round(h * dpr);
@@ -65,7 +72,29 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
 
       const attack = dev.getParam("attack");
       const release = dev.getParam("release");
-      const hot = dragging.current;
+      const hot = dragging.current === "ar";
+      const look = dev.getParam("lookahead");
+      // The XY pad is the area above the lookahead strip.
+      const fullH = h;
+      {
+        const ly = fullH - LOOK_H;
+        ctx.fillStyle = "rgba(255,255,255,0.04)";
+        ctx.fillRect(0, ly, w, LOOK_H);
+        ctx.fillStyle = "rgba(255,255,255,0.10)";
+        ctx.fillRect(0, ly, w, 1);
+        const lx = (clamp(look, 0, LOOK_MAX) / LOOK_MAX) * w;
+        if (look > 0) {
+          ctx.fillStyle = `color-mix(in srgb, ${accent} ${dragging.current === "look" ? 60 : 38}%, transparent)`;
+          ctx.fillRect(0, ly + 1, lx, LOOK_H - 1);
+        }
+        ctx.fillStyle = look > 0 ? "rgba(255,255,255,0.85)" : "rgba(255,255,255,0.32)";
+        ctx.font = "700 8px ui-sans-serif, system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(look > 0 ? `LOOK ${Number.isInteger(look) ? look : look.toFixed(1)}ms` : "LOOK OFF", w / 2, ly + LOOK_H / 2 + 0.5);
+        ctx.textBaseline = "alphabetic";
+      }
+      h = fullH - LOOK_H;
 
       // crosshair guides to the live point — cheap, and it's what makes an X/Y pad read as two
       // independent axes instead of one dot floating in a box.
@@ -130,12 +159,22 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
     };
   }, [deck, slot, accent]);
 
+  const inLook = (e: React.PointerEvent) => {
+    const r = canvasRef.current?.getBoundingClientRect();
+    return !!r && e.clientY - r.top >= r.height - LOOK_H;
+  };
   const apply = (e: React.PointerEvent) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const r = canvas.getBoundingClientRect();
     const fx = (e.clientX - r.left) / r.width;
-    const fy = 1 - (e.clientY - r.top) / r.height;
+    if (dragging.current === "look") {
+      // Off below a hair, then tenths of a ms — fine enough to place, coarse enough to read.
+      const ms = clamp(fx, 0, 1) * LOOK_MAX;
+      set("lookahead", ms < 0.3 ? 0 : Math.round(ms * 10) / 10);
+      return;
+    }
+    const fy = 1 - (e.clientY - r.top) / Math.max(1, r.height - LOOK_H);
     set("attack", logMap(fx, ATTACK_MIN, ATTACK_MAX));
     set("release", logMap(fy, RELEASE_MIN, RELEASE_MAX));
   };
@@ -144,7 +183,11 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
   const report = () => {
     const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
     if (!dev) return setHot(null);
-    if (!dragging.current) return setHot("ATTACK ⇄   ·   RELEASE ⇅");
+    if (dragging.current === "look") {
+      const l = dev.getParam("lookahead");
+      return setHot(l > 0 ? `LOOKAHEAD ${l.toFixed(1)} ms` : "LOOKAHEAD OFF");
+    }
+    if (!dragging.current) return setHot(hoverLook.current ? "LOOKAHEAD ⇄  ·  the detector hears the peak early" : "ATTACK ⇄   ·   RELEASE ⇅");
     const a = dev.getParam("attack"),
       r = dev.getParam("release");
     setHot(`ATK ${a < 1 ? `${(a * 1000).toFixed(0)}µs` : `${a.toFixed(1)}ms`}  ·  REL ${r >= 1000 ? `${(r / 1000).toFixed(2)}s` : `${r.toFixed(0)}ms`}`);
@@ -157,23 +200,25 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
     // only draggable surface in the rack that offered no way back except by hand.
     if (e.timeStamp - lastTap.current < 320) {
       lastTap.current = 0;
-      dragging.current = false;
-      reset();
+      dragging.current = null;
+      if (inLook(e)) set("lookahead", 0);
+      else reset();
       report();
       return;
     }
     lastTap.current = e.timeStamp;
-    dragging.current = true;
+    dragging.current = inLook(e) ? "look" : "ar";
     canvasRef.current?.setPointerCapture(e.pointerId);
     apply(e);
     report();
   };
   const onMove = (e: React.PointerEvent) => {
+    hoverLook.current = inLook(e);
     if (dragging.current) apply(e);
     report();
   };
   const onUp = (e: React.PointerEvent) => {
-    dragging.current = false;
+    dragging.current = null;
     setHot(null);
     try {
       canvasRef.current?.releasePointerCapture(e.pointerId);

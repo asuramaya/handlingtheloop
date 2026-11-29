@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { watchBox } from "./canvasBox";
-import type { Deck, CompFx } from "@htl/audio";
+import { COMP_MODES, type Deck, type CompFx } from "@htl/audio";
 
 // The compressor's instrument — a transfer curve you GRAB (drag the bend for threshold+ratio,
 // drag the knee to round it), not a row of number cells describing one.
@@ -219,12 +219,68 @@ function transfer(inDb: number, thresh: number, ratio: number, knee: number): nu
   return inDb - (slope * (inDb - kneeLo) * t) / 2;
 }
 
-type DragState = { kind: "bend"; startY: number; startRatio: number } | { kind: "knee"; startX: number; startKnee: number } | { kind: "makeup"; startY: number; startMakeup: number };
+type DragState = ({ kind: "bend"; startY: number; startRatio: number } | { kind: "knee"; startX: number; startKnee: number } | { kind: "makeup"; startY: number; startMakeup: number }) & {
+  // A press ON a handle that never moves is a TAP (the bend's tap steps the mode, the makeup's
+  // switches auto makeup); `onHandle` says which handle the press landed on, null for a press out in
+  // the plot, which grabs the bend and jumps it there at once.
+  moved?: boolean;
+  x0?: number;
+  y0?: number;
+  onHandle?: "bend" | "knee" | "makeup" | null;
+};
+
+// ★ THE MODE LIVES IN THE BEND (operator, 2026-11-29: "remove this strip somehow and make it more like
+// the eq where the ux and interaction is all part of the design"). The foot strip's MODE cycler is
+// gone: the threshold handle wears the mode as a glyph — GLUE a soft S, FET a spark, OPTO a lamp,
+// LIMIT a wall — and a tap on it steps to the next. AUTO makeup is the makeup ring's own tap.
+function drawModeGlyph(ctx: CanvasRenderingContext2D, mode: number, x: number, y: number, r: number, color: string) {
+  const s = r * 0.62;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = Math.max(1.2, r * 0.17);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  if (mode === 0) {
+    // GLUE: a soft S — slow, smooth gain riding
+    ctx.moveTo(-s, s * 0.6);
+    ctx.bezierCurveTo(-s * 0.2, s * 0.6, s * 0.2, -s * 0.6, s, -s * 0.6);
+    ctx.stroke();
+  } else if (mode === 1) {
+    // FET: a spark — it grabs
+    ctx.moveTo(s * 0.25, -s);
+    ctx.lineTo(-s * 0.45, s * 0.1);
+    ctx.lineTo(s * 0.35, s * 0.1);
+    ctx.lineTo(-s * 0.25, s);
+    ctx.stroke();
+  } else if (mode === 2) {
+    // OPTO: a lamp — the light cell
+    ctx.arc(0, 0, s * 0.62, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, s * 0.62, Math.PI / 2, (Math.PI * 3) / 2);
+    ctx.fill();
+  } else {
+    // LIMIT: rises, then a wall it never crosses
+    ctx.moveTo(-s, s * 0.8);
+    ctx.lineTo(-s * 0.1, -s * 0.35);
+    ctx.lineTo(s, -s * 0.35);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-s, -s * 0.85);
+    ctx.lineTo(s, -s * 0.85);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
 
 export function CompViz({ deck, slot, accent, set, setHot, left, children }: CompVizProps) {
   const mainRef = useRef<HTMLCanvasElement>(null);
   const drag = useRef<DragState | null>(null);
   const lastTap = useRef(0); // double-tap / double-click reset — see onDown
+  const tapTimer = useRef(0); // a single tap's action waits out the double-tap window
   const hover = useRef<"bend" | "knee" | "makeup" | null>(null);
 
   useEffect(() => {
@@ -475,18 +531,20 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
 
       // bend handle — threshold + ratio, or (in LIMIT) the ceiling alone
       const bp = H.bend;
+      const bodyR = bendOn ? 9 : 8;
       ctx.beginPath();
-      ctx.arc(bp.x, bp.y, bendOn ? 6.5 : 5.5, 0, Math.PI * 2);
+      ctx.arc(bp.x, bp.y, bodyR, 0, Math.PI * 2);
       ctx.fillStyle = accent;
       ctx.fill();
       ctx.beginPath();
-      ctx.arc(bp.x, bp.y, bendOn ? 10 : 8.5, 0, Math.PI * 2);
+      ctx.arc(bp.x, bp.y, bodyR + 3.5, 0, Math.PI * 2);
       ctx.strokeStyle = accent;
       ctx.lineWidth = bendOn ? 1.6 : 1;
       ctx.stroke();
+      drawModeGlyph(ctx, Math.round(dev.getParam("mode")), bp.x, bp.y, bodyR, "#07090c");
       if (nameIt(bendOn)) {
         ctx.fillStyle = bendOn ? "#fff" : `color-mix(in srgb, ${accent} 70%, transparent)`;
-        ctx.fillText(isLimit ? "CEILING" : "THRESH", clamp(bp.x, PAD.l + 18, w - PAD.r - 18), labelY(bp.y, bendOn ? 10 : 8.5, PAD.t, plotBottom, "below"));
+        ctx.fillText(isLimit ? "CEILING" : "THRESH", clamp(bp.x, PAD.l + 18, w - PAD.r - 18), labelY(bp.y, bodyR + 3.5, PAD.t, plotBottom, "below"));
       }
 
       // ── MAKEUP, on the end of the curve it moves. The quietest of the three on purpose: THRESH
@@ -495,8 +553,23 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       // the rule the other two now borrow when they get crowded.
       {
         const mp = H.makeup;
+        const autoOn = !isLimit && dev.getParam("auto") >= 0.5;
+        const mr = autoOn ? (mkOn ? 7.5 : 6.5) : mkOn ? 6 : 4.5;
         ctx.beginPath();
-        ctx.arc(mp.x, mp.y, mkOn ? 6 : 4.5, 0, Math.PI * 2);
+        ctx.arc(mp.x, mp.y, mr, 0, Math.PI * 2);
+        if (autoOn) {
+          // AUTO makeup on: a filled ring with an A — the gain this end is lifted by is the device's
+          // own estimate, and a tap hands it back to you.
+          ctx.fillStyle = `color-mix(in srgb, ${accent} 80%, transparent)`;
+          ctx.fill();
+          ctx.fillStyle = "#07090c";
+          ctx.font = `800 ${Math.round(mr * 1.25)}px ui-sans-serif, system-ui, sans-serif`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText("A", mp.x, mp.y + 0.5);
+          ctx.textBaseline = "alphabetic";
+          ctx.font = "700 7px ui-sans-serif, system-ui, sans-serif";
+        }
         ctx.strokeStyle = mkOn ? "#fff" : `color-mix(in srgb, ${accent} 55%, transparent)`;
         ctx.lineWidth = mkOn ? 1.8 : 1.2;
         ctx.stroke();
@@ -714,11 +787,12 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       const m = dev.getParam("makeup");
       setHot(`MAKEUP ${m > 0 ? "+" : ""}${m.toFixed(1)} dB`);
     } else if (hover.current === "bend") {
-      setHot(isLimit ? "CEILING  ⇄  drag" : "THRESH ⇄   ·   RATIO ⇅");
+      const m = COMP_MODES[Math.round(dev.getParam("mode"))] ?? "";
+      setHot(isLimit ? `CEILING ⇄   ·   tap: ${m} → next mode` : `THRESH ⇄  ·  RATIO ⇅  ·  tap: ${m} → next mode`);
     } else if (hover.current === "knee") {
       setHot("KNEE  ⇄  soften the corner");
     } else if (hover.current === "makeup") {
-      setHot("MAKEUP  ⇅  lift the whole output");
+      setHot(isLimit ? "MAKEUP  ⇅  lift the whole output" : `MAKEUP ⇅  ·  tap: auto makeup ${dev.getParam("auto") >= 0.5 ? "ON → off" : "OFF → on"}`);
     } else {
       setHot(null);
     }
@@ -727,6 +801,11 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
   const onDown = (e: React.PointerEvent) => {
     const d = hitTest(e);
     if (!d) return;
+    if (tapTimer.current) {
+      // a second press inside the window: the pending tap is cancelled (this is a double-tap)
+      clearTimeout(tapTimer.current);
+      tapTimer.current = 0;
+    }
     // ★ DOUBLE-TAP RESETS, AND IT IS DETECTED HERE — on POINTERDOWN, the same 320ms rule ValueCell
     // and the reverb dome already use. It used to hang off onDoubleClick, which is a MOUSE event:
     // a phone never sends one, so reset simply did not exist on touch. Right-click still resets
@@ -739,15 +818,32 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       return;
     }
     lastTap.current = e.timeStamp;
-    drag.current = d;
+    const onHandle = near(e);
+    drag.current = { ...d, moved: false, x0: e.clientX, y0: e.clientY, onHandle };
     mainRef.current?.setPointerCapture(e.pointerId);
-    applyDrag(e);
+    // A press out in the plot jumps the bend there at once; a press ON a handle waits to see whether
+    // it is a drag or a tap.
+    if (!onHandle) {
+      drag.current.moved = true;
+      applyDrag(e);
+    }
     report();
   };
   const onMove = (e: React.PointerEvent) => {
-    if (drag.current) applyDrag(e);
-    else hover.current = near(e);
+    const d = drag.current;
+    if (d) {
+      if (!d.moved && Math.hypot(e.clientX - (d.x0 ?? 0), e.clientY - (d.y0 ?? 0)) < 4) return report();
+      d.moved = true;
+      applyDrag(e);
+    } else hover.current = near(e);
     report();
+  };
+  // The taps: the bend steps the mode, the makeup ring switches auto makeup (a limiter has none).
+  const tapAction = (which: "bend" | "makeup") => {
+    const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
+    if (!dev) return;
+    if (which === "bend") set("mode", (Math.round(dev.getParam("mode")) + 1) % COMP_MODES.length);
+    else if (Math.round(dev.getParam("mode")) !== 3) set("auto", dev.getParam("auto") >= 0.5 ? 0 : 1);
   };
   // ── RESET, the gesture every other control in this rack has: put the handle you are ON back to
   // its default. Away from all of them it resets the whole curve. A control you can dial but not
@@ -775,6 +871,14 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
   };
 
   const onUp = (e: React.PointerEvent) => {
+    const d = drag.current;
+    if (d && !d.moved && (d.onHandle === "bend" || d.onHandle === "makeup")) {
+      const which = d.onHandle;
+      tapTimer.current = window.setTimeout(() => {
+        tapTimer.current = 0;
+        tapAction(which);
+      }, 330);
+    }
     drag.current = null;
     hover.current = null;
     setHot(null);

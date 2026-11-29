@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import type { Deck, CompFx } from "@htl/audio";
+import { COMP_MODES, type Deck, type CompFx } from "@htl/audio";
 import { drawReadout, READOUT_H } from "./Readout";
 import { drawFreqRibbon, hitFreqRibbon, dragHp, dragLp, dragBand, fmtHz, type RibbonHot, type RibbonRange } from "./FreqRibbon";
 
@@ -25,6 +25,10 @@ import { drawFreqRibbon, hitFreqRibbon, dragHp, dragLp, dragBand, fmtHz, type Ri
 
 interface CompHeadProps {
   deck: Deck;
+  /** This deck's id: the sidechain's "other deck" source is named by the OTHER one. */
+  id: "A" | "B";
+  /** Whether the mic is running (the MIC sidechain source is selectable either way; it says when it hears nothing). */
+  micReady?: boolean;
   slot: number;
   accent: string;
   set: (param: string, value: number) => void;
@@ -61,7 +65,7 @@ const GRIP_PX = 10; // Delay's own grip radius, and Reverb's
 
 type Drag = { kind: "hp" | "lp" } | { kind: "band"; lastX: number };
 
-export function CompHead({ deck, slot, accent, set, hot, setHot }: CompHeadProps) {
+export function CompHead({ deck, slot, accent, set, hot, setHot, id, micReady = true }: CompHeadProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const drag = useRef<Drag | null>(null);
 
@@ -126,7 +130,9 @@ export function CompHead({ deck, slot, accent, set, hot, setHot }: CompHeadProps
       const isLimit = Math.round(dev.getParam("mode")) === 3;
       // Everything the two draws below read, in one string. `w`/`h`/`dpr` are in it because a
       // resize clears the canvas, so a size change must repaint even when no value moved.
-      const sig = `${w}|${h}|${dpr}|${accent}|${hp}|${lp}|${isLimit}|${dev.getParam("threshold")}|${dev.getParam("ratio")}|${dev.getParam("ceiling")}|${hot.current ?? ""}|${drag.current?.kind ?? ""}`;
+      const sc = Math.round(dev.getParam("scSrc"));
+      const mode = Math.round(dev.getParam("mode"));
+      const sig = `${w}|${h}|${dpr}|${accent}|${hp}|${lp}|${isLimit}|${dev.getParam("threshold")}|${dev.getParam("ratio")}|${dev.getParam("ceiling")}|${hot.current ?? ""}|${drag.current?.kind ?? ""}|${sc}|${mode}|${dev.getParam("auto")}`;
       if (sig === lastSig) {
         raf = requestAnimationFrame(draw);
         return;
@@ -141,14 +147,17 @@ export function CompHead({ deck, slot, accent, set, hot, setHot }: CompHeadProps
         // AUTO and the SC source are LITERAL BUTTONS in the foot strip, wearing their own state;
         // repeating them here spent the left zone on text that was already on screen twice, and
         // (once it grew to four segments) pushed into the middle zone's space as well.
-        left: isLimit ? `CEIL ${dev.getParam("ceiling").toFixed(1)} dB` : `${dev.getParam("threshold").toFixed(1)} dB  ·  ${dev.getParam("ratio").toFixed(1)}:1`,
+        // ★ The foot strip is gone (operator, 2026-11-29): its MODE is the bend's glyph and is named
+        // here, AUTO is the makeup ring's, and the SIDECHAIN SOURCE is the right zone below.
+        left: `${COMP_MODES[mode] ?? ""}  ·  ${isLimit ? `CEIL ${dev.getParam("ceiling").toFixed(1)} dB` : `${dev.getParam("threshold").toFixed(1)} dB  ·  ${dev.getParam("ratio").toFixed(1)}:1`}${!isLimit && dev.getParam("auto") >= 0.5 ? "  ·  AUTO" : ""}`,
         mid: hot.current ?? "",
         midHot: hot.current != null,
         // ★ The RIGHT slot is the BAND, in Delay's own words and Delay's own dash — `20 – 6.5k`.
         // drawFreqRibbon deliberately prints no text of its own ("the Hz live in whichever readout
         // owns this control"), so a readout that doesn't say them leaves the numbers nowhere. SC
         // and LOOK join the mode on the LEFT, which is where "what this device IS" already lives.
-        right: `${fmtHz(hp > 20 ? hp : 20)} – ${fmtHz(lp)}`,
+        // The SOURCE leads the band it filters: "SC B  ·  59 – 20k". Tap this zone to step it.
+        right: `SC ${scLabel(sc)}${sc === 2 && !micReady ? " (off)" : ""}  ·  ${fmtHz(hp > 20 ? hp : 20)} – ${fmtHz(lp)}`,
       });
       const { ribY, ribbonH } = geom(w, h);
       const hotGrip: RibbonHot = drag.current ? drag.current.kind : null;
@@ -163,6 +172,14 @@ export function CompHead({ deck, slot, accent, set, hot, setHot }: CompHeadProps
     };
   }, [deck, slot, accent]);
 
+  // The sidechain source cycles INT → the other deck → MIC → SMP. A tap on the readout's RIGHT zone
+  // (where the source is written) steps it — the foot strip's SC button, folded into what it names.
+  const other = id === "A" ? "B" : "A";
+  function scLabel(v: number) {
+    return ["INT", other, "MIC", "SMP"][v] ?? "INT";
+  }
+  const inScZone = (x: number, y: number, w: number) => y < READOUT_H + 2 && x > w * 0.62;
+
   const local = (e: React.PointerEvent) => {
     const r = canvasRef.current!.getBoundingClientRect();
     return { x: e.clientX - r.left, y: e.clientY - r.top, w: r.width, h: r.height };
@@ -173,6 +190,11 @@ export function CompHead({ deck, slot, accent, set, hot, setHot }: CompHeadProps
     const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
     if (!canvas || !dev) return;
     const { x, y, w, h } = local(e);
+    if (inScZone(x, y, w)) {
+      set("scSrc", (Math.round(dev.getParam("scSrc")) + 1) % 4);
+      setHot(`SIDECHAIN  ·  ${scLabel(Math.round(dev.getParam("scSrc")))}`);
+      return;
+    }
     const { ribY, ribbonH } = geom(w, h);
     const grip = w < NARROW_PX ? GRIP_PX * 1.6 : GRIP_PX;
     const lo = dev.getParam("scHp") > 20 ? dev.getParam("scHp") : 20;
@@ -202,6 +224,10 @@ export function CompHead({ deck, slot, accent, set, hot, setHot }: CompHeadProps
     if (!d) {
       // hover — name the gesture, not the value
       const { x: hx, y: hy, w: hw, h: hh } = local(e);
+      if (inScZone(hx, hy, hw)) {
+        setHot(`SIDECHAIN ${scLabel(Math.round(dev.getParam("scSrc")))}  ·  tap: INT → ${other} → MIC → SMP`);
+        return;
+      }
       const g = geom(hw, hh);
       const lo = dev.getParam("scHp") > 20 ? dev.getParam("scHp") : 20;
       const k = hitFreqRibbon(hx, hy, { x: 0, y: g.ribY, w: hw, h: g.ribbonH }, lo, dev.getParam("scLp"), hw < NARROW_PX ? GRIP_PX * 1.6 : GRIP_PX);

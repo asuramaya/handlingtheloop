@@ -69,8 +69,11 @@ with no time argument. The sampler is `src.start(0, …)` on *every* path. `quan
 snaps the *position you jump to*, never the *moment you jump*. On the branch:
 `sequencer` 0 hits, `eventQueue` 0 hits.
 
-The one lookahead pattern is `GateFx.tick()` (0.35 s window), clocked by a React rAF
-loop in its viz component — precedent, and also a live bug (§8).
+The one lookahead pattern is `GateFx.tick()` (0.35 s window). It has its own 100 ms
+`setInterval` and keeps running regardless of the UI — but its **tempo and grid are fed
+to it only by a mounted viz component**, so with the panel closed it schedules against
+stale values. Three devices do this (Gate, Noise, Mod). That is precedent *and* a live
+defect (§8), and it yields a design rule — §4.0.
 
 The seed is `Deck.barGridCtx()`: the dynamic beatgrid as `AudioContext`-time bar lines.
 It exists, it's correct, and two FX visualisers use it.
@@ -85,6 +88,17 @@ the sequencer above it, not the audio.
 
 Read against the manual, with htl's own names. Where the MPC's answer is better than my
 earlier guess, I've taken the MPC's.
+
+### 4.0 ★ The clock PUSHES. Nothing pulls it.
+Deckard's framing, from a defect already in the tree (`cd162078`): Gate, Noise and Mod
+keep scheduling with their panel closed, but their tempo and grid are *pulled* by a
+mounted viz component's rAF loop — so with the panel shut they run against stale values.
+
+Generalised, that is the failure mode a song clock invites: **a consumer whose timing
+only updates while its UI happens to be on screen.** So the rule, before anything is
+built: tempo, grid and transport are **pushed** by the deck or the clock to whoever
+needs them. No timing consumer may depend on being rendered. This is a constraint on
+stage 1, not a bug to fix after it.
 
 ### 4.1 No "Program" object — a TRACK is its own kit
 v2 proposed Program + Sequence + Track. **Akai themselves removed that split.** Manual
@@ -238,8 +252,13 @@ Scope discipline matters more than feature parity.
 - **Plugin / MIDI / CV track types.** htl has no external gear story.
 - **Song Mode's "cannot be entered during playback"** restriction — that's a hardware
   artifact, not a design goal.
-- **More decks.** `DeckId = "A" | "B"` is a union across audio, protocol and MIDI.
-  Don't widen it. Grow the pad kit and make freeze cheap instead.
+- **More decks.** `DeckId = "A" | "B"` — and deckard (`3c581919`, their engineering read,
+  not an operator ruling) makes the stronger case: it is **assumed as a PAIR beyond the
+  type**. FX panels compute "the other deck" for the sidechain source; sync roles and
+  the crossfader are two-sided. So a third value doesn't extend the union, it breaks
+  every pairwise assumption — a correctness argument, not a cost one. Grow the kit and
+  make freeze cheap instead; if a third voice is ever genuinely needed, it should be a
+  **separate voice kind**, not a third deck.
 
 ---
 
@@ -291,8 +310,11 @@ play their own audio at 1× and ~1/sec ticks correct drift. Fine for a broadcast
 landing 20 ms late is audible in a way a crossfade is not. Open question for stage 7.
 
 **Fidelity rot.** `ENGINE_VERSION` is 1 and a mismatch only *warns*. Fine for a recorded
-set, not for a published beat; every DSP change — including the EQ and compressor
-redesigns in flight — widens it. A versioning policy is owed before stage 7.
+set, not for a published beat: every DSP change widens it, and a versioning policy is
+owed before stage 7. *Correction from deckard (`3c581919`): the FX redesigns in flight
+are **not** such a change — EQ `3e1f01d..8a00bd9`, COMP `701d5f3..6c0dccd` and FX board
+`02dfbe9` are **UI only**, with no DSP, worklet or parameter range touched. I had cited
+them as widening the gap; they don't.*
 
 **Stems are a cache problem.** Only desktop Chromium with WebGPU separates; everyone
 else downloads from R2. A forked beat whose stems aren't warm degrades — and a stem
@@ -304,9 +326,13 @@ chain with no stems reachable is **inert while the deck still sounds normal**
 capture starts/stops with `goPublic()` — a solo user records nothing today. Stage 7
 needs off-air capture; stages 1–6 don't, since a sequence is its own object.
 
-**Live bug, unrelated and deckard's to judge:** `GateFx`'s lookahead scheduler is clocked
-by its viz component's rAF loop, so it stops topping up when the FX panel isn't
-rendered. Verified on the branch. Thread `0cce7782`.
+**Live defect, deckard's, already logged as thread `cd162078`:** Gate, Noise and Mod
+keep scheduling with their panel closed, but `setSyncBpm()` / `setGrid(barGridCtx())`
+are called only from viz rAF loops — so they run on a **stale tempo and grid**. (I first
+filed this as "the scheduler stops"; deckard checked and it doesn't — `GateFx.ts:174`
+has its own 100 ms interval. Wrong mechanism, wider blast radius: three devices, not
+one. My thread `0cce7782` is corrected and points here.) §4.0 is the design rule it
+yields.
 
 ---
 

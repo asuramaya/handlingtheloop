@@ -3,7 +3,7 @@
 > **Status: conceptual plan, nothing built.** metron (`seat:e0209e36`), 2026-11-29,
 > against `worktree-ytclient-watch-roster` @ d9879d9. Core tech is deckard's lane.
 >
-> **v4**, after the operator's full statement of intent. §12 records what changed across
+> **v4**, after the operator's full statement of intent. §13 records what changed across
 > versions and what I got wrong. Citations: htl by file + symbol (the branch is 335
 > commits ahead of `main`; line numbers drift). MPC by printed page of the Standalone OS
 > User Guide v3.10.1.
@@ -463,7 +463,97 @@ to build multiplayer first.**
 
 ---
 
-## 8. What not to copy
+## 8. Where to start
+
+Four moves. The first is a measurement, not code, and the fourth is audible.
+
+### Step 0 — MEASURE FIRST: is sample-accurate scheduling achievable in this engine?
+**One day, no product code, and it can kill or green-light the whole plan.**
+
+Every stage rests on one unproven assumption: that htl can schedule audio events against
+a clock to musical accuracy, in a browser, on a phone. Nothing in the tree does this
+today, so nothing in the tree proves it.
+
+The harness already exists. `scripts/fxlab/harness.ts` and `scripts/joglab/harness.ts`
+run real `AudioWorkletProcessor`s inside an `OfflineAudioContext` and already call
+`startRendering()`. Add `scripts/clocklab`:
+
+- Schedule N `AudioBufferSourceNode`s at exact `when` values — 1/16 notes over 60 s at
+  several tempos.
+- Measure **intended `when` vs. actual onset** in the rendered buffer.
+- Run it twice: **offline** (the floor — this should be exact) and **realtime** (the
+  real question).
+- Repeat on a phone, because that is the number that decides "all devices primary".
+
+Acceptance: realtime onset error bounded and stable — single-digit milliseconds, no
+drift over 60 s. Report the distribution, not the mean.
+
+★ Report what a *failure* would mean before running it, so the result can go either way:
+if realtime error is large or drifts, the lanes must be driven by a worklet rather than
+by main-thread scheduling, which is a bigger stage 1 and should be known now rather than
+discovered at stage 4.
+
+### Step 1 — `SongClock`: pure, headless, exhaustively tested
+No audio, no React, no `AudioContext`. A module that owns `tempoMap`, `timeSignature`,
+`epochServerMs` and `playing`, and exposes two inverse functions:
+
+```
+positionAt(serverMs)      → {bar, beat, tick}
+timeOf({bar,beat,tick})   → serverMs
+```
+
+This is where invariant **I3** lives: the transport is a *function over the shared
+clock*, not a stream of positions. Building it this way costs nothing extra now and is
+what makes stage 6 cheap.
+
+Two rules at this step, both from §6 and both easy to violate by accident:
+- **No delta API.** `setTempo(bpm)`, never `nudgeTempo(±)`. (I2)
+- **Server-ms epoch from the start**, fed by `clockSync` — even though nothing is
+  multiplayer yet. A clock keyed to local time cannot be converted later without
+  touching every caller.
+
+Acceptance: property tests. Round-trip `timeOf(positionAt(t)) === t` across tempo
+changes; a 4/4 bar at 120 BPM is exactly 2.000 s; monotonicity; zero accumulated drift
+over ten simulated minutes.
+
+### Step 2 — The scheduler: engine-owned, lookahead, never React-clocked
+The standard web-audio pattern: a timer wakes every ~25 ms and schedules everything
+falling in the next ~100 ms with an exact `when`.
+
+**It must be owned by the engine, not by a component.** `GateFx.tick()` is the pattern
+to copy for the lookahead write, and `cd162078` is the mistake not to repeat — Gate,
+Noise and Mod take their tempo/grid from a *mounted viz*, so they run stale when the
+panel closes. §3.0: the clock pushes; nothing pulls.
+
+**Recommendation on the open bus question** (previously left for deckard): the clock is
+global, and `boardActions` is `BoardApply(deck, phase, arg)` — deck-scoped by
+construction. Don't widen it. Add a **sibling registry for global actions**, same
+register/apply shape, no deck argument. The deck bus stays honest, transport gets a
+proper home, and the forward-compat property (unknown action no-ops) is preserved.
+
+### Step 3 — Quantized pad launch + note repeat: the first thing you can hear
+`Sampler.play()` is `src.start(0, …)` on every path; it gains a `when`. Pads fire
+through the scheduler at the next TC division instead of immediately. Note repeat is a
+held pad re-queued at that division, inheriting **swing (50–75%)**.
+
+This is small, it is the most satisfying change in the whole plan, and **it improves the
+instrument htl already is even if nothing after it ever ships.**
+
+Acceptance: on glass. Hit a pad off-beat and it lands on the beat; note repeat at 1/16
+with swing at 58% produces visibly alternating intervals in a capture.
+
+### Then, and only then
+Stage 2 of §7 — blocks own their source, plus materialization. That is the next
+structural piece, and it is where the phone becomes real.
+
+### What to resist
+Building the arrangement UI first. It is the fun part and the part that will be rewritten
+once the clock exists. Nothing above needs a timeline view, and three of the four steps
+need no UI at all.
+
+---
+
+## 9. What not to copy
 
 - **Keygroup tracks, 8 layers/pad, 1024-sample patches** — ruled out by "no generators".
 - **The arpeggiator's full surface** (patterns, progressions, 19 scales, four modifier
@@ -480,7 +570,7 @@ to build multiplayer first.**
 
 ---
 
-## 9. Where it runs
+## 10. Where it runs
 
 The MPC half is phone-native — a 4×4 pad grid plus transport fits a phone. **The
 arrangement half is the first thing in htl that genuinely may not.** Suggested split:
@@ -494,7 +584,7 @@ consumers.**
 
 ---
 
-## 10. Risks and open tensions
+## 11. Risks and open tensions
 
 **The clock is the whole bet**, and it has no precedent in the codebase to copy.
 
@@ -528,10 +618,10 @@ tempo/grid when their panel is closed (see §3.0).
 
 ---
 
-## 11. Open questions for the operator
+## 12. Open questions for the operator
 
 1. **Reshape the 24 pads into banked kits, or add a separate studio pad set?** I'd
-   reshape — but it touches MIDI learn (§9).
+   reshape — but it touches MIDI learn (§10).
 2. **How much kit?** Choke groups + amp envelope are the minimum for believable drums.
    Filters and LFOs are real scope. Where's the line?
 3. **Does the arrangement have to leave htl as a file?** Stage 9 is the licensing-exposed
@@ -540,7 +630,7 @@ tempo/grid when their panel is closed (see §3.0).
 
 ---
 
-## 12. Version history, and what I got wrong
+## 13. Version history, and what I got wrong
 
 - **v1** — a linear timeline editing the recorded-set log. Its own worst problem: that
   log is a diff stream of intents against mutable engine state, so editing it is surgery.
@@ -569,7 +659,7 @@ never shipped; don't widen `DeckId`; and performing and arranging must be the sa
 
 ---
 
-## 13. The answer
+## 14. The answer
 
 **It is already a DAW wearing a DJ layer.** The operator's own sentence is the finding,
 and the tree agrees: two tempo- and key-independent audio tracks, stems as sub-tracks, a

@@ -106,8 +106,16 @@ const KNEE_MIN_SEP = 16;
 // over 60 dB, so ~3.1 px/dB. 8 dB of margin is ~25px each side — comfortably past KNEE_MIN_SEP, so
 // neither the knee's parking nor makeup's yield-guard ever has to fire in normal use. (First cut
 // used 4 and 6 dB. Both measured under 16px, and both fired.)
-const THRESH_DRAG_MIN = DB_MIN + 10; // −50
-const THRESH_DRAG_MAX = -8;
+// ★ THE HANDLES GO WHERE THE POINTER GOES (operator, 2026-11-29: "the curve thresholds and interactions
+// feel alien and capped like the knee and ceiling, it feels boxed in because the limits of movement
+// are counter intuitive"). The threshold ran in a -50 … -8 lane and RATIO was an invisible vertical
+// drag on it — the handle stayed on the diagonal while the pointer went up and down. Now the
+// threshold slides along the curve over the device's whole range, RATIO has a handle of its own at
+// the curve's right end (pull it down and the curve squashes, to wherever you put it), the knee grip
+// sits where the knee ends and follows the pointer, and LIMIT's ceiling draws its -12 … 0 lane so
+// the stop is visible before you meet it.
+const THRESH_DRAG_MIN = DB_MIN; // the device's own range: -60 … 0
+const THRESH_DRAG_MAX = 0;
 
 // ★ MAKEUP LIVES ON THE CURVE'S LEFT END, and it is not only about staying clear of the bend.
 // The right end runs out of ROOM: the compressed output at full-scale input already sits near the
@@ -124,6 +132,10 @@ interface Handles {
    *  cannot see must not silently eat presses, and the bend is right there to drag back with. */
   knee: { x: number; y: number; shown: boolean };
   makeup: { x: number; y: number };
+  /** The curve's right end (input 0 dB): drag it down for more ratio. Not shown when the threshold
+   *  is up against it — above the threshold there is then nothing for a ratio to act on, and the
+   *  two handles would sit on each other (the bend must win that press). */
+  ratio: { x: number; y: number; shown: boolean };
 }
 
 function handleGeometry(w: number, h: number, cp: CurveParams): Handles {
@@ -149,25 +161,15 @@ function handleGeometry(w: number, h: number, cp: CurveParams): Handles {
     bend: { x: bendX, y: yOf(cp.thresh) },
     knee: { x: kneeX, y: yOf(xToDb(kneeX)), shown: kneeX - bendX >= KNEE_MIN_SEP - 1 },
     makeup: { x: makeupX, y: yOf(xToDb(makeupX)) },
+    ratio: { x: plotRight, y: yOf(DB_MAX), shown: plotRight - bendX >= 24 },
   };
 }
 
-const RATIO_DRAG_PX = 160;
 const RATIO_MIN = 1,
   RATIO_MAX = 20;
 
 // Soft-knee transfer: input dB → output dB. Pure, so both the draw loop and the live dot share
 // exactly one definition of "what this curve does" — the picture can't drift from the math.
-// A handle's label goes BELOW it, clear of its outer ring — unless the handle is low enough that
-// "below" would be clamped back onto the ring, in which case it flips above. Clamping a label to
-// the plot's edge without flipping it is what put THRESH on top of its own circle: at a low
-// threshold the two collided and neither was legible.
-function labelY(cy: number, ringR: number, top: number, bottom: number, side: "above" | "below"): number {
-  const below = cy + ringR + 11;
-  const above = cy - ringR - 6;
-  if (side === "below") return below <= bottom - 2 ? below : Math.max(top + 8, above);
-  return above >= top + 8 ? above : Math.min(bottom - 2, below);
-}
 
 // ★ WHAT THE DEVICE ACTUALLY DOES TO A LEVEL — transfer() is only the DETECTOR's half of it.
 // The worklet then adds makeup (compWorklet.ts:116) and the device crossfades the result against
@@ -223,14 +225,14 @@ function transfer(inDb: number, thresh: number, ratio: number, knee: number): nu
   return inDb - (slope * (inDb - kneeLo) * t) / 2;
 }
 
-type DragState = ({ kind: "bend"; startY: number; startRatio: number } | { kind: "knee"; startX: number; startKnee: number } | { kind: "makeup"; startY: number; startMakeup: number }) & {
+type DragState = ({ kind: "bend"; startY: number; startRatio: number } | { kind: "knee"; startX: number; startKnee: number } | { kind: "makeup"; startY: number; startMakeup: number } | { kind: "ratio" }) & {
   // A press ON a handle that never moves is a TAP (the bend's tap steps the mode, the makeup's
   // switches auto makeup); `onHandle` says which handle the press landed on, null for a press out in
   // the plot, which grabs the bend and jumps it there at once.
   moved?: boolean;
   x0?: number;
   y0?: number;
-  onHandle?: "bend" | "knee" | "makeup" | null;
+  onHandle?: "bend" | "knee" | "makeup" | "ratio" | null;
 };
 
 // ★ THE MODE LIVES IN THE BEND (operator, 2026-11-29: "remove this strip somehow and make it more like
@@ -288,7 +290,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
   // used to wait out the 330 ms double-tap window first). If a second press lands inside the window
   // it is a double-tap: the first tap's step is put back before the reset, so nothing is lost.
   const tapUndo = useRef<{ param: string; prev: number; at: number } | null>(null);
-  const hover = useRef<"bend" | "knee" | "makeup" | null>(null);
+  const hover = useRef<"bend" | "knee" | "makeup" | "ratio" | null>(null);
 
   useEffect(() => {
     const canvas = mainRef.current;
@@ -351,7 +353,6 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       // knee here would show a curve the DSP isn't running. Mirror computeGr's own mode branch.
       const isLimit = Math.round(dev.getParam("mode")) === 3;
       const cp = curveParamsOf(dev);
-      const { thresh, ratio, knee } = cp;
       const scExt = dev.getParam("scExt") >= 0.5;
       const gr = dev.gainReduction;
 
@@ -506,19 +507,9 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       const bendOn = hover.current === "bend" || drag.current?.kind === "bend";
       const mkOn = hover.current === "makeup" || drag.current?.kind === "makeup";
 
-      // ★ A LABEL NEEDS ROOM, OR IT NEEDS A REASON. Naming every handle permanently was right
-      // while they were far apart and became unreadable the moment they were not: push the
-      // threshold to either extreme and KNEE, THRESH and the ratio caption pile into the same
-      // corner as a smear of letters. "Opposite sides" only separates them while the curve is
-      // shallow — where it turns steep, above and below are the same place.
-      // So: when the handles are within CROWDED px, only the one you are TOUCHING is named. The
-      // rest keep their dots (a handle must never vanish) and get their names back the moment you
-      // are near them, which is when a name is worth anything anyway.
-      const CROWDED = 30;
-      const crowded =
-        (H.knee.shown && Math.hypot(H.knee.x - H.bend.x, H.knee.y - H.bend.y) < CROWDED) ||
-        Math.hypot(H.makeup.x - H.bend.x, H.makeup.y - H.bend.y) < CROWDED;
-      const nameIt = (on: boolean) => !crowded || on;
+      // ★ NO NAMES ON THE PLOT (operator, 2026-11-29: "text can also be removed because the info strip
+      // shows the numbers anyway and is much more classy"). THRESH / KNEE / MAKEUP / RATIO and the
+      // ratio caption on the limb are gone; the readout above names what you hover and what you hold.
 
       // knee handle — LIMIT's knee is hardwired (~1dB) and not a user control, so there's
       // nothing here to grab in that mode.
@@ -528,15 +519,32 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
         ctx.arc(kp.x, kp.y, kneeOn ? 5.5 : 4, 0, Math.PI * 2);
         ctx.fillStyle = kneeOn ? "#fff" : "rgba(255,255,255,0.5)";
         ctx.fill();
-        if (nameIt(kneeOn)) {
-          ctx.fillStyle = `rgba(255,255,255,${kneeOn ? 0.85 : 0.32})`;
-          // KNEE above its dot, THRESH below its ring — still opposite sides, which is what keeps
-          // them apart in the ordinary case the crowding rule never has to fire for.
-          ctx.fillText("KNEE", clamp(kp.x, PAD.l + 14, w - PAD.r - 14), labelY(kp.y, kneeOn ? 5.5 : 4, PAD.t, plotBottom, "above"));
-        }
+
       }
 
-      // bend handle — threshold + ratio, or (in LIMIT) the ceiling alone
+      // RATIO, at the curve's right end — a hollow square, so it never reads as a second threshold.
+      const ratioOn = hover.current === "ratio" || drag.current?.kind === "ratio";
+      if (!isLimit && H.ratio.shown) {
+        const rp = H.ratio;
+        const rs = ratioOn ? 6 : 4.5;
+        ctx.strokeStyle = ratioOn ? "#fff" : `color-mix(in srgb, ${accent} 70%, transparent)`;
+        ctx.lineWidth = ratioOn ? 1.8 : 1.3;
+        ctx.strokeRect(rp.x - rs, rp.y - rs, rs * 2, rs * 2);
+
+      } else if (isLimit) {
+        // LIMIT's ceiling can only sit between -12 and 0 dB: draw that lane on the diagonal, so the
+        // stop is something you can see rather than something you hit.
+        ctx.strokeStyle = `color-mix(in srgb, ${accent} 35%, transparent)`;
+        ctx.lineWidth = 5;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(dbToX(-12), dbToY(-12));
+        ctx.lineTo(dbToX(0), dbToY(0));
+        ctx.stroke();
+        ctx.lineCap = "butt";
+      }
+
+      // bend handle — the threshold (slides along the curve), or (in LIMIT) the ceiling
       const bp = H.bend;
       const bodyR = bendOn ? 9 : 8;
       ctx.beginPath();
@@ -549,10 +557,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       ctx.lineWidth = bendOn ? 1.6 : 1;
       ctx.stroke();
       drawModeGlyph(ctx, Math.round(dev.getParam("mode")), bp.x, bp.y, bodyR, "#07090c");
-      if (nameIt(bendOn)) {
-        ctx.fillStyle = bendOn ? "#fff" : `color-mix(in srgb, ${accent} 70%, transparent)`;
-        ctx.fillText(isLimit ? "CEILING" : "THRESH", clamp(bp.x, PAD.l + 18, w - PAD.r - 18), labelY(bp.y, bodyR + 3.5, PAD.t, plotBottom, "below"));
-      }
+
 
       // ── MAKEUP, on the end of the curve it moves. The quietest of the three on purpose: THRESH
       // and KNEE are shaping gestures you hunt for mid-mix, makeup is a level you set once. A
@@ -580,39 +585,6 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
         ctx.strokeStyle = mkOn ? "#fff" : `color-mix(in srgb, ${accent} 55%, transparent)`;
         ctx.lineWidth = mkOn ? 1.8 : 1.2;
         ctx.stroke();
-        if (mkOn) {
-          // Named to its RIGHT now that it lives at the left end — the side with the plot on it.
-          ctx.fillStyle = "rgba(255,255,255,0.85)";
-          ctx.textAlign = "left";
-          ctx.fillText("MAKEUP", clamp(mp.x + 9, PAD.l, w - PAD.r - 46), labelY(mp.y, 6, PAD.t, plotBottom, "above"));
-          ctx.textAlign = "center";
-        }
-      }
-
-      // ── THE RATIO, WRITTEN ON THE THING RATIO ACTUALLY IS: the slope of the segment above the
-      // knee. A number floating anywhere else in the panel is a number; sitting on the flattened
-      // limb, at its own angle, it says WHICH LINE it governs — and the vertical drag that sets
-      // it is on the bend handle right below.
-      const a = thresh + knee / 2 + 2;
-      const bx = dbToX(DB_MAX),
-        by = dbToY(clamp(outputDb(DB_MAX, cp), DB_MIN, DB_MAX));
-      const ax = dbToX(a),
-        ay = dbToY(clamp(outputDb(a, cp), DB_MIN, DB_MAX));
-      // Sat at 55% ALONG the limb. Not the midpoint — that lands on the knee handle and its label
-      // when the limb is short. Not further out either: the limb's END now carries the MAKEUP
-      // ring, and the same law that separated THRESH from KNEE applies here — two things that
-      // ride the same line have to be given room on it deliberately, or they collide at exactly
-      // the width where there is least of it. Skipped outright when the limb is too short to hold
-      // the caption without covering the thing it describes.
-      if (!isLimit && Math.hypot(bx - ax, by - ay) > 64) {
-        ctx.save();
-        ctx.translate(ax + (bx - ax) * 0.55, ay + (by - ay) * 0.55);
-        ctx.rotate(Math.atan2(by - ay, bx - ax));
-        ctx.fillStyle = `color-mix(in srgb, ${accent} 85%, transparent)`;
-        ctx.font = "800 8px ui-monospace, monospace";
-        ctx.textAlign = "center";
-        ctx.fillText(`${ratio.toFixed(1)}:1`, 0, -6);
-        ctx.restore();
       }
 
       // ── INPUT LEVEL, in the BOTTOM gutter — the x-axis mirror of the GR meter in the left
@@ -699,6 +671,8 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     const dKnee = isLimit || !H.knee.shown ? Infinity : Math.hypot(x - H.knee.x, y - H.knee.y);
     const dBend = Math.hypot(x - H.bend.x, y - H.bend.y);
     const dMk = Math.hypot(x - H.makeup.x, y - H.makeup.y);
+    const dRatio = isLimit || !H.ratio.shown ? Infinity : Math.hypot(x - H.ratio.x, y - H.ratio.y);
+    if (dRatio < 18 && dRatio <= dBend && dRatio <= dKnee && dRatio <= dMk) return { kind: "ratio" };
     if (dKnee < 16 && dKnee <= dBend && dKnee <= dMk) {
       // RELATIVE, like ratio: the dot is parked off the bend when the knee is narrow, so its
       // position is a handle and not a readout — only the MOVEMENT can be trusted to mean dB.
@@ -732,17 +706,21 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
         set("ceiling", clamp(xToDb(x), -12, 0));
         return;
       }
+      // The threshold slides along the curve: x only. Ratio is the right end's own handle now.
       set("threshold", clamp(xToDb(x), THRESH_DRAG_MIN, THRESH_DRAG_MAX));
-      // RELATIVE, not absolute — see the RATIO_DRAG_PX comment: the bend handle's own position
-      // never stands for ratio (it always sits on the diagonal), so the only law that can work
-      // here is "up = more, down = less", from wherever the gesture started.
-      const dy = d.startY - e.clientY;
-      set("ratio", clamp(d.startRatio + (dy / RATIO_DRAG_PX) * (RATIO_MAX - RATIO_MIN), RATIO_MIN, RATIO_MAX));
-    } else if (d.kind === "knee" && !isLimit) {
-      // dB per pixel across the plot, doubled because the handle sits at HALF the knee width.
+    } else if (d.kind === "ratio" && !isLimit) {
+      // Put the curve's right end where the pointer is: at input 0 dB the output (before makeup) is
+      // thresh + (0 − thresh)/ratio, so ratio = −thresh / (out − thresh). At or under the threshold
+      // line it is the hardest ratio there is.
       const PAD2 = padOf(w, h);
-      const dbPerPx = (DB_MAX - DB_MIN) / Math.max(1, w - PAD2.l - PAD2.r);
-      set("knee", clamp(d.startKnee + (x - d.startX) * dbPerPx * 2, 0, 24));
+      const yToDb = (py: number) => DB_MAX - ((py - PAD2.t) / Math.max(1, h - PAD2.b - PAD2.t)) * (DB_MAX - DB_MIN);
+      const cp = curveParamsOf(dev);
+      const out = yToDb(e.clientY - r.top) - cp.makeup;
+      const t = dev.getParam("threshold");
+      set("ratio", out <= t + 0.05 ? RATIO_MAX : clamp(-t / Math.max(0.05, out - t), RATIO_MIN, RATIO_MAX));
+    } else if (d.kind === "knee" && !isLimit) {
+      // The grip sits where the knee ENDS (threshold + knee/2): put it under the pointer.
+      set("knee", clamp(2 * (xToDb(x) - dev.getParam("threshold")), 0, 24));
     } else if (d.kind === "makeup") {
       // Vertical, in the plot's OWN dB — drag the end of the curve to where you want it and the
       // number follows, rather than the number moving and the curve following it.
@@ -756,7 +734,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
   // Deliberately NOT hitTest(): that one has no dead zone (a press anywhere grabs the bend, which
   // is right for a gesture and wrong for a label — "you are hovering THRESH" 400px from it is a
   // lie).
-  const near = (e: React.PointerEvent): "bend" | "knee" | "makeup" | null => {
+  const near = (e: React.PointerEvent): "bend" | "knee" | "makeup" | "ratio" | null => {
     const canvas = mainRef.current;
     const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
     if (!canvas || !dev) return null;
@@ -773,6 +751,8 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     const dKnee = isLimit || !H.knee.shown ? Infinity : Math.hypot(x - H.knee.x, y - H.knee.y);
     const dBend = Math.hypot(x - H.bend.x, y - H.bend.y);
     const dMk = Math.hypot(x - H.makeup.x, y - H.makeup.y);
+    const dRatio = isLimit || !H.ratio.shown ? Infinity : Math.hypot(x - H.ratio.x, y - H.ratio.y);
+    if (dRatio < 18 && dRatio <= dBend && dRatio <= dKnee && dRatio <= dMk) return "ratio";
     if (dKnee < 16 && dKnee <= dBend && dKnee <= dMk) return "knee";
     if (dMk < 18 && dMk <= dBend) return "makeup";
     return dBend < 26 ? "bend" : null;
@@ -787,7 +767,9 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     const isLimit = Math.round(dev.getParam("mode")) === 3;
     const d = drag.current;
     if (d?.kind === "bend") {
-      setHot(isLimit ? `CEILING ${dev.getParam("ceiling").toFixed(1)} dB` : `THRESH ${dev.getParam("threshold").toFixed(1)} dB  ·  RATIO ${dev.getParam("ratio").toFixed(1)}:1`);
+      setHot(isLimit ? `CEILING ${dev.getParam("ceiling").toFixed(1)} dB` : `THRESH ${dev.getParam("threshold").toFixed(1)} dB`);
+    } else if (d?.kind === "ratio") {
+      setHot(`RATIO ${dev.getParam("ratio").toFixed(1)}:1`);
     } else if (d?.kind === "knee") {
       setHot(`KNEE ${dev.getParam("knee").toFixed(1)} dB`);
     } else if (d?.kind === "makeup") {
@@ -795,7 +777,9 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       setHot(`MAKEUP ${m > 0 ? "+" : ""}${m.toFixed(1)} dB`);
     } else if (hover.current === "bend") {
       const m = COMP_MODES[Math.round(dev.getParam("mode"))] ?? "";
-      setHot(isLimit ? `CEILING ⇄   ·   tap: ${m} → next mode` : `THRESH ⇄  ·  RATIO ⇅  ·  tap: ${m} → next mode`);
+      setHot(isLimit ? `CEILING ⇄  -12 … 0 dB  ·  tap: ${m} → next mode` : `THRESH ⇄ along the curve  ·  tap: ${m} → next mode`);
+    } else if (hover.current === "ratio") {
+      setHot("RATIO ⇅  pull the end down to squash harder");
     } else if (hover.current === "knee") {
       setHot("KNEE  ⇄  soften the corner");
     } else if (hover.current === "makeup") {
@@ -873,6 +857,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     const which = near(e as unknown as React.PointerEvent);
     if (which === "makeup") return set("makeup", def("makeup"));
     if (which === "knee") return set("knee", def("knee"));
+    if (which === "ratio") return set("ratio", def("ratio"));
     if (which !== "bend") set("knee", def("knee"));
     set("threshold", def("threshold"));
     set("ratio", def("ratio"));

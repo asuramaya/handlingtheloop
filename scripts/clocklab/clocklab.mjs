@@ -60,16 +60,21 @@ function findChromium() {
   return undefined; // fall back to playwright's own resolution
 }
 
-// Stamp the absolute frame of every rising edge above 0.5 and stream hits to the main thread each
-// render quantum they occur in. Impulses are one frame wide and >= ~80 ms apart, so an edge
-// detector is exact.
+// Stamp the absolute frame AND the amplitude of every rising edge, streamed to the main thread each
+// render quantum. ★ Each impulse's amplitude ENCODES ITS EVENT INDEX (see amp()), so pairing an
+// onset with the event that produced it is exact by construction rather than inferred by order.
+//
+// Why: the first version paired greedily by time ("nearest onset at or after the intended frame").
+// One undetected onset then shifted every later pairing by one slot, and a run with ZERO late
+// schedules reported p50 = 86.21 ms — exactly one 16th at 174 BPM. The instrument manufactured a
+// failure. The numbers contradicting each other (late-sched=0 vs every error = one step) was the tell.
 const STAMPER_SRC = `
 class Stamper extends AudioWorkletProcessor {
   constructor() { super(); this.prev = 0; }
   process(inputs) {
     const ch = inputs[0] && inputs[0][0];
     if (ch) { let hits = null;
-      for (let i = 0; i < ch.length; i++) { const s = ch[i]; if (s > 0.5 && this.prev <= 0.5) (hits ||= []).push(currentFrame + i); this.prev = s; }
+      for (let i = 0; i < ch.length; i++) { const s = ch[i]; if (s > 0.1 && this.prev <= 0.1) (hits ||= []).push([currentFrame + i, s]); this.prev = s; }
       if (hits) this.port.postMessage(hits); }
     return true;
   }
@@ -81,7 +86,13 @@ const PAGE_SCRIPT = String.raw`
 // Worklet source is injected as a JSON string from Node (see STAMPER_SRC) — no nested template.
 const STAMPER = ${JSON.stringify(STAMPER_SRC)};
 
-function impulse(ctx) { const b = ctx.createBuffer(1, 1, ctx.sampleRate); b.getChannelData(0)[0] = 1; return b; }
+// Event k's impulse amplitude: 0.30 + 0.0005 * (k mod 600), i.e. inside [0.30, 0.60). Any TWO
+// impulses landing on the same frame sum to >= 0.60, so a collision (several late events released
+// together after a stall) is detected as a collision instead of being misread as one event.
+const RESIDUES = 600;
+const amp = (k) => 0.3 + 0.0005 * (k % RESIDUES);
+const decode = (v) => (v >= 0.6 - 1e-4 ? -1 : Math.round((v - 0.3) / 0.0005)); // -1 = collision
+function impulse(ctx, k) { const b = ctx.createBuffer(1, 1, ctx.sampleRate); b.getChannelData(0)[0] = amp(k); return b; }
 const sixteenth = (bpm) => 60 / bpm / 4;
 
 function stats(errs) {
@@ -101,15 +112,23 @@ function drift(errs, perMin) {
   return slope * perMin;
 }
 
-// Pair each intended frame with the nearest detected onset at or after it (a late voice can only be
-// late). Missing pairs are counted, never silently dropped.
+// Pair by ENCODED INDEX: a hit decoding to residue r belongs to the intended event with k ≡ r (mod
+// RESIDUES) nearest in time (residues repeat only every 600 events, ~52 s at 174 BPM). Collisions are
+// reported separately — they are a real finding (a stall released several events at once), not an
+// absence. Errors stay in event order so drift() is computed over the true sequence.
 function pair(intended, hits) {
-  const errs = []; let j = 0, missing = 0;
-  for (const f of intended) {
-    while (j < hits.length && hits[j] < f - 2) j++;
-    if (j < hits.length && hits[j] - f < 48000) { errs.push(hits[j] - f); j++; } else missing++;
+  const byEvent = new Array(intended.length).fill(null);
+  let collisions = 0, unmatched = 0;
+  for (const [frame, v] of hits) {
+    const r = decode(v);
+    if (r < 0) { collisions++; continue; }
+    let best = -1, bestD = Infinity;
+    for (let k = r; k < intended.length; k += RESIDUES) { const d = Math.abs(frame - intended[k]); if (d < bestD) { bestD = d; best = k; } }
+    if (best < 0 || byEvent[best] !== null) { unmatched++; continue; }
+    byEvent[best] = frame - intended[best];
   }
-  return { errs, missing, extra: Math.max(0, hits.length - (intended.length - missing)) };
+  const errs = byEvent.filter((e) => e !== null);
+  return { errs, missing: byEvent.filter((e) => e === null).length, collisions, unmatched };
 }
 
 async function offline(bpm, seconds) {
@@ -118,10 +137,10 @@ async function offline(bpm, seconds) {
   await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([STAMPER], { type: "text/javascript" })));
   const stamp = new AudioWorkletNode(ctx, "stamper");
   stamp.connect(ctx.destination);
-  const buf = impulse(ctx); const step = sixteenth(bpm); const intended = [];
+  const step = sixteenth(bpm); const intended = [];
   for (let t = 0.25; t < seconds; t += step) {
     const f = Math.round(t * sr); intended.push(f);
-    const s = ctx.createBufferSource(); s.buffer = buf; s.connect(stamp); s.start(f / sr);
+    const s = ctx.createBufferSource(); s.buffer = impulse(ctx, intended.length - 1); s.connect(stamp); s.start(f / sr);
   }
   const hits = []; stamp.port.onmessage = (e) => { for (const h of e.data) hits.push(h); };
   await ctx.startRendering();
@@ -154,7 +173,7 @@ async function realtime(bpm, seconds, load, lookaheadMs, wakeMs) {
   const hits = []; stamp.port.onmessage = (e) => { for (const h of e.data) hits.push(h); };
   const sink = ctx.createGain(); sink.gain.value = 0; // keep the graph pulled without making noise
   stamp.connect(sink).connect(ctx.destination);
-  const buf = impulse(ctx); const step = sixteenth(bpm);
+  const step = sixteenth(bpm);
   const t0 = ctx.currentTime + 0.5; const end = t0 + seconds;
   const intended = []; let next = t0; let lateSchedules = 0; let worstWakeGapMs = 0; let lastWake = performance.now();
   const stopLoad = startLoad(load);
@@ -165,7 +184,7 @@ async function realtime(bpm, seconds, load, lookaheadMs, wakeMs) {
       while (next < horizon && next < end) {
         const f = Math.round(next * sr); intended.push(f);
         if (f / sr < ctx.currentTime) lateSchedules++; // asked for a moment that has already passed
-        const s = ctx.createBufferSource(); s.buffer = buf; s.connect(stamp); s.start(f / sr);
+        const s = ctx.createBufferSource(); s.buffer = impulse(ctx, intended.length - 1); s.connect(stamp); s.start(f / sr);
         next += step;
       }
       if (ctx.currentTime > end + 0.3) { clearInterval(iv); done(); }
@@ -177,7 +196,7 @@ async function realtime(bpm, seconds, load, lookaheadMs, wakeMs) {
   const p = pair(intended, hits);
   const ms = p.errs.map((f) => (f / sr) * 1000);
   const out = { bpm, load, sr, baseLatencyMs: ctx.baseLatency * 1000, outputLatencyMs: (ctx.outputLatency || 0) * 1000,
-    lookaheadMs, wakeMs, lateSchedules, worstWakeGapMs, missing: p.missing, extra: p.extra,
+    lookaheadMs, wakeMs, lateSchedules, worstWakeGapMs, missing: p.missing, collisions: p.collisions, unmatched: p.unmatched,
     statsMs: stats(ms), driftMsPerMin: drift(ms, 60 / step) };
   await ctx.close();
   return out;
@@ -207,7 +226,7 @@ async function main() {
     results.offline.push(r);
     if (!a.json) {
       const st = r.stats;
-      console.log(`OFFLINE  ${String(bpm).padStart(3)} bpm  n=${st?.n ?? 0} missing=${r.missing} extra=${r.extra}  err frames min/p50/max = ${st?.min}/${st?.p50}/${st?.max}  drift ${r.driftFramesPerMin.toFixed(3)} fr/min`);
+      console.log(`OFFLINE  ${String(bpm).padStart(3)} bpm  n=${st?.n ?? 0} missing=${r.missing} collisions=${r.collisions} unmatched=${r.unmatched}  err frames min/p50/max = ${st?.min}/${st?.p50}/${st?.max}  drift ${r.driftFramesPerMin.toFixed(3)} fr/min`);
     }
   }
   for (const load of a.loads)
@@ -218,7 +237,7 @@ async function main() {
         if (r.error) { console.log(`REALTIME ${bpm} ${load}: ${r.error}`); continue; }
         const st = r.statsMs;
         const f = (x) => (x == null ? "—" : x.toFixed(2));
-        console.log(`REALTIME ${String(bpm).padStart(3)} bpm load=${load.padEnd(6)} n=${st?.n ?? 0} miss=${r.missing} late-sched=${r.lateSchedules}  err ms p50/p95/p99/max = ${f(st?.p50)}/${f(st?.p95)}/${f(st?.p99)}/${f(st?.max)}  drift ${r.driftMsPerMin.toFixed(3)} ms/min  worst wake gap ${r.worstWakeGapMs.toFixed(0)} ms  (out latency ${r.outputLatencyMs.toFixed(1)} ms, excluded)`);
+        console.log(`REALTIME ${String(bpm).padStart(3)} bpm load=${load.padEnd(6)} n=${st?.n ?? 0} miss=${r.missing} coll=${r.collisions} unm=${r.unmatched} late-sched=${r.lateSchedules}  err ms p50/p95/p99/max = ${f(st?.p50)}/${f(st?.p95)}/${f(st?.p99)}/${f(st?.max)}  drift ${r.driftMsPerMin.toFixed(3)} ms/min  worst wake gap ${r.worstWakeGapMs.toFixed(0)} ms  (out latency ${r.outputLatencyMs.toFixed(1)} ms, excluded)`);
       }
     }
   await browser.close();

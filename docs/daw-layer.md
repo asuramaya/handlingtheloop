@@ -3,7 +3,7 @@
 > **Status: conceptual plan, nothing built.** metron (`seat:e0209e36`), 2026-11-29,
 > against `worktree-ytclient-watch-roster` @ d9879d9. Core tech is deckard's lane.
 >
-> **v4**, after the operator's full statement of intent. §10 records what changed across
+> **v4**, after the operator's full statement of intent. §11 records what changed across
 > versions and what I got wrong. Citations: htl by file + symbol (the branch is 335
 > commits ahead of `main`; line numbers drift). MPC by printed page of the Standalone OS
 > User Guide v3.10.1.
@@ -201,7 +201,128 @@ Condensed; full verified inventory is Osiris decision `7264a353`.
 
 ---
 
-## 5. Staged path
+## 5. Scale: the four hard constraints
+
+Raised by the operator, and they are the real engineering content of this layer:
+multiplayer with audio on the wire, bandwidth, mobile RAM, and how voicing coexists
+with the chain system.
+
+**Three of the four have one answer: MATERIALIZATION.** Extract and bake each block
+once, locally, at the arrangement's tempo; play it back as a plain buffer. That single
+decision resolves memory, CPU and most of the bandwidth question, and it keeps the
+licensing posture intact.
+
+### C1 — Audio on the wire
+The current contract is control-only: each device fetches its own audio, and stems are
+host-split then redistributed via R2.
+
+**But audio already travels in htl — just not over the WebSocket.** It goes over R2/HTTP.
+Stems do exactly this. So do global sampler pads: the protocol carries a `sampleId` and
+*"the guest fetches the clip's bytes (same-account today, cross-account once …)"* — the
+cross-account case is already a flagged gap, not a new idea.
+
+So a vocal take is a global sample with a longer duration. The wire carries `takeId`;
+R2 carries the bytes; peers fetch out of band. That is a CDN problem, not a WebSocket
+problem, on a substrate already serving audio and stems.
+
+**★ The three-way rule that answers bandwidth, RAM and licensing at once:**
+
+| Kind | Travels how |
+|---|---|
+| **Source music** | **Referenced.** Each device fetches it and extracts **locally**. |
+| **The user's own takes** (voice, resamples of their own arrangement) | **Uploaded to R2, fetched by peers.** Their audio; no third-party exposure. |
+| **Materialized regions** (derived from source music) | **Local cache only. Never shipped.** Each device derives its own from its own fetch. |
+
+That third line is what keeps `46f36f97` satisfied: no device ever sends another device
+a piece of someone else's record. Everyone derives independently from a source they
+fetched themselves — which is precisely what htl already does for stems.
+
+**Consistency model:** an arrangement is *strictly* consistent in control data and
+*eventually* consistent in audio. Blocks carry a readiness state. htl already has this
+vocabulary for stems (`chainWaitingForStems` / `chainIsDeaf`) and should reuse it
+rather than invent a second one.
+
+### C2 — Audience: name the asymmetry, then defer it
+A DJ set reconstructs on a listener's device because the listener resolves the *same
+YouTube sources*. A studio arrangement contains user audio plus many per-block
+references, so join cost is high and climbing — and the obvious alternative, streaming a
+mixdown, is exactly what policy forbids.
+
+**Recommendation: audience is out of scope for studio mode v1, explicitly.** The DJ-set
+broadcast path stays exactly as it is. Studio mode is a small-N collaborative surface.
+Stating that now is better than letting it become a silent blocker on everything else.
+
+### C3 — Mobile RAM: the constraint that actually threatens the design
+Today whole-track PCM is resident in the stretch worklet. **There is no pager.** (Checked:
+OPFS appears nowhere in the audio path — only in `DebugTab.tsx`. `docs/stems.md` is
+correct that no pager exists; the ROADMAP's "sliding-window OPFS paging keeps resident
+PCM under a byte budget" does **not** describe the tree. `docs/engine-stem-paging.md` is
+explicitly labelled design-not-built.) `trackCache` holds `MAX_ENTRIES = isMobile() ? 2 :
+16`, and the iOS OOM thread `971d5eb2` is still open.
+
+So the naive arrangement — every source track resident — is simply impossible on a
+phone. But:
+
+> **★ A block is a short region, not a track.** "Bars 17–19 of Terra Beppin, drums
+> only" is about four seconds of one stem, not a 3:14 song. `Deck.extractRegion(start,
+> end, stems?)` already returns exactly that.
+
+**The working set is the sum of the blocks' regions, not the sum of the source tracks.**
+That is an order-of-magnitude reduction and it is the clever engineering the problem
+demands — and it needs no new DSP, only a different question asked of an existing
+function.
+
+The cost is a **materialization step**: opening an arrangement loads each distinct
+source *one at a time*, extracts the regions that reference it, and releases it. That is
+cache warming — bounded, resumable, and progress-reportable — not residency.
+
+Store materialized PCM in **IndexedDB**, which htl already uses for its audio cache and
+which works on iOS — not OPFS, which is unused in the audio path today.
+
+### C4 — Voicing vs the chain system: it resolves by *not* generalizing
+The worry is that lanes need FX while the rack is built around a deck's four-stem
+partition. The resolution is a noticing, not a mechanism:
+
+> **A stem chain exists because a deck plays a full mix that has to be split. A block is
+> already a stem subset — the split happened upstream, at chop time.**
+
+So a lane does not need stem chains. It needs a plain serial insert chain, which is
+*strictly simpler* than what exists. The two mechanisms solve the same problem at
+different moments and do not have to merge.
+
+On voice cost: only blocks overlapping the playhead sound, and `AudioBufferSourceNode`
+is cheap. Worklets are the expensive thing. Hence:
+
+> **★ Materialize at the arrangement's tempo.** Extract *and* time-stretch once, offline,
+> when the block is baked. Playback is then a plain buffer source at rate 1.0 — no
+> realtime stretch, no per-lane worklet.
+
+This is "warped and frozen", and it is why Ableton is cheap. The offline render path is
+already proven in-tree (`scripts/fxlab`, `scripts/joglab` render real
+`AudioWorkletProcessor`s inside an `OfflineAudioContext`); it just has never been wired
+into the app.
+
+The consequence is the load-bearing one: **the decks stay realtime, because you are
+performing on them. The lanes are pre-baked.** Adding an arrangement therefore costs
+roughly no steady-state CPU — the expense moves to a bounded, visible, one-off step.
+
+### What this honestly costs
+Offline render wired into the app (proven in a harness, never in the product); an
+IndexedDB materialization cache with a byte budget and eviction; take upload/fetch plus
+readiness states; a lane mixer tier with serial inserts. For multiplayer specifically:
+**the score needs nothing new** — it is control data and the existing intent bus already
+carries absolute setpoints — and the only genuinely new problem is take audio, which has
+a known shape in the global-sample path.
+
+### Recommended sequencing for the scale work
+**Single-player studio first, multiplayer second, audience deferred.** Not because
+multiplayer is unimportant, but because the score half is already solved by the existing
+bus, and the audio half is a strictly smaller problem once materialization exists. Build
+the thing that makes the audio small, then share it.
+
+---
+
+## 6. Staged path
 
 Ordered so the operator's worked example is reachable as early as possible.
 
@@ -212,17 +333,25 @@ Ordered so the operator's worked example is reachable as early as possible.
 | 3 | **Loop range + take recording → auto-overdub** | "Loop the performance." The first moment you are building rather than playing. |
 | 4 | **The arrangement: lanes × bars, blocks, copy/repeat/move/trim** | *Melody from Terra Beppin in one layer, drums from Hard Cocktail over it.* |
 | 5 | **Audio lanes + vocal takes** | *Record a vocal on top.* The worked example is complete here. |
-| 6 | **Kit depth + chop-to-pads** (banks, choke, amp envelope; chop by beat/bar/transient/**phrase**) | Building a kit stops being manual. |
-| 7 | **Edit inside a block** (step/grid, velocity, probability, ratchet, TC apply) | "Change the hat on step 7." |
-| 8 | **Publish + fork** | Arrangements are forkable scores (+ your own take audio). |
-| 9 | **Render** *(gated)* | Bounce to a file. Last, and gated on licensed sources. |
+| 6 | **Materialization** (§5): offline extract + warp to project tempo, IndexedDB cache, budget + eviction, readiness states | Arrangements open on a phone. Steady-state CPU stops growing with lane count. |
+| 7 | **Kit depth + chop-to-pads** (banks, choke, amp envelope; chop by beat/bar/transient/**phrase**) | Building a kit stops being manual. |
+| 8 | **Edit inside a block** (step/grid, velocity, probability, ratchet, TC apply) | "Change the hat on step 7." |
+| 9 | **Multiplayer studio** (score over the existing bus; takes via R2; readiness UI) | Two people build one arrangement. |
+| 10 | **Publish + fork** | Arrangements are forkable scores (+ your own take audio). |
+| 11 | **Render** *(gated)* | Bounce to a file. Last, and gated on licensed sources. |
 
-**Stages 1–5 are the product.** 6–9 make it good. Stage 2 is the cheap one everyone will
-skip and shouldn't.
+**Stages 1–5 are the product**; the worked example lands at 5. Stage 2 is the cheap one
+everyone will skip and shouldn't.
+
+**On stage 6's position:** materialization is listed sixth because 1–5 are reachable
+without it on a desktop with two or three source tracks, and shipping something playable
+early is worth more than shipping it scalable. But it is **not optional and not late** —
+it is what makes the layer work on a phone at all, and it is the precondition for stage
+9. If phone support is wanted in the first release, 6 moves ahead of 4.
 
 ---
 
-## 6. What not to copy
+## 7. What not to copy
 
 - **Keygroup tracks, 8 layers/pad, 1024-sample patches** — ruled out by "no generators".
 - **The arpeggiator's full surface** (patterns, progressions, 19 scales, four modifier
@@ -239,7 +368,7 @@ skip and shouldn't.
 
 ---
 
-## 7. Where it runs
+## 8. Where it runs
 
 The MPC half is phone-native — a 4×4 pad grid plus transport fits a phone. **The
 arrangement half is the first thing in htl that genuinely may not.** Suggested split:
@@ -253,7 +382,7 @@ consumers.**
 
 ---
 
-## 8. Risks and open tensions
+## 9. Risks and open tensions
 
 **The clock is the whole bet**, and it has no precedent in the codebase to copy.
 
@@ -287,10 +416,10 @@ tempo/grid when their panel is closed (see §3.0).
 
 ---
 
-## 9. Open questions for the operator
+## 10. Open questions for the operator
 
 1. **Reshape the 24 pads into banked kits, or add a separate studio pad set?** I'd
-   reshape — but it touches MIDI learn (§7).
+   reshape — but it touches MIDI learn (§8).
 2. **How much kit?** Choke groups + amp envelope are the minimum for believable drums.
    Filters and LFOs are real scope. Where's the line?
 3. **Does the arrangement have to leave htl as a file?** Stage 9 is the licensing-exposed
@@ -299,7 +428,7 @@ tempo/grid when their panel is closed (see §3.0).
 
 ---
 
-## 10. Version history, and what I got wrong
+## 11. Version history, and what I got wrong
 
 - **v1** — a linear timeline editing the recorded-set log. Its own worst problem: that
   log is a diff stream of intents against mutable engine state, so editing it is surgery.
@@ -328,7 +457,7 @@ never shipped; don't widen `DeckId`; and performing and arranging must be the sa
 
 ---
 
-## 11. The answer
+## 12. The answer
 
 **It is already a DAW wearing a DJ layer.** The operator's own sentence is the finding,
 and the tree agrees: two tempo- and key-independent audio tracks, stems as sub-tracks, a

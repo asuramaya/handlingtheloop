@@ -21,10 +21,10 @@ import { COMP_MODES, type Deck, type CompFx } from "@htl/audio";
 //     "dB across per dB up" from the node, which is what gives a short plot its fine control.
 //     The KNEE is two grips flanking the node, like the EQ's width grips; the rounded part of the
 //     curve between them is drawn lighter.
-//   • THE OUTPUT is a thin line above (or below) the curve: the curve plus makeup, auto makeup and
-//     the dry mix — what actually leaves the device. MAKEUP is a fader in the right margin: its
-//     track is its whole range (-12 … +24 dB) over the plot's whole height, with a notch at 0. Tap
-//     the cap: auto makeup.
+//   • MAKEUP is not on the curve at all: it is the METER in the right gutter, the mirror of the
+//     gain-reduction meter in the left one (see the draw loop). A thin "output" line above the
+//     curve was tried and removed (operator, 2026-11-29: "im not a fan of the ghost makeup line,
+//     there has to be a better way to display makeup gain").
 // Every grab keeps the offset it was pressed with, so nothing jumps under the pointer.
 //
 //   • THE GR HISTORY is a WASH filling the plot from the ceiling down, drawn first so the grid, the
@@ -106,7 +106,6 @@ export interface CurveParams {
   knee: number;
   makeup: number; // total, auto makeup folded in
   auto: number; // the auto part of `makeup` alone (0 when off, and always 0 in LIMIT)
-  mix: number;
 }
 
 function curveParamsOf(dev: CompFx): CurveParams {
@@ -124,11 +123,8 @@ function curveParamsOf(dev: CompFx): CurveParams {
     knee: limit ? 1 : dev.getParam("knee"),
     makeup: dev.getParam("makeup") + auto,
     auto,
-    mix: dev.getParam("mix"),
   };
 }
-
-const lin = (db: number) => Math.pow(10, db / 20);
 
 // The gain computer: input dB → output dB, soft knee. Pure, and the same quadratic the worklet's
 // computeGr runs, so the picture cannot drift from the sound.
@@ -140,17 +136,6 @@ function transfer(inDb: number, p: CurveParams): number {
   if (inDb >= kneeHi) return thresh + (inDb - thresh) / ratio;
   const t = (inDb - kneeLo) / (knee || 1e-6);
   return inDb - ((1 - 1 / ratio) * (inDb - kneeLo) * t) / 2;
-}
-
-// What LEAVES the device: the worklet adds makeup after the gain computer (LIMIT then clamps at the
-// ceiling), and the device crossfades the result against the dry signal (CompFx.applyDry — an
-// insert, so mix < 1 IS parallel compression).
-function outputDb(inDb: number, p: CurveParams): number {
-  let wet = transfer(inDb, p) + p.makeup;
-  if (p.limit) wet = Math.min(wet, p.thresh);
-  if (p.mix >= 0.999) return wet;
-  // The two legs are the same signal at two gains, so they sum coherently — an amplitude blend.
-  return 20 * Math.log10(Math.max(1e-9, (1 - p.mix) * lin(inDb) + p.mix * lin(wet)));
 }
 
 // ── ONE PLACE THAT KNOWS WHERE EVERYTHING IS — drawing, hit-testing, hover and the drags all read
@@ -176,7 +161,7 @@ function geometry(w: number, h: number, cp: CurveParams, manualMakeup: number) {
   // always fits.
   const kneeLX = dbToX(cp.thresh - cp.knee / 2) - KNEE_GRIP_R0,
     kneeRX = dbToX(cp.thresh + cp.knee / 2) + KNEE_GRIP_R0;
-  const gx = w - 9; // clear of the ratio's end, which lives on the plot's own right edge
+  const gx = w - 11; // clear of the ratio's end, which lives on the plot's own right edge
   // The makeup fader runs the plot's whole height on its own linear scale: the track IS the range.
   const mkY = (db: number) => B - ((db - MAKEUP_MIN) / (MAKEUP_MAX - MAKEUP_MIN)) * (B - T);
   return {
@@ -193,7 +178,7 @@ function geometry(w: number, h: number, cp: CurveParams, manualMakeup: number) {
     kneeL: { x: kneeLX, y: onCurve(kneeLX), shown: !cp.limit && kneeLX >= L + 2 },
     kneeR: { x: kneeRX, y: onCurve(kneeRX), shown: !cp.limit && kneeRX <= R - 12 },
     ratio: { x: R, y: dbToY(transfer(DB_MAX, cp)), shown: ratioShown },
-    makeup: { x: gx, y: mkY(manualMakeup), top: T, zero: mkY(0), bot: B, dbPerPx: (MAKEUP_MAX - MAKEUP_MIN) / Math.max(1, B - T) },
+    makeup: { x: gx, y: mkY(manualMakeup), top: T, zero: mkY(0), bot: B, yOf: mkY, dbPerPx: (MAKEUP_MAX - MAKEUP_MIN) / Math.max(1, B - T) },
   };
 }
 type Geo = ReturnType<typeof geometry>;
@@ -229,7 +214,19 @@ type DragState = (
   | { kind: "ratio"; dx: number; dy: number; at?: number } // the line passes through the pointer; `at` = where it is held (px)
   | { kind: "knee"; side: -1 | 1; dx: number }
   | { kind: "makeup"; startY: number; startMakeup: number }
-) & { moved: boolean; x0: number; y0: number; tap: "bend" | "makeup" | null };
+) & {
+  moved: boolean;
+  x0: number;
+  y0: number;
+  tap: "bend" | "makeup" | null;
+  // ★ SHIFT = FINE, the EQ's own rule. The drag follows a VIRTUAL pointer (canvas px) that moves a
+  // fifth as far as the real one while SHIFT is held — so every handle here gets a fine mode from
+  // one place, and letting go of SHIFT carries on from where the handle is, not where the mouse is.
+  vx: number;
+  vy: number;
+  px: number;
+  py: number;
+};
 type Hover = "bend" | "knee" | "ratio" | "makeup" | null;
 const hoverOf = (t: Target | undefined): Hover => (t === "kneeL" || t === "kneeR" ? "knee" : (t ?? null));
 
@@ -519,35 +516,6 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
         ctx.setLineDash([]);
       }
 
-      // ── THE OUTPUT — the curve plus makeup (auto makeup and the dry mix included): what leaves
-      // the device. A thin line, and a faint band between it and the curve it was lifted from, so
-      // AUTO and the makeup fader both have something to move. Clipped to the plot: over 0 dB it
-      // leaves through the top, which is exactly what the signal is doing.
-      if (Math.abs(cp.makeup) > 0.2 || cp.mix < 0.999) {
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(G.L, G.T - 1, G.R - G.L, G.B - G.T + 2);
-        ctx.clip();
-        // It fades out below -24 dB in: down there the scale is squeezed, so a constant lift would
-        // be drawn as a narrowing wedge — a picture of makeup shrinking, which it does not.
-        const fade = (pct: number) => {
-          const g = ctx.createLinearGradient(dbToX(-48), 0, dbToX(WARP_KNEE), 0);
-          g.addColorStop(0, `color-mix(in srgb, ${accent} 0%, transparent)`);
-          g.addColorStop(1, `color-mix(in srgb, ${accent} ${pct}%, transparent)`);
-          return g;
-        };
-        ctx.beginPath();
-        trace((db) => outputDb(db, cp));
-        ctx.strokeStyle = fade(mkOn ? 90 : 50);
-        ctx.lineWidth = mkOn ? 1.6 : 1.1;
-        ctx.stroke();
-        trace(curve, G.R, G.L, true);
-        ctx.closePath();
-        ctx.fillStyle = fade(mkOn ? 14 : 7);
-        ctx.fill();
-        ctx.restore();
-      }
-
       // ── the curve: the gain computer. Thickness + glow breathe with live GR ───────────────
       const curveW = 2 + Math.min(5, grSmooth * 0.35);
       ctx.beginPath();
@@ -626,25 +594,53 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
         drawModeGlyph(ctx, Math.round(dev.getParam("mode")), bp.x, bp.y, bodyR, "#07090c");
       }
 
-      // ── MAKEUP — a fader in the right gutter. The track is the whole range over the plot's whole
-      // height, the notch is 0, the bar is what you have added or taken. The cap wears an A while
-      // auto makeup is on (a limiter has none).
+      // ── THE MAKEUP METER, in the right gutter — the mirror of the GR meter in the left one. That
+      // one shows what the compressor TAKES; this one shows what is GIVEN BACK, and what is left of
+      // it (operator, 2026-11-29: "lets work on makeup meter").
+      //   • the track is makeup's whole range over the plot's whole height, with a notch at 0;
+      //   • the CAP is your own makeup — drag it; tap it for auto makeup (it wears an A while on);
+      //   • the DIM bar runs from 0 to the makeup actually applied: yours, plus AUTO's above the cap.
+      //     So auto makeup is a quantity you can see grow as the threshold drops, not just a letter;
+      //   • the BRIGHT bar is that makeup less the gain reduction happening right now — the net
+      //     change in level. When it hovers at the notch, the compressed signal is as loud as the
+      //     bypassed one, which is the thing makeup is set by ear to achieve.
       {
         const m = G.makeup;
         const autoOn = !isLimit && dev.getParam("auto") >= 0.5;
-        ctx.fillStyle = `rgba(255,255,255,${mkOn ? 0.18 : 0.09})`;
-        ctx.fillRect(m.x - 1, m.top, 2, m.bot - m.top);
-        ctx.fillRect(m.x - 3, m.top, 6, 1);
-        ctx.fillRect(m.x - 3, m.bot - 1, 6, 1);
-        ctx.fillStyle = "rgba(255,255,255,0.45)";
-        ctx.fillRect(m.x - 4, m.zero - 0.5, 8, 1);
-        if (Math.abs(m.y - m.zero) > 0.5) {
-          ctx.fillStyle = `color-mix(in srgb, ${accent} 80%, transparent)`;
-          ctx.fillRect(m.x - 1, Math.min(m.y, m.zero), 2, Math.abs(m.y - m.zero));
+        const tw = 5,
+          tx = m.x - tw / 2;
+        const span = (a: number, b: number) => ctx.fillRect(tx, Math.min(a, b), tw, Math.abs(a - b));
+        ctx.fillStyle = `rgba(255,255,255,${mkOn ? 0.1 : 0.06})`;
+        span(m.top, m.bot);
+        ctx.fillStyle = "rgba(255,255,255,0.22)";
+        for (const d of [MAKEUP_MIN, 12, MAKEUP_MAX]) ctx.fillRect(tx - 3, clamp(Math.round(m.yOf(d)), m.top, m.bot - 1), 2, 1);
+        const yTotal = m.yOf(clamp(cp.makeup, MAKEUP_MIN, MAKEUP_MAX));
+        const yNet = m.yOf(clamp(cp.makeup - grSmooth, MAKEUP_MIN, MAKEUP_MAX));
+        ctx.fillStyle = `color-mix(in srgb, ${accent} 30%, transparent)`;
+        span(m.zero, yTotal);
+        ctx.fillStyle = accent;
+        span(m.zero, yNet);
+        if (grSmooth > 0.3) {
+          ctx.fillStyle = "rgba(255,255,255,0.85)";
+          ctx.fillRect(tx - 1, yNet - 0.75, tw + 2, 1.5);
         }
-        const mr = autoOn ? (mkOn ? 7 : 6) : mkOn ? 6 : 4.5;
+        // More makeup applied than the track has room for (auto on top of a high setting): say so.
+        if (cp.makeup > MAKEUP_MAX + 0.05) {
+          ctx.fillStyle = accent;
+          ctx.beginPath();
+          ctx.moveTo(m.x - 4, m.top - 2);
+          ctx.lineTo(m.x + 4, m.top - 2);
+          ctx.lineTo(m.x, m.top - 7);
+          ctx.fill();
+        }
+        ctx.fillStyle = "rgba(255,255,255,0.55)";
+        ctx.fillRect(tx - 4, Math.round(m.zero) - 0.5, tw + 8, 1);
+        // the cap
+        const cw = mkOn ? 17 : 15,
+          ch = autoOn ? 10 : 8;
         ctx.beginPath();
-        ctx.arc(m.x, m.y, mr, 0, Math.PI * 2);
+        if (ctx.roundRect) ctx.roundRect(m.x - cw / 2, m.y - ch / 2, cw, ch, 3);
+        else ctx.rect(m.x - cw / 2, m.y - ch / 2, cw, ch);
         ctx.fillStyle = autoOn ? accent : "#07090c";
         ctx.fill();
         ctx.strokeStyle = mkOn ? "#fff" : accent;
@@ -652,11 +648,15 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
         ctx.stroke();
         if (autoOn) {
           ctx.fillStyle = "#07090c";
-          ctx.font = `800 ${Math.round(mr * 1.3)}px ui-sans-serif, system-ui, sans-serif`;
+          ctx.font = "800 8px ui-sans-serif, system-ui, sans-serif";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
           ctx.fillText("A", m.x, m.y + 0.5);
           ctx.textBaseline = "alphabetic";
+        } else {
+          // a fader's grip line
+          ctx.fillStyle = mkOn ? "#fff" : accent;
+          ctx.fillRect(m.x - 4, m.y - 0.5, 8, 1);
         }
       }
 
@@ -724,7 +724,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
   // the offset it was picked up with", so a press never moves anything and from then on the handle
   // travels exactly as far as the pointer does. (A press on the bare line below the node has no
   // offset: it asks for the threshold THERE.)
-  const grab = (s: Scene, hit: { target: Target; on: boolean }, clientY: number) => {
+  const grab = (s: Scene, hit: { target: Target; on: boolean }) => {
     const { G, cp, dev, x, y } = s;
     if (hit.target === "bend") {
       if (cp.limit && !hit.on && x > G.bend.x) return { kind: "ceil" as const, dy: y - G.bend.y };
@@ -738,7 +738,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       const lineY = G.dbToY(cp.thresh + (G.xToDb(at) - cp.thresh) / cp.ratio);
       return { kind: "ratio" as const, dx: x - at, dy: y - lineY, at };
     }
-    if (hit.target === "makeup") return { kind: "makeup" as const, startY: clientY, startMakeup: dev.getParam("makeup") };
+    if (hit.target === "makeup") return { kind: "makeup" as const, startY: y, startMakeup: dev.getParam("makeup") };
     const side = hit.target === "kneeL" ? (-1 as const) : (1 as const);
     return { kind: "knee" as const, side, dx: x - (side < 0 ? G.kneeL.x : G.kneeR.x) };
   };
@@ -747,7 +747,9 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     const d = drag.current;
     const s = scene(e);
     if (!d || !s) return;
-    const { G, cp, x, y } = s;
+    const { G, cp } = s;
+    const x = d.vx,
+      y = d.vy;
     if (d.kind === "bend") {
       const db = G.xToDb(x - d.dx);
       if (cp.limit) set("ceiling", r1(clamp(db, CEIL_MIN, 0)));
@@ -773,40 +775,26 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       const end = G.xToDb(x - d.dx - d.side * KNEE_GRIP_R0);
       set("knee", r1(clamp(2 * d.side * (end - cp.thresh), 0, KNEE_MAX)));
     } else {
-      const v = clamp(d.startMakeup + (d.startY - e.clientY) * G.makeup.dbPerPx, MAKEUP_MIN, MAKEUP_MAX);
+      const v = clamp(d.startMakeup + (d.startY - y) * G.makeup.dbPerPx, MAKEUP_MIN, MAKEUP_MAX);
       set("makeup", Math.abs(v) < 0.5 ? 0 : r1(v)); // 0 is a detent
     }
   };
 
-  // The readout's middle zone. HELD → the live value; HOVERED → the gesture itself, with its axis,
-  // because "what does this do" is a question you have before you drag, not after.
+  // ★ THE READOUT SAYS A NAME AND A NUMBER, AND NOTHING ELSE (operator, 2026-11-29: "descriptions
+  // and instructions in the info indicator have to be removed, verbose and distracting"). Hovered
+  // or held, it is the same line: what this is, and what it is set to.
   const report = () => {
     const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
     if (!dev) return;
     const cp = curveParamsOf(dev);
     const d = drag.current;
-    const mode = COMP_MODES[Math.round(dev.getParam("mode"))] ?? "";
     const signed = (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`;
-    const held = d?.moved ? d.kind : null;
-    if (held === "bend" || held === "ceil") {
-      setHot(cp.limit ? `CEILING ${cp.thresh.toFixed(1)} dB` : `THRESH ${cp.thresh.toFixed(1)} dB`);
-    } else if (held === "ratio") {
-      setHot(`RATIO ${cp.ratio.toFixed(1)}:1`);
-    } else if (held === "knee") {
-      setHot(`KNEE ${cp.knee.toFixed(1)} dB`);
-    } else if (held === "makeup") {
-      setHot(`MAKEUP ${signed(dev.getParam("makeup"))} dB${cp.auto ? `  ·  AUTO ${signed(cp.auto)}` : ""}`);
-    } else if (hover.current === "bend") {
-      setHot(`${cp.limit ? "CEILING" : "THRESH"} ⇄  ·  tap: ${mode} → next mode`);
-    } else if (hover.current === "ratio") {
-      setHot("RATIO  ·  swing the line: down or right squashes harder");
-    } else if (hover.current === "knee") {
-      setHot("KNEE ⇄  pull apart to soften the corner");
-    } else if (hover.current === "makeup") {
-      setHot(cp.limit ? "MAKEUP ⇅  drive into the ceiling" : `MAKEUP ⇅  ·  tap: auto ${dev.getParam("auto") >= 0.5 ? "ON → off" : "OFF → on"}`);
-    } else {
-      setHot(null);
-    }
+    const which: Hover = d ? (d.kind === "ceil" ? "bend" : d.kind) : hover.current;
+    if (which === "bend") setHot(`${cp.limit ? "CEILING" : "THRESH"} ${cp.thresh.toFixed(1)} dB`);
+    else if (which === "ratio") setHot(`RATIO ${cp.ratio.toFixed(1)}:1`);
+    else if (which === "knee") setHot(`KNEE ${cp.knee.toFixed(1)} dB`);
+    else if (which === "makeup") setHot(`MAKEUP ${signed(dev.getParam("makeup"))} dB${cp.auto ? `  ·  AUTO ${signed(cp.auto)}` : ""}`);
+    else setHot(null);
   };
 
   const CURSOR: Record<string, string> = { bend: "ew-resize", knee: "ew-resize", ratio: "ns-resize", makeup: "ns-resize" };
@@ -818,23 +806,35 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
   const onDown = (e: React.PointerEvent) => {
     const undo = tapUndo.current;
     tapUndo.current = null;
-    if (undo && e.timeStamp - undo.at < 320) set(undo.param, undo.prev); // a double-tap: take the tap back
-    const s = scene(e);
+    const quick = e.timeStamp - lastTap.current < 320;
+    let s = scene(e);
     if (!s) return;
-    const hit = pick(s.G, s.cp, s.x, s.y, e.pointerType === "touch");
-    // ★ DOUBLE-TAP RESETS, AND IT IS DETECTED HERE — on POINTERDOWN, the same 320ms rule ValueCell
-    // and the reverb dome use (onDoubleClick is a MOUSE event: a phone never sends one). Right-click
-    // resets too, for the desktop hand that reaches for it.
-    if (e.timeStamp - lastTap.current < 320) {
-      lastTap.current = 0;
-      drag.current = null;
-      resetAt(hit?.target);
-      report();
-      return;
+    let hit = pick(s.G, s.cp, s.x, s.y, e.pointerType === "touch");
+    // ★ QUICK TAPS ON THE NODE KEEP STEPPING THE MODE. There are four modes and one way to reach
+    // them, so tap-tap-tap is how the node gets used — and a second tap inside the double-tap
+    // window used to take the first one back AND reset the threshold. On the node a tap is a tap;
+    // its reset is the right-click, or a double-tap on the line beside it.
+    const stepping = quick && undo?.param === "mode" && hit?.target === "bend" && hit.on;
+    if (!stepping) {
+      if (undo && e.timeStamp - undo.at < 320) {
+        set(undo.param, undo.prev); // a double-tap: take the tap back
+        s = scene(e);
+        if (!s) return;
+        hit = pick(s.G, s.cp, s.x, s.y, e.pointerType === "touch");
+      }
+      // ★ DOUBLE-TAP RESETS, AND IT IS DETECTED HERE — on POINTERDOWN, the same 320ms rule ValueCell
+      // and the reverb dome use (onDoubleClick is a MOUSE event: a phone never sends one).
+      if (quick) {
+        lastTap.current = 0;
+        drag.current = null;
+        resetAt(hit?.target);
+        report();
+        return;
+      }
     }
     lastTap.current = e.timeStamp;
     if (!hit) return;
-    drag.current = { ...grab(s, hit, e.clientY), moved: false, x0: e.clientX, y0: e.clientY, tap: hit.on && (hit.target === "bend" || hit.target === "makeup") ? hit.target : null };
+    drag.current = { ...grab(s, hit), moved: false, x0: e.clientX, y0: e.clientY, tap: hit.on && (hit.target === "bend" || hit.target === "makeup") ? hit.target : null, vx: s.x, vy: s.y, px: e.clientX, py: e.clientY };
     setHover(hoverOf(hit.target));
     mainRef.current?.setPointerCapture(e.pointerId);
     // A press on the bare line below the node asks for the threshold there, at once.
@@ -848,6 +848,11 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     const d = drag.current;
     if (d) {
       if (!d.moved && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 4) return;
+      const fine = e.shiftKey ? 0.2 : 1;
+      d.vx += (e.clientX - d.px) * fine;
+      d.vy += (e.clientY - d.py) * fine;
+      d.px = e.clientX;
+      d.py = e.clientY;
       d.moved = true;
       applyDrag(e);
     } else {

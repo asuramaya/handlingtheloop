@@ -31,6 +31,23 @@ const RELEASE_MIN = 20,
 const LOOK_H = 12;
 const LOOK_MAX = 10; // CompFx clamps lookahead to 0..10 ms
 
+// ★ WHAT THE WORKLET ACTUALLY RUNS, PER MODE — because the pad used to let you drag controls the
+// mode ignores, and say nothing. compWorklet.ts process(): FET caps the attack at 0.8 ms, LIMIT at
+// 0.5 ms (and floors the release at 50 ms); OPTO fixes the attack at 10 ms and runs its own
+// two-stage release (60 ms … 2.46 s, by how hard it has been working); GLUE with AUTO on runs its
+// own release too (120 ms … 1.02 s, by how deep it is). So each axis has a LIVE RANGE — the part of
+// it that changes the sound — or is DEAD, in which case the range is what the mode does by itself.
+// The pad draws that: the unused part of an axis is shaded and the dot stops at its edge; a dead
+// axis shows the band the mode moves in, and does not take a drag.
+function liveRange(mode: number, auto: boolean): { atk: [number, number]; rel: [number, number]; atkDead: boolean; relDead: boolean } {
+  if (mode === 1) return { atk: [ATTACK_MIN, 0.8], rel: [RELEASE_MIN, RELEASE_MAX], atkDead: false, relDead: false };
+  if (mode === 2) return { atk: [10, 10], rel: [60, 2460], atkDead: true, relDead: true };
+  if (mode === 3) return { atk: [ATTACK_MIN, 0.5], rel: [50, RELEASE_MAX], atkDead: false, relDead: false };
+  return { atk: [ATTACK_MIN, ATTACK_MAX], rel: auto ? [120, 1020] : [RELEASE_MIN, RELEASE_MAX], atkDead: false, relDead: auto };
+}
+const fmtAtk = (a: number) => (a < 1 ? `${(a * 1000).toFixed(0)}µs` : `${a.toFixed(1)}ms`);
+const fmtRel = (r: number) => (r >= 1000 ? `${(r / 1000).toFixed(2)}s` : `${r.toFixed(0)}ms`);
+
 export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dragging = useRef<null | "ar" | "look">(null);
@@ -96,10 +113,30 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
       }
       h = fullH - LOOK_H;
 
+      const live = liveRange(Math.round(dev.getParam("mode")), dev.getParam("auto") >= 0.5);
+      const xOf = (ms: number) => logFrac(ms, ATTACK_MIN, ATTACK_MAX) * w;
+      const yOf = (ms: number) => (1 - logFrac(ms, RELEASE_MIN, RELEASE_MAX)) * h;
+      const axHi = xOf(live.atk[1]);
+      const relTop = yOf(live.rel[1]),
+        relBot = yOf(live.rel[0]);
+      // The part of each axis this mode does not use: shaded, with its edge drawn.
+      ctx.fillStyle = "rgba(0,0,0,0.45)";
+      if (!live.atkDead && axHi < w - 0.5) ctx.fillRect(axHi, 0, w - axHi, h);
+      if (!live.relDead && relBot < h - 0.5) ctx.fillRect(0, relBot, w, h - relBot);
+      ctx.fillStyle = "rgba(255,255,255,0.16)";
+      if (!live.atkDead && axHi < w - 0.5) ctx.fillRect(Math.round(axHi), 0, 1, h);
+      if (!live.relDead && relBot < h - 0.5) ctx.fillRect(0, Math.round(relBot), w, 1);
+      // A dead release: the band the mode moves in by itself.
+      if (live.relDead) {
+        ctx.fillStyle = `color-mix(in srgb, ${accent} 11%, transparent)`;
+        ctx.fillRect(0, relTop, w, relBot - relTop);
+      }
+
       // crosshair guides to the live point — cheap, and it's what makes an X/Y pad read as two
-      // independent axes instead of one dot floating in a box.
-      const dx = logFrac(attack, ATTACK_MIN, ATTACK_MAX) * w;
-      const dy = (1 - logFrac(release, RELEASE_MIN, RELEASE_MAX)) * h;
+      // independent axes instead of one dot floating in a box. The dot sits at what the mode is
+      // actually running: inside the live range, or (a dead release) mid-way up the mode's own band.
+      const dx = xOf(clamp(attack, live.atk[0], live.atk[1]));
+      const dy = live.relDead ? (relTop + relBot) / 2 : yOf(clamp(release, live.rel[0], live.rel[1]));
       // Half-pixel snap for the 1px guides ONLY (the dot keeps its true position). A 1px stroke
       // centred on an integer coordinate straddles two device pixels and renders as a soft 2px
       // band — which at this size does not read as a thin line, it reads as a smudge.
@@ -107,20 +144,33 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
       const gy = Math.round(dy) + 0.5;
       ctx.strokeStyle = `color-mix(in srgb, ${accent} ${hot ? 30 : 16}%, transparent)`;
       ctx.lineWidth = 1;
+      if (live.atkDead) ctx.setLineDash([2, 3]);
       ctx.beginPath();
       ctx.moveTo(gx, 0);
       ctx.lineTo(gx, h);
-      ctx.moveTo(0, gy);
-      ctx.lineTo(w, gy);
       ctx.stroke();
+      ctx.setLineDash([]);
+      if (!live.relDead) {
+        ctx.beginPath();
+        ctx.moveTo(0, gy);
+        ctx.lineTo(w, gy);
+        ctx.stroke();
+      }
 
       ctx.beginPath();
       ctx.arc(dx, dy, hot ? 4.2 : 3.2, 0, Math.PI * 2);
-      ctx.fillStyle = accent;
-      ctx.shadowColor = accent;
-      ctx.shadowBlur = hot ? 8 : 0;
-      ctx.fill();
-      ctx.shadowBlur = 0;
+      if (live.atkDead && live.relDead) {
+        // nothing here to hold: the mode decides both
+        ctx.strokeStyle = `color-mix(in srgb, ${accent} 60%, transparent)`;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = accent;
+        ctx.shadowColor = accent;
+        ctx.shadowBlur = hot ? 8 : 0;
+        ctx.fill();
+        ctx.shadowBlur = 0;
+      }
 
       ctx.fillStyle = "rgba(255,255,255,0.3)";
       // Type that scales with the pad. At its old ~40px width everything had to be 7px; now that
@@ -133,16 +183,16 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
       // the bottom (it IS the x axis) and REL up the left (the y axis); centred on their own edges
       // they cannot collide however the pad is sized.
       ctx.textAlign = "center";
-      ctx.fillText("ATK", w / 2, h - 3);
+      ctx.fillText(live.atkDead ? `ATK ${fmtAtk(live.atk[0])}` : "ATK", w / 2, h - 3);
       ctx.save();
       ctx.translate(axisPx + 1, h / 2);
       ctx.rotate(-Math.PI / 2);
-      ctx.fillText("REL", 0, 0);
+      ctx.fillText(live.relDead && h > 60 ? "REL AUTO" : "REL", 0, 0);
       ctx.restore();
 
-      if (hot) {
-        const atkLabel = attack < 1 ? `${(attack * 1000).toFixed(0)}µs` : `${attack.toFixed(1)}ms`;
-        const relLabel = release >= 1000 ? `${(release / 1000).toFixed(2)}s` : `${release.toFixed(0)}ms`;
+      if (hot && !(live.atkDead && live.relDead)) {
+        const atkLabel = fmtAtk(clamp(attack, live.atk[0], live.atk[1]));
+        const relLabel = live.relDead ? "auto" : fmtRel(clamp(release, live.rel[0], live.rel[1]));
         ctx.fillStyle = "rgba(255,255,255,0.9)";
         ctx.font = `800 ${Math.max(8, Math.min(13, Math.round(w / 11)))}px ui-monospace, monospace`;
         ctx.textAlign = dx < w / 2 ? "left" : "right";
@@ -175,22 +225,27 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
       return;
     }
     const fy = 1 - (e.clientY - r.top) / Math.max(1, r.height - LOOK_H);
-    set("attack", logMap(fx, ATTACK_MIN, ATTACK_MAX));
-    set("release", logMap(fy, RELEASE_MIN, RELEASE_MAX));
+    // Only the axes this mode listens to, and only as far as it listens: the dot stops at the edge
+    // of the shaded part instead of travelling on into values that change nothing.
+    const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
+    if (!dev) return;
+    const live = liveRange(Math.round(dev.getParam("mode")), dev.getParam("auto") >= 0.5);
+    if (!live.atkDead) set("attack", clamp(logMap(fx, ATTACK_MIN, ATTACK_MAX), live.atk[0], live.atk[1]));
+    if (!live.relDead) set("release", clamp(logMap(fy, RELEASE_MIN, RELEASE_MAX), live.rel[0], live.rel[1]));
   };
-  // The pad's own two-axis gesture, said out loud in the readout's middle zone: the axes while
-  // you hover, the values while you drag.
+  // The readout's middle zone: a name and a number, hovered or held — no descriptions (operator,
+  // 2026-11-29). The times are the ones the mode is actually running.
   const report = () => {
     const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
     if (!dev) return setHot(null);
-    if (dragging.current === "look") {
+    if (dragging.current === "look" || (!dragging.current && hoverLook.current)) {
       const l = dev.getParam("lookahead");
       return setHot(l > 0 ? `LOOKAHEAD ${l.toFixed(1)} ms` : "LOOKAHEAD OFF");
     }
-    if (!dragging.current) return setHot(hoverLook.current ? "LOOKAHEAD ⇄  ·  the detector hears the peak early" : "ATTACK ⇄   ·   RELEASE ⇅");
-    const a = dev.getParam("attack"),
-      r = dev.getParam("release");
-    setHot(`ATK ${a < 1 ? `${(a * 1000).toFixed(0)}µs` : `${a.toFixed(1)}ms`}  ·  REL ${r >= 1000 ? `${(r / 1000).toFixed(2)}s` : `${r.toFixed(0)}ms`}`);
+    const live = liveRange(Math.round(dev.getParam("mode")), dev.getParam("auto") >= 0.5);
+    const a = clamp(dev.getParam("attack"), live.atk[0], live.atk[1]),
+      r = clamp(dev.getParam("release"), live.rel[0], live.rel[1]);
+    setHot(`ATK ${fmtAtk(a)}  ·  REL ${live.relDead ? "auto" : fmtRel(r)}`);
   };
 
   const onDown = (e: React.PointerEvent) => {

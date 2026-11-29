@@ -192,7 +192,7 @@ export function CompHead({ deck, slot, accent, set, hot, setHot, id, micReady = 
     const { x, y, w, h } = local(e);
     if (inScZone(x, y, w)) {
       set("scSrc", (Math.round(dev.getParam("scSrc")) + 1) % 4);
-      setHot(`SIDECHAIN  ·  ${scLabel(Math.round(dev.getParam("scSrc")))}`);
+      setHot(`SIDECHAIN ${scLabel(Math.round(dev.getParam("scSrc")))}`);
       return;
     }
     const { ribY, ribbonH } = geom(w, h);
@@ -205,16 +205,18 @@ export function CompHead({ deck, slot, accent, set, hot, setHot, id, micReady = 
     report(dev);
   };
 
-  // What the middle zone says while this ribbon is held or hovered. Held → the live value;
-  // hovered → the GESTURE, so you learn what a grip does before committing to dragging it.
-  const report = (dev: CompFx) => {
-    const d = drag.current;
+  // What the middle zone says while this ribbon is held or hovered: a name and a number, the same
+  // line either way — no descriptions (operator, 2026-11-29).
+  const say = (dev: CompFx, kind: "hp" | "lp" | "band" | null) => {
     const lo = dev.getParam("scHp") > 20 ? dev.getParam("scHp") : 20;
     const hi = dev.getParam("scLp");
-    if (!d) return;
-    if (d.kind === "hp") setHot(`SC-HP ${fmtHz(lo)}`);
-    else if (d.kind === "lp") setHot(`SC-LP ${fmtHz(hi)}`);
-    else setHot(`SC BAND ${fmtHz(lo)} – ${fmtHz(hi)}`);
+    if (kind === "hp") setHot(`SC-HP ${fmtHz(lo)}`);
+    else if (kind === "lp") setHot(`SC-LP ${fmtHz(hi)}`);
+    else if (kind === "band") setHot(`SC BAND ${fmtHz(lo)} – ${fmtHz(hi)}`);
+    else setHot(null);
+  };
+  const report = (dev: CompFx) => {
+    if (drag.current) say(dev, drag.current.kind);
   };
 
   const onMove = (e: React.PointerEvent) => {
@@ -222,16 +224,16 @@ export function CompHead({ deck, slot, accent, set, hot, setHot, id, micReady = 
     const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
     if (!dev) return;
     if (!d) {
-      // hover — name the gesture, not the value
+      // hover — the same name and number a drag shows
       const { x: hx, y: hy, w: hw, h: hh } = local(e);
       if (inScZone(hx, hy, hw)) {
-        setHot(`SIDECHAIN ${scLabel(Math.round(dev.getParam("scSrc")))}  ·  tap: INT → ${other} → MIC → SMP`);
+        setHot(`SIDECHAIN ${scLabel(Math.round(dev.getParam("scSrc")))}`);
         return;
       }
       const g = geom(hw, hh);
       const lo = dev.getParam("scHp") > 20 ? dev.getParam("scHp") : 20;
       const k = hitFreqRibbon(hx, hy, { x: 0, y: g.ribY, w: hw, h: g.ribbonH }, lo, dev.getParam("scLp"), hw < NARROW_PX ? GRIP_PX * 1.6 : GRIP_PX);
-      setHot(k === "hp" ? "SC-HP  ⇄  drag" : k === "lp" ? "SC-LP  ⇄  drag" : k === "band" ? "SC BAND  ⇄  sweep both" : null);
+      say(dev, k ?? null);
       return;
     }
     const { x, w, h } = local(e);

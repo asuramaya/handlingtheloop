@@ -75,8 +75,8 @@ const fmtQ = (q: number) => q.toFixed(1);
 // ★ THE CONTROLS ARE IN THE NODES (operator, 2026-11-29: "i want these buttons to go away, and somehow
 // build the controls into the eq nodes"). The band-edit row under the curve (SHAPE · FREQ · GAIN · Q)
 // is gone; everything it did is on the node itself:
-//   drag             frequency (x) and gain (y) — below the floor the drag keeps going, down to the
-//                    full cut (EQ_MIN_DB), with the node pinned to the bottom edge
+//   drag             frequency (x) and gain (y), down to the full cut (EQ_MIN_DB) in the graph's
+//                    compressed KILL STRIP at the bottom
 //   SHIFT + drag     fine: a fifth of the movement
 //   tap the selected node   next SHAPE (bell → lo-shelf → hi-shelf → notch); the node's own glyph
 //                    says which it is (operator, 2026-11-29: "the inside of the node shows a glyph to
@@ -87,7 +87,6 @@ const fmtQ = (q: number) => q.toFixed(1);
 //   wheel on a node  width too, no modifier needed
 //   keys             a focused node: ←/→ a semitone, ↑/↓ 0.5 dB, [ / ] width; SHIFT = finer
 //   double-click / right-click   reset the band
-const KILL_PX = 48; // dragging this far below the graph's floor reaches the full cut
 // The node's glyph: the band's response in miniature (16×16, stroked).
 const GLYPH: Record<string, string> = {
   peaking: "M2 11 C5 11 6 4 8 4 C10 4 11 11 14 11",
@@ -103,8 +102,30 @@ const bwOfQ = (q: number) => (2 / Math.LN2) * Math.asinh(1 / (2 * q));
 const qOfBw = (bw: number) => 1 / (2 * Math.sinh((Math.LN2 / 2) * bw));
 const xFromFreq = (hz: number, w: number) => (Math.log10(hz / F_MIN) / F_SPAN) * w;
 const freqFromX = (x: number, w: number) => F_MIN * Math.pow(10, (x / w) * F_SPAN);
-const yFromDb = (db: number, h: number) => ((DB_TOP - db) / (DB_TOP - DB_BOT)) * h;
-const dbFromY = (y: number, h: number) => DB_TOP - (y / h) * (DB_TOP - DB_BOT);
+// ★ THE KILL STRIP (operator, 2026-11-29: "at extreme low dbs the notch stops at the edge of the menu
+// but the db can continue to drop changing the curve"). The graph showed ±12 dB, but a band goes down
+// to EQ_MIN_DB (-40): past -12 the node pinned to the floor while the drag went on cutting, and the
+// curve fell out of the box. The bottom KILL_FRAC of the height is now a compressed strip for
+// -12 … -40 dB, so the node keeps following its value all the way down and the curve's full depth is
+// drawn. Above it the scale is unchanged (linear ±12 dB).
+// The strip ENDS where a node can still sit whole (EQ_MIN_DB at h − killPad, the node's inset): a
+// node at the full cut is exactly at its value, not stopped short of it. Only the curve goes below
+// that (a notch's centre, a cut's skirt): that last band of pixels is "deeper than -40".
+const KILL_FRAC = 0.2;
+let killPad = 17; // = the node inset (dot radius + ring + air); set on resize
+const yFromDb = (db: number, h: number) => {
+  const hk = h * (1 - KILL_FRAC);
+  if (db >= DB_BOT) return ((DB_TOP - db) / (DB_TOP - DB_BOT)) * hk;
+  const end = Math.max(hk + 1, h - killPad);
+  if (db >= EQ_MIN_DB) return hk + ((DB_BOT - db) / (DB_BOT - EQ_MIN_DB)) * (end - hk);
+  return Math.min(h, end + (EQ_MIN_DB - db) * 0.5); // deeper than the full cut: the curve only
+};
+const dbFromY = (y: number, h: number) => {
+  const hk = h * (1 - KILL_FRAC);
+  if (y <= hk) return DB_TOP - (y / hk) * (DB_TOP - DB_BOT);
+  const end = Math.max(hk + 1, h - killPad);
+  return DB_BOT - (Math.min(1, (y - hk) / (end - hk)) * (DB_BOT - EQ_MIN_DB));
+};
 // ★ THE CUT NODES HANG ON THE CURVE, and resonance is the whole height above it.
 //
 // They used to sit at h/2 on an abstract Q axis — which is NOT where the curve is (0 dB draws at
@@ -216,7 +237,8 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent, locked = fal
       const w = Math.max(1, Math.round(wrap.clientWidth));
       const h = Math.max(1, Math.round(wrap.clientHeight));
       const dot = parseFloat(getComputedStyle(wrap).getPropertyValue("--eq-dot")) || 22;
-      size.current = { w, h, vh: Math.max(1, h - READOUT_H), dpr, inset: dot / 2 + 3 };
+      size.current = { w, h, vh: Math.max(1, h - READOUT_H), dpr, inset: dot / 2 + 6 }; // the dot, its 2 px ring, and air
+      killPad = dot / 2 + 6;
       canvas.width = w * dpr;
       canvas.height = h * dpr;
       canvas.style.width = `${w}px`;
@@ -357,6 +379,29 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent, locked = fal
         ctx.moveTo(x, 0);
         ctx.lineTo(x, h);
         ctx.stroke();
+      }
+      // the kill strip: shaded a touch darker, a dashed edge at -12 dB, and its depth marked
+      {
+        const yk = Math.round(yFromDb(DB_BOT, h)) + 0.5;
+        ctx.fillStyle = "rgba(0,0,0,0.22)";
+        ctx.fillRect(0, yk, w, h - yk);
+        ctx.strokeStyle = "rgba(255,255,255,0.12)";
+        ctx.setLineDash([3, 4]);
+        ctx.beginPath();
+        ctx.moveTo(0, yk);
+        ctx.lineTo(w, yk);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = "rgba(255,255,255,0.28)";
+        ctx.font = "600 9px Inter, system-ui, sans-serif";
+        ctx.textBaseline = "bottom";
+        // at the RIGHT edge: the low end is where shelves and cuts run along the strip
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        ctx.fillText(`−${Math.abs(EQ_MIN_DB)}`, w - 6, yFromDb(EQ_MIN_DB, h));
+        ctx.textBaseline = "top";
+        ctx.fillText(`−${Math.abs(DB_BOT)}`, w - 6, yk + 2);
+        ctx.textAlign = "left";
       }
       for (const db of [9, 6, 3, 0, -3, -6, -9]) {
         const y = Math.round(yFromDb(db, h)) + 0.5;
@@ -595,9 +640,8 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent, locked = fal
     if (n.vert === "gain" && n.gParam && !isNotch(n, deck)) {
       // The node is drawn relative to the output baseline, so read its drag back relative to it
       // too — otherwise, with the trim off zero, the dot jumps out from under the cursor.
-      // Past the floor the drag keeps going: KILL_PX more pixels reach the full cut (EQ_MIN_DB).
-      const floor = DB_BOT - deck.eqOut;
-      const db = y <= h ? clamp(dbFromY(y, h) - deck.eqOut, floor, EQ_MAX_DB) : clamp(floor - ((y - h) / KILL_PX) * (floor - EQ_MIN_DB), EQ_MIN_DB, floor);
+      // The kill strip is part of the scale, so the whole range is just "where the pointer is".
+      const db = clamp(dbFromY(clamp(y, 0, h), h) - deck.eqOut, EQ_MIN_DB, EQ_MAX_DB);
       n.setGain(deck, db);
       emit({ kind: "control", deck: id, param: n.gParam, value: n.getGain(deck) });
     } else if (n.vert === "q" && n.qParam) {

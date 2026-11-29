@@ -61,7 +61,11 @@ const NARROW_PLOT_PX = 250;
 function padOf(w: number, h: number) {
   const narrow = w < NARROW_PLOT_PX;
   void h;
-  return { l: narrow ? 26 : 32, r: 6, t: 8, b: narrow ? 9 : 13 };
+  // ★ ROOM FOR A WHOLE HANDLE AT EVERY EDGE (operator, 2026-11-29: "the curve is clumsy and hard to
+  // reach at the edges"). The bend handle is 12.5 px to its outer ring; with 8 px above the plot and
+  // 6 px to its right, a threshold at 0 dB put half of it outside the canvas — clipped, and only half
+  // a target. Top and right now clear the whole ring.
+  return { l: narrow ? 26 : 32, r: 14, t: 14, b: narrow ? 9 : 13 };
 }
 
 /** ★ ONE PLACE THAT KNOWS WHERE THE HANDLES ARE — drawing, hit-testing and hover all read this.
@@ -280,7 +284,10 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
   const mainRef = useRef<HTMLCanvasElement>(null);
   const drag = useRef<DragState | null>(null);
   const lastTap = useRef(0); // double-tap / double-click reset — see onDown
-  const tapTimer = useRef(0); // a single tap's action waits out the double-tap window
+  // A tap acts AT ONCE (operator, 2026-11-29: "changing mode takes too long to update the screen" — it
+  // used to wait out the 330 ms double-tap window first). If a second press lands inside the window
+  // it is a double-tap: the first tap's step is put back before the reset, so nothing is lost.
+  const tapUndo = useRef<{ param: string; prev: number; at: number } | null>(null);
   const hover = useRef<"bend" | "knee" | "makeup" | null>(null);
 
   useEffect(() => {
@@ -801,11 +808,9 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
   const onDown = (e: React.PointerEvent) => {
     const d = hitTest(e);
     if (!d) return;
-    if (tapTimer.current) {
-      // a second press inside the window: the pending tap is cancelled (this is a double-tap)
-      clearTimeout(tapTimer.current);
-      tapTimer.current = 0;
-    }
+    const undo = tapUndo.current;
+    tapUndo.current = null;
+    if (undo && e.timeStamp - undo.at < 320) set(undo.param, undo.prev); // a double-tap: take the tap back
     // ★ DOUBLE-TAP RESETS, AND IT IS DETECTED HERE — on POINTERDOWN, the same 320ms rule ValueCell
     // and the reverb dome already use. It used to hang off onDoubleClick, which is a MOUSE event:
     // a phone never sends one, so reset simply did not exist on touch. Right-click still resets
@@ -839,11 +844,18 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     report();
   };
   // The taps: the bend steps the mode, the makeup ring switches auto makeup (a limiter has none).
-  const tapAction = (which: "bend" | "makeup") => {
+  const tapAction = (which: "bend" | "makeup", at: number) => {
     const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
     if (!dev) return;
-    if (which === "bend") set("mode", (Math.round(dev.getParam("mode")) + 1) % COMP_MODES.length);
-    else if (Math.round(dev.getParam("mode")) !== 3) set("auto", dev.getParam("auto") >= 0.5 ? 0 : 1);
+    if (which === "bend") {
+      const prev = dev.getParam("mode");
+      tapUndo.current = { param: "mode", prev, at };
+      set("mode", (Math.round(prev) + 1) % COMP_MODES.length);
+    } else if (Math.round(dev.getParam("mode")) !== 3) {
+      const prev = dev.getParam("auto");
+      tapUndo.current = { param: "auto", prev, at };
+      set("auto", prev >= 0.5 ? 0 : 1);
+    }
   };
   // ── RESET, the gesture every other control in this rack has: put the handle you are ON back to
   // its default. Away from all of them it resets the whole curve. A control you can dial but not
@@ -872,13 +884,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
 
   const onUp = (e: React.PointerEvent) => {
     const d = drag.current;
-    if (d && !d.moved && (d.onHandle === "bend" || d.onHandle === "makeup")) {
-      const which = d.onHandle;
-      tapTimer.current = window.setTimeout(() => {
-        tapTimer.current = 0;
-        tapAction(which);
-      }, 330);
-    }
+    if (d && !d.moved && (d.onHandle === "bend" || d.onHandle === "makeup")) tapAction(d.onHandle, e.timeStamp);
     drag.current = null;
     hover.current = null;
     setHot(null);

@@ -4241,3 +4241,24 @@ body:not(.no-glow) .fx-mix-fill::after {
 .eq-node:focus-visible {
   outline: none;
 }
+
+/* ★ THE ATK/REL PAD IS A STRIP ON A PHONE (operator, 2026-11-29: "xy pad wastes space on mobile"). Beside
+   the curve it took a square third of a ~390 px deck and left the curve a sliver. On a phone it goes
+   UNDER the curve, full width and short — still the same two log axes (attack across, release up),
+   with LOOK along its floor — and the curve gets the whole width. */
+@media (max-width: 768px) {
+  .comp-panel .fx-viz-row {
+    flex-direction: column;
+  }
+  .comp-panel .fx-viz-row .sat-viz {
+    flex: 1 1 0;
+    min-height: 0;
+  }
+  .comp-panel .comp-ar-pad {
+    order: 2;
+    width: 100%;
+    max-width: none;
+    height: 46px;
+    aspect-ratio: auto;
+  }
+}

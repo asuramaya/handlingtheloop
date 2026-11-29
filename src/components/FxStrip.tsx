@@ -765,14 +765,31 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
     return l.rows[l.cursor]?.at ?? null;
   };
   const bc = (win: "p" | "pf" | "a" | "af" | "aff", at: number) => (cursorAt(win) === at ? "board-cursor" : "");
-  // A flyout the cursor is on (or in) is open, exactly as a hover opens it — anchored on its row.
+  // A drill page's ‹ Back, clicked while the board is in it, takes the board back out too — otherwise
+  // the board, still a level in, opens the page again on the next render.
+  // The board's own BACK, so leaving a folder by mouse restores an audition exactly as SHIFT+◀ does.
+  const popBoard = () => {
+    const b = boardLive.current;
+    if (!b || b.st.stack.length <= 1) return;
+    const r = boardBack(b.st);
+    boardOps.current.run(r.state, r.effect);
+  };
+  // Which flyouts are open follows the board.
+  // ★ DRILL MENUS OPEN ON PRESS, NOT ON ARRIVAL (operator, 2026-11-29: "fx add controls from the board
+  // is broken on desktop … the auto open as I scroll, instead of being able to select and enter in
+  // and out of a folder"). With side-by-side flyouts a window opening beside the cursor was harmless;
+  // a drill page opens OVER the list, so landing on a folder while scrolling swallowed the list and
+  // the cursor could not get past it. Now a window is open only once the board has gone INTO it
+  // (PRESS pushes a level; SHIFT+BEAT ◀ pops it) — the stack depth, not the row under the cursor.
   useLayoutEffect(() => {
     if (!board) return;
     const st = board.st;
     const rowAt = (d: number) => st.stack[d]?.rows[st.stack[d].cursor];
     const el = (sel: string) => document.querySelector<HTMLElement>(sel);
+    // In drill mode, the window for level d is open only when the board is inside level d+1.
+    const entered = (d: number) => !DRILL_MENUS || st.stack.length > d + 1;
     if (st.mode === "edit") {
-      const r = rowAt(0);
+      const r = entered(0) ? rowAt(0) : undefined;
       if (r?.t === "section") {
         if (presetFly?.at !== r.at) {
           const e = menuRef.current?.querySelector<HTMLElement>(`[data-fly-row="fx:${r.at}"]`);
@@ -780,7 +797,11 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
         }
       } else if (presetFly) setPresetFly(null);
     } else {
-      const k = rowAt(0);
+      const k = entered(0) ? rowAt(0) : undefined;
+      if (!k && addHover) {
+        setAddFly(null);
+        setAddHover(null);
+      }
       if (k?.t === "kind") {
         const has = boardSourceRef.current.kindRows(k.kind) != null;
         if (!has) {
@@ -790,7 +811,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
           if (e) { setAddFly(null); setAddHover({ kind: k.kind as FxKind, ...flyFrom(e) }); }
         }
       }
-      const r = st.stack.length >= 2 ? rowAt(1) : undefined;
+      const r = st.stack.length >= 2 && entered(1) ? rowAt(1) : undefined;
       if (r?.t === "section") {
         if (addFly?.at !== r.at) {
           const e = el(`[data-addfly-row="add:${r.at}"]`);
@@ -1917,7 +1938,10 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
             // then has no source group to move FROM and silently does nothing, which is exactly
             // what "dragging out of a group doesn't work" looked like.
             onLeave={() => {
-              if (!rowMenu && sectionDrag.from == null && presetDrag.from == null) setPresetFly(null);
+              if (!rowMenu && sectionDrag.from == null && presetDrag.from == null) {
+                setPresetFly(null);
+                popBoard();
+              }
             }}
           >
             {g.items.length === 0 ? null : (
@@ -2163,7 +2187,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
           head={KIND_LABEL[addHover.kind] ?? addHover.kind.toUpperCase()}
           onEnter={() => setAddHover(addHover)}
           // Not while the section window is open: the pointer leaves this one to reach that one.
-          onLeave={() => { if (!addFly) { setAddHover(null); setAddFly(null); } }}
+          onLeave={() => { if (!addFly) { setAddHover(null); setAddFly(null); popBoard(); } }}
           // DEFAULT SITS WHERE IT SITS IN THE OTHER DOOR — a pinned chin under the list, behind the
           // same rule: it is the device's own reset state, not a preset, so it is never IN the list
           // and never scrolls with it. It used to lead here, which put the same two lists in two
@@ -2200,7 +2224,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
         const g = addRows[addFly.at];
         if (!g || !isGroup(g)) return null;
         return (
-          <MenuFly drill cover={coverSel} layer={3} anchor={addFly.anchor} head={g.name} onEnter={() => setAddFly(addFly)} onLeave={() => setAddFly(null)}>
+          <MenuFly drill cover={coverSel} layer={3} anchor={addFly.anchor} head={g.name} onEnter={() => setAddFly(addFly)} onLeave={() => { setAddFly(null); popBoard(); }}>
             {g.items.map((l, i) => addLeaf(l, `af:${i}`, bc("aff", i)))}
           </MenuFly>
         );

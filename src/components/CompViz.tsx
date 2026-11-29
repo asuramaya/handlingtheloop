@@ -21,8 +21,8 @@ import { COMP_MODES, type Deck, type CompFx } from "@htl/audio";
 //     "dB across per dB up" from the node, which is what gives a short plot its fine control.
 //     The KNEE is two grips flanking the node, like the EQ's width grips; the rounded part of the
 //     curve between them is drawn lighter.
-//   • MAKEUP is not on the curve at all: it is the METER in the right gutter, the mirror of the
-//     gain-reduction meter in the left one (see the draw loop). A thin "output" line above the
+//   • MAKEUP is not on the curve at all: it is a FADER in the right gutter, with AUTO as a lamp
+//     above it (see the draw loop). A thin "output" line above the
 //     curve was tried and removed (operator, 2026-11-29: "im not a fan of the ghost makeup line,
 //     there has to be a better way to display makeup gain").
 // Every grab keeps the offset it was pressed with, so nothing jumps under the pointer.
@@ -140,7 +140,7 @@ function transfer(inDb: number, p: CurveParams): number {
 
 // ── ONE PLACE THAT KNOWS WHERE EVERYTHING IS — drawing, hit-testing, hover and the drags all read
 // this, so the picture and the grip cannot drift apart.
-type Target = "bend" | "kneeL" | "kneeR" | "ratio" | "makeup";
+type Target = "bend" | "kneeL" | "kneeR" | "ratio" | "makeup" | "auto";
 
 function geometry(w: number, h: number, cp: CurveParams, manualMakeup: number) {
   const PAD = padOf(w);
@@ -163,7 +163,8 @@ function geometry(w: number, h: number, cp: CurveParams, manualMakeup: number) {
     kneeRX = dbToX(cp.thresh + cp.knee / 2) + KNEE_GRIP_R0;
   const gx = w - 11; // clear of the ratio's end, which lives on the plot's own right edge
   // The makeup fader runs the plot's whole height on its own linear scale: the track IS the range.
-  const mkY = (db: number) => B - ((db - MAKEUP_MIN) / (MAKEUP_MAX - MAKEUP_MIN)) * (B - T);
+  const mkTop = T + 2;
+  const mkY = (db: number) => B - ((db - MAKEUP_MIN) / (MAKEUP_MAX - MAKEUP_MIN)) * (B - mkTop);
   return {
     L,
     R,
@@ -178,7 +179,9 @@ function geometry(w: number, h: number, cp: CurveParams, manualMakeup: number) {
     kneeL: { x: kneeLX, y: onCurve(kneeLX), shown: !cp.limit && kneeLX >= L + 2 },
     kneeR: { x: kneeRX, y: onCurve(kneeRX), shown: !cp.limit && kneeRX <= R - 12 },
     ratio: { x: R, y: dbToY(transfer(DB_MAX, cp)), shown: ratioShown },
-    makeup: { x: gx, y: mkY(manualMakeup), top: T, zero: mkY(0), bot: B, yOf: mkY, dbPerPx: (MAKEUP_MAX - MAKEUP_MIN) / Math.max(1, B - T) },
+    makeup: { x: gx, y: mkY(manualMakeup), top: mkTop, zero: mkY(0), bot: B, yOf: mkY, dbPerPx: (MAKEUP_MAX - MAKEUP_MIN) / Math.max(1, B - mkTop) },
+    // The AUTO lamp sits above the fader, in the canvas's top margin (a limiter has no auto).
+    auto: { x: gx, y: 7, shown: !cp.limit },
   };
 }
 type Geo = ReturnType<typeof geometry>;
@@ -196,6 +199,7 @@ function pick(G: Geo, cp: CurveParams, x: number, y: number, coarse: boolean): {
   if (G.kneeR.shown) cands.push(["kneeR", Math.hypot(x - G.kneeR.x, y - G.kneeR.y), 15 * k]);
   if (G.ratio.shown) cands.push(["ratio", Math.hypot(x - G.ratio.x, y - G.ratio.y), 16 * k]);
   cands.push(["makeup", Math.hypot(x - G.makeup.x, y - G.makeup.y), 13 * k]);
+  if (G.auto.shown) cands.push(["auto", Math.hypot(x - G.auto.x, y - G.auto.y), 10 * k]);
   let best: [Target, number, number] | null = null;
   for (const c of cands) if (c[1] <= c[2] && (!best || c[1] < best[1])) best = c;
   if (best) return { target: best[0], on: true };
@@ -214,11 +218,12 @@ type DragState = (
   | { kind: "ratio"; dx: number; dy: number; at?: number } // the line passes through the pointer; `at` = where it is held (px)
   | { kind: "knee"; side: -1 | 1; dx: number }
   | { kind: "makeup"; startY: number; startMakeup: number }
+  | { kind: "auto" } // the lamp: a press here is only ever a tap
 ) & {
   moved: boolean;
   x0: number;
   y0: number;
-  tap: "bend" | "makeup" | null;
+  tap: "bend" | "auto" | null;
   // ★ SHIFT = FINE, the EQ's own rule. The drag follows a VIRTUAL pointer (canvas px) that moves a
   // fifth as far as the real one while SHIFT is held — so every handle here gets a fine mode from
   // one place, and letting go of SHIFT carries on from where the handle is, not where the mouse is.
@@ -227,7 +232,7 @@ type DragState = (
   px: number;
   py: number;
 };
-type Hover = "bend" | "knee" | "ratio" | "makeup" | null;
+type Hover = "bend" | "knee" | "ratio" | "makeup" | "auto" | null;
 const hoverOf = (t: Target | undefined): Hover => (t === "kneeL" || t === "kneeR" ? "knee" : (t ?? null));
 
 // ★ THE MODE LIVES IN THE BEND (operator, 2026-11-29: "remove this strip somehow and make it more like
@@ -594,69 +599,57 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
         drawModeGlyph(ctx, Math.round(dev.getParam("mode")), bp.x, bp.y, bodyR, "#07090c");
       }
 
-      // ── THE MAKEUP METER, in the right gutter — the mirror of the GR meter in the left one. That
-      // one shows what the compressor TAKES; this one shows what is GIVEN BACK, and what is left of
-      // it (operator, 2026-11-29: "lets work on makeup meter").
-      //   • the track is makeup's whole range over the plot's whole height, with a notch at 0;
-      //   • the CAP is your own makeup — drag it; tap it for auto makeup (it wears an A while on);
-      //   • the DIM bar runs from 0 to the makeup actually applied: yours, plus AUTO's above the cap.
-      //     So auto makeup is a quantity you can see grow as the threshold drops, not just a letter;
-      //   • the BRIGHT bar is that makeup less the gain reduction happening right now — the net
-      //     change in level. When it hovers at the notch, the compressed signal is as loud as the
-      //     bypassed one, which is the thing makeup is set by ear to achieve.
+      // ── MAKEUP, in the right gutter — a plain fader, and a lamp.
+      // ★ ONE HANDLE, ONE BAR (operator, 2026-11-29, of the meter this replaces: "lets keep working
+      // on this, its clumsy"). That one put a lettered cap in the middle of a bar that ran past it
+      // on both sides, in two brightnesses, with a live tick riding it; and a press on the cap that
+      // moved under 4 px was a TAP, so nudging the makeup switched AUTO and the level jumped.
+      //   • the track is makeup's whole range, with a notch at 0;
+      //   • the bar runs from 0 to the thumb, and the thumb is all there is to drag;
+      //   • AUTO is its own lamp above the fader — a different target from the thumb, so a nudge
+      //     can never switch it. While it is on, a thin line above the thumb shows what auto adds.
       {
         const m = G.makeup;
         const autoOn = !isLimit && dev.getParam("auto") >= 0.5;
-        const tw = 5,
+        const autoHot = hover.current === "auto" || held === "auto";
+        const tw = 4,
           tx = m.x - tw / 2;
-        const span = (a: number, b: number) => ctx.fillRect(tx, Math.min(a, b), tw, Math.abs(a - b));
-        ctx.fillStyle = `rgba(255,255,255,${mkOn ? 0.1 : 0.06})`;
-        span(m.top, m.bot);
-        ctx.fillStyle = "rgba(255,255,255,0.22)";
-        for (const d of [MAKEUP_MIN, 12, MAKEUP_MAX]) ctx.fillRect(tx - 3, clamp(Math.round(m.yOf(d)), m.top, m.bot - 1), 2, 1);
-        const yTotal = m.yOf(clamp(cp.makeup, MAKEUP_MIN, MAKEUP_MAX));
-        const yNet = m.yOf(clamp(cp.makeup - grSmooth, MAKEUP_MIN, MAKEUP_MAX));
-        ctx.fillStyle = `color-mix(in srgb, ${accent} 30%, transparent)`;
-        span(m.zero, yTotal);
+        ctx.fillStyle = `rgba(255,255,255,${mkOn ? 0.12 : 0.07})`;
+        ctx.fillRect(tx, m.top, tw, m.bot - m.top);
+        if (cp.auto > 0.05) {
+          const yTotal = m.yOf(clamp(cp.makeup, MAKEUP_MIN, MAKEUP_MAX));
+          ctx.fillStyle = `color-mix(in srgb, ${accent} 45%, transparent)`;
+          ctx.fillRect(m.x - 1, yTotal, 2, Math.max(0, m.y - yTotal));
+        }
         ctx.fillStyle = accent;
-        span(m.zero, yNet);
-        if (grSmooth > 0.3) {
-          ctx.fillStyle = "rgba(255,255,255,0.85)";
-          ctx.fillRect(tx - 1, yNet - 0.75, tw + 2, 1.5);
-        }
-        // More makeup applied than the track has room for (auto on top of a high setting): say so.
-        if (cp.makeup > MAKEUP_MAX + 0.05) {
-          ctx.fillStyle = accent;
-          ctx.beginPath();
-          ctx.moveTo(m.x - 4, m.top - 2);
-          ctx.lineTo(m.x + 4, m.top - 2);
-          ctx.lineTo(m.x, m.top - 7);
-          ctx.fill();
-        }
-        ctx.fillStyle = "rgba(255,255,255,0.55)";
-        ctx.fillRect(tx - 4, Math.round(m.zero) - 0.5, tw + 8, 1);
-        // the cap
-        const cw = mkOn ? 17 : 15,
-          ch = autoOn ? 10 : 8;
+        ctx.fillRect(tx, Math.min(m.y, m.zero), tw, Math.abs(m.y - m.zero));
+        ctx.fillStyle = "rgba(255,255,255,0.5)";
+        ctx.fillRect(tx - 3, Math.round(m.zero) - 0.5, tw + 6, 1);
+        const cw = mkOn ? 16 : 14,
+          ch = mkOn ? 7 : 6;
         ctx.beginPath();
         if (ctx.roundRect) ctx.roundRect(m.x - cw / 2, m.y - ch / 2, cw, ch, 3);
         else ctx.rect(m.x - cw / 2, m.y - ch / 2, cw, ch);
-        ctx.fillStyle = autoOn ? accent : "#07090c";
+        ctx.fillStyle = mkOn ? "#fff" : accent;
         ctx.fill();
-        ctx.strokeStyle = mkOn ? "#fff" : accent;
-        ctx.lineWidth = mkOn ? 1.8 : 1.3;
+        ctx.strokeStyle = "rgba(7,9,12,0.9)";
+        ctx.lineWidth = 1;
         ctx.stroke();
-        if (autoOn) {
-          ctx.fillStyle = "#07090c";
-          ctx.font = "800 8px ui-sans-serif, system-ui, sans-serif";
+        if (G.auto.shown) {
+          const a = G.auto;
+          ctx.beginPath();
+          ctx.arc(a.x, a.y, autoHot ? 5.5 : 5, 0, Math.PI * 2);
+          ctx.fillStyle = autoOn ? accent : "#07090c";
+          ctx.fill();
+          ctx.strokeStyle = autoHot ? "#fff" : `color-mix(in srgb, ${accent} ${autoOn ? 100 : 45}%, transparent)`;
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          ctx.fillStyle = autoOn ? "#07090c" : `color-mix(in srgb, ${accent} 60%, transparent)`;
+          ctx.font = "800 7px ui-sans-serif, system-ui, sans-serif";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
-          ctx.fillText("A", m.x, m.y + 0.5);
+          ctx.fillText("A", a.x, a.y + 0.5);
           ctx.textBaseline = "alphabetic";
-        } else {
-          // a fader's grip line
-          ctx.fillStyle = mkOn ? "#fff" : accent;
-          ctx.fillRect(m.x - 4, m.y - 0.5, 8, 1);
         }
       }
 
@@ -739,6 +732,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       return { kind: "ratio" as const, dx: x - at, dy: y - lineY, at };
     }
     if (hit.target === "makeup") return { kind: "makeup" as const, startY: y, startMakeup: dev.getParam("makeup") };
+    if (hit.target === "auto") return { kind: "auto" as const };
     const side = hit.target === "kneeL" ? (-1 as const) : (1 as const);
     return { kind: "knee" as const, side, dx: x - (side < 0 ? G.kneeL.x : G.kneeR.x) };
   };
@@ -768,6 +762,8 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       const up = G.yToDb(y - d.dy) - cp.thresh;
       const ratio = up <= 0 ? RATIO_MAX : across <= up ? RATIO_MIN : clamp(across / up, RATIO_MIN, RATIO_MAX);
       set("ratio", Math.round(ratio * 100) / 100);
+    } else if (d.kind === "auto") {
+      return;
     } else if (d.kind === "knee") {
       if (cp.limit) return;
       // The grip is KNEE_GRIP_R0 px outside the knee's own end: take that off, and what is left is
@@ -794,10 +790,11 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     else if (which === "ratio") setHot(`RATIO ${cp.ratio.toFixed(1)}:1`);
     else if (which === "knee") setHot(`KNEE ${cp.knee.toFixed(1)} dB`);
     else if (which === "makeup") setHot(`MAKEUP ${signed(dev.getParam("makeup"))} dB${cp.auto ? `  ·  AUTO ${signed(cp.auto)}` : ""}`);
+    else if (which === "auto") setHot(dev.getParam("auto") >= 0.5 ? `AUTO ON  ${signed(cp.auto)} dB` : "AUTO OFF");
     else setHot(null);
   };
 
-  const CURSOR: Record<string, string> = { bend: "ew-resize", knee: "ew-resize", ratio: "ns-resize", makeup: "ns-resize" };
+  const CURSOR: Record<string, string> = { bend: "ew-resize", knee: "ew-resize", ratio: "ns-resize", makeup: "ns-resize", auto: "pointer" };
   const setHover = (hv: Hover) => {
     hover.current = hv;
     if (mainRef.current) mainRef.current.style.cursor = hv ? CURSOR[hv] : "";
@@ -814,7 +811,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     // them, so tap-tap-tap is how the node gets used — and a second tap inside the double-tap
     // window used to take the first one back AND reset the threshold. On the node a tap is a tap;
     // its reset is the right-click, or a double-tap on the line beside it.
-    const stepping = quick && undo?.param === "mode" && hit?.target === "bend" && hit.on;
+    const stepping = quick && hit?.on && ((undo?.param === "mode" && hit.target === "bend") || (undo?.param === "auto" && hit.target === "auto"));
     if (!stepping) {
       if (undo && e.timeStamp - undo.at < 320) {
         set(undo.param, undo.prev); // a double-tap: take the tap back
@@ -834,7 +831,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     }
     lastTap.current = e.timeStamp;
     if (!hit) return;
-    drag.current = { ...grab(s, hit), moved: false, x0: e.clientX, y0: e.clientY, tap: hit.on && (hit.target === "bend" || hit.target === "makeup") ? hit.target : null, vx: s.x, vy: s.y, px: e.clientX, py: e.clientY };
+    drag.current = { ...grab(s, hit), moved: false, x0: e.clientX, y0: e.clientY, tap: hit.on && (hit.target === "bend" || hit.target === "auto") ? hit.target : null, vx: s.x, vy: s.y, px: e.clientX, py: e.clientY };
     setHover(hoverOf(hit.target));
     mainRef.current?.setPointerCapture(e.pointerId);
     // A press on the bare line below the node asks for the threshold there, at once.
@@ -861,8 +858,8 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     }
     report();
   };
-  // The taps: the node steps the mode, the makeup cap switches auto makeup (a limiter has none).
-  const tapAction = (which: "bend" | "makeup", at: number) => {
+  // The taps: the node steps the mode, the lamp switches auto makeup (a limiter has none).
+  const tapAction = (which: "bend" | "auto", at: number) => {
     const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
     if (!dev) return;
     if (which === "bend") {
@@ -882,6 +879,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
     if (!dev) return;
     const def = (id: string) => dev.paramDefault(id);
+    if (target === "auto") return;
     if (target === "makeup") return set("makeup", def("makeup"));
     if (Math.round(dev.getParam("mode")) === 3) return set("ceiling", def("ceiling"));
     if (target === "kneeL" || target === "kneeR") return set("knee", def("knee"));

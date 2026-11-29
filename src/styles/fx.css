@@ -3677,10 +3677,9 @@ body:not(.no-glow) .fx-mix-fill::after {
     --eq-dot: 15px;
     --eq-hit: 30px;
   }
-  /* The node tag stays a thumb-sized target on a phone (its Q is the touch route to width). */
-  .eq-tag {
-    height: 24px;
-    font-size: 10.5px;
+  /* On the small phone dot the glyph would be a smudge: the shape is in the readout there. */
+  .eq-node-glyph {
+    display: none;
   }
   /* The delay's chips CANNOT be allowed to clip: FREEZE was running off the right edge of a phone,
      which made a performance control literally unreachable. The row slides instead — same pattern
@@ -4184,56 +4183,59 @@ body:not(.no-glow) .fx-mix-fill::after {
   font-size: 16px;
 }
 
-/* ★ THE SELECTED NODE'S TAG (EqCurve): its shape (tap cycles) and width (drag sideways / wheel), in
-   the band's hue, placed beside the node by the draw loop. Replaces the band-edit row that sat under
-   the curve (operator, 2026-11-29: "build the controls into the eq nodes"). */
-.eq-tag {
-  position: absolute;
-  left: 0;
-  top: 0;
-  z-index: 3;
-  display: flex;
-  align-items: stretch;
-  height: 20px;
-  border-radius: 6px;
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--node) 55%, transparent);
-  background: color-mix(in srgb, var(--surface, #0b0d12) 82%, var(--node) 10%);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.03em;
-  font-variant-numeric: tabular-nums;
-  color: var(--node);
-  white-space: nowrap;
-  touch-action: none;
+/* ★ THE NODE SAYS WHAT IT IS (operator, 2026-11-29: "the inside of the node shows a glyph to represent
+   the type"). The band's response in miniature, drawn over the dot (both sit in the node's one grid
+   cell); dark on the filled hover dot so it stays legible. */
+.eq-node::before,
+.eq-node-glyph {
+  grid-area: 1 / 1;
 }
-.eq-tag-shape,
-.eq-tag-name,
-.eq-tag-q {
-  display: flex;
-  align-items: center;
-  padding: 0 7px;
+.eq-node-glyph {
+  width: calc(var(--eq-dot, 22px) - 8px);
+  height: calc(var(--eq-dot, 22px) - 8px);
+  fill: none;
+  stroke: color-mix(in srgb, var(--node) 70%, #fff 30%);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.eq-node:hover .eq-node-glyph,
+.eq-node:active .eq-node-glyph {
+  stroke: #05070a;
+}
+/* ★ WIDTH HANDLES (operator, 2026-11-29: "a clever way to handle q without needing the floaty menu"):
+   the selected bell / notch's band edges, on the curve — two slim grips that slide sideways. The span
+   between them IS the width. The hit target is wider than the grip, for a thumb. */
+.eq-width {
+  position: absolute;
+  width: var(--eq-hit, 26px);
+  height: var(--eq-hit, 26px);
+  margin: 0;
+  padding: 0;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
   border: 0;
   background: none;
-  color: inherit;
-  font: inherit;
-  letter-spacing: inherit;
-}
-.eq-tag-shape {
-  cursor: pointer;
-}
-.eq-tag-shape:hover {
-  background: color-mix(in srgb, var(--node) 20%, transparent);
-}
-.eq-tag-q {
   cursor: ew-resize;
-  border-left: 1px solid color-mix(in srgb, var(--node) 35%, transparent);
-  color: color-mix(in srgb, var(--node) 75%, #fff 25%);
-  user-select: none;
+  touch-action: none;
+  z-index: 2;
 }
-.eq-tag-q:hover {
-  background: color-mix(in srgb, var(--node) 16%, transparent);
+.eq-width::before {
+  content: "";
+  width: 5px;
+  height: 14px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--node) 80%, #fff 20%);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--node) 70%, transparent);
+  opacity: 0.75;
+  transition: opacity 0.1s, height 0.1s;
+}
+.eq-width:hover::before,
+.eq-width:active::before {
+  opacity: 1;
+  height: 18px;
 }
 /* Keyboard focus selects the node (EqCurve onFocus), so the selected ring is the focus ring. */
 .eq-node:focus-visible {

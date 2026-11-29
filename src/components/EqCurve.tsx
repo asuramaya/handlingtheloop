@@ -161,7 +161,9 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent, locked = fal
   const outPillRef = useRef<HTMLSpanElement>(null);
   const handleRefs = useRef<(HTMLButtonElement | null)[]>([]);
   // h = the element box; vh = the GRAPH's height (the readout strip owns the top READOUT_H px).
-  const size = useRef({ w: 0, h: 0, vh: 0, dpr: 1 });
+  // inset: how far a node's CENTRE must stay from the graph's edges for the whole dot (ring and glow
+  // included) to show — the dot's radius from the CSS that sizes it, measured on resize.
+  const size = useRef({ w: 0, h: 0, vh: 0, dpr: 1, inset: 14 });
   // What the pointer is over, for the readout's middle zone when nothing is being dragged.
   const hover = useRef<{ hz: number; db: number } | null>(null);
   const freqs = useRef<Float32Array>(new Float32Array(0));
@@ -213,7 +215,8 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent, locked = fal
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const w = Math.max(1, Math.round(wrap.clientWidth));
       const h = Math.max(1, Math.round(wrap.clientHeight));
-      size.current = { w, h, vh: Math.max(1, h - READOUT_H), dpr };
+      const dot = parseFloat(getComputedStyle(wrap).getPropertyValue("--eq-dot")) || 22;
+      size.current = { w, h, vh: Math.max(1, h - READOUT_H), dpr, inset: dot / 2 + 3 };
       canvas.width = w * dpr;
       canvas.height = h * dpr;
       canvas.style.width = `${w}px`;
@@ -440,7 +443,7 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent, locked = fal
         if (n.vert !== "q") continue;
         const live = drag.current?.i === i || selRef.current === i;
         if (!live) continue;
-        const rx = clamp(xFromFreq(n.getFreq(deck), w), 11, w - 11);
+        const rx = clamp(xFromFreq(n.getFreq(deck), w), size.current.inset, w - size.current.inset); // under its node
         const railTop = h * Q_TOP_PAD;
         const railBot = yFromDb(deck.eqOut, h);
         ctx.strokeStyle = n.color;
@@ -522,13 +525,17 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent, locked = fal
       const dk = `${sigNow}:${w}:${h}:${selRef.current}`;
       if (dk === dotsKey) return;
       dotsKey = dk;
+      // ★ EVERY NODE STAYS WHOLE INSIDE THE GRAPH (operator, 2026-11-29: "fix clipping out of bounds
+      // scale problems"). The inset was a fixed 11 px sideways and 6 px at the floor, smaller than the
+      // dot itself (22 px, plus its ring and glow), so HP/LP parked at 20 Hz / 20 kHz, a band pulled to
+      // the top, and a gain in the kill range were cut off by the graph's edge. The inset is now the
+      // dot's own radius (read from the CSS that sizes it: 22 px on a desk, 15 on a phone) plus its ring.
+      const r = size.current.inset;
       for (let i = 0; i < NODES.length; i++) {
         const el = handleRefs.current[i];
         if (!el) continue;
         const n = NODES[i];
-        // Keep the dot (and its label) a hair inside the box so the edge HP/LP nodes
-        // parked at 20 Hz / 20 kHz don't clip off-screen.
-        el.style.left = `${clamp(xFromFreq(n.getFreq(deck), w), 11, w - 11)}px`;
+        el.style.left = `${clamp(xFromFreq(n.getFreq(deck), w), r, w - r)}px`;
         // A gain node rides the OUTPUT BASELINE, not absolute 0 dB — the curve does (it's drawn
         // offset by the trim), and a node that didn't would float off the curve it's meant to be
         // sitting on the moment you moved the baseline. The cut nodes (HP/LP) are on the Q axis,
@@ -539,9 +546,9 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent, locked = fal
           n.vert === "gain"
             ? isNotch(n, deck)
               ? yFromDb(deck.eqOut, h)
-              : clamp(yFromDb(n.getGain(deck) + deck.eqOut, h), 0, h - 6)
+              : yFromDb(n.getGain(deck) + deck.eqOut, h)
             : yFromQ(n.getQ(deck), h, yFromDb(deck.eqOut, h));
-        el.style.top = `${READOUT_H + ny}px`;
+        el.style.top = `${READOUT_H + clamp(ny, r, h - r)}px`;
       }
       // The selected bell / notch's width handles: at its band edges, ON the curve.
       {
@@ -557,10 +564,10 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent, locked = fal
           }
           const hz = n.getFreq(deck) * Math.pow(2, side === 0 ? -half : half);
           const x = xFromFreq(hz, w);
-          const off = x < 2 || x > w - 2;
+          const off = x < 4 || x > w - 4;
           el.style.display = off ? "none" : "";
           const ix = clamp(Math.round(x), 0, w - 1);
-          const y = clamp(yFromDb(magBuf.current[ix] ?? 0, h), 6, h - 6);
+          const y = clamp(yFromDb(magBuf.current[ix] ?? 0, h), 11, h - 11); // the 18 px grip, whole
           el.style.left = `${x}px`;
           el.style.top = `${READOUT_H + y}px`;
           el.style.setProperty("--node", n.color);

@@ -48,6 +48,11 @@ interface CompHeadProps {
 // another device, or the grip lies about where the value is (see FreqRibbon's own note).
 const SC_RANGE: RibbonRange = { loMin: 20, loMax: 500, hiMin: 1000, hiMax: 20000, minRatio: 1.5 };
 const NARROW_PX = 260;
+// ★ ON A WIDE DECK THE SIDECHAIN BAND TAKES THE LEFT HALF OF ITS ROW, and the compressor's time
+// lane (CompArPad) the right half — two rulers side by side, so neither costs the curve any height.
+// The same number is the container query in fx.css (.comp-top); keep them together.
+export const COMP_SPLIT_PX = 560;
+const ribbonW = (w: number) => (w >= COMP_SPLIT_PX ? Math.floor(w / 2) - 5 : w);
 const GRIP_PX = 10; // Delay's own grip radius, and Reverb's
 
 // ★ THE HEIGHT IS THE ELEMENT'S, NOT A CONSTANT'S. The ribbon used to be a hardcoded 33px, and
@@ -163,7 +168,7 @@ export function CompHead({ deck, slot, accent, set, hot, setHot, id, micReady = 
       const hotGrip: RibbonHot = drag.current ? drag.current.kind : null;
       // The band is what the DETECTOR hears. While the detector is listening to something other
       // than this deck it wears the sidechain's colour, like the lamp and the meters in the curve.
-      drawFreqRibbon(ctx, { x: 0, y: ribY, w, h: ribbonH - 4 }, hp > 20 ? hp : 20, lp, sc > 0 ? "#4ad0ff" : accent, hotGrip);
+      drawFreqRibbon(ctx, { x: 0, y: ribY, w: ribbonW(w), h: ribbonH - 4 }, hp > 20 ? hp : 20, lp, sc > 0 ? "#4ad0ff" : accent, hotGrip);
 
       raf = requestAnimationFrame(draw);
     };
@@ -200,7 +205,7 @@ export function CompHead({ deck, slot, accent, set, hot, setHot, id, micReady = 
     const { ribY, ribbonH } = geom(w, h);
     const grip = w < NARROW_PX ? GRIP_PX * 1.6 : GRIP_PX;
     const lo = dev.getParam("scHp") > 20 ? dev.getParam("scHp") : 20;
-    const kind = hitFreqRibbon(x, y, { x: 0, y: ribY, w, h: ribbonH }, lo, dev.getParam("scLp"), grip);
+    const kind = hitFreqRibbon(x, y, { x: 0, y: ribY, w: ribbonW(w), h: ribbonH }, lo, dev.getParam("scLp"), grip);
     if (!kind) return;
     drag.current = kind === "band" ? { kind: "band", lastX: x } : { kind };
     canvas.setPointerCapture(e.pointerId);
@@ -234,13 +239,13 @@ export function CompHead({ deck, slot, accent, set, hot, setHot, id, micReady = 
       }
       const g = geom(hw, hh);
       const lo = dev.getParam("scHp") > 20 ? dev.getParam("scHp") : 20;
-      const k = hitFreqRibbon(hx, hy, { x: 0, y: g.ribY, w: hw, h: g.ribbonH }, lo, dev.getParam("scLp"), hw < NARROW_PX ? GRIP_PX * 1.6 : GRIP_PX);
+      const k = hitFreqRibbon(hx, hy, { x: 0, y: g.ribY, w: ribbonW(hw), h: g.ribbonH }, lo, dev.getParam("scLp"), hw < NARROW_PX ? GRIP_PX * 1.6 : GRIP_PX);
       say(dev, k ?? null);
       return;
     }
     const { x, w, h } = local(e);
     const { ribY, ribbonH } = geom(w, h);
-    const rect = { x: 0, y: ribY, w, h: ribbonH };
+    const rect = { x: 0, y: ribY, w: ribbonW(w), h: ribbonH };
     const lo = dev.getParam("scHp") > 20 ? dev.getParam("scHp") : 20;
     const hi = dev.getParam("scLp");
     if (d.kind === "hp") set("scHp", dragHp(x, rect, hi, SC_RANGE));

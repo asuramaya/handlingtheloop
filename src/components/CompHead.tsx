@@ -148,7 +148,7 @@ export function CompHead({ deck, slot, accent, set, hot, setHot, id, micReady = 
         // repeating them here spent the left zone on text that was already on screen twice, and
         // (once it grew to four segments) pushed into the middle zone's space as well.
         // ★ The foot strip is gone (operator, 2026-11-29): its MODE is the bend's glyph and is named
-        // here, AUTO is the makeup ring's, and the SIDECHAIN SOURCE is the right zone below.
+        // here, AUTO is the makeup fader cap's, and the SIDECHAIN SOURCE is the right zone below.
         left: `${COMP_MODES[mode] ?? ""}  ·  ${isLimit ? `CEIL ${dev.getParam("ceiling").toFixed(1)} dB` : `${dev.getParam("threshold").toFixed(1)} dB  ·  ${dev.getParam("ratio").toFixed(1)}:1`}${!isLimit && dev.getParam("auto") >= 0.5 ? "  ·  AUTO" : ""}`,
         mid: hot.current ?? "",
         midHot: hot.current != null,

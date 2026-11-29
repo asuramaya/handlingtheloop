@@ -9,7 +9,7 @@ import { useFrameSync } from "./useFrameSync";
 import { fxParamIntent } from "@htl/room/fxWire";
 
 // COMP surface — a transfer curve you GRAB, an attack/release pad, and a head; no foot strip
-// (2026-11-29: MODE is the bend's glyph + tap, AUTO the makeup ring's tap, the SC source the head's
+// (2026-11-29: MODE is the node's glyph + tap, AUTO the makeup fader cap's tap, the SC source the head's
 // right zone, LOOK the pad's floor — see the note in the render below). The history follows.
 //
 // ★ THE LAST DEVICE TO JOIN THE RACK'S OWN LAWS. It was the odd one out on three counts:
@@ -27,9 +27,8 @@ import { fxParamIntent } from "@htl/room/fxWire";
 // ★ THRESH/RATIO/KNEE/ATTACK/RELEASE/SC-HP/SC-LP used to be seven more ValueCells indistinguish-
 // able from MAKEUP or LOOK — a compressor you can't see is a compressor you can't set, and a flat
 // row of orange pills doesn't show you what any of them DO.
-//   • CompViz replaces THRESH/RATIO/KNEE with one instrument: a draggable transfer curve (bend =
-//     threshold+ratio, knee = knee) that breathes with live gain reduction, and a live dot that
-//     leaves the curve when SC:EXT is ducking it — the sidechain made visible, not just labelled.
+//   • CompViz replaces THRESH/RATIO/KNEE with one instrument: a draggable transfer curve (node =
+//     threshold, the line above it = ratio, two grips = knee) that breathes with live gain reduction.
 //   • CompArPad is ATTACK/RELEASE's own small XY pad, to the curve's LEFT — a compressor's
 //     transfer curve has one axis pair (input dB → output dB) and ballistics have none of their
 //     own, so they get a pad rather than crowding into the curve or sitting as two buttonoids.
@@ -81,10 +80,11 @@ export function CompPanel({ deck, id, slot, accent }: CompPanelProps) {
       {/* ★ NO FOOT STRIP (operator, 2026-11-29: "i want to remove this strip somehow and make it
           more like the eq where the ux and interaction is all part of the design"). What it held:
             MODE       the threshold handle wears it as a glyph; a tap on the handle steps it
-            AUTO       the makeup ring: filled with an A while on; a tap switches it
+            AUTO       the makeup fader's cap: filled with an A while on; a tap switches it
             SC source  the head's right zone, written before the band it filters; a tap steps it
             LOOK       the attack/release pad's floor: a strip you drag, 0 – 10 ms
-          THRESH/RATIO/KNEE/MAKEUP were already on the curve; ATTACK/RELEASE are the pad. */}
+          THRESH/RATIO/KNEE are the curve (node, line, grips), MAKEUP the fader in its right gutter;
+          ATTACK/RELEASE are the pad. */}
       <CompViz deck={deck} slot={slot} accent={accent} set={live} setHot={setHot} left={<CompArPad deck={deck} slot={slot} accent={accent} set={live} setHot={setHot} />} />
     </div>
   );

@@ -161,7 +161,9 @@ export function CompHead({ deck, slot, accent, set, hot, setHot, id, micReady = 
       });
       const { ribY, ribbonH } = geom(w, h);
       const hotGrip: RibbonHot = drag.current ? drag.current.kind : null;
-      drawFreqRibbon(ctx, { x: 0, y: ribY, w, h: ribbonH - 4 }, hp > 20 ? hp : 20, lp, accent, hotGrip);
+      // The band is what the DETECTOR hears. While the detector is listening to something other
+      // than this deck it wears the sidechain's colour, like the lamp and the meters in the curve.
+      drawFreqRibbon(ctx, { x: 0, y: ribY, w, h: ribbonH - 4 }, hp > 20 ? hp : 20, lp, sc > 0 ? "#4ad0ff" : accent, hotGrip);
 
       raf = requestAnimationFrame(draw);
     };

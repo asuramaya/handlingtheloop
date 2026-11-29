@@ -49,6 +49,8 @@ interface CompVizProps {
   accent: string;
   set: (param: string, value: number) => void;
   setHot: (v: string | null) => void; // names the control under the pointer — see CompHead
+  id: "A" | "B"; // which deck this is — the sidechain's "other deck" is named from it
+  micReady?: boolean; // the mic is live: SC source MIC has something to listen to
   left?: ReactNode; // the ATTACK/RELEASE pad, rendered before the canvas
   children?: ReactNode;
 }
@@ -160,7 +162,18 @@ function transfer(inDb: number, p: CurveParams): number {
 
 // ── ONE PLACE THAT KNOWS WHERE EVERYTHING IS — drawing, hit-testing, hover and the drags all read
 // this, so the picture and the grip cannot drift apart.
-type Target = "bend" | "kneeL" | "kneeR" | "ratio" | "makeup" | "auto";
+type Target = "bend" | "kneeL" | "kneeR" | "ratio" | "makeup" | "auto" | "sc";
+
+// ★ THE SIDECHAIN HAS ONE COLOUR, AND EVERYTHING IT DRIVES WEARS IT (operator, 2026-11-29:
+// "sidechaining is hard to reach and hidden away on the control strip, and the feedback is hard to
+// interpret"). The source was a tap on four letters of readout text, and the only sign of it at
+// work was the GR meter changing colour. Now: a LAMP in the plot's top-left corner, above the GR
+// meter it drives, is the source (tap: this deck → the other deck → the mic → the sampler); and
+// while the source is not this deck, the lamp, the GR meter, the detector meter along the bottom
+// and the detector's band in the head are all this colour. The bottom meter then shows the level
+// of the signal DOING the triggering, so "is it getting anything, and is it over the threshold"
+// is something you can see.
+const SC_COLOR = "#4ad0ff";
 
 function geometry(w: number, h: number, cp: CurveParams, manualMakeup: number) {
   const PAD = padOf(w);
@@ -205,6 +218,8 @@ function geometry(w: number, h: number, cp: CurveParams, manualMakeup: number) {
     makeup: { x: gx, y: mkY(manualMakeup), top: mkTop, zero: mkY(0), bot: B, yOf: mkY, dbPerPx: (MAKEUP_MAX - MAKEUP_MIN) / Math.max(1, B - mkTop) },
     // The AUTO lamp sits above the fader, in the canvas's top margin (a limiter has no auto).
     auto: { x: gx, y: big ? 10 : 7, r: big ? 8.5 : 5, shown: !cp.limit },
+    // The SIDECHAIN lamp: the opposite corner, on top of the GR meter's column.
+    sc: { x: PAD.l / 2 - 2, y: big ? 10 : 9, r: big ? 9 : PAD.l < 30 ? 6 : 7 },
     big,
     kneeR0,
   };
@@ -225,6 +240,7 @@ function pick(G: Geo, cp: CurveParams, x: number, y: number, coarse: boolean): {
   if (G.ratio.shown) cands.push(["ratio", Math.hypot(x - G.ratio.x, y - G.ratio.y), 16 * k]);
   cands.push(["makeup", Math.hypot(x - G.makeup.x, y - G.makeup.y), 14 * k]);
   if (G.auto.shown) cands.push(["auto", Math.hypot(x - G.auto.x, y - G.auto.y), 12 * k]);
+  cands.push(["sc", Math.hypot(x - G.sc.x, y - G.sc.y), 13 * k]);
   let best: [Target, number, number] | null = null;
   for (const c of cands) if (c[1] <= c[2] && (!best || c[1] < best[1])) best = c;
   if (best) return { target: best[0], on: true };
@@ -244,11 +260,12 @@ type DragState = (
   | { kind: "knee"; side: -1 | 1; dx: number }
   | { kind: "makeup"; startY: number; startMakeup: number }
   | { kind: "auto" } // the lamp: a press here is only ever a tap
+  | { kind: "sc" } // the sidechain lamp: likewise
 ) & {
   moved: boolean;
   x0: number;
   y0: number;
-  tap: "bend" | "auto" | null;
+  tap: "bend" | "auto" | "sc" | null;
   // ★ SHIFT = FINE, the EQ's own rule. The drag follows a VIRTUAL pointer (canvas px) that moves a
   // fifth as far as the real one while SHIFT is held — so every handle here gets a fine mode from
   // one place, and letting go of SHIFT carries on from where the handle is, not where the mouse is.
@@ -257,7 +274,7 @@ type DragState = (
   px: number;
   py: number;
 };
-type Hover = "bend" | "knee" | "ratio" | "makeup" | "auto" | null;
+type Hover = "bend" | "knee" | "ratio" | "makeup" | "auto" | "sc" | null;
 const hoverOf = (t: Target | undefined): Hover => (t === "kneeL" || t === "kneeR" ? "knee" : (t ?? null));
 
 // ★ THE MODE LIVES IN THE BEND (operator, 2026-11-29: "remove this strip somehow and make it more like
@@ -307,7 +324,59 @@ function drawModeGlyph(ctx: CanvasRenderingContext2D, mode: number, x: number, y
   ctx.restore();
 }
 
-export function CompViz({ deck, slot, accent, set, setHot, left, children }: CompVizProps) {
+// The lamp's glyph: a dot for this deck's own signal, a record for the other deck, a microphone,
+// a pad grid for the sampler. Drawn around (x, y) within radius r.
+function drawScGlyph(ctx: CanvasRenderingContext2D, src: number, x: number, y: number, r: number, color: string) {
+  const u = r * 0.5;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = color;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(1.1, r * 0.16);
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  if (src === 0) {
+    ctx.arc(0, 0, u * 0.45, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (src === 1) {
+    // a record: a groove and the hole
+    ctx.arc(0, 0, u * 1.05, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, u * 0.3, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (src === 2) {
+    // a microphone: capsule, cradle, stem
+    const cw = u * 0.55;
+    if (ctx.roundRect) ctx.roundRect(-cw, -u * 1.15, cw * 2, u * 1.45, cw);
+    else ctx.rect(-cw, -u * 1.15, cw * 2, u * 1.45);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(0, -u * 0.15, u * 0.95, 0.15 * Math.PI, 0.85 * Math.PI);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, u * 0.8);
+    ctx.lineTo(0, u * 1.2);
+    ctx.stroke();
+  } else {
+    // sampler pads: two by two
+    const q = u * 0.8,
+      g = u * 0.22;
+    for (const [px, py] of [
+      [-q, -q],
+      [g, -q],
+      [-q, g],
+      [g, g],
+    ])
+      ctx.fillRect(px, py, q - g, q - g);
+  }
+  ctx.restore();
+}
+
+export function CompViz({ deck, slot, accent, set, setHot, id, micReady = true, left, children }: CompVizProps) {
+  const otherDeck = id === "A" ? "B" : "A";
+  const micReadyRef = useRef(micReady);
+  micReadyRef.current = micReady;
   const mainRef = useRef<HTMLCanvasElement>(null);
   const drag = useRef<DragState | null>(null);
   const lastTap = useRef(0); // double-tap / double-click reset — see onDown
@@ -332,6 +401,13 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     ownAn.fftSize = 512;
     dev0.input.connect(ownAn);
     const ownBuf = new Float32Array(ownAn.fftSize) as Float32Array<ArrayBuffer>;
+    // …and the EXTERNAL sidechain's, for the detector meter: what the other deck / mic / sampler is
+    // sending in. (Its level, not the detector's own filtered copy: this meter answers "is the
+    // source getting here", and the GR meter beside the curve answers what it then did.)
+    const keyAn = actx.createAnalyser();
+    keyAn.fftSize = 512;
+    dev0.sidechain.connect(keyAn);
+    const keyBuf = new Float32Array(keyAn.fftSize) as Float32Array<ArrayBuffer>;
 
     const peakDb = (an: AnalyserNode, buf: Float32Array<ArrayBuffer>) => {
       an.getFloatTimeDomainData(buf);
@@ -392,7 +468,9 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       // ── live level — real audio, not simulated. `gr` (the worklet's own detector) already
       // reflects whatever the sidechain actually did, filtered or not — the dot's divergence
       // from the curve is the truth, not an approximation of it.
-      const ownDb = peakDb(ownAn, ownBuf);
+      // The level the DETECTOR is given: this deck's own, or the external source's.
+      const ownDb = scExt ? peakDb(keyAn, keyBuf) : peakDb(ownAn, ownBuf);
+      const detCol = scExt ? SC_COLOR : accent;
 
       grSmooth += (gr - grSmooth) * (gr > grSmooth ? 0.55 : 0.08);
       grPeak = gr >= grPeak ? gr : Math.max(gr, grPeak - 0.12);
@@ -484,7 +562,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
         // an event, so it belongs on the thing being driven: under EXT the reduction is coming
         // from the other deck, and the bar showing that reduction turns sidechain-cyan and stays
         // that way whether or not anything is playing.
-        const meterCol = scExt ? "#4ad0ff" : accent;
+        const meterCol = detCol;
         const yTop = dbToY(DB_MAX);
         const yNow = dbToY(clamp(DB_MAX - grSmooth, DB_MIN, DB_MAX));
         if (yNow - yTop > 0.5) {
@@ -682,6 +760,26 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
         }
       }
 
+      // ── THE SIDECHAIN LAMP, top-left, on top of the GR meter's column. Unlit with a dot: the
+      // detector hears this deck. Lit, in the sidechain's colour, with the source's glyph: it hears
+      // something else. A hollow dashed ring: the mic is chosen but is not live.
+      {
+        const a = G.sc;
+        const src = clamp(Math.round(dev.getParam("scSrc")), 0, 3);
+        const on = hover.current === "sc" || held === "sc";
+        const dead = src === 2 && !micReadyRef.current;
+        ctx.beginPath();
+        ctx.arc(a.x, a.y, a.r + (on ? 0.5 : 0), 0, Math.PI * 2);
+        ctx.fillStyle = src > 0 && !dead ? SC_COLOR : "#07090c";
+        ctx.fill();
+        if (dead) ctx.setLineDash([2, 2]);
+        ctx.strokeStyle = on ? "#fff" : src > 0 ? SC_COLOR : "rgba(255,255,255,0.35)";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.setLineDash([]);
+        drawScGlyph(ctx, src, a.x, a.y, a.r, src > 0 && !dead ? "#07090c" : src > 0 ? SC_COLOR : "rgba(255,255,255,0.55)");
+      }
+
       // ── INPUT LEVEL, in the BOTTOM gutter — the x-axis mirror of the GR meter in the left
       // one. The plot's x IS input dB, so a bar growing left-to-right along that axis needs no
       // scale of its own: read up from its head to the curve and you have the output.
@@ -702,8 +800,8 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
         const xNow = dbToX(clamp(inSmooth, DB_MIN, PLOT_MAX));
         if (xNow - x0 > 0.5) {
           const g = ctx.createLinearGradient(x0, 0, xNow, 0);
-          g.addColorStop(0, `color-mix(in srgb, ${accent} 35%, transparent)`);
-          g.addColorStop(1, accent);
+          g.addColorStop(0, `color-mix(in srgb, ${detCol} 35%, transparent)`);
+          g.addColorStop(1, detCol);
           ctx.fillStyle = g;
           ctx.fillRect(x0, my, xNow - x0, mh);
         }
@@ -723,6 +821,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       box.stop();
       try {
         dev0.input.disconnect(ownAn);
+        dev0.sidechain.disconnect(keyAn);
       } catch {
         /* ignore */
       }
@@ -762,6 +861,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     }
     if (hit.target === "makeup") return { kind: "makeup" as const, startY: y, startMakeup: dev.getParam("makeup") };
     if (hit.target === "auto") return { kind: "auto" as const };
+    if (hit.target === "sc") return { kind: "sc" as const };
     const side = hit.target === "kneeL" ? (-1 as const) : (1 as const);
     return { kind: "knee" as const, side, dx: x - (side < 0 ? G.kneeL.x : G.kneeR.x) };
   };
@@ -791,7 +891,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       const up = G.yToDb(y - d.dy) - cp.thresh;
       const ratio = up <= 0 ? RATIO_MAX : across <= up ? RATIO_MIN : clamp(across / up, RATIO_MIN, RATIO_MAX);
       set("ratio", Math.round(ratio * 100) / 100);
-    } else if (d.kind === "auto") {
+    } else if (d.kind === "auto" || d.kind === "sc") {
       return;
     } else if (d.kind === "knee") {
       if (cp.limit) return;
@@ -820,10 +920,14 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     else if (which === "knee") setHot(`KNEE ${cp.knee.toFixed(1)} dB`);
     else if (which === "makeup") setHot(`MAKEUP ${signed(dev.getParam("makeup"))} dB${cp.auto ? `  ·  AUTO ${signed(cp.auto)}` : ""}`);
     else if (which === "auto") setHot(dev.getParam("auto") >= 0.5 ? `AUTO ON  ${signed(cp.auto)} dB` : "AUTO OFF");
+    else if (which === "sc") {
+      const src = clamp(Math.round(dev.getParam("scSrc")), 0, 3);
+      setHot(`SIDECHAIN ${["INT", otherDeck, "MIC", "SMP"][src]}${src === 2 && !micReady ? " (off)" : ""}`);
+    }
     else setHot(null);
   };
 
-  const CURSOR: Record<string, string> = { bend: "ew-resize", knee: "ew-resize", ratio: "ns-resize", makeup: "ns-resize", auto: "pointer" };
+  const CURSOR: Record<string, string> = { bend: "ew-resize", knee: "ew-resize", ratio: "ns-resize", makeup: "ns-resize", auto: "pointer", sc: "pointer" };
   const setHover = (hv: Hover) => {
     hover.current = hv;
     if (mainRef.current) mainRef.current.style.cursor = hv ? CURSOR[hv] : "";
@@ -840,7 +944,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     // them, so tap-tap-tap is how the node gets used — and a second tap inside the double-tap
     // window used to take the first one back AND reset the threshold. On the node a tap is a tap;
     // its reset is the right-click, or a double-tap on the line beside it.
-    const stepping = quick && hit?.on && ((undo?.param === "mode" && hit.target === "bend") || (undo?.param === "auto" && hit.target === "auto"));
+    const stepping = quick && hit?.on && ((undo?.param === "mode" && hit.target === "bend") || (undo?.param === "auto" && hit.target === "auto") || (undo?.param === "scSrc" && hit.target === "sc"));
     if (!stepping) {
       if (undo && e.timeStamp - undo.at < 320) {
         set(undo.param, undo.prev); // a double-tap: take the tap back
@@ -860,7 +964,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     }
     lastTap.current = e.timeStamp;
     if (!hit) return;
-    drag.current = { ...grab(s, hit), moved: false, x0: e.clientX, y0: e.clientY, tap: hit.on && (hit.target === "bend" || hit.target === "auto") ? hit.target : null, vx: s.x, vy: s.y, px: e.clientX, py: e.clientY };
+    drag.current = { ...grab(s, hit), moved: false, x0: e.clientX, y0: e.clientY, tap: hit.on && (hit.target === "bend" || hit.target === "auto" || hit.target === "sc") ? hit.target : null, vx: s.x, vy: s.y, px: e.clientX, py: e.clientY };
     setHover(hoverOf(hit.target));
     mainRef.current?.setPointerCapture(e.pointerId);
     // A press on the bare line below the node asks for the threshold there, at once.
@@ -888,13 +992,18 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     report();
   };
   // The taps: the node steps the mode, the lamp switches auto makeup (a limiter has none).
-  const tapAction = (which: "bend" | "auto", at: number) => {
+  const tapAction = (which: "bend" | "auto" | "sc", at: number) => {
     const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
     if (!dev) return;
     if (which === "bend") {
       const prev = dev.getParam("mode");
       tapUndo.current = { param: "mode", prev, at };
       set("mode", (Math.round(prev) + 1) % COMP_MODES.length);
+    } else if (which === "sc") {
+      // this deck → the other deck → the mic → the sampler
+      const prev = dev.getParam("scSrc");
+      tapUndo.current = { param: "scSrc", prev, at };
+      set("scSrc", (Math.round(prev) + 1) % 4);
     } else if (Math.round(dev.getParam("mode")) !== 3) {
       const prev = dev.getParam("auto");
       tapUndo.current = { param: "auto", prev, at };
@@ -909,6 +1018,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     if (!dev) return;
     const def = (id: string) => dev.paramDefault(id);
     if (target === "auto") return;
+    if (target === "sc") return set("scSrc", def("scSrc")); // back to this deck's own signal
     if (target === "makeup") return set("makeup", def("makeup"));
     if (Math.round(dev.getParam("mode")) === 3) return set("ceiling", def("ceiling"));
     if (target === "kneeL" || target === "kneeR") return set("knee", def("knee"));

@@ -81,11 +81,11 @@ export function CompPanel({ deck, id, slot, accent }: CompPanelProps) {
           more like the eq where the ux and interaction is all part of the design"). What it held:
             MODE       the threshold handle wears it as a glyph; a tap on the handle steps it
             AUTO       a lamp above the makeup fader: lit with an A while on; a tap switches it
-            SC source  the head's right zone, written before the band it filters; a tap steps it
+            SC source  a lamp in the curve's top-left corner (tap steps it); also named in the head
             LOOK       the envelope's own handle, left of the hit: how early the fall starts, 0 – 10 ms
           THRESH/RATIO/KNEE are the curve (node, line, grips), MAKEUP the fader in its right gutter;
           ATTACK/RELEASE are the envelope. */}
-      <CompViz deck={deck} slot={slot} accent={accent} set={live} setHot={setHot} left={<CompArPad deck={deck} slot={slot} accent={accent} set={live} setHot={setHot} />} />
+      <CompViz deck={deck} id={id} micReady={micReady} slot={slot} accent={accent} set={live} setHot={setHot} left={<CompArPad deck={deck} slot={slot} accent={accent} set={live} setHot={setHot} />} />
     </div>
   );
 }

@@ -98,6 +98,14 @@ const WARP_KNEE = -24,
 const warp = (db: number) => (db >= WARP_KNEE ? db : WARP_KNEE - WARP_SOFT * Math.log(1 + (WARP_KNEE - db) / WARP_SOFT));
 const unwarp = (v: number) => (v >= WARP_KNEE ? v : WARP_KNEE - WARP_SOFT * (Math.exp((WARP_KNEE - v) / WARP_SOFT) - 1));
 const W_BOT = warp(DB_MIN);
+// ★ THE PLOT RUNS 6 dB PAST FULL SCALE (operator, 2026-11-29: "does it make sense for ratio to
+// disappear when threshold is at a high setting?"). It did not: the ratio IS the line above the
+// threshold, the plot ended at 0 dB, so a threshold at 0 left no line — the square on its end was
+// hidden and the ratio could not be reached at all. A deck's signal is not capped at 0 dBFS on its
+// way into this device (the EQ alone adds 12), so the curve really does continue; the plot now
+// shows that much of it. The threshold still stops at 0 dB, where the brighter grid line is, with
+// 6 dB of line beyond it at every setting, so the ratio's handle is always there.
+const PLOT_MAX = 6;
 const GRID_DB = [0, -6, -12, -18, -24, -36, -60];
 const LABEL_DB = [0, -12, -24, -60];
 
@@ -160,10 +168,11 @@ function geometry(w: number, h: number, cp: CurveParams, manualMakeup: number) {
     R = w - PAD.r,
     T = PAD.t,
     B = h - PAD.b;
-  const dbToX = (db: number) => R - (warp(db) / W_BOT) * (R - L);
-  const xToDb = (px: number) => unwarp(((R - px) / (R - L)) * W_BOT);
-  const dbToY = (db: number) => T + (warp(db) / W_BOT) * (B - T);
-  const yToDb = (py: number) => unwarp(((py - T) / (B - T)) * W_BOT);
+  const span = PLOT_MAX - W_BOT; // the whole axis, in warped dB
+  const dbToX = (db: number) => R - ((PLOT_MAX - warp(db)) / span) * (R - L);
+  const xToDb = (px: number) => unwarp(PLOT_MAX - ((R - px) / (R - L)) * span);
+  const dbToY = (db: number) => T + ((PLOT_MAX - warp(db)) / span) * (B - T);
+  const yToDb = (py: number) => unwarp(PLOT_MAX - ((py - T) / (B - T)) * span);
   const onCurve = (x: number) => dbToY(transfer(xToDb(x), cp));
 
   const bendX = dbToX(cp.thresh);
@@ -192,7 +201,7 @@ function geometry(w: number, h: number, cp: CurveParams, manualMakeup: number) {
     bend: { x: bendX, y: dbToY(transfer(cp.thresh, cp)) },
     kneeL: { x: kneeLX, y: onCurve(kneeLX), shown: !cp.limit && kneeLX >= L + 2 },
     kneeR: { x: kneeRX, y: onCurve(kneeRX), shown: !cp.limit && kneeRX <= R - 12 },
-    ratio: { x: R, y: dbToY(transfer(DB_MAX, cp)), shown: ratioShown },
+    ratio: { x: R, y: dbToY(transfer(PLOT_MAX, cp)), shown: ratioShown },
     makeup: { x: gx, y: mkY(manualMakeup), top: mkTop, zero: mkY(0), bot: B, yOf: mkY, dbPerPx: (MAKEUP_MAX - MAKEUP_MIN) / Math.max(1, B - mkTop) },
     // The AUTO lamp sits above the fader, in the canvas's top margin (a limiter has no auto).
     auto: { x: gx, y: big ? 10 : 7, r: big ? 8.5 : 5, shown: !cp.limit },
@@ -427,6 +436,17 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       // ── grid, on the plot's own (non-linear) dB scale ───────────────────────────────────
       ctx.strokeStyle = "rgba(255,255,255,0.05)";
       ctx.lineWidth = 1;
+      // past full scale: a faint tint to the right of 0 dB in and above 0 dB out
+      {
+        const x0 = Math.round(dbToX(0)),
+          y0 = Math.round(dbToY(0));
+        ctx.fillStyle = "rgba(255,255,255,0.035)";
+        ctx.fillRect(x0, PAD.t, w - PAD.r - x0, plotBottom - PAD.t);
+        ctx.fillRect(PAD.l, PAD.t, x0 - PAD.l, y0 - PAD.t);
+        ctx.fillStyle = "rgba(255,255,255,0.1)";
+        ctx.fillRect(x0, PAD.t, 1, plotBottom - PAD.t);
+        ctx.fillRect(PAD.l, y0, w - PAD.r - PAD.l, 1);
+      }
       for (const db of GRID_DB) {
         const x = Math.round(dbToX(db)) + 0.5,
           y = Math.round(dbToY(db)) + 0.5;
@@ -451,7 +471,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
         const mx = PAD.l - 6,
           mw = 4;
         ctx.fillStyle = "rgba(255,255,255,0.05)";
-        ctx.fillRect(mx, PAD.t, mw, plotBottom - PAD.t);
+        ctx.fillRect(mx, dbToY(DB_MAX), mw, plotBottom - dbToY(DB_MAX));
         // Working-range ticks. The meter shares the plot's 60 dB axis — which is what lets you
         // read its foot straight across to the curve — but real buss compression lives in the
         // first 3-12 dB of that, about a sixth of the track. The ticks give that sixth some
@@ -488,7 +508,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       ctx.setLineDash([3, 4]);
       ctx.beginPath();
       ctx.moveTo(dbToX(DB_MIN), dbToY(DB_MIN));
-      ctx.lineTo(dbToX(DB_MAX), dbToY(DB_MAX));
+      ctx.lineTo(dbToX(PLOT_MAX), dbToY(PLOT_MAX));
       ctx.stroke();
       ctx.setLineDash([]);
 
@@ -568,7 +588,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       if (!isLimit) {
         if (cp.knee > 0.2) {
           ctx.beginPath();
-          trace(curve, dbToX(Math.max(DB_MIN, cp.thresh - cp.knee / 2)), dbToX(Math.min(DB_MAX, cp.thresh + cp.knee / 2)));
+          trace(curve, dbToX(Math.max(DB_MIN, cp.thresh - cp.knee / 2)), dbToX(Math.min(PLOT_MAX, cp.thresh + cp.knee / 2)));
           ctx.strokeStyle = kneeOn ? "#fff" : "rgba(255,255,255,0.6)";
           ctx.lineWidth = Math.max(1.3, curveW * 0.5);
           ctx.stroke();
@@ -679,7 +699,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
         ctx.fillStyle = "rgba(255,255,255,0.05)";
         ctx.fillRect(PAD.l, my, w - PAD.l - PAD.r, mh);
         const x0 = dbToX(DB_MIN);
-        const xNow = dbToX(clamp(inSmooth, DB_MIN, DB_MAX));
+        const xNow = dbToX(clamp(inSmooth, DB_MIN, PLOT_MAX));
         if (xNow - x0 > 0.5) {
           const g = ctx.createLinearGradient(x0, 0, xNow, 0);
           g.addColorStop(0, `color-mix(in srgb, ${accent} 35%, transparent)`);
@@ -690,7 +710,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
         if (inPeak > DB_MIN + 0.5) {
           ctx.fillStyle = "#fff";
           ctx.globalAlpha = 0.7;
-          ctx.fillRect(dbToX(clamp(inPeak, DB_MIN, DB_MAX)) - 0.75, my, 1.5, mh);
+          ctx.fillRect(dbToX(clamp(inPeak, DB_MIN, PLOT_MAX)) - 0.75, my, 1.5, mh);
           ctx.globalAlpha = 1;
         }
       }

@@ -2,33 +2,33 @@ import { useEffect, useRef } from "react";
 import { watchBox } from "./canvasBox";
 import type { Deck, CompFx } from "@htl/audio";
 
-// LOOKAHEAD · ATTACK · RELEASE — the compressor's three times, drawn as the one thing they describe:
-// what the gain does around a hit. Left to right is time. The gain is the line along the top; it
-// falls to the floor (the attack), stays there, and climbs back (the release). A steep fall is a
-// fast attack, a long climb a slow release — the shape IS the setting.
+// LOOKAHEAD · ATTACK · RELEASE — the compressor's three times, on a TIME RULER. It is the sibling of
+// the sidechain ribbon in the head: that one is a frequency ruler with a grip at each end of the band
+// the detector hears; this one is a time ruler with a grip at each of the compressor's times.
 //
-//   • the handle on the FLOOR is the attack: where the fall lands;
-//   • the handle on the TOP LINE to the right is the release: where the climb finishes;
-//   • the handle on the top line to the LEFT of the hit is the lookahead: how early the fall
-//     starts. At 0 it sits on the hit line itself.
+//   • The ruler is logarithmic and starts at the HIT (the brighter line): 20 µs at the hit, 3 s at the
+//     right edge, a numbered tick at every decade (0.1, 1 ms, 10, 100, 1 s). A grip's position IS
+//     its time; there is no other scale and nothing is rescaled.
+//   • The shape is the gain reduction a hit causes, on that ruler: it rises with the attack (63% of
+//     the way at the attack grip, as a time constant means) and dies away with the release (down to
+//     37% at the release grip). Slide a grip and its slope moves with it.
+//   • LEFT of the hit is the time BEFORE it — 10 ms, linear — and the grip there is the lookahead:
+//     how early the detector starts. The curve begins at that grip, so by the hit line it is already
+//     part of the way up; with a fast attack and some lookahead it is fully up, which is exactly
+//     what a brickwall limiter is.
 //
-// ★ THIS REPLACED AN X/Y PAD (operator, 2026-11-29: "same limit/edge cases that make it feel clumsy
-// and the feedback weird"). Attack across and release up was an arbitrary pairing of two times, with
-// lookahead a third strip under it; and when a mode ignored part of a control, the dot stopped at a
-// wall you could not see. Here each handle slides along its own stretch of one time line, and each
-// stretch is scaled to the range THE MODE ACTUALLY USES (see liveRange), so every position does
-// something and a handle's end stops are the ends of its stretch. A press anywhere takes the
-// handle whose stretch it is in to that place.
+// ★ THIS REPLACED TWO EARLIER SHAPES. An X/Y pad (attack across, release up, lookahead a strip
+// under it) paired two times arbitrarily and stopped the dot at walls you could not see. Then an
+// envelope with fixed sections — "still a bit alien with arbitrary line boundaries that don't really
+// tell much about time" (operator, 2026-11-29): its fall and climb started and ended at fixed places
+// that meant nothing, and each section was rescaled per mode, so a position was not a time. Here
+// the only boundary is the hit, and every pixel to its right is a time you could read off.
 //
-// What a mode decides by itself is drawn, not offered: OPTO's attack is a fixed fall with no
-// handle; an automatic release (OPTO always; GLUE while AUTO is on) is a dashed band between the
-// fastest and slowest climb the mode will make, with no handle and no badge. (It wore an A that
-// could be tapped; with the lamp's A beside the makeup that was two of them meaning two things —
-// operator, 2026-11-29: "the auto visuals are still confusing me a bit". AUTO has one switch.)
-//
-// ★ ON A PHONE THIS IS A SHORT, WIDE STRIP, and it is worked by STRETCH, not by aim: a touch
-// anywhere in a handle's stretch of the line takes that handle, whatever its height, so nothing
-// here needs a fingertip to land on a 9 px dot. The handles and the line are drawn larger there.
+// What a mode decides by itself is drawn, not offered (compWorklet.ts): OPTO's attack is fixed at
+// 10 ms, so the rise is there with no grip; an automatic release (OPTO always; GLUE while AUTO is
+// on) is drawn out to the slowest release the mode makes, with a dashed edge and no grip. Where a
+// mode caps a time (FET's attack at 0.8 ms; LIMIT's at 0.5 ms, and its release from 50 ms) the
+// grip's rail — drawn along the foot while you are on that grip — ends there.
 
 interface CompArPadProps {
   deck: Deck;
@@ -39,14 +39,23 @@ interface CompArPadProps {
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
-const logMap = (frac: number, min: number, max: number) => min * Math.pow(max / min, clamp(frac, 0, 1));
-const logFrac = (v: number, min: number, max: number) => (max <= min ? 0 : Math.log(clamp(v, min, max) / min) / Math.log(max / min));
 
 const ATTACK_MIN = 0.02,
   ATTACK_MAX = 100;
 const RELEASE_MIN = 20,
   RELEASE_MAX = 3000;
 const LOOK_MAX = 10; // CompFx clamps lookahead to 0..10 ms
+// The ruler: from the fastest attack to the slowest release, in ms. 5.2 decades.
+const T0 = ATTACK_MIN,
+  T1 = RELEASE_MAX;
+const SPAN = Math.log(T1 / T0);
+const DECADES: [number, string][] = [
+  [0.1, "0.1"],
+  [1, "1ms"],
+  [10, "10"],
+  [100, "100"],
+  [1000, "1s"],
+];
 
 // ★ WHAT THE WORKLET ACTUALLY RUNS, PER MODE. compWorklet.ts process(): FET caps the attack at
 // 0.8 ms, LIMIT at 0.5 ms (and floors the release at 50 ms); OPTO fixes the attack at 10 ms and runs
@@ -63,7 +72,7 @@ function liveRange(mode: number, auto: boolean): { atk: [number, number]; rel: [
 const fmtAtk = (a: number) => (a < 1 ? `${(a * 1000).toFixed(0)} µs` : `${a.toFixed(1)} ms`);
 const fmtRel = (r: number) => (r >= 1000 ? `${(r / 1000).toFixed(2)} s` : `${r.toFixed(0)} ms`);
 
-type Handle = "look" | "atk" | "rel";
+type Grip = "look" | "atk" | "rel";
 
 let coarseMq: MediaQueryList | null | undefined;
 const isCoarse = () => {
@@ -75,83 +84,66 @@ const isCoarse = () => {
 function layout(w: number, h: number, dev: CompFx) {
   const mode = Math.round(dev.getParam("mode"));
   const live = liveRange(mode, dev.getParam("auto") >= 0.5);
-  // A strip (the phone's layout) or a touch screen: bigger handles, and more room at the ends —
-  // the left end is the screen's edge, where a phone's own back-swipe lives.
+  // A strip (the phone's layout) or a touch screen: wider grips, and more room at the ends — the
+  // left end is the screen's edge, where a phone's own back-swipe lives.
   const big = w > h * 2.2 || isCoarse();
-  // Room for a whole handle at each end, and above and below the line it rides.
-  const L = big ? 18 : 11,
-    R = w - (big ? 18 : 11);
-  const inset = Math.max(big ? 11 : 8, Math.min(26, Math.round(h * 0.2)));
-  const top = inset,
-    floor = h - inset;
-  const W = R - L;
-  const xHit = L + W * 0.2; // where the hit lands; lookahead lives to its left
-  const xAtkEnd = L + W * 0.5; // the slowest attack lands here
-  const xRel0 = L + W * 0.56; // the release starts climbing here
+  const edge = big ? 14 : 7;
+  const preW = clamp(w * 0.12, 22, 54); // the 10 ms before the hit
+  const x0 = edge + preW; // the hit: t = 0, and where the log ruler starts
+  const x1 = w - edge;
+  const tx = (ms: number) => x0 + (Math.log(clamp(ms, T0, T1) / T0) / SPAN) * (x1 - x0);
+  const xt = (x: number) => T0 * Math.exp(clamp((x - x0) / (x1 - x0), 0, 1) * SPAN);
   const look = clamp(dev.getParam("lookahead"), 0, LOOK_MAX);
-  const xLook = xHit - (look / LOOK_MAX) * (xHit - L);
-  // A dead time is placed on its FULL scale (there is nothing to stretch it for); a live one on
-  // the mode's own range, so the handle's stretch is all usable.
-  const aLo = live.atkDead ? ATTACK_MIN : live.atk[0],
-    aHi = live.atkDead ? ATTACK_MAX : live.atk[1];
-  const rLo = live.relDead ? RELEASE_MIN : live.rel[0],
-    rHi = live.relDead ? RELEASE_MAX : live.rel[1];
   const attack = clamp(dev.getParam("attack"), live.atk[0], live.atk[1]);
   const release = clamp(dev.getParam("release"), live.rel[0], live.rel[1]);
-  const xOfRel = (ms: number) => xRel0 + logFrac(ms, rLo, rHi) * (R - xRel0);
-  const xAtk = xHit + logFrac(attack, aLo, aHi) * (xAtkEnd - xHit);
-  const band: [number, number] | null = live.relDead ? [xOfRel(live.rel[0]), xOfRel(live.rel[1])] : null;
   return {
     big,
-    mode,
     live,
-    L,
-    R,
-    top,
-    floor,
-    xHit,
-    xAtkEnd,
-    xRel0,
+    x0,
+    x1,
+    preW,
+    tx,
+    xt,
+    top: big ? 5 : 8, // full gain reduction
+    base: h - 1, // none
     look,
     attack,
     release,
-    aLo,
-    aHi,
-    rLo,
-    rHi,
-    pts: {
-      look: { x: xLook, y: top, shown: true },
-      atk: { x: xAtk, y: floor, shown: !live.atkDead },
-      rel: { x: xOfRel(release), y: top, shown: !live.relDead },
+    grips: {
+      look: { x: x0 - (look / LOOK_MAX) * preW, shown: true, lo: x0 - preW, hi: x0 },
+      atk: { x: tx(attack), shown: !live.atkDead, lo: tx(live.atk[0]), hi: tx(live.atk[1]) },
+      rel: { x: tx(release), shown: !live.relDead, lo: tx(live.rel[0]), hi: tx(live.rel[1]) },
     },
-    band,
   };
 }
 type Lay = ReturnType<typeof layout>;
 
-/** What a press at (x, y) takes: the nearest handle if it is close, else the handle whose stretch
- *  of the time line the press is in (`on` false: it goes there). Null where the mode decides. */
-function pick(G: Lay, x: number, y: number, coarse: boolean): { h: Handle; on: boolean } | null {
-  const r = coarse || G.big ? 22 : 15;
-  let best: { h: Handle; d: number } | null = null;
-  for (const h of ["look", "atk", "rel"] as const) {
-    const p = G.pts[h];
+/** What a press at x takes. The grips are full-height bars, so only x matters — which is what makes
+ *  a short strip workable with a thumb. Nearest grip if it is close (`on`: it keeps the offset it
+ *  was pressed with); otherwise the grip whose side of the hit the press is on goes there. */
+function pick(G: Lay, x: number, coarse: boolean): { g: Grip; on: boolean } | null {
+  const r = coarse || G.big ? 20 : 9;
+  let best: { g: Grip; d: number } | null = null;
+  for (const g of ["look", "atk", "rel"] as const) {
+    const p = G.grips[g];
     if (!p.shown) continue;
-    const d = Math.hypot(x - p.x, y - p.y);
-    if (d <= r && (!best || d < best.d)) best = { h, d };
+    const d = Math.abs(x - p.x);
+    if (d <= r && (!best || d < best.d)) best = { g, d };
   }
-  if (best) return { h: best.h, on: true };
-  if (x < G.xHit) return { h: "look", on: false };
-  if (x < (G.xAtkEnd + G.xRel0) / 2) return G.pts.atk.shown ? { h: "atk", on: false } : null;
-  return G.pts.rel.shown ? { h: "rel", on: false } : null;
+  if (best) return { g: best.g, on: true };
+  if (x < G.x0) return { g: "look", on: false };
+  const a = G.grips.atk,
+    rl = G.grips.rel;
+  if (a.shown && rl.shown) return { g: Math.abs(x - a.x) <= Math.abs(x - rl.x) ? "atk" : "rel", on: false };
+  return a.shown ? { g: "atk", on: false } : rl.shown ? { g: "rel", on: false } : null;
 }
 
 export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // `vx` is a VIRTUAL pointer x (canvas px): it moves a fifth as far as the real one while SHIFT is
-  // held — the same fine mode the curve has. `dx` is the offset the handle was picked up with.
-  const drag = useRef<null | { h: Handle; dx: number; vx: number; px: number; x0: number; moved: boolean; on: boolean }>(null);
-  const hover = useRef<Handle | null>(null);
+  // held — the same fine mode the curve has. `dx` is the offset the grip was picked up with.
+  const drag = useRef<null | { g: Grip; dx: number; vx: number; px: number; x0: number; moved: boolean }>(null);
+  const hover = useRef<Grip | null>(null);
   const lastTap = useRef(0); // double-tap reset — see onDown
 
   useEffect(() => {
@@ -182,100 +174,90 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
       ctx.clearRect(0, 0, w, h);
 
       const G = layout(w, h, dev);
-      const { top, floor, pts } = G;
-      const hot = drag.current?.h ?? hover.current;
+      const { top, base, x0, x1, live } = G;
+      const hot = drag.current?.g ?? hover.current;
       const gr = dev.gainReduction;
       grSmooth += (gr - grSmooth) * (gr > grSmooth ? 0.5 : 0.08);
 
-      // the hit: a faint line down the pad where the transient lands
-      ctx.fillStyle = "rgba(255,255,255,0.1)";
-      ctx.fillRect(Math.round(G.xHit), top - 5, 1, floor - top + 10);
-
-      // The fall and the climb. Each starts steep and eases onto the line it is heading for — the
-      // shape of a real attack and release — and with no time at all it is a straight drop.
-      const fall = (to: number) => ctx.quadraticCurveTo(pts.look.x + (to - pts.look.x) * 0.3, floor, to, floor);
-      const climb = (to: number) => ctx.quadraticCurveTo(G.xRel0 + (to - G.xRel0) * 0.3, top, to, top);
-      const relEnd = G.band ? G.band[1] : pts.rel.x;
-
-      // the bite: what is taken out of the gain, lit by the gain reduction actually happening
-      ctx.beginPath();
-      ctx.moveTo(pts.look.x, top);
-      fall(pts.atk.x);
-      ctx.lineTo(G.xRel0, floor);
-      climb(relEnd);
-      ctx.closePath();
-      ctx.fillStyle = `color-mix(in srgb, ${accent} ${Math.round(9 + Math.min(26, grSmooth * 2.5))}%, transparent)`;
-      ctx.fill();
-
-      const lw = G.big ? 2.5 : 2;
-      ctx.strokeStyle = accent;
-      ctx.lineWidth = lw;
-      ctx.lineJoin = "round";
-      ctx.beginPath();
-      ctx.moveTo(0, top);
-      ctx.lineTo(pts.look.x, top);
-      fall(pts.atk.x);
-      ctx.lineTo(G.xRel0, floor);
-      if (!G.band) {
-        climb(pts.rel.x);
-        ctx.lineTo(w, top);
+      // ── the ruler: a tick per decade, each with its time — the same small scale numbers the
+      // curve's dB axis carries, because a ruler you cannot read is only a row of lines. The hit is
+      // the strongest line and has no number: it is zero.
+      ctx.font = "8px ui-monospace, monospace";
+      ctx.textAlign = "left";
+      for (const [ms, label] of DECADES) {
+        const x = Math.round(G.tx(ms));
+        ctx.fillStyle = "rgba(255,255,255,0.1)";
+        ctx.fillRect(x, 0, 1, h);
+        ctx.fillStyle = "rgba(255,255,255,0.3)";
+        ctx.fillText(label, x + 3, 9);
       }
-      ctx.stroke();
-      if (G.band) {
-        // An automatic release: the fastest and the slowest climb the mode makes, and the band
-        // between them. No handle — there is nothing here to set.
+      ctx.fillStyle = "rgba(255,255,255,0.3)";
+      ctx.fillRect(Math.round(x0), 0, 1, h);
+
+      // ── the shape. e(t): how much of the gain reduction is there, t ms after the hit. The rise is
+      // measured from where the detector STARTED, which with lookahead is before the hit.
+      const yOf = (e: number) => base - e * (base - top);
+      const rise = (t: number) => 1 - Math.exp(-(t + G.look) / G.attack);
+      const env = (t: number, rel: number) => rise(t) * Math.exp(-t / rel);
+      const path = (rel: number, close: boolean) => {
+        const gx = G.grips.look.x;
         ctx.beginPath();
-        ctx.moveTo(G.xRel0, floor);
-        climb(G.band[0]);
-        ctx.lineTo(G.band[1], top);
-        ctx.quadraticCurveTo(G.xRel0 + (G.band[1] - G.xRel0) * 0.3, top, G.xRel0, floor);
-        ctx.fillStyle = `color-mix(in srgb, ${accent} 16%, transparent)`;
-        ctx.fill();
-        ctx.lineWidth = 1.2;
-        ctx.setLineDash([3, 3]);
-        for (const to of G.band) {
-          ctx.beginPath();
-          ctx.moveTo(G.xRel0, floor);
-          climb(to);
-          ctx.stroke();
+        ctx.moveTo(gx, base);
+        // before the hit: linear time, only the rise
+        for (let x = gx; x < x0; x += 1) ctx.lineTo(x, yOf(rise(-((x0 - x) / G.preW) * LOOK_MAX)));
+        ctx.lineTo(x0, yOf(rise(0)));
+        for (let x = x0 + 1; x <= x1; x += 1) ctx.lineTo(x, yOf(env(G.xt(x), rel)));
+        if (close) {
+          ctx.lineTo(x1, base);
+          ctx.closePath();
         }
+      };
+      const lit = Math.round(18 + Math.min(26, grSmooth * 2.5)); // lit by the reduction happening now
+      if (live.relDead) {
+        // An automatic release: one shape, out to the SLOWEST the mode goes, with a dashed edge —
+        // dashed is "the device decides this". There is no grip.
+        path(live.rel[1], true);
+        ctx.fillStyle = `color-mix(in srgb, ${accent} ${Math.round(lit * 0.6)}%, transparent)`;
+        ctx.fill();
+        path(live.rel[1], false);
+        ctx.strokeStyle = `color-mix(in srgb, ${accent} 75%, transparent)`;
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([3, 3]);
+        ctx.stroke();
         ctx.setLineDash([]);
-        ctx.lineWidth = lw;
-        ctx.beginPath();
-        ctx.moveTo(G.band[1], top);
-        ctx.lineTo(w, top);
+      } else {
+        path(G.release, true);
+        ctx.fillStyle = `color-mix(in srgb, ${accent} ${lit}%, transparent)`;
+        ctx.fill();
+        path(G.release, false);
+        ctx.strokeStyle = `color-mix(in srgb, ${accent} 75%, transparent)`;
+        ctx.lineWidth = 1.25;
         ctx.stroke();
       }
 
-      // handles
-      const dot = (p: { x: number; y: number }, on: boolean) => {
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, (on ? 6 : 4.5) + (G.big ? 2 : 0), 0, Math.PI * 2);
-        ctx.fillStyle = on ? "#fff" : accent;
-        ctx.fill();
-        ctx.strokeStyle = "rgba(7,9,12,0.9)";
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-      };
-      if (pts.atk.shown) dot(pts.atk, hot === "atk");
-      if (pts.rel.shown) dot(pts.rel, hot === "rel");
-      {
-        // lookahead: a diamond, hollow while it is off, so it never reads as a third dot
-        const p = pts.look,
-          on = hot === "look",
-          r = (on ? 6.5 : 5) + (G.big ? 2 : 0);
-        ctx.beginPath();
-        ctx.moveTo(p.x, p.y - r);
-        ctx.lineTo(p.x + r, p.y);
-        ctx.lineTo(p.x, p.y + r);
-        ctx.lineTo(p.x - r, p.y);
-        ctx.closePath();
-        ctx.fillStyle = on ? "#fff" : G.look > 0 ? accent : "#07090c";
-        ctx.fill();
-        ctx.strokeStyle = on ? "#fff" : accent;
-        ctx.lineWidth = 1.3;
-        ctx.stroke();
+      // ── the rail of the grip you are on: how far it goes, along the foot
+      if (hot && G.grips[hot].shown) {
+        const g = G.grips[hot];
+        ctx.fillStyle = "rgba(255,255,255,0.55)";
+        ctx.fillRect(g.lo, h - 2, Math.max(1, g.hi - g.lo), 2);
       }
+
+      // ── the grips: the sidechain ribbon's own — a bar with a grab-notch, the full height
+      for (const id of ["look", "atk", "rel"] as const) {
+        const g = G.grips[id];
+        if (!g.shown) continue;
+        const on = hot === id;
+        const gx = Math.round(g.x);
+        const bw = G.big ? 5 : 3;
+        ctx.fillStyle = on ? "#fff" : accent;
+        ctx.globalAlpha = on ? 1 : id === "look" && G.look === 0 ? 0.5 : 0.9;
+        ctx.fillRect(gx - (bw - 1) / 2, 0, bw, h);
+        ctx.globalAlpha = on ? 0.9 : 0.55;
+        ctx.fillStyle = "#000";
+        for (let k = -1; k <= 1; k++) ctx.fillRect(gx, h / 2 + k * 3, 1, 1);
+        ctx.globalAlpha = 1;
+      }
+
       raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
@@ -285,16 +267,16 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
     };
   }, [deck, slot, accent]);
 
-  const scene = (e: { clientX: number; clientY: number }) => {
+  const scene = (e: { clientX: number }) => {
     const canvas = canvasRef.current;
     const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
     if (!canvas || !dev) return null;
     const r = canvas.getBoundingClientRect();
-    return { dev, G: layout(r.width, r.height, dev), x: e.clientX - r.left, y: e.clientY - r.top };
+    return { dev, G: layout(r.width, r.height, dev), x: e.clientX - r.left };
   };
 
-  // The handle is at the (virtual) pointer, less the offset it was picked up with — so it travels
-  // exactly as far as the pointer does, and stops where its stretch of the line ends.
+  // The grip is at the (virtual) pointer, less the offset it was picked up with — so it travels
+  // exactly as far as the pointer does, and stops where its rail ends.
   const apply = () => {
     const d = drag.current;
     const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
@@ -303,64 +285,63 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
     const r = canvas.getBoundingClientRect();
     const G = layout(r.width, r.height, dev);
     const x = d.vx - d.dx;
-    if (d.h === "look") {
+    if (d.g === "look") {
       // Off below a hair, then tenths of a ms — fine enough to place, coarse enough to read.
-      const ms = clamp((G.xHit - x) / (G.xHit - G.L), 0, 1) * LOOK_MAX;
+      const ms = clamp((G.x0 - x) / G.preW, 0, 1) * LOOK_MAX;
       set("lookahead", ms < 0.3 ? 0 : Math.round(ms * 10) / 10);
-    } else if (d.h === "atk") {
-      set("attack", logMap((x - G.xHit) / (G.xAtkEnd - G.xHit), G.aLo, G.aHi));
+    } else if (d.g === "atk") {
+      set("attack", clamp(G.xt(x), G.live.atk[0], G.live.atk[1]));
     } else {
-      set("release", logMap((x - G.xRel0) / (G.R - G.xRel0), G.rLo, G.rHi));
+      set("release", clamp(G.xt(x), G.live.rel[0], G.live.rel[1]));
     }
   };
 
   // The readout's middle zone: a name and a number, hovered or held — nothing else.
   const report = () => {
     const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
-    const h = drag.current?.h ?? hover.current;
-    if (!dev || !h) return setHot(null);
+    const g = drag.current?.g ?? hover.current;
+    if (!dev || !g) return setHot(null);
     const live = liveRange(Math.round(dev.getParam("mode")), dev.getParam("auto") >= 0.5);
-    if (h === "look") {
+    if (g === "look") {
       const l = dev.getParam("lookahead");
       setHot(l > 0 ? `LOOKAHEAD ${l.toFixed(1)} ms` : "LOOKAHEAD OFF");
-    } else if (h === "atk") setHot(`ATTACK ${fmtAtk(clamp(dev.getParam("attack"), live.atk[0], live.atk[1]))}`);
+    } else if (g === "atk") setHot(`ATTACK ${fmtAtk(clamp(dev.getParam("attack"), live.atk[0], live.atk[1]))}`);
     else setHot(`RELEASE ${fmtRel(clamp(dev.getParam("release"), live.rel[0], live.rel[1]))}`);
   };
 
-  const setHover = (h: Handle | null) => {
-    hover.current = h;
-    if (canvasRef.current) canvasRef.current.style.cursor = h ? "ew-resize" : "default";
+  const setHover = (g: Grip | null) => {
+    hover.current = g;
+    if (canvasRef.current) canvasRef.current.style.cursor = g ? "ew-resize" : "default";
   };
 
-  const resetHandle = (h: Handle | undefined) => {
+  const resetGrip = (g: Grip | undefined) => {
     const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
     if (!dev) return;
     // The defaults are the DEVICE's (paramDefault), not numbers restated here.
-    if (h === "look") return set("lookahead", 0);
-    if (h !== "rel") set("attack", dev.paramDefault("attack"));
-    if (h !== "atk") set("release", dev.paramDefault("release"));
+    if (g === "look") return set("lookahead", 0);
+    if (g !== "rel") set("attack", dev.paramDefault("attack"));
+    if (g !== "atk") set("release", dev.paramDefault("release"));
   };
 
   const onDown = (e: React.PointerEvent) => {
     const s = scene(e);
     if (!s) return;
-    const hit = pick(s.G, s.x, s.y, e.pointerType === "touch");
+    const hit = pick(s.G, s.x, e.pointerType === "touch");
     // DOUBLE-TAP RESETS, caught on POINTERDOWN — the 320ms rule the rest of the rack uses
     // (onDoubleClick is a mouse event; a phone never sends one).
     if (e.timeStamp - lastTap.current < 320) {
       lastTap.current = 0;
       drag.current = null;
-      resetHandle(hit?.h);
+      resetGrip(hit?.on ? hit.g : undefined);
       report();
       return;
     }
     lastTap.current = e.timeStamp;
     if (!hit) return;
-    const p = s.G.pts[hit.h];
-    drag.current = { h: hit.h, dx: hit.on ? s.x - p.x : 0, vx: s.x, px: e.clientX, x0: e.clientX, moved: !hit.on, on: hit.on };
-    setHover(hit.h);
+    drag.current = { g: hit.g, dx: hit.on ? s.x - s.G.grips[hit.g].x : 0, vx: s.x, px: e.clientX, x0: e.clientX, moved: !hit.on };
+    setHover(hit.g);
     canvasRef.current?.setPointerCapture(e.pointerId);
-    if (!hit.on) apply(); // a press on the line itself: the handle goes there
+    if (!hit.on) apply(); // a press on the ruler itself: the grip goes there
     report();
   };
   const onMove = (e: React.PointerEvent) => {
@@ -373,14 +354,16 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
       apply();
     } else {
       const s = scene(e);
-      setHover(s ? (pick(s.G, s.x, s.y, e.pointerType === "touch")?.h ?? null) : null);
+      const hit = s ? pick(s.G, s.x, e.pointerType === "touch") : null;
+      setHover(hit?.on ? hit.g : null); // only a grip you are ON lights; the ruler does not
     }
     report();
   };
   const onUp = (e: React.PointerEvent) => {
     drag.current = null;
     const s = e.type === "pointerup" && e.pointerType === "mouse" ? scene(e) : null;
-    setHover(s ? (pick(s.G, s.x, s.y, false)?.h ?? null) : null);
+    const hit = s ? pick(s.G, s.x, false) : null;
+    setHover(hit?.on ? hit.g : null);
     report();
     try {
       canvasRef.current?.releasePointerCapture(e.pointerId);
@@ -391,7 +374,8 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
   const onContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     const s = scene(e);
-    resetHandle(s ? pick(s.G, s.x, s.y, false)?.h : undefined);
+    const hit = s ? pick(s.G, s.x, false) : null;
+    resetGrip(hit?.on ? hit.g : undefined);
     report();
   };
 

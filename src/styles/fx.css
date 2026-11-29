@@ -3411,14 +3411,16 @@ button.room-tog:hover {
   flex: 0 0 auto;
   height: 100%;
   width: auto;
-  aspect-ratio: 1 / 1;
+  /* A TIME RULER now (five decades across), so it is wider than it is tall: a square gave each
+     decade 28 px. The curve beside it has width to spare — it is the height it is short of. */
+  aspect-ratio: 3 / 2;
   max-width: 38%;
   min-width: 0;
   border: 1px solid var(--line);
   border-radius: 6px;
   background: color-mix(in srgb, var(--panel) 70%, #000);
   touch-action: none;
-  cursor: crosshair;
+  cursor: default;
 }
 /* --- the device foot: RESET · the universal wet/dry · COPY --------------------------------
    Every device wears the same foot. It replaced a row of three equal full-width bars

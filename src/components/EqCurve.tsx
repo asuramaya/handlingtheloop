@@ -30,9 +30,8 @@ import { fmtHz, fmtDb } from "../util/format";
 const F_MIN = 20;
 const F_MAX = 20000;
 const F_SPAN = Math.log10(F_MAX / F_MIN);
-// Symmetric window so 0 dB sits dead centre (flat curve = line through the middle).
+// The top of the graph is +12 dB; below 0 the scale warps smoothly down to the full cut (see warp()).
 const DB_TOP = 12;
-const DB_BOT = -12;
 const Q_TOP_PAD = 0.14; // fraction of height reserved above centre for max resonance
 const GRID_HZ = [50, 100, 200, 500, 1000, 2000, 5000, 10000];
 
@@ -102,30 +101,22 @@ const bwOfQ = (q: number) => (2 / Math.LN2) * Math.asinh(1 / (2 * q));
 const qOfBw = (bw: number) => 1 / (2 * Math.sinh((Math.LN2 / 2) * bw));
 const xFromFreq = (hz: number, w: number) => (Math.log10(hz / F_MIN) / F_SPAN) * w;
 const freqFromX = (x: number, w: number) => F_MIN * Math.pow(10, (x / w) * F_SPAN);
-// ★ THE KILL STRIP (operator, 2026-11-29: "at extreme low dbs the notch stops at the edge of the menu
-// but the db can continue to drop changing the curve"). The graph showed ±12 dB, but a band goes down
-// to EQ_MIN_DB (-40): past -12 the node pinned to the floor while the drag went on cutting, and the
-// curve fell out of the box. The bottom KILL_FRAC of the height is now a compressed strip for
-// -12 … -40 dB, so the node keeps following its value all the way down and the curve's full depth is
-// drawn. Above it the scale is unchanged (linear ±12 dB).
-// The strip ENDS where a node can still sit whole (EQ_MIN_DB at h − killPad, the node's inset): a
-// node at the full cut is exactly at its value, not stopped short of it. Only the curve goes below
-// that (a notch's centre, a cut's skirt): that last band of pixels is "deeper than -40".
-const KILL_FRAC = 0.2;
+// ★ ONE SMOOTH SCALE, DOWN TO THE FULL CUT (operator, 2026-11-29: "at extreme low dbs the notch stops
+// at the edge of the menu but the db can continue to drop", then, of a piecewise fix: "this looks
+// weird"). A band goes to EQ_MIN_DB (-40) but the graph showed ±12, so a node pinned to the floor while
+// its value kept falling. A second, compressed scale below -12 fixed that but put a corner in every
+// curve that crossed -12 — a notch's V grew a false spike. The scale is now ONE smooth warp: plain dB
+// down to KNEE, then compressing exponentially with the slope continuous at the knee (no corner),
+// so -40 lands where a node can still sit whole (h − killPad) and only an infinitely deep notch
+// reaches the very bottom.
+const KNEE = -6;
+const SOFT = 10; // dB: how quickly the scale compresses below the knee (the warp's asymptote is KNEE − SOFT)
+const warp = (db: number) => (db >= KNEE ? db : KNEE - SOFT * (1 - Math.exp(-(KNEE - db) / SOFT)));
+const unwarp = (v: number) => (v >= KNEE ? v : KNEE + SOFT * Math.log(1 - clamp((KNEE - v) / SOFT, 0, 0.999999)));
+const W_BOT = warp(EQ_MIN_DB); // the warped value drawn at h − killPad
 let killPad = 17; // = the node inset (dot radius + ring + air); set on resize
-const yFromDb = (db: number, h: number) => {
-  const hk = h * (1 - KILL_FRAC);
-  if (db >= DB_BOT) return ((DB_TOP - db) / (DB_TOP - DB_BOT)) * hk;
-  const end = Math.max(hk + 1, h - killPad);
-  if (db >= EQ_MIN_DB) return hk + ((DB_BOT - db) / (DB_BOT - EQ_MIN_DB)) * (end - hk);
-  return Math.min(h, end + (EQ_MIN_DB - db) * 0.5); // deeper than the full cut: the curve only
-};
-const dbFromY = (y: number, h: number) => {
-  const hk = h * (1 - KILL_FRAC);
-  if (y <= hk) return DB_TOP - (y / hk) * (DB_TOP - DB_BOT);
-  const end = Math.max(hk + 1, h - killPad);
-  return DB_BOT - (Math.min(1, (y - hk) / (end - hk)) * (DB_BOT - EQ_MIN_DB));
-};
+const yFromDb = (db: number, h: number) => ((DB_TOP - warp(db)) / (DB_TOP - W_BOT)) * Math.max(1, h - killPad);
+const dbFromY = (y: number, h: number) => unwarp(DB_TOP - (y / Math.max(1, h - killPad)) * (DB_TOP - W_BOT));
 // ★ THE CUT NODES HANG ON THE CURVE, and resonance is the whole height above it.
 //
 // They used to sit at h/2 on an abstract Q axis — which is NOT where the curve is (0 dB draws at
@@ -380,30 +371,7 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent, locked = fal
         ctx.lineTo(x, h);
         ctx.stroke();
       }
-      // the kill strip: shaded a touch darker, a dashed edge at -12 dB, and its depth marked
-      {
-        const yk = Math.round(yFromDb(DB_BOT, h)) + 0.5;
-        ctx.fillStyle = "rgba(0,0,0,0.22)";
-        ctx.fillRect(0, yk, w, h - yk);
-        ctx.strokeStyle = "rgba(255,255,255,0.12)";
-        ctx.setLineDash([3, 4]);
-        ctx.beginPath();
-        ctx.moveTo(0, yk);
-        ctx.lineTo(w, yk);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillStyle = "rgba(255,255,255,0.28)";
-        ctx.font = "600 9px Inter, system-ui, sans-serif";
-        ctx.textBaseline = "bottom";
-        // at the RIGHT edge: the low end is where shelves and cuts run along the strip
-        ctx.textAlign = "right";
-        ctx.textBaseline = "middle";
-        ctx.fillText(`−${Math.abs(EQ_MIN_DB)}`, w - 6, yFromDb(EQ_MIN_DB, h));
-        ctx.textBaseline = "top";
-        ctx.fillText(`−${Math.abs(DB_BOT)}`, w - 6, yk + 2);
-        ctx.textAlign = "left";
-      }
-      for (const db of [9, 6, 3, 0, -3, -6, -9]) {
+      for (const db of [9, 6, 3, 0, -3, -6, -12, -24]) {
         const y = Math.round(yFromDb(db, h)) + 0.5;
         ctx.strokeStyle = db === 0 ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.05)";
         ctx.beginPath();
@@ -586,11 +554,12 @@ export function EqCurve({ deck, id, accent, otherDeck, otherAccent, locked = fal
         // sitting on the moment you moved the baseline. The cut nodes (HP/LP) are on the Q axis,
         // not the dB axis, so the trim doesn't move them.
         // A gain past the graph's floor (the kill range) pins to the bottom edge rather than leaving it.
-        // A notch has no gain: its node sits on the line, where the cut is centred.
+        // A notch has no gain: its node sits ON THE CURVE at its frequency — down in its own dip —
+        // rather than on the 0 dB line, where it floated detached from the cut it makes.
         const ny =
           n.vert === "gain"
             ? isNotch(n, deck)
-              ? yFromDb(deck.eqOut, h)
+              ? yFromDb(magBuf.current[clamp(Math.round(xFromFreq(n.getFreq(deck), w)), 0, w - 1)] ?? 0, h)
               : yFromDb(n.getGain(deck) + deck.eqOut, h)
             : yFromQ(n.getQ(deck), h, yFromDb(deck.eqOut, h));
         el.style.top = `${READOUT_H + clamp(ny, r, h - r)}px`;

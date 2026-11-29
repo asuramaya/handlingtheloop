@@ -3,7 +3,6 @@ import type { Deck, CompFx } from "@htl/audio";
 import { useEmit, useEngine, useRefresh } from "../App/spine";
 import { useMicReady } from "./lib/useMicReady";
 import { CompViz } from "./CompViz";
-import { CompArPad } from "./CompArPad";
 import { CompHead } from "./CompHead";
 import { useFrameSync } from "./useFrameSync";
 import { fxParamIntent } from "@htl/room/fxWire";
@@ -85,7 +84,7 @@ export function CompPanel({ deck, id, slot, accent }: CompPanelProps) {
             LOOK       the envelope's own handle, left of the hit: how early the fall starts, 0 – 10 ms
           THRESH/RATIO/KNEE are the curve (node, line, grips), MAKEUP the fader in its right gutter;
           ATTACK/RELEASE are the envelope. */}
-      <CompViz deck={deck} id={id} micReady={micReady} slot={slot} accent={accent} set={live} setHot={setHot} left={<CompArPad deck={deck} slot={slot} accent={accent} set={live} setHot={setHot} />} />
+      <CompViz deck={deck} id={id} micReady={micReady} slot={slot} accent={accent} set={live} setHot={setHot} />
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { watchBox } from "./canvasBox";
 import { COMP_MODES, type Deck, type CompFx } from "@htl/audio";
+import { liveRange, fmtAtk, fmtRel, LOOK_MAX, T0, T1, SPAN, DECADES } from "./CompArPad";
 
 // The compressor's instrument — a transfer curve you GRAB, not a row of number cells describing one.
 //
@@ -162,7 +163,35 @@ function transfer(inDb: number, p: CurveParams): number {
 
 // ── ONE PLACE THAT KNOWS WHERE EVERYTHING IS — drawing, hit-testing, hover and the drags all read
 // this, so the picture and the grip cannot drift apart.
-type Target = "bend" | "kneeL" | "kneeR" | "ratio" | "makeup" | "auto" | "sc";
+type TimeGrip = "look" | "atk" | "rel";
+type Target = "bend" | "kneeL" | "kneeR" | "ratio" | "makeup" | "auto" | "sc" | TimeGrip;
+
+// ★ EXPERIMENT (operator, 2026-11-29, of the separate time box: "this is a bit ugly need to
+// reconsider it" → "experiment, combine, show me"). The three TIMES move INTO the plot: a short
+// labelled time ruler in its top-left corner, which is always empty (it is above the 1:1 line) and
+// is where the gain-reduction history already hangs. The separate box is not mounted, so the curve
+// has the whole row — and on a phone, the strip's height too.
+//   ?times=flat   three handles on the ruler's line, nothing else
+//   (default)     a small thin-line envelope whose corners ARE the handles: it starts at the
+//                 lookahead, peaks at the attack, lands at the release
+// The switch is for comparing the two and goes when one is chosen.
+const TIMES_STYLE: "fin" | "flat" = typeof location !== "undefined" && new URLSearchParams(location.search).get("times") === "flat" ? "flat" : "fin";
+
+interface Times {
+  look: number;
+  attack: number; // what the mode is actually running (see liveRange)
+  release: number;
+  live: ReturnType<typeof liveRange>;
+}
+function timesOf(dev: CompFx): Times {
+  const live = liveRange(Math.round(dev.getParam("mode")), dev.getParam("auto") >= 0.5);
+  return {
+    look: clamp(dev.getParam("lookahead"), 0, LOOK_MAX),
+    attack: clamp(dev.getParam("attack"), live.atk[0], live.atk[1]),
+    release: clamp(dev.getParam("release"), live.rel[0], live.rel[1]),
+    live,
+  };
+}
 
 // ★ THE SIDECHAIN HAS ONE COLOUR, AND EVERYTHING IT DRIVES WEARS IT (operator, 2026-11-29:
 // "sidechaining is hard to reach and hidden away on the control strip, and the feedback is hard to
@@ -175,7 +204,7 @@ type Target = "bend" | "kneeL" | "kneeR" | "ratio" | "makeup" | "auto" | "sc";
 // is something you can see.
 const SC_COLOR = "#4ad0ff";
 
-function geometry(w: number, h: number, cp: CurveParams, manualMakeup: number) {
+function geometry(w: number, h: number, cp: CurveParams, manualMakeup: number, tm: Times) {
   const PAD = padOf(w);
   const L = PAD.l,
     R = w - PAD.r,
@@ -201,7 +230,32 @@ function geometry(w: number, h: number, cp: CurveParams, manualMakeup: number) {
   // The makeup fader runs the plot's whole height on its own linear scale: the track IS the range.
   const mkTop = big ? T + 8 : T + 2;
   const mkY = (db: number) => B - ((db - MAKEUP_MIN) / (MAKEUP_MAX - MAKEUP_MIN)) * (B - mkTop);
+  // The time ruler, top-left inside the plot: 10 ms (linear) before the hit, then 20 µs … 3 s (log).
+  const tW = clamp((R - L) * (big ? 0.66 : 0.5), 110, 320);
+  const tL = L + 8;
+  const tPre = clamp(tW * 0.12, 16, 36);
+  const t0 = tL + tPre,
+    t1 = tL + tW;
+  const tTop = T + (big ? 8 : 6),
+    tBase = tTop + (big ? 26 : 22);
+  const tx = (ms: number) => t0 + (Math.log(clamp(ms, T0, T1) / T0) / SPAN) * (t1 - t0);
+  const xt = (x: number) => T0 * Math.exp(clamp((x - t0) / (t1 - t0), 0, 1) * SPAN);
   return {
+    times: {
+      tm,
+      tL,
+      t0,
+      t1,
+      pre: tPre,
+      top: tTop,
+      base: tBase,
+      tx,
+      xt,
+      look: { x: t0 - (tm.look / LOOK_MAX) * tPre, y: tBase, shown: true, lo: t0 - tPre, hi: t0 },
+      atk: { x: tx(tm.attack), y: TIMES_STYLE === "fin" ? tTop : tBase, shown: !tm.live.atkDead, lo: tx(tm.live.atk[0]), hi: tx(tm.live.atk[1]) },
+      // a release shorter than the attack has nowhere to be drawn but at the peak
+      rel: { x: Math.max(tx(tm.release), tx(tm.attack)), y: tBase, shown: !tm.live.relDead, lo: tx(tm.live.rel[0]), hi: tx(tm.live.rel[1]) },
+    },
     L,
     R,
     T,
@@ -234,6 +288,21 @@ function pick(G: Geo, cp: CurveParams, x: number, y: number, coarse: boolean): {
   const k = coarse || G.big ? 1.35 : 1;
   const dBend = Math.hypot(x - G.bend.x, y - G.bend.y);
   if (dBend <= 13) return { target: "bend", on: true }; // on the node's own disc: the node, always
+  // The time ruler: only x matters inside its box. A handle if one is close; otherwise the handle
+  // whose side of the hit the press is on goes there.
+  const Tm = G.times;
+  if (x >= Tm.tL - 8 && x <= Tm.t1 + 10 && y >= Tm.top - 8 && y <= Tm.base + 16) {
+    const r = k > 1 ? 20 : 10;
+    let bt: { g: TimeGrip; d: number } | null = null;
+    for (const g of ["look", "atk", "rel"] as const) {
+      const d = Math.abs(x - Tm[g].x);
+      if (Tm[g].shown && d <= r && (!bt || d < bt.d)) bt = { g, d };
+    }
+    if (bt) return { target: bt.g, on: true };
+    if (x < Tm.t0) return { target: "look", on: false };
+    if (Tm.atk.shown && Tm.rel.shown) return { target: Math.abs(x - Tm.atk.x) <= Math.abs(x - Tm.rel.x) ? "atk" : "rel", on: false };
+    return Tm.atk.shown ? { target: "atk", on: false } : Tm.rel.shown ? { target: "rel", on: false } : null;
+  }
   const cands: [Target, number, number][] = [["bend", dBend, 20 * k]];
   if (G.kneeL.shown) cands.push(["kneeL", Math.hypot(x - G.kneeL.x, y - G.kneeL.y), 15 * k]);
   if (G.kneeR.shown) cands.push(["kneeR", Math.hypot(x - G.kneeR.x, y - G.kneeR.y), 15 * k]);
@@ -261,6 +330,7 @@ type DragState = (
   | { kind: "makeup"; startY: number; startMakeup: number }
   | { kind: "auto" } // the lamp: a press here is only ever a tap
   | { kind: "sc" } // the sidechain lamp: likewise
+  | { kind: "time"; g: TimeGrip; dx: number } // a handle on the time ruler: follows pointer x
 ) & {
   moved: boolean;
   x0: number;
@@ -274,7 +344,7 @@ type DragState = (
   px: number;
   py: number;
 };
-type Hover = "bend" | "knee" | "ratio" | "makeup" | "auto" | "sc" | null;
+type Hover = "bend" | "knee" | "ratio" | "makeup" | "auto" | "sc" | TimeGrip | null;
 const hoverOf = (t: Target | undefined): Hover => (t === "kneeL" || t === "kneeR" ? "knee" : (t ?? null));
 
 // ★ THE MODE LIVES IN THE BEND (operator, 2026-11-29: "remove this strip somehow and make it more like
@@ -461,7 +531,7 @@ export function CompViz({ deck, slot, accent, set, setHot, id, micReady = true, 
       // dB scale and the gain-reduction meter (see below) ──────────────────────────────────
       const narrow = w < NARROW_PLOT_PX;
       const PAD = padOf(w);
-      const G = geometry(w, h, cp, dev.getParam("makeup"));
+      const G = geometry(w, h, cp, dev.getParam("makeup"), timesOf(dev));
       const { dbToX, dbToY } = G;
       const plotBottom = G.B;
 
@@ -633,6 +703,100 @@ export function CompViz({ deck, slot, accent, set, setHot, id, micReady = true, 
         ctx.lineTo(G.bend.x, lidY);
         ctx.stroke();
         ctx.setLineDash([]);
+      }
+
+      // ── THE TIMES, top-left in the plot: lookahead · attack · release on a labelled time ruler.
+      {
+        const Tm = G.times;
+        const { top: tt, base: tb, t0, t1, tm } = Tm;
+        const tHot: TimeGrip | null = d0?.kind === "time" ? d0.g : hover.current === "look" || hover.current === "atk" || hover.current === "rel" ? hover.current : null;
+        // the ruler: its line, a tick and its time at each decade, and the hit — the taller line
+        ctx.fillStyle = "rgba(255,255,255,0.16)";
+        ctx.fillRect(Tm.tL, Math.round(tb), t1 - Tm.tL, 1);
+        ctx.font = "7px ui-monospace, monospace";
+        ctx.textAlign = "center";
+        for (const [ms, label] of DECADES) {
+          const x = Math.round(Tm.tx(ms));
+          ctx.fillStyle = "rgba(255,255,255,0.22)";
+          ctx.fillRect(x, tb - 3, 1, 4);
+          ctx.fillStyle = "rgba(255,255,255,0.3)";
+          ctx.fillText(label, x, tb + 10);
+        }
+        ctx.fillStyle = "rgba(255,255,255,0.4)";
+        ctx.fillRect(Math.round(t0), tt - 2, 1, tb - tt + 3);
+        const gl = Tm.look.x,
+          ga = Tm.tx(tm.attack);
+        if (TIMES_STYLE === "fin") {
+          // a thin envelope drawn to its handles: up from the lookahead to the attack, down to the release
+          const yOf = (e: number) => tb - e * (tb - tt);
+          const ease = (u: number) => (1 - Math.exp(-3 * clamp(u, 0, 1))) / (1 - Math.exp(-3));
+          const whole = tm.attack + tm.look;
+          const rising = () => {
+            ctx.moveTo(gl, tb);
+            for (let x = gl + 1; x < t0; x += 1) ctx.lineTo(x, yOf(ease((tm.look - ((t0 - x) / Tm.pre) * LOOK_MAX) / whole)));
+            for (let x = Math.max(t0, gl + 1); x < ga; x += 1) ctx.lineTo(x, yOf(ease((Tm.xt(x) + tm.look) / whole)));
+            ctx.lineTo(ga, tt);
+          };
+          const rel = tm.live.relDead ? tm.live.rel[1] : tm.release; // automatic: out to its slowest
+          const gr2 = Tm.tx(rel);
+          const falling = () => {
+            for (let x = ga + 1; x < gr2; x += 1) ctx.lineTo(x, yOf(1 - ease((Tm.xt(x) - tm.attack) / (rel - tm.attack))));
+            ctx.lineTo(Math.max(ga, gr2), tb);
+          };
+          ctx.beginPath();
+          rising();
+          falling();
+          ctx.closePath();
+          ctx.fillStyle = `color-mix(in srgb, ${accent} ${Math.round(10 + Math.min(22, grSmooth * 2))}%, transparent)`;
+          ctx.fill();
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = 1.4;
+          ctx.lineJoin = "round";
+          ctx.beginPath();
+          rising();
+          ctx.stroke();
+          if (tm.live.relDead) ctx.setLineDash([2, 2.5]); // the device decides the release: no handle
+          ctx.beginPath();
+          ctx.moveTo(ga, tt);
+          falling();
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        // the rail of the handle you are on: how far it goes
+        if (tHot && Tm[tHot].shown) {
+          ctx.fillStyle = "rgba(255,255,255,0.6)";
+          ctx.fillRect(Tm[tHot].lo, Math.round(tb) - 0.5, Math.max(1, Tm[tHot].hi - Tm[tHot].lo), 2);
+        }
+        const hr = G.big ? 5 : 3.5;
+        const dot = (g: TimeGrip, hollow: boolean) => {
+          const p = Tm[g],
+            on = tHot === g;
+          if (!p.shown) return;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, on ? hr + 1.5 : hr, 0, Math.PI * 2);
+          ctx.fillStyle = on ? "#fff" : hollow ? "#07090c" : accent;
+          ctx.fill();
+          ctx.strokeStyle = on ? "#fff" : hollow ? accent : "rgba(7,9,12,0.9)";
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        };
+        dot("atk", false);
+        dot("rel", TIMES_STYLE === "flat"); // on a bare line the two need telling apart
+        {
+          const on = tHot === "look",
+            r = on ? hr + 2 : hr + 0.5;
+          ctx.beginPath();
+          ctx.moveTo(gl, tb - r);
+          ctx.lineTo(gl + r, tb);
+          ctx.lineTo(gl, tb + r);
+          ctx.lineTo(gl - r, tb);
+          ctx.closePath();
+          ctx.fillStyle = on ? "#fff" : tm.look > 0 ? accent : "#07090c";
+          ctx.fill();
+          ctx.strokeStyle = on ? "#fff" : accent;
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        }
       }
 
       // ── the curve: the gain computer. Thickness + glow breathe with live GR ───────────────
@@ -837,7 +1001,7 @@ export function CompViz({ deck, slot, accent, set, setHot, id, micReady = true, 
     if (!canvas || !dev) return null;
     const r = canvas.getBoundingClientRect();
     const cp = curveParamsOf(dev);
-    return { dev, cp, G: geometry(r.width, r.height, cp, dev.getParam("makeup")), x: e.clientX - r.left, y: e.clientY - r.top };
+    return { dev, cp, G: geometry(r.width, r.height, cp, dev.getParam("makeup"), timesOf(dev)), x: e.clientX - r.left, y: e.clientY - r.top };
   };
   type Scene = NonNullable<ReturnType<typeof scene>>;
 
@@ -862,6 +1026,7 @@ export function CompViz({ deck, slot, accent, set, setHot, id, micReady = true, 
     if (hit.target === "makeup") return { kind: "makeup" as const, startY: y, startMakeup: dev.getParam("makeup") };
     if (hit.target === "auto") return { kind: "auto" as const };
     if (hit.target === "sc") return { kind: "sc" as const };
+    if (hit.target === "look" || hit.target === "atk" || hit.target === "rel") return { kind: "time" as const, g: hit.target, dx: hit.on ? x - G.times[hit.target].x : 0 };
     const side = hit.target === "kneeL" ? (-1 as const) : (1 as const);
     return { kind: "knee" as const, side, dx: x - (side < 0 ? G.kneeL.x : G.kneeR.x) };
   };
@@ -893,6 +1058,15 @@ export function CompViz({ deck, slot, accent, set, setHot, id, micReady = true, 
       set("ratio", Math.round(ratio * 100) / 100);
     } else if (d.kind === "auto" || d.kind === "sc") {
       return;
+    } else if (d.kind === "time") {
+      const Tm = G.times,
+        tx = x - d.dx;
+      if (d.g === "look") {
+        // Off below a hair, then tenths of a ms — fine enough to place, coarse enough to read.
+        const ms = clamp((Tm.t0 - tx) / Tm.pre, 0, 1) * LOOK_MAX;
+        set("lookahead", ms < 0.3 ? 0 : Math.round(ms * 10) / 10);
+      } else if (d.g === "atk") set("attack", clamp(Tm.xt(tx), Tm.tm.live.atk[0], Tm.tm.live.atk[1]));
+      else set("release", clamp(Tm.xt(tx), Tm.tm.live.rel[0], Tm.tm.live.rel[1]));
     } else if (d.kind === "knee") {
       if (cp.limit) return;
       // The grip is KNEE_GRIP_R0 px outside the knee's own end: take that off, and what is left is
@@ -914,7 +1088,7 @@ export function CompViz({ deck, slot, accent, set, setHot, id, micReady = true, 
     const cp = curveParamsOf(dev);
     const d = drag.current;
     const signed = (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`;
-    const which: Hover = d ? (d.kind === "ceil" ? "bend" : d.kind) : hover.current;
+    const which: Hover = d ? (d.kind === "ceil" ? "bend" : d.kind === "time" ? d.g : d.kind) : hover.current;
     if (which === "bend") setHot(`${cp.limit ? "CEILING" : "THRESH"} ${cp.thresh.toFixed(1)} dB`);
     else if (which === "ratio") setHot(`RATIO ${cp.ratio.toFixed(1)}:1`);
     else if (which === "knee") setHot(`KNEE ${cp.knee.toFixed(1)} dB`);
@@ -924,10 +1098,13 @@ export function CompViz({ deck, slot, accent, set, setHot, id, micReady = true, 
       const src = clamp(Math.round(dev.getParam("scSrc")), 0, 3);
       setHot(`SIDECHAIN ${["INT", otherDeck, "MIC", "SMP"][src]}${src === 2 && !micReady ? " (off)" : ""}`);
     }
+    else if (which === "look") setHot(dev.getParam("lookahead") > 0 ? `LOOKAHEAD ${dev.getParam("lookahead").toFixed(1)} ms` : "LOOKAHEAD OFF");
+    else if (which === "atk") setHot(`ATTACK ${fmtAtk(timesOf(dev).attack)}`);
+    else if (which === "rel") setHot(`RELEASE ${fmtRel(timesOf(dev).release)}`);
     else setHot(null);
   };
 
-  const CURSOR: Record<string, string> = { bend: "ew-resize", knee: "ew-resize", ratio: "ns-resize", makeup: "ns-resize", auto: "pointer", sc: "pointer" };
+  const CURSOR: Record<string, string> = { bend: "ew-resize", knee: "ew-resize", ratio: "ns-resize", makeup: "ns-resize", auto: "pointer", sc: "pointer", look: "ew-resize", atk: "ew-resize", rel: "ew-resize" };
   const setHover = (hv: Hover) => {
     hover.current = hv;
     if (mainRef.current) mainRef.current.style.cursor = hv ? CURSOR[hv] : "";
@@ -968,7 +1145,7 @@ export function CompViz({ deck, slot, accent, set, setHot, id, micReady = true, 
     setHover(hoverOf(hit.target));
     mainRef.current?.setPointerCapture(e.pointerId);
     // A press on the bare line below the node asks for the threshold there, at once.
-    if (hit.target === "bend" && !hit.on && drag.current.kind === "bend") {
+    if ((hit.target === "bend" && !hit.on && drag.current.kind === "bend") || (drag.current.kind === "time" && !hit.on)) {
       drag.current.moved = true;
       applyDrag(e);
     }
@@ -1019,6 +1196,9 @@ export function CompViz({ deck, slot, accent, set, setHot, id, micReady = true, 
     const def = (id: string) => dev.paramDefault(id);
     if (target === "auto") return;
     if (target === "sc") return set("scSrc", def("scSrc")); // back to this deck's own signal
+    if (target === "look") return set("lookahead", 0);
+    if (target === "atk") return set("attack", def("attack"));
+    if (target === "rel") return set("release", def("release"));
     if (target === "makeup") return set("makeup", def("makeup"));
     if (Math.round(dev.getParam("mode")) === 3) return set("ceiling", def("ceiling"));
     if (target === "kneeL" || target === "kneeR") return set("knee", def("knee"));

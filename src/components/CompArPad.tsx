@@ -48,12 +48,12 @@ const ATTACK_MIN = 0.02,
   ATTACK_MAX = 100;
 const RELEASE_MIN = 20,
   RELEASE_MAX = 3000;
-const LOOK_MAX = 10; // CompFx clamps lookahead to 0..10 ms
+export const LOOK_MAX = 10; // CompFx clamps lookahead to 0..10 ms
 // The ruler: from the fastest attack to the slowest release, in ms. 5.2 decades.
-const T0 = ATTACK_MIN,
+export const T0 = ATTACK_MIN,
   T1 = RELEASE_MAX;
-const SPAN = Math.log(T1 / T0);
-const DECADES: [number, string][] = [
+export const SPAN = Math.log(T1 / T0);
+export const DECADES: [number, string][] = [
   [0.1, "0.1"],
   [1, "1ms"],
   [10, "10"],
@@ -67,14 +67,14 @@ const DECADES: [number, string][] = [
 // runs its own release too (120 ms … 1.02 s, by how deep it is). So each time has a LIVE RANGE — the
 // part of it that changes the sound — or is DEAD, in which case the range is what the mode does by
 // itself.
-function liveRange(mode: number, auto: boolean): { atk: [number, number]; rel: [number, number]; atkDead: boolean; relDead: boolean } {
+export function liveRange(mode: number, auto: boolean): { atk: [number, number]; rel: [number, number]; atkDead: boolean; relDead: boolean } {
   if (mode === 1) return { atk: [ATTACK_MIN, 0.8], rel: [RELEASE_MIN, RELEASE_MAX], atkDead: false, relDead: false };
   if (mode === 2) return { atk: [10, 10], rel: [60, 2460], atkDead: true, relDead: true };
   if (mode === 3) return { atk: [ATTACK_MIN, 0.5], rel: [50, RELEASE_MAX], atkDead: false, relDead: false };
   return { atk: [ATTACK_MIN, ATTACK_MAX], rel: auto ? [120, 1020] : [RELEASE_MIN, RELEASE_MAX], atkDead: false, relDead: auto };
 }
-const fmtAtk = (a: number) => (a < 1 ? `${(a * 1000).toFixed(0)} µs` : `${a.toFixed(1)} ms`);
-const fmtRel = (r: number) => (r >= 1000 ? `${(r / 1000).toFixed(2)} s` : `${r.toFixed(0)} ms`);
+export const fmtAtk = (a: number) => (a < 1 ? `${(a * 1000).toFixed(0)} µs` : `${a.toFixed(1)} ms`);
+export const fmtRel = (r: number) => (r >= 1000 ? `${(r / 1000).toFixed(2)} s` : `${r.toFixed(0)} ms`);
 
 type Grip = "look" | "atk" | "rel";
 

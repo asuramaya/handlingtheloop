@@ -21,9 +21,14 @@ import type { Deck, CompFx } from "@htl/audio";
 // handle whose stretch it is in to that place.
 //
 // What a mode decides by itself is drawn, not offered: OPTO's attack is a fixed fall with no
-// handle; an automatic release (OPTO always; GLUE while AUTO is on) is a band between the fastest
-// and slowest climb the mode will make, wearing the same A as the makeup fader's lamp — it is the
-// same switch (`auto` drives both in the worklet), and in GLUE a tap on it turns it off.
+// handle; an automatic release (OPTO always; GLUE while AUTO is on) is a dashed band between the
+// fastest and slowest climb the mode will make, with no handle and no badge. (It wore an A that
+// could be tapped; with the lamp's A beside the makeup that was two of them meaning two things —
+// operator, 2026-11-29: "the auto visuals are still confusing me a bit". AUTO has one switch.)
+//
+// ★ ON A PHONE THIS IS A SHORT, WIDE STRIP, and it is worked by STRETCH, not by aim: a touch
+// anywhere in a handle's stretch of the line takes that handle, whatever its height, so nothing
+// here needs a fingertip to land on a 9 px dot. The handles and the line are drawn larger there.
 
 interface CompArPadProps {
   deck: Deck;
@@ -58,16 +63,25 @@ function liveRange(mode: number, auto: boolean): { atk: [number, number]; rel: [
 const fmtAtk = (a: number) => (a < 1 ? `${(a * 1000).toFixed(0)} µs` : `${a.toFixed(1)} ms`);
 const fmtRel = (r: number) => (r >= 1000 ? `${(r / 1000).toFixed(2)} s` : `${r.toFixed(0)} ms`);
 
-type Handle = "look" | "atk" | "rel" | "auto";
+type Handle = "look" | "atk" | "rel";
+
+let coarseMq: MediaQueryList | null | undefined;
+const isCoarse = () => {
+  if (coarseMq === undefined) coarseMq = typeof matchMedia === "function" ? matchMedia("(pointer: coarse)") : null;
+  return coarseMq?.matches ?? false;
+};
 
 /** ONE place that knows where everything is — the draw loop, the hit-test and the drags read it. */
 function layout(w: number, h: number, dev: CompFx) {
   const mode = Math.round(dev.getParam("mode"));
   const live = liveRange(mode, dev.getParam("auto") >= 0.5);
+  // A strip (the phone's layout) or a touch screen: bigger handles, and more room at the ends —
+  // the left end is the screen's edge, where a phone's own back-swipe lives.
+  const big = w > h * 2.2 || isCoarse();
   // Room for a whole handle at each end, and above and below the line it rides.
-  const L = 11,
-    R = w - 11;
-  const inset = Math.max(8, Math.min(26, Math.round(h * 0.2)));
+  const L = big ? 18 : 11,
+    R = w - (big ? 18 : 11);
+  const inset = Math.max(big ? 11 : 8, Math.min(26, Math.round(h * 0.2)));
   const top = inset,
     floor = h - inset;
   const W = R - L;
@@ -88,6 +102,7 @@ function layout(w: number, h: number, dev: CompFx) {
   const xAtk = xHit + logFrac(attack, aLo, aHi) * (xAtkEnd - xHit);
   const band: [number, number] | null = live.relDead ? [xOfRel(live.rel[0]), xOfRel(live.rel[1])] : null;
   return {
+    big,
     mode,
     live,
     L,
@@ -108,11 +123,8 @@ function layout(w: number, h: number, dev: CompFx) {
       look: { x: xLook, y: top, shown: true },
       atk: { x: xAtk, y: floor, shown: !live.atkDead },
       rel: { x: xOfRel(release), y: top, shown: !live.relDead },
-      // the A on an automatic release; only GLUE's can be switched off
-      auto: { x: band ? (band[0] + band[1]) / 2 : 0, y: top, shown: !!band },
     },
     band,
-    autoTaps: !!band && mode === 0,
   };
 }
 type Lay = ReturnType<typeof layout>;
@@ -120,9 +132,9 @@ type Lay = ReturnType<typeof layout>;
 /** What a press at (x, y) takes: the nearest handle if it is close, else the handle whose stretch
  *  of the time line the press is in (`on` false: it goes there). Null where the mode decides. */
 function pick(G: Lay, x: number, y: number, coarse: boolean): { h: Handle; on: boolean } | null {
-  const r = coarse ? 22 : 15;
+  const r = coarse || G.big ? 22 : 15;
   let best: { h: Handle; d: number } | null = null;
-  for (const h of ["look", "atk", "rel", "auto"] as const) {
+  for (const h of ["look", "atk", "rel"] as const) {
     const p = G.pts[h];
     if (!p.shown) continue;
     const d = Math.hypot(x - p.x, y - p.y);
@@ -195,11 +207,12 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
       ctx.fillStyle = `color-mix(in srgb, ${accent} ${Math.round(9 + Math.min(26, grSmooth * 2.5))}%, transparent)`;
       ctx.fill();
 
+      const lw = G.big ? 2.5 : 2;
       ctx.strokeStyle = accent;
-      ctx.lineWidth = 2;
+      ctx.lineWidth = lw;
       ctx.lineJoin = "round";
       ctx.beginPath();
-      ctx.moveTo(G.L - 11, top);
+      ctx.moveTo(0, top);
       ctx.lineTo(pts.look.x, top);
       fall(pts.atk.x);
       ctx.lineTo(G.xRel0, floor);
@@ -227,7 +240,7 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
           ctx.stroke();
         }
         ctx.setLineDash([]);
-        ctx.lineWidth = 2;
+        ctx.lineWidth = lw;
         ctx.beginPath();
         ctx.moveTo(G.band[1], top);
         ctx.lineTo(w, top);
@@ -237,7 +250,7 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
       // handles
       const dot = (p: { x: number; y: number }, on: boolean) => {
         ctx.beginPath();
-        ctx.arc(p.x, p.y, on ? 6 : 4.5, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, (on ? 6 : 4.5) + (G.big ? 2 : 0), 0, Math.PI * 2);
         ctx.fillStyle = on ? "#fff" : accent;
         ctx.fill();
         ctx.strokeStyle = "rgba(7,9,12,0.9)";
@@ -250,7 +263,7 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
         // lookahead: a diamond, hollow while it is off, so it never reads as a third dot
         const p = pts.look,
           on = hot === "look",
-          r = on ? 6.5 : 5;
+          r = (on ? 6.5 : 5) + (G.big ? 2 : 0);
         ctx.beginPath();
         ctx.moveTo(p.x, p.y - r);
         ctx.lineTo(p.x + r, p.y);
@@ -263,24 +276,6 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
         ctx.lineWidth = 1.3;
         ctx.stroke();
       }
-      if (pts.auto.shown) {
-        const p = pts.auto,
-          on = hot === "auto" && G.autoTaps;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, on ? 6.5 : 6, 0, Math.PI * 2);
-        ctx.fillStyle = accent;
-        ctx.fill();
-        ctx.strokeStyle = on ? "#fff" : "rgba(7,9,12,0.9)";
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-        ctx.fillStyle = "#07090c";
-        ctx.font = "800 8px ui-sans-serif, system-ui, sans-serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText("A", p.x, p.y + 0.5);
-        ctx.textBaseline = "alphabetic";
-      }
-
       raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
@@ -304,7 +299,7 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
     const d = drag.current;
     const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
     const canvas = canvasRef.current;
-    if (!d || !dev || !canvas || d.h === "auto") return;
+    if (!d || !dev || !canvas) return;
     const r = canvas.getBoundingClientRect();
     const G = layout(r.width, r.height, dev);
     const x = d.vx - d.dx;
@@ -329,13 +324,12 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
       const l = dev.getParam("lookahead");
       setHot(l > 0 ? `LOOKAHEAD ${l.toFixed(1)} ms` : "LOOKAHEAD OFF");
     } else if (h === "atk") setHot(`ATTACK ${fmtAtk(clamp(dev.getParam("attack"), live.atk[0], live.atk[1]))}`);
-    else if (h === "rel") setHot(`RELEASE ${fmtRel(clamp(dev.getParam("release"), live.rel[0], live.rel[1]))}`);
-    else setHot("RELEASE AUTO");
+    else setHot(`RELEASE ${fmtRel(clamp(dev.getParam("release"), live.rel[0], live.rel[1]))}`);
   };
 
   const setHover = (h: Handle | null) => {
     hover.current = h;
-    if (canvasRef.current) canvasRef.current.style.cursor = !h ? "default" : h === "auto" ? "pointer" : "ew-resize";
+    if (canvasRef.current) canvasRef.current.style.cursor = h ? "ew-resize" : "default";
   };
 
   const resetHandle = (h: Handle | undefined) => {
@@ -343,7 +337,6 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
     if (!dev) return;
     // The defaults are the DEVICE's (paramDefault), not numbers restated here.
     if (h === "look") return set("lookahead", 0);
-    if (h === "auto") return;
     if (h !== "rel") set("attack", dev.paramDefault("attack"));
     if (h !== "atk") set("release", dev.paramDefault("release"));
   };
@@ -385,13 +378,7 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
     report();
   };
   const onUp = (e: React.PointerEvent) => {
-    const d = drag.current;
     drag.current = null;
-    // A tap on GLUE's A: the release is yours again (and auto makeup goes with it — one switch).
-    if (d && d.h === "auto" && !d.moved && e.type === "pointerup") {
-      const s = scene(e);
-      if (s?.G.autoTaps) set("auto", 0);
-    }
     const s = e.type === "pointerup" && e.pointerType === "mouse" ? scene(e) : null;
     setHover(s ? (pick(s.G, s.x, s.y, false)?.h ?? null) : null);
     report();

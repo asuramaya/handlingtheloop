@@ -4242,10 +4242,12 @@ body:not(.no-glow) .fx-mix-fill::after {
   outline: none;
 }
 
-/* ★ THE ATK/REL PAD IS A STRIP ON A PHONE (operator, 2026-11-29: "xy pad wastes space on mobile"). Beside
-   the curve it took a square third of a ~390 px deck and left the curve a sliver. On a phone it goes
-   UNDER the curve, full width and short — still the same two log axes (attack across, release up),
-   with LOOK along its floor — and the curve gets the whole width. */
+/* ★ THE ATTACK/RELEASE ENVELOPE IS A STRIP ON A PHONE (operator, 2026-11-29: "xy pad wastes space on
+   mobile"). Beside the curve it took a square third of a ~390 px deck and left the curve a sliver.
+   On a phone it goes UNDER the curve, full width — and it gets a THIRD of the row rather than a flat
+   46 px (operator, same day, of that: "unusable on mobile"): at 46 px the fall and the climb were 28
+   px apart, with the handles between them. Floored so it stays a strip you can read, capped so the
+   curve keeps the larger share. */
 @media (max-width: 768px) {
   .comp-panel .fx-viz-row {
     flex-direction: column;
@@ -4258,7 +4260,9 @@ body:not(.no-glow) .fx-mix-fill::after {
     order: 2;
     width: 100%;
     max-width: none;
-    height: 46px;
+    height: 32%;
+    min-height: 50px;
+    max-height: 80px;
     aspect-ratio: auto;
   }
 }

@@ -71,6 +71,18 @@ const NARROW_PLOT_PX = 250;
 // width is added to that. So a knee of 0 has its grips just outside the node, where they can be
 // seen and held, and from there the grip moves exactly with the pointer: one mapping, both ways.
 const KNEE_GRIP_R0 = 24;
+
+// ★ ON A PHONE THE SMALL THINGS GET BIGGER (operator, 2026-11-29: "unusable on mobile"). The node
+// was already a fingertip wide; the knee grips, the ratio's square, the makeup thumb and the AUTO
+// lamp were drawn for a mouse — a 14 × 6 px thumb and a 10 px lamp at the edge of the screen.
+// `big` is a narrow deck or a touch screen: those four are drawn larger, held from further away,
+// and the right gutter widens so the fader has a thumb you can find.
+let coarseMq: MediaQueryList | null | undefined;
+const isCoarse = () => {
+  if (coarseMq === undefined) coarseMq = typeof matchMedia === "function" ? matchMedia("(pointer: coarse)") : null;
+  return coarseMq?.matches ?? false;
+};
+const bigOf = (w: number) => w < 430 || isCoarse();
 // The ratio needs some line to turn: under this many px of it, there is no handle (and nothing for
 // a ratio to act on — the threshold is at the top).
 const RATIO_MIN_LINE = 24;
@@ -95,7 +107,7 @@ const LABEL_DB = [0, -12, -24, -60];
 // BOTTOM the input meter.
 function padOf(w: number) {
   const narrow = w < NARROW_PLOT_PX;
-  return { l: narrow ? 26 : 32, r: narrow ? 30 : 32, t: 14, b: 13 };
+  return { l: narrow ? 26 : 32, r: narrow ? 30 : bigOf(w) ? 44 : 32, t: 14, b: 13 };
 }
 
 // ── what the device does to a level ──────────────────────────────────────────────────────────
@@ -159,11 +171,13 @@ function geometry(w: number, h: number, cp: CurveParams, manualMakeup: number) {
   // A grip sits KNEE_GRIP_R0 px outside its end of the knee. One that would be off the plot (or
   // under the ratio's end) is not drawn and not hit; the other does the same job, and at least one
   // always fits.
-  const kneeLX = dbToX(cp.thresh - cp.knee / 2) - KNEE_GRIP_R0,
-    kneeRX = dbToX(cp.thresh + cp.knee / 2) + KNEE_GRIP_R0;
-  const gx = w - 11; // clear of the ratio's end, which lives on the plot's own right edge
+  const big = bigOf(w) && w >= NARROW_PLOT_PX;
+  const kneeR0 = big ? KNEE_GRIP_R0 + 5 : KNEE_GRIP_R0;
+  const kneeLX = dbToX(cp.thresh - cp.knee / 2) - kneeR0,
+    kneeRX = dbToX(cp.thresh + cp.knee / 2) + kneeR0;
+  const gx = big ? w - 17 : w - 11; // clear of the ratio's end, which lives on the plot's own right edge
   // The makeup fader runs the plot's whole height on its own linear scale: the track IS the range.
-  const mkTop = T + 2;
+  const mkTop = big ? T + 8 : T + 2;
   const mkY = (db: number) => B - ((db - MAKEUP_MIN) / (MAKEUP_MAX - MAKEUP_MIN)) * (B - mkTop);
   return {
     L,
@@ -181,7 +195,9 @@ function geometry(w: number, h: number, cp: CurveParams, manualMakeup: number) {
     ratio: { x: R, y: dbToY(transfer(DB_MAX, cp)), shown: ratioShown },
     makeup: { x: gx, y: mkY(manualMakeup), top: mkTop, zero: mkY(0), bot: B, yOf: mkY, dbPerPx: (MAKEUP_MAX - MAKEUP_MIN) / Math.max(1, B - mkTop) },
     // The AUTO lamp sits above the fader, in the canvas's top margin (a limiter has no auto).
-    auto: { x: gx, y: 7, shown: !cp.limit },
+    auto: { x: gx, y: big ? 10 : 7, r: big ? 8.5 : 5, shown: !cp.limit },
+    big,
+    kneeR0,
   };
 }
 type Geo = ReturnType<typeof geometry>;
@@ -191,15 +207,15 @@ type Geo = ReturnType<typeof geometry>;
  *  gutter; then the curve itself — below the node it is the threshold, above it the ratio. Away
  *  from all of them: nothing, so a stray touch cannot change the level. */
 function pick(G: Geo, cp: CurveParams, x: number, y: number, coarse: boolean): { target: Target; on: boolean } | null {
-  const k = coarse ? 1.3 : 1;
+  const k = coarse || G.big ? 1.35 : 1;
   const dBend = Math.hypot(x - G.bend.x, y - G.bend.y);
   if (dBend <= 13) return { target: "bend", on: true }; // on the node's own disc: the node, always
   const cands: [Target, number, number][] = [["bend", dBend, 20 * k]];
   if (G.kneeL.shown) cands.push(["kneeL", Math.hypot(x - G.kneeL.x, y - G.kneeL.y), 15 * k]);
   if (G.kneeR.shown) cands.push(["kneeR", Math.hypot(x - G.kneeR.x, y - G.kneeR.y), 15 * k]);
   if (G.ratio.shown) cands.push(["ratio", Math.hypot(x - G.ratio.x, y - G.ratio.y), 16 * k]);
-  cands.push(["makeup", Math.hypot(x - G.makeup.x, y - G.makeup.y), 13 * k]);
-  if (G.auto.shown) cands.push(["auto", Math.hypot(x - G.auto.x, y - G.auto.y), 10 * k]);
+  cands.push(["makeup", Math.hypot(x - G.makeup.x, y - G.makeup.y), 14 * k]);
+  if (G.auto.shown) cands.push(["auto", Math.hypot(x - G.auto.x, y - G.auto.y), 12 * k]);
   let best: [Target, number, number] | null = null;
   for (const c of cands) if (c[1] <= c[2] && (!best || c[1] < best[1])) best = c;
   if (best) return { target: best[0], on: true };
@@ -559,8 +575,8 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
         }
         for (const kp of [G.kneeL, G.kneeR]) {
           if (!kp.shown) continue;
-          const bw = kneeOn ? 5 : 4,
-            bh = kneeOn ? 17 : 13;
+          const bw = (kneeOn ? 5 : 4) + (G.big ? 2 : 0),
+            bh = (kneeOn ? 17 : 13) + (G.big ? 5 : 0);
           ctx.beginPath();
           if (ctx.roundRect) ctx.roundRect(kp.x - bw / 2, kp.y - bh / 2, bw, bh, 2);
           else ctx.rect(kp.x - bw / 2, kp.y - bh / 2, bw, bh);
@@ -575,7 +591,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       // RATIO's end — a hollow square, so it never reads as a second threshold.
       if (G.ratio.shown) {
         const rp = G.ratio;
-        const rs = ratioOn ? 6 : 4.5;
+        const rs = (ratioOn ? 6 : 4.5) + (G.big ? 1.5 : 0);
         ctx.fillStyle = "#07090c";
         ctx.fillRect(rp.x - rs, rp.y - rs, rs * 2, rs * 2);
         ctx.strokeStyle = ratioOn ? "#fff" : accent;
@@ -600,35 +616,28 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       }
 
       // ── MAKEUP, in the right gutter — a plain fader, and a lamp.
-      // ★ ONE HANDLE, ONE BAR (operator, 2026-11-29, of the meter this replaces: "lets keep working
-      // on this, its clumsy"). That one put a lettered cap in the middle of a bar that ran past it
-      // on both sides, in two brightnesses, with a live tick riding it; and a press on the cap that
-      // moved under 4 px was a TAP, so nudging the makeup switched AUTO and the level jumped.
-      //   • the track is makeup's whole range, with a notch at 0;
-      //   • the bar runs from 0 to the thumb, and the thumb is all there is to drag;
-      //   • AUTO is its own lamp above the fader — a different target from the thumb, so a nudge
-      //     can never switch it. While it is on, a thin line above the thumb shows what auto adds.
+      // ★ ONE HANDLE, ONE BAR, ONE LAMP (operator, 2026-11-29: "its clumsy", then "the auto visuals
+      // are still confusing me a bit"). The track is makeup's whole range with a notch at 0; the bar
+      // runs from 0 to the thumb, and the thumb is all there is to drag. AUTO is the lamp above it:
+      // lit or not, and nothing else on this fader changes with it — the lettered cap, the two-tone
+      // bar, the live tick and the line showing auto's share were each one more thing to decode.
+      // (A press on the thumb is never a tap, so a nudge cannot switch AUTO.)
       {
         const m = G.makeup;
         const autoOn = !isLimit && dev.getParam("auto") >= 0.5;
         const autoHot = hover.current === "auto" || held === "auto";
-        const tw = 4,
+        const tw = G.big ? 6 : 4,
           tx = m.x - tw / 2;
         ctx.fillStyle = `rgba(255,255,255,${mkOn ? 0.12 : 0.07})`;
         ctx.fillRect(tx, m.top, tw, m.bot - m.top);
-        if (cp.auto > 0.05) {
-          const yTotal = m.yOf(clamp(cp.makeup, MAKEUP_MIN, MAKEUP_MAX));
-          ctx.fillStyle = `color-mix(in srgb, ${accent} 45%, transparent)`;
-          ctx.fillRect(m.x - 1, yTotal, 2, Math.max(0, m.y - yTotal));
-        }
         ctx.fillStyle = accent;
         ctx.fillRect(tx, Math.min(m.y, m.zero), tw, Math.abs(m.y - m.zero));
         ctx.fillStyle = "rgba(255,255,255,0.5)";
         ctx.fillRect(tx - 3, Math.round(m.zero) - 0.5, tw + 6, 1);
-        const cw = mkOn ? 16 : 14,
-          ch = mkOn ? 7 : 6;
+        const cw = (G.big ? 24 : 14) + (mkOn ? 2 : 0),
+          ch = (G.big ? 10 : 6) + (mkOn ? 1 : 0);
         ctx.beginPath();
-        if (ctx.roundRect) ctx.roundRect(m.x - cw / 2, m.y - ch / 2, cw, ch, 3);
+        if (ctx.roundRect) ctx.roundRect(m.x - cw / 2, m.y - ch / 2, cw, ch, ch / 2);
         else ctx.rect(m.x - cw / 2, m.y - ch / 2, cw, ch);
         ctx.fillStyle = mkOn ? "#fff" : accent;
         ctx.fill();
@@ -638,14 +647,14 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
         if (G.auto.shown) {
           const a = G.auto;
           ctx.beginPath();
-          ctx.arc(a.x, a.y, autoHot ? 5.5 : 5, 0, Math.PI * 2);
+          ctx.arc(a.x, a.y, a.r + (autoHot ? 0.5 : 0), 0, Math.PI * 2);
           ctx.fillStyle = autoOn ? accent : "#07090c";
           ctx.fill();
           ctx.strokeStyle = autoHot ? "#fff" : `color-mix(in srgb, ${accent} ${autoOn ? 100 : 45}%, transparent)`;
           ctx.lineWidth = 1.2;
           ctx.stroke();
           ctx.fillStyle = autoOn ? "#07090c" : `color-mix(in srgb, ${accent} 60%, transparent)`;
-          ctx.font = "800 7px ui-sans-serif, system-ui, sans-serif";
+          ctx.font = `800 ${G.big ? 11 : 7}px ui-sans-serif, system-ui, sans-serif`;
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
           ctx.fillText("A", a.x, a.y + 0.5);
@@ -768,7 +777,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
       if (cp.limit) return;
       // The grip is KNEE_GRIP_R0 px outside the knee's own end: take that off, and what is left is
       // where the knee ends, in dB.
-      const end = G.xToDb(x - d.dx - d.side * KNEE_GRIP_R0);
+      const end = G.xToDb(x - d.dx - d.side * G.kneeR0);
       set("knee", r1(clamp(2 * d.side * (end - cp.thresh), 0, KNEE_MAX)));
     } else {
       const v = clamp(d.startMakeup + (d.startY - y) * G.makeup.dbPerPx, MAKEUP_MIN, MAKEUP_MAX);

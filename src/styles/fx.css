@@ -3337,43 +3337,8 @@ button.room-tog:hover {
    width), which means it alone also paid .fx-panel's 5px row gap for them. Flush is both the
    5px back and how the other devices already look: one continuous surface from readout to
    ribbon to plot. */
-.comp-panel .comp-top + .fx-viz-row {
+.comp-panel .comp-head + .fx-viz-row {
   margin-top: -5px;
-}
-/* ★ THE COMPRESSOR'S TWO RULERS. .comp-top holds the head (readout + the sidechain's frequency
-   band) and the TIME LANE (lookahead · attack · release). On a wide deck the lane lies over the
-   right half of the head's band row — CompHead draws its band in the left half only
-   (COMP_SPLIT_PX, the same 560 as the query below) — so the two rulers sit side by side and the
-   curve under them keeps the whole row. On a narrow deck the lane is a strip of its own under the
-   head, tall enough for a thumb. */
-.comp-top {
-  position: relative;
-  flex: 0 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  container-type: inline-size;
-}
-.comp-top .comp-ar-pad {
-  width: 100%;
-  max-width: none;
-  height: 42px;
-  aspect-ratio: auto;
-  order: 0;
-  cursor: default;
-}
-@container (min-width: 560px) {
-  .comp-top .comp-ar-pad {
-    position: absolute;
-    right: 1px;
-    bottom: 1px;
-    width: calc(50% - 1px);
-    height: calc(100% - 15px);
-    border: 0;
-    border-left: 1px solid var(--line);
-    border-radius: 0 0 7px 0;
-    background: transparent;
-  }
 }
 /* COMP's head — the readout AND the SC-HP/LP ribbon on one canvas, spanning the panel's FULL
    width, which is the only width at which a frequency ruler lines up with Delay's and Reverb's.
@@ -3446,9 +3411,10 @@ button.room-tog:hover {
   flex: 0 0 auto;
   height: 100%;
   width: auto;
-  /* A TIME RULER now (five decades across), so it is wider than it is tall: a square gave each
-     decade 28 px. The curve beside it has width to spare — it is the height it is short of. */
-  aspect-ratio: 3 / 2;
+  /* SQUARE, beside the curve — the original split (operator, 2026-11-29, after a wider box, a
+     ruler in the plot's corner and a full-width lane were each tried: "revert ... keep the section
+     as a square like the original design split with the curve"). */
+  aspect-ratio: 1 / 1;
   max-width: 38%;
   min-width: 0;
   border: 1px solid var(--line);
@@ -4279,6 +4245,12 @@ body:not(.no-glow) .fx-mix-fill::after {
   outline: none;
 }
 
+/* ★ THE ATTACK/RELEASE ENVELOPE IS A STRIP ON A PHONE (operator, 2026-11-29: "xy pad wastes space on
+   mobile"). Beside the curve it took a square third of a ~390 px deck and left the curve a sliver.
+   On a phone it goes UNDER the curve, full width — and it gets a THIRD of the row rather than a flat
+   46 px (operator, same day, of that: "unusable on mobile"): at 46 px the fall and the climb were 28
+   px apart, with the handles between them. Floored so it stays a strip you can read, capped so the
+   curve keeps the larger share. */
 @media (max-width: 768px) {
   .comp-panel .fx-viz-row {
     flex-direction: column;
@@ -4287,5 +4259,13 @@ body:not(.no-glow) .fx-mix-fill::after {
     flex: 1 1 0;
     min-height: 0;
   }
-
+  .comp-panel .comp-ar-pad {
+    order: 2;
+    width: 100%;
+    max-width: none;
+    height: 32%;
+    min-height: 50px;
+    max-height: 80px;
+    aspect-ratio: auto;
+  }
 }

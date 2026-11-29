@@ -75,13 +75,7 @@ export function CompPanel({ deck, id, slot, accent }: CompPanelProps) {
       {/* Readout + the SC-HP/LP ribbon, one canvas, full panel width. The readout's LEFT names the
           mode (and AUTO); its RIGHT names the sidechain SOURCE ahead of the band, and a tap there
           steps the source (INT → the other deck → MIC → SMP). */}
-      <div className="comp-top">
-        <CompHead deck={deck} id={id} micReady={micReady} slot={slot} accent={accent} set={live} hot={hot} setHot={setHot} />
-        {/* The TIME LANE: lookahead · attack · release. Beside the sidechain band on a wide deck,
-            under it on a narrow one — and above the curve either way, so on a phone the curve, the
-            control you hold most, is the one nearest your thumb. */}
-        <CompArPad deck={deck} slot={slot} accent={accent} set={live} setHot={setHot} />
-      </div>
+      <CompHead deck={deck} id={id} micReady={micReady} slot={slot} accent={accent} set={live} hot={hot} setHot={setHot} />
 
       {/* ★ NO FOOT STRIP (operator, 2026-11-29: "i want to remove this strip somehow and make it
           more like the eq where the ux and interaction is all part of the design"). What it held:
@@ -91,7 +85,7 @@ export function CompPanel({ deck, id, slot, accent }: CompPanelProps) {
             LOOK       the envelope's own handle, left of the hit: how early the fall starts, 0 – 10 ms
           THRESH/RATIO/KNEE are the curve (node, line, grips), MAKEUP the fader in its right gutter;
           ATTACK/RELEASE are the envelope. */}
-      <CompViz deck={deck} id={id} micReady={micReady} slot={slot} accent={accent} set={live} setHot={setHot} />
+      <CompViz deck={deck} id={id} micReady={micReady} slot={slot} accent={accent} set={live} setHot={setHot} left={<CompArPad deck={deck} slot={slot} accent={accent} set={live} setHot={setHot} />} />
     </div>
   );
 }

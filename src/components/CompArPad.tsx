@@ -2,12 +2,6 @@ import { useEffect, useRef } from "react";
 import { watchBox } from "./canvasBox";
 import type { Deck, CompFx } from "@htl/audio";
 
-// ★ A LANE, NOT A BOX (operator, 2026-11-29, after a tall box — "a bit ugly" — and then the times
-// tucked into the plot's corner — "atrocious, most of the space is unused completely and the
-// controls are near impossible to reach on a touch screen with tiny targets"). This is a slim strip
-// the full width of its row, worked exactly like the sidechain ribbon it sits beside: every handle
-// is a bar the whole height of the lane, only x matters, and a touch anywhere takes the nearest one.
-//
 // LOOKAHEAD · ATTACK · RELEASE — the compressor's three times, on a TIME RULER. It is the sibling of
 // the sidechain ribbon in the head: that one is a frequency ruler with a grip at each end of the band
 // the detector hears; this one is a time ruler with a grip at each of the compressor's times.
@@ -96,7 +90,7 @@ function layout(w: number, h: number, dev: CompFx) {
   const live = liveRange(mode, dev.getParam("auto") >= 0.5);
   // A strip (the phone's layout) or a touch screen: wider grips, and more room at the ends — the
   // left end is the screen's edge, where a phone's own back-swipe lives.
-  const big = isCoarse() || (typeof innerWidth === "number" && innerWidth <= 768);
+  const big = w > h * 2.2 || isCoarse();
   const edge = big ? 14 : 7;
   const preW = clamp(w * 0.12, 22, 54); // the 10 ms before the hit
   const x0 = edge + preW; // the hit: t = 0, and where the log ruler starts
@@ -114,8 +108,8 @@ function layout(w: number, h: number, dev: CompFx) {
     preW,
     tx,
     xt,
-    top: 13, // full gain reduction (the tick numbers sit above it)
-    base: h - 3, // none
+    top: big ? 16 : 18, // full gain reduction (the tick numbers sit above it)
+    base: h - (big ? 10 : 9), // none — with room under it for a handle
     look,
     attack,
     release,
@@ -200,7 +194,7 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
         ctx.fillStyle = "rgba(255,255,255,0.1)";
         ctx.fillRect(x, 0, 1, h);
         ctx.fillStyle = "rgba(255,255,255,0.3)";
-        ctx.fillText(label, x + 3, 8);
+        ctx.fillText(label, x + 3, 9);
       }
       ctx.fillStyle = "rgba(255,255,255,0.3)";
       ctx.fillRect(Math.round(x0), 0, 1, h);
@@ -237,7 +231,7 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
       ctx.fillStyle = `color-mix(in srgb, ${accent} ${live.relDead ? Math.round(lit * 0.6) : lit}%, transparent)`;
       ctx.fill();
       ctx.strokeStyle = accent;
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = G.big ? 2.25 : 1.75;
       ctx.lineJoin = "round";
       ctx.beginPath();
       rising();
@@ -257,22 +251,34 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
         ctx.fillRect(g.lo, h - 2, Math.max(1, g.hi - g.lo), 2);
       }
 
-      // ── the handles: the sidechain ribbon's own — a bar the whole height of the lane, with a
-      // grab-notch — standing on the shape's corners: where it starts (lookahead), its peak
-      // (attack), where its tail lands (release).
-      const bw = G.big ? 5 : 3;
-      for (const id of ["look", "atk", "rel"] as const) {
-        const g = G.grips[id];
-        if (!g.shown) continue;
-        const on = hot === id;
-        const gx = Math.round(g.x);
+      // ── the handles, on the shape's own corners: the attack at the peak, the release where the
+      // tail lands, the lookahead (a diamond, hollow while it is off) where the rise begins.
+      const hr = G.big ? 6.5 : 4.5;
+      const dot = (x: number, y: number, on: boolean) => {
+        ctx.beginPath();
+        ctx.arc(x, y, on ? hr + 1.5 : hr, 0, Math.PI * 2);
         ctx.fillStyle = on ? "#fff" : accent;
-        ctx.globalAlpha = on ? 1 : id === "look" && G.look === 0 ? 0.55 : 0.9;
-        ctx.fillRect(gx - (bw - 1) / 2, 0, bw, h);
-        ctx.globalAlpha = on ? 0.9 : 0.55;
-        ctx.fillStyle = "#000";
-        for (let k = -1; k <= 1; k++) ctx.fillRect(gx, h / 2 + k * 3, 1, 1);
-        ctx.globalAlpha = 1;
+        ctx.fill();
+        ctx.strokeStyle = "rgba(7,9,12,0.9)";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      };
+      if (G.grips.atk.shown) dot(G.grips.atk.x, top, hot === "atk");
+      if (G.grips.rel.shown) dot(G.grips.rel.x, base, hot === "rel");
+      {
+        const on = hot === "look",
+          r = on ? hr + 2 : hr + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(gl, base - r);
+        ctx.lineTo(gl + r, base);
+        ctx.lineTo(gl, base + r);
+        ctx.lineTo(gl - r, base);
+        ctx.closePath();
+        ctx.fillStyle = on ? "#fff" : G.look > 0 ? accent : "#07090c";
+        ctx.fill();
+        ctx.strokeStyle = on ? "#fff" : accent;
+        ctx.lineWidth = 1.3;
+        ctx.stroke();
       }
 
       raf = requestAnimationFrame(draw);

@@ -233,7 +233,7 @@ type Geo = ReturnType<typeof geometry>;
 function pick(G: Geo, cp: CurveParams, x: number, y: number, coarse: boolean): { target: Target; on: boolean } | null {
   const k = coarse || G.big ? 1.35 : 1;
   const dBend = Math.hypot(x - G.bend.x, y - G.bend.y);
-  if (dBend <= (G.big ? 15 : 13)) return { target: "bend", on: true }; // on the node's own disc: the node, always
+  if (dBend <= 13) return { target: "bend", on: true }; // on the node's own disc: the node, always
   const cands: [Target, number, number][] = [["bend", dBend, 20 * k]];
   if (G.kneeL.shown) cands.push(["kneeL", Math.hypot(x - G.kneeL.x, y - G.kneeL.y), 15 * k]);
   if (G.kneeR.shown) cands.push(["kneeR", Math.hypot(x - G.kneeR.x, y - G.kneeR.y), 15 * k]);
@@ -245,13 +245,8 @@ function pick(G: Geo, cp: CurveParams, x: number, y: number, coarse: boolean): {
   for (const c of cands) if (c[1] <= c[2] && (!best || c[1] < best[1])) best = c;
   if (best) return { target: best[0], on: true };
   if (x > G.R + 10 && y > G.makeup.top - 14 && y < G.makeup.bot + 14) return { target: "makeup", on: false };
-  // ★ THE WHOLE PLOT IS THE HANDLE (operator, 2026-11-29: "most of the space is unused completely and
-  // the controls are near impossible to reach on a touch screen with tiny targets"). A press had
-  // to land within 16 px of a 2 px line. Now the plot is two zones split at the threshold: anywhere
-  // to its LEFT moves the threshold, anywhere to its RIGHT swings the ratio's line. Both are held
-  // with the offset they were pressed at, so nothing jumps and the node (or the line) moves exactly
-  // as far as the finger does — a thumb anywhere in half the plot is on target.
-  if (x < G.L - 8 || x > G.R + 6 || y < G.T - 6 || y > G.B + 8) return null;
+  if (x < G.L - 8 || x > G.R + 6) return null;
+  if (Math.abs(y - G.onCurve(clamp(x, G.L, G.R))) > 16 * k) return null;
   if (x <= G.bend.x) return { target: "bend", on: false };
   // LIMIT's flat top is the ceiling itself: pull it down. Otherwise the upper line is the ratio.
   if (cp.limit) return { target: "bend", on: false };
@@ -640,29 +635,6 @@ export function CompViz({ deck, slot, accent, set, setHot, id, micReady = true, 
         ctx.setLineDash([]);
       }
 
-      // ── THE PLOT HAS A BODY. It was a 2 px line across an empty rectangle. Under the curve is
-      // what comes out, filled; between the 1:1 line and the curve is what the compressor takes
-      // off — the wedge that opens as the ratio rises — and it glows with the reduction actually
-      // happening. The two zones a touch can land in are the two shapes you can see.
-      {
-        ctx.beginPath();
-        trace(curve);
-        ctx.lineTo(G.R, G.B);
-        ctx.lineTo(G.L, G.B);
-        ctx.closePath();
-        const g = ctx.createLinearGradient(0, G.T, 0, G.B);
-        g.addColorStop(0, `color-mix(in srgb, ${accent} 20%, transparent)`);
-        g.addColorStop(1, `color-mix(in srgb, ${accent} 4%, transparent)`);
-        ctx.fillStyle = g;
-        ctx.fill();
-        ctx.beginPath();
-        trace(curve);
-        ctx.lineTo(dbToX(PLOT_MAX), dbToY(PLOT_MAX));
-        ctx.closePath();
-        ctx.fillStyle = `color-mix(in srgb, ${isLimit ? accent : "#fff"} ${Math.round(5 + Math.min(16, grSmooth * 1.6))}%, transparent)`;
-        ctx.fill();
-      }
-
       // ── the curve: the gain computer. Thickness + glow breathe with live GR ───────────────
       const curveW = 2 + Math.min(5, grSmooth * 0.35);
       ctx.beginPath();
@@ -728,7 +700,7 @@ export function CompViz({ deck, slot, accent, set, setHot, id, micReady = true, 
       // The node — the threshold (in LIMIT, the ceiling), wearing the mode as its glyph.
       {
         const bp = G.bend;
-        const bodyR = (bendOn ? 9 : 8) + (G.big ? 2 : 0);
+        const bodyR = bendOn ? 9 : 8;
         ctx.beginPath();
         ctx.arc(bp.x, bp.y, bodyR, 0, Math.PI * 2);
         ctx.fillStyle = accent;
@@ -877,7 +849,7 @@ export function CompViz({ deck, slot, accent, set, setHot, id, micReady = true, 
     const { G, cp, dev, x, y } = s;
     if (hit.target === "bend") {
       if (cp.limit && !hit.on && x > G.bend.x) return { kind: "ceil" as const, dy: y - G.bend.y };
-      return { kind: "bend" as const, dx: x - G.bend.x };
+      return { kind: "bend" as const, dx: hit.on ? x - G.bend.x : 0 };
     }
     if (hit.target === "ratio") {
       // Held where it was pressed (the square: at the line's end) — never so near the node that a
@@ -995,6 +967,11 @@ export function CompViz({ deck, slot, accent, set, setHot, id, micReady = true, 
     drag.current = { ...grab(s, hit), moved: false, x0: e.clientX, y0: e.clientY, tap: hit.on && (hit.target === "bend" || hit.target === "auto" || hit.target === "sc") ? hit.target : null, vx: s.x, vy: s.y, px: e.clientX, py: e.clientY };
     setHover(hoverOf(hit.target));
     mainRef.current?.setPointerCapture(e.pointerId);
+    // A press on the bare line below the node asks for the threshold there, at once.
+    if (hit.target === "bend" && !hit.on && drag.current.kind === "bend") {
+      drag.current.moved = true;
+      applyDrag(e);
+    }
     report();
   };
   const onMove = (e: React.PointerEvent) => {

@@ -195,6 +195,7 @@ import { isApplyingRemote } from "@htl/room/remoteApply";
 import type { LoopEdit } from "@htl/audio/LoopEngine";
 import { syncStateIntents, keyStateIntents, FollowTempoGate, SYNC_ECHO_TEMPO_EPS, shouldAnnounceAutoRole } from "@htl/room/syncRoles";
 import { registerBoardAction } from "@htl/board/boardActions";
+import { REPEAT_ACTION, TAKE_ACTION, decodeRepeat, decodeTakeOp, encodeTakeOp } from "@htl/studio/takeWire";
 
 type DeckId = "A" | "B";
 
@@ -393,6 +394,34 @@ function AppBody() {
       xfaderEnabledRef.current = on;
       setXfaderEnabled(on);
     });
+  }, [engine]);
+  // ★ THE DAW LAYER CROSSES THE ROOM (operator, 2026-11-30: "multiplayer has to work for everything
+  // being built end to end"). Take loops and note repeat ride the board intent as control data
+  // (studio/takeWire.ts); every board voices them off its own copy of the deck's track.
+  //  - A LOCAL take action (REC, a recorded hit, undo, a retracted repeat, overdub, clear) leaves via
+  //    engine.onTakeOp → a `board` intent on that deck. Received ops apply without re-emitting.
+  //  - A held note repeat crosses as down/up; the receiver runs it on ITS deck's grid but does not
+  //    record it (record: false) — the presser's board records, and its hits arrive as take ops.
+  useEffect(() => {
+    engine.onTakeOp = (deck, op) => emitRef.current({ kind: "board", deck, id: TAKE_ACTION, arg: encodeTakeOp(op) });
+    registerBoardAction(TAKE_ACTION, (deck, _phase, arg) => {
+      const op = decodeTakeOp(arg);
+      if (op) engine.takes[deck === engine.deckA ? "A" : "B"].apply(op);
+    });
+    registerBoardAction(REPEAT_ACTION, (deck, phase, arg) => {
+      const id = deck === engine.deckA ? "A" : "B";
+      if (phase === "up") {
+        if (typeof arg === "number") engine.pads.release(arg);
+        return;
+      }
+      const r = decodeRepeat(arg);
+      if (!r) return;
+      engine.pushPadClocks(); // this board's deck clock as of the press, not up to a sync tick old
+      engine.pads.hold(r.pad, id, r.division, r.swing, { record: false });
+    });
+    return () => {
+      engine.onTakeOp = null;
+    };
   }, [engine]);
   // Headphone (cue-device) master controls — display state for the buttonoids; the engine
   // holds the truth, these mirror it so the FLX 🎧 MIX knob and the on-screen cells agree.
@@ -2174,6 +2203,10 @@ function AppBody() {
       syncSlave: engine.syncSlave,
       keySlave: engine.keySlave,
       ...(samplerPadsRef.current ? { pads: samplerPadsRef.current.snapshot() } : {}),
+      takes: {
+        A: loaded.A ? engine.takes.A.snapshot(loaded.A) : null,
+        B: loaded.B ? engine.takes.B.snapshot(loaded.B) : null,
+      },
     };
   }, [engine]);
   // Stamp a board for the ROOM: a growing rev and our device id, so followers order it (snapshotRepair).

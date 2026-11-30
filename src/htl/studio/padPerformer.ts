@@ -23,8 +23,9 @@ export interface PadPerformerDeps {
   nowServerMs: () => number;
   toCtxTime: (serverMs: number) => number;
   /** Sound `pad` at context time `ctxTime` (0 = now). Return a canceller (Sampler.play does). */
-  /** `deck` = whose grid the hit is on, so a host can also RECORD it into that deck's take. */
-  playPad: (pad: number, ctxTime: number, deck: DeckRef) => (() => void) | void;
+  /** `deck` = whose grid the hit is on; `record` = this board's own press (a remote board's held
+   *  repeat is voiced here but RECORDED only by the board that pressed it — its hits arrive as ops). */
+  playPad: (pad: number, ctxTime: number, deck: DeckRef, record: boolean) => (() => void) | void;
   immediateFirstHit?: boolean;
   lookaheadMs?: number;
   wakeMs?: number;
@@ -37,9 +38,10 @@ interface Held {
   deck: DeckRef;
   division: Division;
   swing: number;
+  record: boolean;
 }
 
-type RepeatEvent = ClockEvent & { pad: number };
+type RepeatEvent = ClockEvent & { pad: number; record: boolean };
 
 export class PadPerformer {
   private readonly clocks: Record<DeckRef, SongClockState | null> = { A: null, B: null };
@@ -56,7 +58,7 @@ export class PadPerformer {
         // A frozen placeholder state when the deck has no clock: planWindow plans nothing for it.
         state: () => this.clocks[deck] ?? STOPPED,
         events: () => this.eventsFor(deck),
-        fire: (e, ctxTime) => d.playPad(e.pad, ctxTime, deck),
+        fire: (e, ctxTime) => d.playPad(e.pad, ctxTime, deck, e.record),
         lookaheadMs: this.lookahead,
         wakeMs: d.wakeMs ?? WAKE_MS,
         setInterval: d.setInterval,
@@ -72,9 +74,10 @@ export class PadPerformer {
   }
 
   /** Start note repeat on `pad`, quantized to `deck`'s own grid. */
-  hold(pad: number, deck: DeckRef, division: Division, swing = 50): void {
-    this.held.set(pad, { pad, deck, division, swing });
-    if (this.d.immediateFirstHit) this.d.playPad(pad, 0, deck);
+  hold(pad: number, deck: DeckRef, division: Division, swing = 50, opts: { record?: boolean } = {}): void {
+    const record = opts.record ?? true;
+    this.held.set(pad, { pad, deck, division, swing, record });
+    if (this.d.immediateFirstHit) this.d.playPad(pad, 0, deck, record);
     const s = this.schedulers[deck];
     if (!s.running) s.start();
     else s.wake();
@@ -108,7 +111,7 @@ export class PadPerformer {
     // A little past the scheduler's horizon so its half-open window is always covered.
     const to = tickAt(state, now + this.lookahead + (this.d.wakeMs ?? WAKE_MS) * 2);
     const out: RepeatEvent[] = [];
-    for (const h of this.held.values()) if (h.deck === deck) out.push(...repeatEvents(h.pad, h.division, h.swing, from, to));
+    for (const h of this.held.values()) if (h.deck === deck) for (const e of repeatEvents(h.pad, h.division, h.swing, from, to)) out.push({ ...e, record: h.record });
     return out;
   }
 }

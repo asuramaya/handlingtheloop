@@ -25,7 +25,12 @@ import { type ClockEvent, LANE_LOOKAHEAD_MS, Scheduler, WAKE_MS } from "../clock
 import { launchTick } from "../clock/noteRepeat";
 import { type SongClockState, ticksPerBar, tickAt } from "../clock/songClock";
 import { type TimingCorrect, TC_DEFAULT } from "../clock/timingCorrect";
-import { createTake, hit, overdub, rec, removeEvent, sorted, stopRecording, type TakeState, undoTake, wrap } from "./take";
+import { createTake, hit, insertEvent, overdub, rec, removeEvent, setPhase, sorted, stopRecording, type TakeState, undoTake, wrap } from "./take";
+import { MAX_TAKE_EVENTS, packEvents, type TakeOp, type TakeSnapshot, unpackEvents } from "./takeWire";
+
+/** How long a take op this board saw outranks a board snapshot (ms). A snapshot is at least one
+ *  round trip old and the anchor republishes at most every 1.5 s, so 3 s covers the gap. */
+export const TAKE_GRACE_MS = 3000;
 
 export interface TakeLooperDeps {
   /** Now, in the clock's time base (for a deck: audio-context ms — see Deck.padClock). */
@@ -37,6 +42,8 @@ export interface TakeLooperDeps {
   author: string;
   /** Called whenever the looper's visible state changes (phase, a wrap, a clear) — for the UI. */
   onChange?: () => void;
+  /** A LOCAL action produced an op for the room (takeWire.ts). Never called for applied remote ops. */
+  onOp?: (op: TakeOp) => void;
   lookaheadMs?: number;
   wakeMs?: number;
   setInterval?: (fn: () => void, ms: number) => unknown;
@@ -59,6 +66,13 @@ export class TakeLooper {
   /** event id -> the first absolute tick it may PLAY at (its struck occurrence already sounded). */
   private readonly playFrom = new Map<string, number>();
   private lastPass = Number.NEGATIVE_INFINITY;
+  /** The track this take was played over (null = unknown). A different track drops it. */
+  private vid: string | null = null;
+  /** Ops this board saw recently (local or remote), by event id: a snapshot older than them must
+   *  neither resurrect a deleted event nor drop a fresh one. */
+  private readonly recent = new Map<string, { at: number; alive: boolean }>();
+  /** When the loop's structure last changed (REC, CLEAR): a snapshot inside the grace is skipped. */
+  private structuralAt = Number.NEGATIVE_INFINITY;
   private readonly scheduler: Scheduler<PlayEvent>;
   private readonly lookahead: number;
 
@@ -81,6 +95,10 @@ export class TakeLooper {
 
   get loop(): LoopRange | null {
     return this.range;
+  }
+  /** The take holds MAX_TAKE_EVENTS: further hits are not recorded. */
+  get full(): boolean {
+    return (this.take?.events.length ?? 0) >= MAX_TAKE_EVENTS;
   }
   get events() {
     return this.take ? sorted(this.take) : [];
@@ -128,8 +146,10 @@ export class TakeLooper {
     this.take = rec(this.take as TakeState);
     this.playFrom.clear();
     this.lastPass = this.passAt(now);
+    this.structuralAt = this.d.nowMs();
     this.replan();
     this.ensureRunning();
+    this.d.onOp?.({ t: "rec", startTick: this.range.startTick, loopTicks: this.range.loopTicks });
     return true;
   }
 
@@ -139,6 +159,7 @@ export class TakeLooper {
     this.take = overdub(this.take);
     this.lastPass = Number.POSITIVE_INFINITY; // an overdub never auto-flips
     this.changed();
+    this.d.onOp?.({ t: "mode", phase: "overdub" });
   }
 
   /** Punch out: stop recording, keep playing the loop. */
@@ -146,17 +167,45 @@ export class TakeLooper {
     if (!this.take) return;
     this.take = stopRecording(this.take);
     this.changed();
+    this.d.onOp?.({ t: "mode", phase: "idle" });
   }
 
   /** UNDO: remove everything the current (or last) take added. */
   undo(): void {
     if (!this.take) return;
+    // Take numbers are per-device, so the room hears WHICH events went, not "undo take n".
+    const before = this.take.events;
     this.take = undoTake(this.take);
+    const kept = new Set(this.take.events.map((e) => e.id));
+    const ids = before.filter((e) => !kept.has(e.id)).map((e) => e.id);
+    this.mark(ids, false);
     this.replan();
+    if (ids.length) this.d.onOp?.({ t: "del", ids });
   }
 
   /** Drop the loop entirely: silence, and REC starts a new one. */
   clear(): void {
+    const had = this.range !== null;
+    this.drop();
+    if (had) this.d.onOp?.({ t: "clear" });
+  }
+
+  /**
+   * The deck's track is now `vid`. A take belongs to the track it was played over, so a DIFFERENT
+   * track drops it. No op: every board sees the same load. A snapshot that arrived just BEFORE this
+   * board finished loading already named the track, so the load that follows keeps it.
+   */
+  setTrack(vid: string | null): void {
+    if (vid === this.vid) return;
+    const had = this.vid;
+    this.vid = vid;
+    if (had !== null && this.range) this.drop();
+  }
+
+  /** Drop the loop with no op — the deck loaded another track, so the take's ticks mean nothing now.
+   *  Every board sees the same load and drops its own copy; nothing needs to cross. */
+  drop(): void {
+    this.structuralAt = this.d.nowMs();
     this.range = null;
     this.take = null;
     this.playFrom.clear();
@@ -177,7 +226,7 @@ export class TakeLooper {
     const take = this.take;
     const r = this.range;
     const clock = this.clock;
-    if (!take || !r || !clock?.playing || take.phase === "idle") return null;
+    if (!take || !r || !clock?.playing || take.phase === "idle" || this.full) return null;
     this.observeWrap();
     const struck = tickAt(clock, atMs);
     // A hit during the count-in to the loop's first bar is not part of the loop yet — except one
@@ -191,7 +240,9 @@ export class TakeLooper {
     // The occurrence of this event NEAREST the strike is the one that already sounded.
     const nearest = r.startTick + ev.tick + Math.round((struck - r.startTick - ev.tick) / r.loopTicks) * r.loopTicks;
     this.playFrom.set(ev.id, nearest + 1);
+    this.mark([ev.id], true);
     this.replan();
+    this.d.onOp?.({ t: "hit", ev: { id: ev.id, pad: ev.pad, tick: ev.tick, velocity: ev.velocity } });
     return ev.id;
   }
 
@@ -206,7 +257,121 @@ export class TakeLooper {
     if (next === this.take) return;
     this.take = next;
     this.playFrom.delete(id);
+    this.mark([id], false);
     this.replan();
+    this.d.onOp?.({ t: "del", ids: [id] });
+  }
+
+  // ── the room ───────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Apply an op from another board. Never emits. Idempotent (every op is a setpoint on ids), so a
+   * redelivery, a replay or an overlap with a snapshot changes nothing.
+   *
+   * ★ A REMOTE HIT HAS ALREADY SOUNDED HERE TOO: its author's `sample` trigger (or this board's own
+   * run of the held note repeat) played it a moment ago. So, as for a local strike, the occurrence
+   * nearest NOW is skipped and playback starts on the next pass.
+   */
+  apply(op: TakeOp): void {
+    switch (op.t) {
+      case "rec": {
+        this.range = { startTick: op.startTick, loopTicks: op.loopTicks };
+        const base = this.take && this.take.loopTicks === op.loopTicks ? this.take : createTake(op.loopTicks);
+        this.take = rec(base);
+        this.playFrom.clear();
+        this.structuralAt = this.d.nowMs();
+        const now = this.nowTick();
+        this.lastPass = now === null ? Number.NEGATIVE_INFINITY : this.passAt(now);
+        this.replan();
+        this.ensureRunning();
+        return;
+      }
+      case "hit": {
+        if (!this.take || !this.range) return;
+        const next = insertEvent(this.take, op.ev);
+        if (next === this.take) return;
+        this.take = next;
+        this.mark([op.ev.id], true);
+        const now = this.nowTick();
+        if (now !== null) {
+          const r = this.range;
+          const t = toLoop(op.ev.tick, r.loopTicks);
+          const nearest = r.startTick + t + Math.round((now - r.startTick - t) / r.loopTicks) * r.loopTicks;
+          this.playFrom.set(op.ev.id, nearest + 1);
+        }
+        this.replan();
+        return;
+      }
+      case "del": {
+        if (!this.take) return;
+        let next = this.take;
+        for (const id of op.ids) next = removeEvent(next, id);
+        this.mark(op.ids, false);
+        if (next === this.take) return;
+        this.take = next;
+        for (const id of op.ids) this.playFrom.delete(id);
+        this.replan();
+        return;
+      }
+      case "mode": {
+        if (!this.take) return;
+        this.take = setPhase(this.take, op.phase);
+        if (op.phase === "overdub") this.lastPass = Number.POSITIVE_INFINITY;
+        this.changed();
+        return;
+      }
+      case "clear":
+        this.drop();
+        return;
+    }
+  }
+
+  /** The whole take, for the board snapshot a late joiner applies. Null with no loop. */
+  snapshot(vid: string): TakeSnapshot | null {
+    if (!this.range || !this.take) return null;
+    return {
+      vid,
+      startTick: this.range.startTick,
+      loopTicks: this.range.loopTicks,
+      phase: this.take.phase,
+      events: packEvents(this.take.events),
+    };
+  }
+
+  /**
+   * Converge on a snapshot (a late join, or the anchor's periodic repair). Replaces the take with the
+   * snapshot's, keeping the "already sounded" marks for events both sides have. `null` = the anchor
+   * has no take on this deck. Never emits.
+   */
+  applySnapshot(snap: TakeSnapshot | null): void {
+    const nowMs = this.d.nowMs();
+    // A REC or CLEAR this board saw inside the grace is newer than any snapshot that can reach it.
+    if (nowMs - this.structuralAt < TAKE_GRACE_MS) return;
+    if (!snap) {
+      if (this.range) this.drop();
+      return;
+    }
+    this.vid = snap.vid;
+    const same = this.range && this.range.startTick === snap.startTick && this.range.loopTicks === snap.loopTicks && this.take;
+    if (!same) {
+      this.range = { startTick: snap.startTick, loopTicks: snap.loopTicks };
+      this.take = createTake(snap.loopTicks);
+      this.playFrom.clear();
+    }
+    const current = this.take as TakeState;
+    let t = setPhase({ ...current, events: [] }, snap.phase);
+    this.prune(nowMs);
+    // Snapshot events, minus any this board saw deleted inside the grace…
+    for (const ev of unpackEvents(snap.events)) if (this.recent.get(ev.id)?.alive !== false) t = insertEvent(t, ev);
+    // …plus any it saw ARRIVE inside the grace that the (older) snapshot does not have yet.
+    for (const e of current.events) if (this.recent.get(e.id)?.alive === true) t = insertEvent(t, e);
+    const ids = new Set(t.events.map((e) => e.id));
+    for (const id of [...this.playFrom.keys()]) if (!ids.has(id)) this.playFrom.delete(id);
+    this.take = t;
+    const now = this.nowTick();
+    this.lastPass = snap.phase === "recording" && now !== null ? this.passAt(now) : Number.POSITIVE_INFINITY;
+    this.replan();
+    this.ensureRunning();
   }
 
   // ── internals ──────────────────────────────────────────────────────────────────────────────────
@@ -233,6 +398,15 @@ export class TakeLooper {
     } else if (pass > this.lastPass) {
       this.lastPass = pass;
     }
+  }
+
+  private mark(ids: readonly string[], alive: boolean): void {
+    const at = this.d.nowMs();
+    for (const id of ids) this.recent.set(id, { at, alive });
+  }
+
+  private prune(nowMs: number): void {
+    for (const [id, r] of this.recent) if (nowMs - r.at >= TAKE_GRACE_MS) this.recent.delete(id);
   }
 
   /** The take's events unrolled into absolute deck ticks across the scheduler's horizon. */
@@ -275,5 +449,7 @@ export class TakeLooper {
     this.d.onChange?.();
   }
 }
+
+const toLoop = (tick: number, len: number) => ((tick % len) + len) % len;
 
 const STOPPED: SongClockState = { timeSig: { num: 4, den: 4 }, tempoMap: [{ bar: 0, bpm: 120 }], playing: false, anchor: { serverMs: 0, tick: 0 } };

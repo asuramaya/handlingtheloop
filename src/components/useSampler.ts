@@ -430,7 +430,22 @@ export function useSampler(
     },
     [engine, regions, loaded.A, loaded.B],
   );
-  const releaseRepeat = useCallback((i: number) => engine.pads.release(i), [engine]);
+  /** Stop repeating pad i. True if it WAS repeating (so the caller tells the room). */
+  const releaseRepeat = useCallback(
+    (i: number): boolean => {
+      const was = engine.pads.isHeld(i);
+      engine.pads.release(i);
+      return was;
+    },
+    [engine],
+  );
+
+  // A take's ticks belong to the track it was played over: a deck loading another track drops its
+  // take. Every board sees the same load, so this needs no message (and must not send one).
+  useEffect(() => {
+    engine.takes.A.setTrack(loaded.A);
+    engine.takes.B.setTrack(loaded.B);
+  }, [engine, loaded.A, loaded.B]);
 
   // The take loopers live on the engine; the board re-renders when one changes phase (REC → OVERDUB
   // on the wrap happens on the audio clock, not on a click).

@@ -8,6 +8,7 @@ import { cachedBytes } from "./trackCache";
 import { Sampler } from "./Sampler";
 import { PadPerformer } from "../studio/padPerformer";
 import { TakeLooper } from "../studio/takeLooper";
+import type { TakeOp } from "../studio/takeWire";
 import { clockMoved } from "../clock/deckClock";
 import type { SongClockState } from "../clock/songClock";
 import { MicInput, type MicRoute } from "./MicInput";
@@ -98,6 +99,8 @@ export class AudioEngine {
   readonly takes: Record<"A" | "B", TakeLooper>;
   /** Fired when a looper's visible state changes (phase, wrap, clear) — the UI re-renders on it. */
   onTakeChange: (() => void) | null = null;
+  /** A local take action produced a wire op (studio/takeWire.ts). App sends it to the room. */
+  onTakeOp: ((deck: "A" | "B", op: TakeOp) => void) | null = null;
   /** Sound `pad` at ctx time `when` (0 = now). Null until the sampler hook binds it. */
   padVoice: ((pad: number, when: number) => (() => void) | void) | null = null;
   private padClockA: SongClockState | null = null;
@@ -220,13 +223,13 @@ export class AudioEngine {
     this.pads = new PadPerformer({
       nowServerMs: () => this.ctx.currentTime * 1000,
       toCtxTime: (ms) => ms / 1000,
-      playPad: (pad, when, deck) => {
+      playPad: (pad, when, deck, record) => {
         // A note-repeat hit is part of the performance: a recording take on that deck keeps it, at
         // the moment it SOUNDS (`when`), so its own occurrence is not replayed on top of it. It is
         // recorded when PLANNED, so if the voice is withdrawn (pad released before it sounds) the
         // recording is withdrawn with it: a take keeps only hits that were heard.
         const take = this.takes[deck];
-        const id = take.strike(pad, 100, when > 0 ? when * 1000 : this.ctx.currentTime * 1000);
+        const id = record ? take.strike(pad, 100, when > 0 ? when * 1000 : this.ctx.currentTime * 1000) : null;
         const stop = this.padVoice?.(pad, when);
         if (!id) return stop;
         return () => {
@@ -237,15 +240,16 @@ export class AudioEngine {
     });
     // One take looper per deck, on that deck's own grid (same time base and same push as `pads`).
     const author = Math.random().toString(36).slice(2, 10); // this engine's id prefix for recorded events
-    const looper = () =>
+    const looper = (deck: "A" | "B") =>
       new TakeLooper({
         nowMs: () => this.ctx.currentTime * 1000,
         toCtxTime: (ms) => ms / 1000,
         playPad: (pad, when) => this.padVoice?.(pad, when),
         author,
         onChange: () => this.onTakeChange?.(),
+        onOp: (op) => this.onTakeOp?.(deck, op), // a LOCAL action → the room (App emits it as a board intent)
       });
-    this.takes = { A: looper(), B: looper() };
+    this.takes = { A: looper("A"), B: looper("B") };
     // Cue bus: both decks' pre-fader sends mix into cueMaster (unity). Its downstream
     // (the second device sink) is built on demand in setCueSinkId — until then this is
     // a dangling sub-mix with no output, so it costs nothing and makes no sound.

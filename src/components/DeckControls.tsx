@@ -23,6 +23,7 @@ import { isBent, useLiveRate } from "./useLiveRate";
 import { harmonicDistance } from "@htl/analysis";
 import type { Division } from "@htl/clock/noteRepeat";
 import type { LooperPhase } from "@htl/studio/takeLooper";
+import { REPEAT_ACTION, encodeRepeat } from "@htl/studio/takeWire";
 
 const REPEAT_DIVS = ["1/4", "1/8", "1/16", "1/32"] as const;
 const TAKE_BARS = [1, 2, 4, 8];
@@ -291,14 +292,20 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
       return;
     }
     if (shift) { sampler.clearPad(pad.index); refresh(); return; } // SHIFT on a filled pad = clear it
-    if (repeatDiv && sampler.holdRepeat(pad.index, (repeatTriplet ? `${repeatDiv}T` : repeatDiv) as Division)) { refresh(); return; }
+    const division = (repeatTriplet ? `${repeatDiv}T` : repeatDiv) as Division;
+    if (repeatDiv && sampler.holdRepeat(pad.index, division)) {
+      // The room runs the same repeat on its own copy of this deck (it records nothing; this board does).
+      emit({ kind: "board", deck: id, id: REPEAT_ACTION, phase: "down", arg: encodeRepeat(pad.index, division, 50) });
+      refresh();
+      return;
+    }
     if (pad.mode === "loop" || pad.mode === "bounce") pad.playing ? sampler.stop(pad.index) : sampler.trigger(pad.index);
     else sampler.trigger(pad.index);
     refresh();
   };
   const smpUp = (pad: SamplerPad) => {
     if (locked) return; // watch-only: see the lock note above changePadMode
-    sampler?.releaseRepeat(pad.index); // no-op unless this pad is repeating
+    if (sampler?.releaseRepeat(pad.index)) emit({ kind: "board", deck: id, id: REPEAT_ACTION, phase: "up", arg: pad.index });
     if (sampler && pad.mode === "gate") { sampler.release(pad.index); refresh(); }
   };
   // Touch long-press on a sample pad opens its config menu — the right-click equivalent, which was
@@ -656,7 +663,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             title={shift ? "Undo the last take" : TAKE_REC_TITLE[takePhase]}
             onClick={takeRecPress}
           >
-            {shift ? "UNDO" : TAKE_REC_LABEL[takePhase]}
+            {shift ? "UNDO" : take?.full && takePhase !== "playing" ? "FULL" : TAKE_REC_LABEL[takePhase]}
           </button>
           <button disabled={takePhase === "empty"} title="Clear this deck's loop" onClick={() => { if (locked) return; take?.clear(); refresh(); }}>
             CLR

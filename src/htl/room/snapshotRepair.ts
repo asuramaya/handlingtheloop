@@ -113,7 +113,8 @@ export type SnapField =
   | "crossfade"
   | "tempoRange"
   | "pads"
-  | "padMode";
+  | "padMode"
+  | "takes";
 export type TouchKey = DeckId | "board";
 export type TouchMap = Record<TouchKey, Partial<Record<SnapField, number>>>;
 
@@ -157,6 +158,8 @@ export function fieldsTouchedBy(intent: Intent): { key: TouchKey; fields: SnapFi
       // A press light or a view announcement changes nothing on the deck; a bank switch is its own.
       if (intent.id === "press" || intent.id === "view") return null;
       if (intent.id === "padMode") return { key: intent.deck, fields: ["padMode"] };
+      // The DAW layer's take loops and note repeat (studio/takeWire.ts) touch the takes, nothing on the deck.
+      if (intent.id === "take" || intent.id === "padRepeat") return { key: "board", fields: ["takes"] };
       // Board gestures (pad modes, FX-pad throws, moves) are registry-defined; they can roll a loop,
       // throw an effect or gate a stem. Hold all three rather than guess which.
       return { key: intent.deck, fields: ["loop", "fx", "stems"] };

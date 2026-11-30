@@ -331,6 +331,8 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
         if (snap.pads && !replayActiveRef?.current && !heldB("pads")) samplerPadsRef?.current?.apply(snap.pads);
         // The take loops (a joiner hears the loop already playing). Held while we just touched one,
         // like the pads, so our own op in flight is not reverted by an older board.
+        // The song merges by stamp (LWW): always safe to apply, nothing newer can be lost to it.
+        if (snap.song && !replayActiveRef?.current) engine.studio.applySnapshot(snap.song);
         if (snap.takes && !replayActiveRef?.current && !heldB("takes")) {
           engine.takes.A.applySnapshot(snap.takes.A ?? null);
           engine.takes.B.applySnapshot(snap.takes.B ?? null);

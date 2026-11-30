@@ -51,6 +51,13 @@ export interface StudioDeps {
   stampMs: () => number;
   /** Server ms → AudioContext time at which that moment is audible (audibleCtxTime). */
   toCtxTime: (serverMs: number) => number;
+  /**
+   * The EARLIEST server time a voice can still be scheduled for — the moment that maps to the audio
+   * context's present (plus a hair). "Now" is NOT that: the audible now is already in the past by the
+   * output latency, and a voice started there is clamped and lands that late (measured: ~40 ms in a
+   * headless Chromium; Bluetooth is far worse). Default: nowServerMs (tests, with no output latency).
+   */
+  earliestServerMs?: () => number;
   /** Sound `buf` at ctx time `at`, from `offsetSec` into it, for `durSec` of buffer time, at `rate`. */
   playBuffer: (buf: AudioBuffer, at: number, offsetSec: number, durSec: number, rate: number, gain: number) => (() => void) | void;
   /** This board's baked audio for a source, or null if not (yet) baked here. Synchronous. */
@@ -68,6 +75,10 @@ export interface StudioDeps {
 }
 
 type Hit = ClockEvent & { block: Block; maxTicks: number };
+
+/** How far ahead PLAY anchors the song: every board whose message arrives within this starts
+ *  sample-aligned, with nothing to chase. Covers output latency plus a typical room round trip. */
+export const PLAY_LEAD_MS = 150;
 
 export class Studio {
   private docState: ArrangementDoc = emptyDoc();
@@ -132,8 +143,8 @@ export class Studio {
 
   play(fromTick?: number): void {
     const c = this.clock;
-    const now = this.d.nowServerMs();
-    this.edit(putTransport(this.stamp(), { playing: true, anchorServerMs: now, anchorTick: fromTick ?? tickAt(c, now), bpm: this.bpm, num: c.timeSig.num }));
+    const at = this.earliest() + PLAY_LEAD_MS;
+    this.edit(putTransport(this.stamp(), { playing: true, anchorServerMs: at, anchorTick: fromTick ?? tickAt(c, this.d.nowServerMs()), bpm: this.bpm, num: c.timeSig.num }));
   }
   stop(): void {
     const c = this.clock;
@@ -142,7 +153,9 @@ export class Studio {
   }
   seek(tick: number): void {
     const c = this.clock;
-    this.edit(putTransport(this.stamp(), { playing: c.playing, anchorServerMs: this.d.nowServerMs(), anchorTick: Math.max(0, tick), bpm: this.bpm, num: c.timeSig.num }));
+    // While playing, the jump lands PLAY_LEAD_MS out, like a start, so every board makes it together.
+    const at = c.playing ? this.earliest() + PLAY_LEAD_MS : this.d.nowServerMs();
+    this.edit(putTransport(this.stamp(), { playing: c.playing, anchorServerMs: at, anchorTick: Math.max(0, tick), bpm: this.bpm, num: c.timeSig.num }));
   }
   setTempo(bpm: number): void {
     const c = this.clock;
@@ -226,6 +239,10 @@ export class Studio {
   }
 
   // ── internals ──────────────────────────────────────────────────────────────────────────────────
+
+  private earliest(): number {
+    return Math.max(this.d.nowServerMs(), this.d.earliestServerMs?.() ?? -Infinity);
+  }
 
   private stamp() {
     const t = Math.max(this.d.stampMs(), this.lastStamp + 1);
@@ -315,6 +332,8 @@ export class Studio {
 
   private chase(now: number): void {
     const c = this.clock;
+    // From the earliest moment that can still SOUND on time — not the audible "now", already past.
+    now = Math.max(now, this.earliest());
     const nowTick = tickAt(c, now);
     for (const b of this.blocks) {
       if (nowTick < b.startTick || nowTick >= b.startTick + b.lengthTicks) continue;

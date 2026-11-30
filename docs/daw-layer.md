@@ -632,6 +632,36 @@ Local only. Next for multiplayer: take events become notes in a pattern block of
 arrangement document (`arrangement.ts` `putNote`), so the wire carries control data
 and every board plays the take off its own copy of the deck.
 
+**Multiplayer, end to end (2026-11-30; operator: "multiplayer has to work for everything
+being built end to end").**
+- Take loops and note repeat ride the `board` intent (`studio/takeWire.ts`).
+- Takes ride the board snapshot: packed, at most 1024 events, with a 3 s merge window
+  so a stale snapshot can't undo a live op.
+- Proven three ways: DjRoom tests on real room code, two-board unit tests, and
+  `scripts/clocklab/roomaccept.mjs` (two real engines).
+
+**Studio mode, slice 1 (2026-11-30).** `studio/studio.ts`, `AudioEngine.studio`, and the
+SONG panel (chin "Song"; a pad's menu sends it "→♪").
+- **One CRDT for the song:** lanes, region blocks and the transport, as per-field LWW
+  setpoints on server-time stamps. Live edits, late joiners and conflicting presses all
+  merge the same way.
+- **Bakes:** every board bakes each block from its own copy of the source track.
+- **Playback:** blocks play at songBpm/srcBpm.
+- **Start alignment:** PLAY anchors 150 ms past the earliest schedulable moment. Without
+  that, a voice started "now" landed 46 ms late, by the output latency.
+- **Late messages:** a board that hears PLAY after the lead chases into the song.
+- **Measured:** `scripts/clocklab/songaccept.mjs` shows both boards within 2.2 ms of the
+  song grid.
+
+Open:
+- A board whose decks do not hold a block's source track cannot bake it. It stays silent
+  until it loads that track. An off-deck fetch-and-decode is needed.
+- Song edits are gated as deck-A gestures, so a co-DJ granted only deck B cannot edit
+  the song.
+- Switching from solo to a room changes the transport's time base (performance clock →
+  server clock).
+- Still to come: takes → pattern blocks, and vocal recording.
+
 ### Then, and only then
 Stage 2 of §7 — blocks own their source, plus materialization. That is the next
 structural piece, and it is where the phone becomes real.

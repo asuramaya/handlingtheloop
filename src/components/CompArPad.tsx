@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { watchBox } from "./canvasBox";
-import type { Deck, CompFx } from "@htl/audio";
+import { CompFx, type Deck } from "@htl/audio";
 
 // LOOKAHEAD · ATTACK · RELEASE — three sliders, each the box's full width. The picture of what they
 // do is on the transfer curve beside this box, not here (operator, 2026-11-30, after an envelope in
@@ -19,6 +19,14 @@ import type { Deck, CompFx } from "@htl/audio";
 // 10 ms: its track is dashed and its marker hollow, and it cannot be moved. Where the device spreads
 // the release around the setting (GLUE with AUTO, OPTO), the band it wanders through is drawn on
 // the release track.
+//
+// ★ THE SLIDERS ANSWER BACK (operator, 2026-11-30: "lets work on the sliders again to make them
+// feel more feedbacky"). From the worklet's own trace (CompFx.trace), measured, not predicted:
+//   • the ATTACK track glows while the compressor is pulling the gain DOWN, and the RELEASE track
+//     while it is letting it back UP — brighter the faster — so the two phases can be watched
+//     taking turns with the music. Lookahead has no glow of its own: it does not have a phase.
+//   • where the device runs its own release (GLUE with AUTO, OPTO), a bright tick on the release
+//     track marks the release it is using at this moment, inside the band it can move in.
 //
 // SIDECHAIN and AUTO are the two buttons under this box (CompSwitches).
 
@@ -130,6 +138,10 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
     if (!ctx) return;
     const box = watchBox(canvas); // watched, not polled — see canvasBox.ts
     let raf = 0;
+    // the live activity glows (0 … 1), and where the live-release tick is drawn (px)
+    let atkAct = 0,
+      relAct = 0,
+      relTick = -1;
     const draw = () => {
       const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
       if (!dev) {
@@ -150,6 +162,20 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
       const { L, R, m } = G;
       const hot = drag.current?.g ?? hover.current;
       const mr = G.big ? 7.5 : 6.5; // marker size
+
+      // ── what the compressor is doing now: is the gain going down (attack) or up (release), and
+      // how fast — the deepest reduction of the last 4 blocks against the 4 before (~10.7 ms)
+      const S = CompFx.TRACE_STRIDE,
+        N = CompFx.TRACE_LEN;
+      const at = (k: number, j: number) => dev.trace[((((dev.traceCount - 1 - k) % N) + N) % N) * S + j];
+      let dGr = 0;
+      if (dev.traceCount > 8) {
+        for (let k = 0; k < 4; k++) dGr += at(k, 4) - at(k + 4, 4);
+        dGr /= 4;
+      }
+      atkAct = Math.max(Math.min(1, Math.max(0, dGr) / 1.2), atkAct * 0.86);
+      relAct = Math.max(Math.min(1, Math.max(0, -dGr) / 0.35), relAct * 0.9);
+      const act: Record<Grip, number> = { look: 0, atk: m.atkFixed === null ? atkAct : 0, rel: relAct };
 
       for (let row = 0; row < 3; row++) {
         const g = ROWS[row];
@@ -196,7 +222,28 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
           ctx.fillRect(L, y - 1, R - L, 2);
           ctx.fillStyle = `color-mix(in srgb, ${accent} ${isHot ? 90 : 65}%, transparent)`;
           ctx.fillRect(L, y - 1.5, Math.max(0, p.x - L), 3);
+          // the live glow, along the filled part
+          if (act[g] > 0.02) {
+            ctx.save();
+            ctx.shadowColor = accent;
+            ctx.shadowBlur = 4 + 10 * act[g];
+            ctx.fillStyle = `color-mix(in srgb, ${accent} ${Math.round(40 + 60 * act[g])}%, #fff ${Math.round(25 * act[g])}%)`;
+            ctx.fillRect(L, y - 1.5 - act[g], Math.max(0, p.x - L), 3 + act[g] * 2);
+            ctx.restore();
+          }
         }
+        // the release the device is using now, where it runs its own (only while it is working)
+        if (g === "rel" && m.band && dev.traceCount > 0) {
+          const live = at(0, 5),
+            working = at(0, 4) > 0.3;
+          if (working && live > 0) {
+            const tx = clamp(G.relX(live), L, R);
+            relTick = relTick < 0 ? tx : relTick + (tx - relTick) * 0.35;
+            ctx.fillStyle = "rgba(255,255,255,0.85)";
+            ctx.fillRect(Math.round(relTick) - 1, y - 7, 2, 14);
+          } else relTick = -1;
+        }
+
         // the marker: ◆ lookahead, ▼ attack (the gain going down), ▲ release (coming back)
         const r = isHot ? mr + 1.5 : mr;
         const x = p.x;

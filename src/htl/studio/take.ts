@@ -91,3 +91,9 @@ export function undoTake(s: TakeState): TakeState {
 export function sorted(s: TakeState): TakeEvent[] {
   return [...s.events].sort((a, b) => a.tick - b.tick || a.pad - b.pad || (a.id < b.id ? -1 : 1));
 }
+
+/** Remove one event by id — a recorded hit that turned out never to sound (a withdrawn repeat). */
+export function removeEvent(s: TakeState, id: string): TakeState {
+  const events = s.events.filter((e) => e.id !== id);
+  return events.length === s.events.length ? s : { ...s, events };
+}

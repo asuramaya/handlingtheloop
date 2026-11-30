@@ -375,6 +375,7 @@ export function useSampler(
         if (!r) return;
         const rate = d.rate * pitchRate(r.pitch); // tempo-sync to the deck, then varispeed-repitch
         playRegion(i, id, r, rate); // slices the live buffer, or pulls it out of the worklet on mobile+stems
+        engine.takes[id].strike(i); // a recording take on this deck keeps the hit (quantized; it already sounded)
         // Carry the slice — the guest plays it off ITS OWN copy of the deck's track (no audio on the wire).
         emit?.({ kind: "sample", pad: i, route, action: "trigger", region: { start: r.start, end: r.end, mode: r.mode, gain: r.gain, rate, stems: regionStems(r) } });
       }
@@ -430,6 +431,16 @@ export function useSampler(
     [engine, regions, loaded.A, loaded.B],
   );
   const releaseRepeat = useCallback((i: number) => engine.pads.release(i), [engine]);
+
+  // The take loopers live on the engine; the board re-renders when one changes phase (REC → OVERDUB
+  // on the wrap happens on the audio clock, not on a click).
+  useEffect(() => {
+    const bump = () => bumpPlaying();
+    engine.onTakeChange = bump;
+    return () => {
+      if (engine.onTakeChange === bump) engine.onTakeChange = null;
+    };
+  }, [engine]);
 
   // Region voices "ride the deck tempo" (the trigger rate = d.rate · pitchRate). But that rate was
   // captured ONCE at trigger, so a held loop/gate region drifted out of sync when the deck tempo
@@ -850,7 +861,7 @@ export function useSampler(
   );
   applyRemoteRef.current = applyRemote;
 
-  return { pads, error, clearError: () => setError(null), trigger, release, stop, holdRepeat, releaseRepeat, applyRemote, snapshotPads, applyPadsSnapshot, assignRegion, assignFile, captureToGlobal, clearPad, setMode, setGain, setStems, setPitch };
+  return { pads, error, clearError: () => setError(null), trigger, release, stop, holdRepeat, releaseRepeat, takes: engine.takes, applyRemote, snapshotPads, applyPadsSnapshot, assignRegion, assignFile, captureToGlobal, clearPad, setMode, setGain, setStems, setPitch };
 }
 
 export type SamplerApi = ReturnType<typeof useSampler>;

@@ -49,13 +49,9 @@ export function GateViz({ deck, slot, accent, set }: GateVizProps) {
       // answering getParam() with whatever it held when it was replaced — so the picture
       // simply freezes, with no error anywhere to explain it. Costs one map lookup a frame.
       const dev = (deck.fxDeviceAt(slot) as GateFx | undefined) ?? dev0;
-      // keep the synced gate locked to live tempo AND to the deck's bar grid. barGridCtx() is
-      // derived from the same beatgrid the waveform draws, so ALIGN puts the gate on the lines
-      // you can see. This call is also the scheduler's clock — GateFx writes its next cycles
-      // from here, every frame.
-      const bpm = deck.effectiveBpm;
-      if (bpm) dev.setSyncBpm(bpm);
-      dev.setGrid(deck.barGridCtx());
+      // ★ READER ONLY (cd162078). Tempo and bar grid are PUSHED to the gate by the deck from the
+      // engine's sync tick (Deck.pushTempoGrid), so it stays locked with this panel closed. This loop
+      // used to set them every frame, which made the panel the gate's only source of tempo.
 
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const w = box.w;

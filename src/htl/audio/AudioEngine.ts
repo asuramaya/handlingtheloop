@@ -239,7 +239,14 @@ export class AudioEngine {
     // slave→master phase error and ride a tiny rate trim to hold it. No-ops whenever
     // nothing is synced, so it's effectively free when unused.
     if (typeof setInterval !== "undefined") {
-      this.syncCorrectTimer = setInterval(() => this.phaseCorrect(), AudioEngine.SYNC_TICK_MS);
+      this.syncCorrectTimer = setInterval(() => {
+        this.phaseCorrect();
+        // ★ cd162078: push tempo/bar grid to each deck's synced FX from the ENGINE's tick, so Gate,
+        // Noise and Mod follow a tempo change, seek or new bar with their panels closed. Pushes only
+        // on change. The viz components are readers now.
+        this.deckA.pushTempoGrid();
+        this.deckB.pushTempoGrid();
+      }, AudioEngine.SYNC_TICK_MS);
     }
 
     this.setCrossfade(0);

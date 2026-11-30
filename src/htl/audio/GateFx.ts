@@ -131,7 +131,8 @@ export class GateFx extends BaseFxDevice {
   // --- the scheduler ---------------------------------------------------------
   // `cycleAt` is the ctx time the NEXT unscheduled cycle starts; everything before it is already
   // written into the AudioParam timeline and must not be rewritten (that's the splice we're
-  // avoiding). tick() is driven by setGrid/setSyncBpm, which the panel calls every frame.
+  // avoiding). tick() runs on this device's own interval; setGrid/setSyncBpm are PUSHED by the deck
+  // from the engine's sync tick (Deck.pushTempoGrid, cd162078) — NOT by the panel, which only reads.
   private cycleAt = 0;
   private grid: { at: number; bar: number; beatsPerBar: number } | null = null; // ctx time of a bar line, bar length (ctx sec), beats in it
   private phaseAtCycle = 0; // bookkeeping for the viz: the grid phase the last cycle started on

@@ -130,7 +130,7 @@ export interface CurveParams {
   auto: number; // the auto part of `makeup` alone (0 when off, and always 0 in LIMIT)
 }
 
-function curveParamsOf(dev: CompFx): CurveParams {
+export function curveParamsOf(dev: CompFx): CurveParams {
   // LIMIT hardwires its own corner in the worklet (ratio ≈ 1000:1, knee ≈ 1), bites at CEILING
   // rather than THRESHOLD, and takes NO auto makeup — a limiter must never invent gain.
   const limit = Math.round(dev.getParam("mode")) === 3;
@@ -150,7 +150,7 @@ function curveParamsOf(dev: CompFx): CurveParams {
 
 // The gain computer: input dB → output dB, soft knee. Pure, and the same quadratic the worklet's
 // computeGr runs, so the picture cannot drift from the sound.
-function transfer(inDb: number, p: CurveParams): number {
+export function transfer(inDb: number, p: CurveParams): number {
   const { thresh, ratio, knee } = p;
   const kneeLo = thresh - knee / 2,
     kneeHi = thresh + knee / 2;

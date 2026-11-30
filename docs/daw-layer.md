@@ -493,6 +493,36 @@ if realtime error is large or drifts, the lanes must be driven by a worklet rath
 by main-thread scheduling, which is a bigger stage 1 and should be known now rather than
 discovered at stage 4.
 
+#### ✅ RESULT (2026-11-30, desktop headless Chromium 151) — no worklet needed
+`node scripts/clocklab/clocklab.mjs --seconds 60` plus a `--loads spikes` look-ahead sweep.
+Onsets are stamped in-graph, so output latency (32–40 ms, constant) is excluded.
+
+| Condition | Result |
+|---|---|
+| Offline, 90/120/174 BPM | **0 frames** error, 0 drift — `start(when)` is frame-exact |
+| Realtime, idle | **0.00 ms**, all tempos |
+| Realtime, htl-like draw load (16 ms busy per frame) | **0.00 ms**, 0 late schedules, all tempos |
+| Realtime, + 40–120 ms stalls, look-ahead **100 ms** | **fails**: 14–41 late schedules/min, p99 27–56 ms, max 129 ms, one collision |
+| Same stalls, look-ahead **250 ms** | 0 late, 0.00 ms — *marginal* (worst wake gap 273 ms) |
+| Same stalls, look-ahead **500 / 1000 ms** | **0 late, 0.00 ms**, wake gaps up to 328 ms absorbed |
+
+**Verdict:** main-thread lookahead scheduling is exact provided the look-ahead exceeds
+the longest main-thread stall. Stage 1 stands as written; no worklet scheduler. That
+splits step 2 into two tiers:
+- **Lanes** (known in advance) schedule **~1 s ahead**. Free, because edits already
+  apply on a bar boundary (§6 I7): an edit takes the first bar line *beyond* the
+  scheduled horizon.
+- **Live pads** cannot be scheduled ahead; a stall at the instant of a tap delays that
+  hit. That is a property of live input, not of the design.
+
+**Instrument note:** the first full run paired onsets greedily by time, and one missed
+detection shifted every later pairing by a slot — reporting "0 late schedules, every
+error 86.21 ms" (exactly a 16th at 174 BPM). Impulse amplitudes now encode their event
+index, so pairing is exact and coincident late events register as *collisions*.
+
+**Still open:** the same run on a **phone** (`scripts/phonelab` + `lanproxy`). Phone
+main threads stall longer; the 1 s lane tier is the margin, the number has to confirm it.
+
 ### Step 1 — `SongClock`: pure, headless, exhaustively tested
 No audio, no React, no `AudioContext`. A module that owns `tempoMap`, `timeSignature`,
 `epochServerMs` and `playing`, and exposes two inverse functions:

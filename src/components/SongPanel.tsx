@@ -11,10 +11,15 @@ import { ticksPerBar } from "@htl/clock/songClock";
 const PX_PER_BAR = 56;
 const LANE_H = 40;
 
-export function SongPanel({ engine, onClose }: { engine: AudioEngine; onClose: () => void }) {
-  const st = engine.studio;
+// ★ WATCH-ONLY BOARDS CANNOT EDIT. Song edits cross as deck-A gestures (songWire.ts), which the room
+// drops from a board without control — but a dropped edit would still have applied HERE, and its newer
+// stamp would then outrank every snapshot: that listener's song would stay diverged for good. So every
+// edit (and export, pending the operator's call on whether a listener may export) checks `locked`.
+export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; locked: boolean; onClose: () => void }) {
+  const studio = engine.studio;
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [sel, setSel] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<string | null>(null); // null = idle; else a short status
   const head = useRef<HTMLDivElement>(null);
   const drag = useRef<{ id: string; x0: number; tick0: number; moved: boolean } | null>(null);
 
@@ -34,24 +39,25 @@ export function SongPanel({ engine, onClose }: { engine: AudioEngine; onClose: (
   useEffect(() => {
     let raf = 0;
     const draw = () => {
-      const bar = ticksPerBar(st.clock.timeSig);
-      if (head.current) head.current.style.transform = `translateX(${(Math.max(0, st.positionTick) / bar) * PX_PER_BAR}px)`;
+      const bar = ticksPerBar(studio.clock.timeSig);
+      if (head.current) head.current.style.transform = `translateX(${(Math.max(0, studio.positionTick) / bar) * PX_PER_BAR}px)`;
       raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [st]);
+  }, [studio]);
 
-  const clock = st.clock;
+  const clock = studio.clock;
   const bar = ticksPerBar(clock.timeSig);
-  const lanes = st.lanes;
-  const blocks = st.blocks;
+  const lanes = studio.lanes;
+  const blocks = studio.blocks;
   const songBars = Math.max(16, Math.ceil(blocks.reduce((m, b) => Math.max(m, b.startTick + b.lengthTicks), 0) / bar) + 4);
   const selected = blocks.find((b) => b.id === sel) ?? null;
   const toBars = (ticks: number) => ticks / bar;
 
   const onBlockDown = (e: React.PointerEvent, id: string, startTick: number) => {
     e.stopPropagation();
+    if (locked) return;
     try {
       (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
     } catch {
@@ -68,46 +74,47 @@ export function SongPanel({ engine, onClose }: { engine: AudioEngine; onClose: (
   const onUp = (e: React.PointerEvent) => {
     const d = drag.current;
     drag.current = null;
-    if (!d?.moved) return;
+    if (locked || !d?.moved) return;
     // Snap to the bar: a block lands where the music's "1" is.
     const bars = Math.round((d.tick0 + ((e.clientX - d.x0) / PX_PER_BAR) * bar) / bar);
-    st.moveBlock(d.id, Math.max(0, bars) * bar);
+    studio.moveBlock(d.id, Math.max(0, bars) * bar);
   };
   const seekTo = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (locked) return;
     const r = e.currentTarget.getBoundingClientRect();
-    st.seek(Math.max(0, Math.floor((e.clientX - r.left) / PX_PER_BAR)) * bar);
+    studio.seek(Math.max(0, Math.floor((e.clientX - r.left) / PX_PER_BAR)) * bar);
   };
 
   return (
     <div className="song-panel" role="dialog" aria-label="Song">
       <div className="song-bar">
-        <button className={`song-play ${clock.playing ? "on" : ""}`} onClick={() => (clock.playing ? st.stop() : st.play())} aria-label={clock.playing ? "Stop" : "Play"}>
+        <button className={`song-play ${clock.playing ? "on" : ""}`} onClick={() => (locked ? undefined : clock.playing ? studio.stop() : studio.play())} aria-label={clock.playing ? "Stop" : "Play"}>
           {clock.playing ? "■" : "▶"}
         </button>
-        <button onClick={() => st.seek(0)} aria-label="Back to the start">
+        <button onClick={() => (locked ? undefined : studio.seek(0))} aria-label="Back to the start">
           ⏮
         </button>
         <div className="song-bpm">
-          <button onClick={() => st.setTempo(Math.round(st.bpm) - 1)} aria-label="Slower">
+          <button onClick={() => (locked ? undefined : studio.setTempo(Math.round(studio.bpm) - 1))} aria-label="Slower">
             −
           </button>
-          <span>{Math.round(st.bpm)}</span>
-          <button onClick={() => st.setTempo(Math.round(st.bpm) + 1)} aria-label="Faster">
+          <span>{Math.round(studio.bpm)}</span>
+          <button onClick={() => (locked ? undefined : studio.setTempo(Math.round(studio.bpm) + 1))} aria-label="Faster">
             +
           </button>
         </div>
         {selected && (
           <div className="song-sel">
-            <button title="Copy it to right after itself" onClick={() => setSel(st.duplicateBlock(selected.id))}>
+            <button title="Copy it to right after itself" onClick={() => (locked ? undefined : setSel(studio.duplicateBlock(selected.id)))}>
               ⧉
             </button>
-            <button title="One more repeat" onClick={() => st.resizeBlock(selected.id, selected.lengthTicks + (selected.loopTicks ?? selected.lengthTicks))}>
+            <button title="One more repeat" onClick={() => (locked ? undefined : studio.resizeBlock(selected.id, selected.lengthTicks + (selected.loopTicks ?? selected.lengthTicks)))}>
               +
             </button>
             <button
               title="One repeat fewer"
               disabled={selected.lengthTicks <= (selected.loopTicks ?? selected.lengthTicks)}
-              onClick={() => st.resizeBlock(selected.id, selected.lengthTicks - (selected.loopTicks ?? selected.lengthTicks))}
+              onClick={() => (locked ? undefined : studio.resizeBlock(selected.id, selected.lengthTicks - (selected.loopTicks ?? selected.lengthTicks)))}
             >
               −
             </button>
@@ -115,7 +122,8 @@ export function SongPanel({ engine, onClose }: { engine: AudioEngine; onClose: (
               className="danger"
               title="Remove it"
               onClick={() => {
-                st.removeBlock(selected.id);
+                if (locked) return;
+                studio.removeBlock(selected.id);
                 setSel(null);
               }}
             >
@@ -123,6 +131,29 @@ export function SongPanel({ engine, onClose }: { engine: AudioEngine; onClose: (
             </button>
           </div>
         )}
+        <button
+          className="song-export"
+          title="Export the song as a WAV file"
+          disabled={exporting === "…" || blocks.length === 0}
+          onClick={async () => {
+            if (locked) return;
+            setExporting("…");
+            const r = await engine.exportSong();
+            if (!r.ok) {
+              setExporting(`${r.missing.length} source${r.missing.length > 1 ? "s" : ""} unavailable`);
+              return;
+            }
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(r.wav);
+            a.download = `htl-song-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.wav`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+            setExporting(null);
+          }}
+        >
+          ⤓
+        </button>
+        {exporting && exporting !== "…" && <span className="song-msg">{exporting}</span>}
         <button className="song-close" onClick={onClose} aria-label="Close">
           ✕
         </button>

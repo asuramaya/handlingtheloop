@@ -275,12 +275,9 @@ export class Studio {
   private voice(h: Hit, at: number, serverMs: number, intoTicks: number): (() => void) | void {
     const buf = this.d.voiceOf(h.block.source);
     if (!buf) return; // not baked here yet: silent this pass, never late (I4)
-    const bpm = this.bpm;
-    const rate = h.block.srcBpm ? bpm / h.block.srcBpm : 1;
-    const songSecPerTick = 60 / bpm / PPQ;
-    const offsetSec = intoTicks * songSecPerTick * rate;
-    const durSec = Math.min(buf.duration - offsetSec, (h.maxTicks - intoTicks) * songSecPerTick * rate);
-    if (!(durSec > 0.001)) return;
+    const plan = voicePlan(h.block, h.maxTicks, intoTicks, this.bpm, buf.duration);
+    if (!plan) return;
+    const { offsetSec, durSec, rate } = plan;
     const stop = this.d.playBuffer(buf, at, offsetSec, durSec, rate, h.block.gain ?? 1);
     const endsAt = serverMs + (durSec / rate) * 1000;
     const entry = { stop: () => stop?.(), endsAt, sig: blockSig(h.block) };
@@ -346,6 +343,19 @@ export class Studio {
       this.voice({ id, tick: hitTick, block: b, maxTicks }, this.d.toCtxTime(now), now, nowTick - hitTick);
     }
   }
+}
+
+/**
+ * How one block hit sounds: where in the baked audio it starts, for how long, at what rate. Shared by
+ * live playback and the offline RENDER (render.ts), so an exported file cannot drift from what plays.
+ * `intoTicks` > 0 = starting mid-hit (a chase). Null when nothing would sound.
+ */
+export function voicePlan(block: Block, maxTicks: number, intoTicks: number, bpm: number, bufDuration: number): { offsetSec: number; durSec: number; rate: number } | null {
+  const rate = block.srcBpm ? bpm / block.srcBpm : 1;
+  const songSecPerTick = 60 / bpm / PPQ;
+  const offsetSec = intoTicks * songSecPerTick * rate;
+  const durSec = Math.min(bufDuration - offsetSec, (maxTicks - intoTicks) * songSecPerTick * rate);
+  return durSec > 0.001 ? { offsetSec, durSec, rate } : null;
 }
 
 /** A source's length on the song grid: its duration in SOURCE BEATS, in ticks. */

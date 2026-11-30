@@ -139,3 +139,14 @@
   pointer-events: none;
   will-change: transform;
 }
+.song-msg {
+  font-size: 11px;
+  color: var(--danger, #ff6b6b);
+}
+.song-export {
+  margin-left: auto;
+}
+.song-export + .song-msg + .song-close,
+.song-export + .song-close {
+  margin-left: 0;
+}

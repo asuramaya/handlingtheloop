@@ -5470,7 +5470,7 @@ function AppBody() {
 
       {/* The track lists poll which decks are RUNNING (lib/deckPlaying.ts): App does not re-render
           on transport, so a prop would go stale the moment AUTO or the board starts a deck. */}
-      {songOpen && <SongPanel engine={engine} onClose={() => setSongOpen(false)} />}
+      {songOpen && <SongPanel engine={engine} locked={deckLocked("A")} onClose={() => setSongOpen(false)} />}
       <DeckPlayingContext.Provider value={deckPlayingGet}>
       <LibraryPanel
         ref={libRef}

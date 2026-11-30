@@ -26,7 +26,9 @@ const DIR = __dirname;
 // that file's guarded wrappers (`act(`, `jog(`) which a generic scan would misread as unguarded.
 const OWNED_ELSEWHERE = new Set(["DeckControls.tsx"]);
 const HANDLER = /on(Click|Change|PointerDown|PointerUp|Tap|Input)=\{/g;
-const MUTATES = /(deck\.|engine\.|emit\(|sampler\.)/;
+// `studio.` — the song (SongPanel): its edits cross the room as deck-A gestures, so they are as
+// mutating as `engine.`; the panel names its handle `studio` precisely so this line can see it.
+const MUTATES = /(deck\.|engine\.|emit\(|sampler\.|studio\.)/;
 const GUARDED = /if \(locked\) return|locked \?|!locked|disabled/;
 
 // EXEMPT is a claim someone has to defend, not a place to put the awkward ones.

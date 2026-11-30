@@ -12,6 +12,8 @@ import { Studio } from "../studio/studio";
 import { Baker } from "../studio/bake";
 import { idbBakeKv } from "../studio/bakeStore";
 import { SourceAcquirer } from "../studio/acquire";
+import { renderSong } from "../studio/render";
+import type { SourceRef } from "../studio/source";
 import { getCachedTrack } from "./trackCache";
 import { decodeAudio } from "./decode";
 import type { Op } from "../studio/arrangement";
@@ -1226,6 +1228,32 @@ export class AudioEngine {
    * that was "unavailable" may be extractable now). Readiness never gates the song clock: an unbaked
    * block is silent until this lands.
    */
+  /**
+   * EXPORT the song as a WAV file (operator ruling 18bde40f). Bakes everything first, from wherever this
+   * board can get each track (studio/acquire.ts), then renders OFFLINE with the same per-hit math as
+   * live playback (studio/render.ts). Refuses — naming the sources — rather than drop a block it could
+   * not bake. A local action: each person exports their own file of the shared song.
+   */
+  async exportSong(): Promise<{ ok: true; wav: Blob; seconds: number } | { ok: false; missing: SourceRef[] }> {
+    const sources = this.studio.sources;
+    await Promise.all(sources.map(async (src) => this.bakeKeys.set(JSON.stringify(src), await this.baker.keyOf(src))));
+    await this.baker.warm(sources); // also re-admits from the store anything evicted from memory
+    const voiceOf = (src: SourceRef) => {
+      const k = this.bakeKeys.get(JSON.stringify(src));
+      return typeof k === "string" ? this.baker.voice(k) : null;
+    };
+    const r = await renderSong({
+      blocks: this.studio.blocks,
+      clock: this.studio.clock,
+      bpm: this.studio.bpm,
+      voiceOf,
+      sampleRate: this.ctx.sampleRate,
+      tailSec: 1,
+      makeContext: (ch, len, sr) => new OfflineAudioContext(ch, len, sr),
+    });
+    return r.ok ? { ok: true, wav: bufferToWav(r.buffer), seconds: r.seconds } : r;
+  }
+
   warmStudio(): void {
     const sources = this.studio.sources;
     for (const src of sources) {

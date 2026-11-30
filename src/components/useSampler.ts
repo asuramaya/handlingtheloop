@@ -18,6 +18,7 @@ import {
   type SampleDto,
 } from "@htl/media";
 import type { Me } from "@htl/account";
+import type { Division } from "@htl/clock/noteRepeat";
 import type { GlobalPadSnapshot, PadsSnapshot, RegionPadSnapshot } from "@htl/state/session";
 
 // The sampler's state engine. The 24 pads split into one GLOBAL bank + two per-deck
@@ -78,6 +79,7 @@ interface GlobalPad {
 }
 type GlobalMeta = Record<string, { mode: SampleMode; gain: number; pitch?: number }>;
 // Varispeed playback-rate factor for a semitone pitch offset (one source → any note).
+const NOOP = (): void => {};
 const pitchRate = (semitones: number | undefined) => 2 ** ((semitones ?? 0) / 12);
 
 export interface SamplerPad {
@@ -309,12 +311,13 @@ export function useSampler(
   // sampling work with stems on. `id` is the region's deck (also its route). Bails only when there's
   // no local PCM at all (a pure remote-display deck mirroring a host).
   const playRegion = useCallback(
-    (pad: number, id: DeckId, r: { start: number; end: number; mode: SampleMode; gain: number; stems?: StemName[]; stem?: StemName }, rate: number) => {
+    (pad: number, id: DeckId, r: { start: number; end: number; mode: SampleMode; gain: number; stems?: StemName[]; stem?: StemName }, rate: number, when?: number): (() => void) => {
       const d = engine.deck(id);
       const vid = id === "A" ? loaded.A : loaded.B;
-      const opts = { route: id, mode: r.mode, gain: r.gain, rate };
+      // `when` = ctx time to start at (a note-repeat hit); absent = now, exactly as before.
+      const opts = { route: id, mode: r.mode, gain: r.gain, rate, ...(when !== undefined ? { when } : {}) };
       const stems = regionStems(r); // the chopped subset, or undefined = full mix
-      if (!vid) return;
+      if (!vid) return NOOP;
       // ★ ASK THE DECK FOR THE PCM; DO NOT REACH THROUGH ITS MEMORY POLICY. This used to read
       // `d.buffer` and fall back to `d.extractRegion` behind an `ownStems` guard — but ownStems
       // answers "was this track separated", not "can I get PCM", and it only LOOKED right because
@@ -323,17 +326,23 @@ export function useSampler(
       // owns the resident-vs-worklet choice, which is the deck's business, not the sampler's.
       const key = `${vid}:${r.start.toFixed(3)}:${r.end.toFixed(3)}:${stems?.join("+") ?? "mix"}`;
       const cached = regionBufCache.current.get(key);
-      if (cached) {
-        engine.sampler.play(pad, { buffer: cached, offset: 0, duration: cached.duration, ...opts });
-        return;
-      }
+      if (cached) return engine.sampler.play(pad, { buffer: cached, offset: 0, duration: cached.duration, ...opts });
+      // Async path: the PCM arrives later. A canceller must still work before it does (a released
+      // repeat withdraws hits it queued), so it marks the request dead and stops the voice if started.
+      let dead = false;
+      let stopVoice: (() => void) | null = null;
       void d.regionPcm(r.start, r.end, stems).then((got) => {
-        if (!got) return;
+        if (!got || dead) return;
         // Cache only a PRIVATE copy. A shared slice of a live deck buffer is already free to take,
         // and holding one would pin a buffer the memory pager is trying to release.
         if (!got.shared) regionBufCache.current.set(key, got.buffer);
-        engine.sampler.play(pad, { buffer: got.buffer, offset: got.offset, duration: got.duration, ...opts });
+        // Past `when` already? Sampler.play plays a past `when` NOW — late, never dropped.
+        stopVoice = engine.sampler.play(pad, { buffer: got.buffer, offset: got.offset, duration: got.duration, ...opts });
       });
+      return () => {
+        dead = true;
+        stopVoice?.();
+      };
     },
     [engine, loaded.A, loaded.B],
   );
@@ -383,6 +392,44 @@ export function useSampler(
     },
     [engine, pads, emit],
   );
+
+  // ── NOTE REPEAT (held pads, on their OWN deck's grid — ruling 3efa87e3) ──────────────────────────
+  // The engine owns the timing (engine.pads, fed by its sync tick); this hook owns what a pad SOUNDS
+  // like, so it binds the voice. Only deck-REGION pads repeat: a region belongs to a deck and that
+  // deck's grid is its clock. A global pad has no deck, hence no grid — it is not offered repeat.
+  // ★ LOCAL ONLY for now: repeat hits are not emitted to the room. The right wire form is hold/release
+  // as control intents, with each board running its own performer off its own copy of the deck clock
+  // (§6 — the document is control data), not one trigger per hit arriving a network-trip late.
+  useEffect(() => {
+    const voice = (i: number, when: number): (() => void) | void => {
+      if (routeOf(i) === "master") return;
+      const id = regionDeck(i);
+      const vid = id === "A" ? loaded.A : loaded.B;
+      const r = vid ? regions[vid]?.[regionSlot(i)] : null;
+      if (!r) return;
+      return playRegion(i, id, r, engine.deck(id).rate * pitchRate(r.pitch), when > 0 ? when : undefined);
+    };
+    engine.padVoice = voice;
+    return () => {
+      if (engine.padVoice === voice) engine.padVoice = null;
+    };
+  }, [engine, regions, loaded.A, loaded.B, playRegion]);
+
+  /** Start note repeat on a held region pad. False if the pad cannot repeat (global, or empty). */
+  const holdRepeat = useCallback(
+    (i: number, division: Division, swing = 50): boolean => {
+      if (routeOf(i) === "master") return false;
+      const id = regionDeck(i);
+      const vid = id === "A" ? loaded.A : loaded.B;
+      if (!vid || !regions[vid]?.[regionSlot(i)]) return false;
+      engine.resume();
+      engine.pushPadClocks(); // the deck's clock as of THIS press, not up to one sync tick old
+      engine.pads.hold(i, id, division, swing);
+      return true;
+    },
+    [engine, regions, loaded.A, loaded.B],
+  );
+  const releaseRepeat = useCallback((i: number) => engine.pads.release(i), [engine]);
 
   // Region voices "ride the deck tempo" (the trigger rate = d.rate · pitchRate). But that rate was
   // captured ONCE at trigger, so a held loop/gate region drifted out of sync when the deck tempo
@@ -803,7 +850,7 @@ export function useSampler(
   );
   applyRemoteRef.current = applyRemote;
 
-  return { pads, error, clearError: () => setError(null), trigger, release, stop, applyRemote, snapshotPads, applyPadsSnapshot, assignRegion, assignFile, captureToGlobal, clearPad, setMode, setGain, setStems, setPitch };
+  return { pads, error, clearError: () => setError(null), trigger, release, stop, holdRepeat, releaseRepeat, applyRemote, snapshotPads, applyPadsSnapshot, assignRegion, assignFile, captureToGlobal, clearPad, setMode, setGain, setStems, setPitch };
 }
 
 export type SamplerApi = ReturnType<typeof useSampler>;

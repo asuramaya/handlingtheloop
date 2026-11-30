@@ -18,7 +18,7 @@
 // Pure. Grid times and the playhead are in TRACK seconds; `rate` is the deck's effective speed
 // (1 = original tempo).
 
-import { MAX_BPM, MIN_BPM, PPQ, type SongClockState } from "./songClock";
+import { MAX_BPM, MIN_BPM, PPQ, type SongClockState, serverMsAtTick, tickAt } from "./songClock";
 
 /** The parts of analysis/analyze.ts's Beatgrid this needs (structural, so no analysis import). */
 export interface GridLike {
@@ -80,4 +80,29 @@ export function deckClock(g: GridLike, d: DeckSnapshot, nowServerMs: number): So
     playing: d.playing,
     anchor: { serverMs: nowServerMs, tick: (beat - downbeat) * PPQ },
   };
+}
+
+/**
+ * Did the deck's clock MOVE between two pushes, enough to re-plan? Compared by where each state puts
+ * the music over the next `horizonMs` from `atMs` (now and at the horizon), in milliseconds. A new
+ * snapshot every sync tick never extrapolates EXACTLY like the last one (position() is recomputed, the
+ * phase-lock trims the rate in tiny steps), so exact equality would reset the scheduler — and cancel and
+ * re-voice its queued hits — on nearly every tick. Under `tolMs` at both ends, the old plan stands.
+ *
+ * A seek, a loop wrap, a tempo move, play/stop, a new bar length or a new grid shows up as a move.
+ */
+export function clockMoved(prev: SongClockState | null, next: SongClockState | null, atMs: number, horizonMs = 250, tolMs = 1): boolean {
+  if (!prev || !next) return prev !== next;
+  if (prev.playing !== next.playing) return true;
+  if (prev.timeSig.num !== next.timeSig.num || prev.timeSig.den !== next.timeSig.den) return true;
+  // Stopped: nothing is scheduled off a stopped clock; only where it is parked matters.
+  if (!next.playing) return Math.abs(prev.anchor.tick - next.anchor.tick) > 1e-6;
+  for (const t of [atMs, atMs + horizonMs]) {
+    // The same musical tick, read through each clock: how far apart in time do they put it?
+    const tick = tickAt(next, t);
+    const a = serverMsAtTick(prev, tick);
+    const b = serverMsAtTick(next, tick);
+    if (a === null || b === null || Math.abs(a - b) > tolMs) return true;
+  }
+  return false;
 }

@@ -21,6 +21,10 @@ import { hw } from "./hwPress";
 import { VIEW_BOARD_ID } from "../App/listenerFocus";
 import { isBent, useLiveRate } from "./useLiveRate";
 import { harmonicDistance } from "@htl/analysis";
+import type { Division } from "@htl/clock/noteRepeat";
+
+const REPEAT_DIVS = ["1/4", "1/8", "1/16", "1/32"] as const;
+type RepeatStraight = (typeof REPEAT_DIVS)[number];
 
 // Per-stem cells (under the PITCH foot). Each is a level knob AND the mute toggle:
 // tap = mute / unmute, scroll/drag = level. `kbd` is the global keyboard hint.
@@ -252,6 +256,10 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
   };
   // Press a LOCAL sample pad: empty (track loaded) → grab a region; filled → trigger (gate =
   // hold, loop = toggle, one-shot = retrigger). Mirrors the global strip's pad behaviour.
+  // NOTE REPEAT (MPC-style): pick a division and a HELD pad repeats on THIS deck's grid until
+  // released (ruling 3efa87e3). null = off, pads play as before. Local to this board for now.
+  const [repeatDiv, setRepeatDiv] = useState<RepeatStraight | null>(null);
+  const [repeatTriplet, setRepeatTriplet] = useState(false);
   const smpDown = (pad: SamplerPad) => {
     if (locked) return; // watch-only: see the lock note above changePadMode
     if (!sampler) return;
@@ -260,12 +268,14 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
       return;
     }
     if (shift) { sampler.clearPad(pad.index); refresh(); return; } // SHIFT on a filled pad = clear it
+    if (repeatDiv && sampler.holdRepeat(pad.index, (repeatTriplet ? `${repeatDiv}T` : repeatDiv) as Division)) { refresh(); return; }
     if (pad.mode === "loop" || pad.mode === "bounce") pad.playing ? sampler.stop(pad.index) : sampler.trigger(pad.index);
     else sampler.trigger(pad.index);
     refresh();
   };
   const smpUp = (pad: SamplerPad) => {
     if (locked) return; // watch-only: see the lock note above changePadMode
+    sampler?.releaseRepeat(pad.index); // no-op unless this pad is repeating
     if (sampler && pad.mode === "gate") { sampler.release(pad.index); refresh(); }
   };
   // Touch long-press on a sample pad opens its config menu — the right-click equivalent, which was
@@ -592,6 +602,24 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
 
         {/* SMP — the deck's LOCAL sample pads: 8 slices you grabbed from THIS track, routed through
             its channel. Empty = ＋ (slice the active loop / 4 bars); filled = tap to play. */}
+        {/* NOTE REPEAT row: a division arms repeat (tap it again = off); T = triplets. */}
+        {deck.padMode === "sampler" && sampler && (
+        <div className="pad-mode repeat-row">
+          {REPEAT_DIVS.map((d) => (
+            <button
+              key={d}
+              className={repeatDiv === d ? "on" : ""}
+              title={`Note repeat ${d}${repeatTriplet ? "T" : ""} — hold a pad to repeat it on deck ${id}'s grid`}
+              onClick={() => { if (locked) return; setRepeatDiv(repeatDiv === d ? null : d); }}
+            >
+              {d}
+            </button>
+          ))}
+          <button className={repeatTriplet ? "on" : ""} title="Triplet divisions" onClick={() => { if (locked) return; setRepeatTriplet(!repeatTriplet); }}>
+            T
+          </button>
+        </div>
+        )}
         {deck.padMode === "sampler" && sampler && (
         <div className="hotcues smp-bank">
           {smpPads.map((pad, i) => (

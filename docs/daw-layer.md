@@ -597,6 +597,29 @@ operator's call because it decides what "on the beat" means when two decks disag
 Stage 2 of §7 — blocks own their source, plus materialization. That is the next
 structural piece, and it is where the phone becomes real.
 
+**Built (2026-11-30), `src/htl/studio/`, no UI yet:**
+- `source.ts` — `SourceRef {videoId, start, end, stems?}`: what a block *owns*.
+  `fromRegion()` pins a region pad's slice (incl. the legacy single-`stem` field).
+  `normalizeSource()` gives one form per meaning (stem order, duplicates, all-four = full
+  mix, µs rounding). `bakeKey()` is a SHA-256 content address over the source, the bake
+  format and `ENGINE_VERSION` — an engine change invalidates every bake (§6 I6).
+- `block.ts` — `Block {id, lane, startTick, lengthTicks, loopTicks?, source}`;
+  `blockEvents()` expands loop repeats into scheduler events with stable per-(block, tick)
+  ids, clips the last repeat to the block, and tiles windows exactly.
+- `bake.ts` — `Baker`: warms sources **one track at a time** (acquire once, extract every
+  region, release), so peak memory is one source plus bakes. `voice()` is **synchronous
+  and returns null when not ready** — the timeline never waits (§6 I4). What this device
+  cannot produce is *locally* `unavailable` (§6 I5). A `shared` live-deck slice is
+  **copied** before it is kept, so a bake never pins memory the pager is freeing
+  (971d5eb2's family). Memory is LRU-budgeted; evicted voices stay in the store.
+- `bakeStore.ts` — the production store: audioCache's hardened stem store under `bake:`
+  keys (no schema change; cannot collide with `${videoId}:${modelId}` stem keys).
+
+**v1 limit, by design:** a bake is the raw extracted region; tempo is applied at play
+time by `playbackRate`, the way region pads already tempo-sync (pitch moves with tempo).
+Key-preserving warp is a later bake *format*, and `BAKE_FORMAT` in the key means turning
+it on re-bakes cleanly instead of mixing old and new audio.
+
 ### What to resist
 Building the arrangement UI first. It is the fun part and the part that will be rewritten
 once the clock exists. Nothing above needs a timeline view, and three of the four steps

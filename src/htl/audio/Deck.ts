@@ -126,6 +126,7 @@ import { GateFx } from "./GateFx";
 import { NoiseFx } from "./NoiseFx";
 import { RING_BEND, stepBend } from "./bendPhysics";
 import { nextFollowRate } from "./followClock";
+import { NO_PUSH, pushTempoGrid, type PushMemo } from "./tempoPush";
 
 // A single deck: source -> EQ3 -> trim gain -> output (into the crossfader).
 //
@@ -1645,6 +1646,17 @@ export class Deck {
     const { start, length } = barAnchor(g, pos);
     if (!(length > 0)) return null;
     return { at: this.ctx.currentTime + (start - pos) / rate, bar: length / rate };
+  }
+
+  private tempoPushMemo: PushMemo = NO_PUSH;
+  /**
+   * ★ PUSH tempo and bar grid to this deck's tempo-synced FX (Gate, Noise, Mod) — thread cd162078.
+   * Called by the ENGINE's sync tick, so it runs whether or not any FX panel is mounted. Before this,
+   * those devices got tempo/grid only from their viz rAF loops and ran on stale values with the panel
+   * closed. Pushes only on change (tempoPush.ts). docs/daw-layer.md §3.0: the clock pushes, nothing pulls.
+   */
+  pushTempoGrid(): void {
+    this.tempoPushMemo = pushTempoGrid(this.rack.allDevices, this.effectiveBpm, this.barGridCtx(), this.tempoPushMemo);
   }
 
   // --- follower visual clock ---

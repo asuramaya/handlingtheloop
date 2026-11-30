@@ -107,7 +107,7 @@ const W_BOT = warp(DB_MIN);
 // way into this device (the EQ alone adds 12), so the curve really does continue; the plot now
 // shows that much of it. The threshold still stops at 0 dB, where the brighter grid line is, with
 // 6 dB of line beyond it at every setting, so the ratio's handle is always there.
-const PLOT_MAX = 6;
+export const PLOT_MAX = 6;
 const GRID_DB = [0, -6, -12, -18, -24, -36, -60];
 const LABEL_DB = [0, -12, -24, -60];
 
@@ -173,7 +173,7 @@ type Target = "bend" | "kneeL" | "kneeR" | "ratio" | "makeup" | "auto" | "sc";
 // and the detector's band in the head are all this colour. The bottom meter then shows the level
 // of the signal DOING the triggering, so "is it getting anything, and is it over the threshold"
 // is something you can see.
-const SC_COLOR = "#4ad0ff";
+export const SC_COLOR = "#4ad0ff";
 
 function geometry(w: number, h: number, cp: CurveParams, manualMakeup: number) {
   const PAD = padOf(w);

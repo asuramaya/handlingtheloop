@@ -1,13 +1,14 @@
 import { useEffect, useRef } from "react";
 import { watchBox } from "./canvasBox";
-import { curveParamsOf, transfer } from "./CompViz";
+import { curveParamsOf, transfer, SC_COLOR, PLOT_MAX } from "./CompViz";
 import type { Deck, CompFx } from "@htl/audio";
 
 // LOOKAHEAD · ATTACK · RELEASE — what one hit does to the gain, drawn as the gain itself: a line
 // at 0 dB along the top that DIPS when the hit comes and climbs back after it. What you see is
 // what the compressor does: across is time, down is dB of gain reduction.
 //
-//   ACROSS — THREE EQUAL SECTIONS, one per handle, each with its own time ruler (operator,
+//   ACROSS — THREE SECTIONS, one per handle (a fifth, two fifths, two fifths; see ROUND 2), each
+//   with its own time ruler (operator,
 //   2026-11-30: "make attack, release, and lookahead evenly distributed along the horizontal axis
 //   so they are not crammed. relese is not even accesible as is"). On one ruler from 20 µs to 3 s
 //   the three handles shared the width by their times and were often a few px apart. The sections
@@ -22,10 +23,22 @@ import type { Deck, CompFx } from "@htl/audio";
 //   DOWN — DECIBELS (operator, same day: "the vertical axis is completely useless", then, of three
 //   columns that used it for the times and lost the curve: "vertical is now used but horizontal is
 //   missed opportunity, the wysiwyg magic of it is lost"). The dip is as deep as the curve beside
-//   this box pulls a full-scale hit down (threshold, ratio, knee), on a 0 … 24 dB scale, so turning
+//   this box pulls its loudest hit (+6 dB) down (threshold, ratio, knee), on a 0 … 24 dB scale, so turning
 //   the threshold or ratio deepens it. The reduction happening NOW fills the dip from the top.
 //
 // The SAME picture on a phone, where the box is a strip under the curve (fx.css).
+//
+// ★ ROUND 2 (operator, 2026-11-30, of this picture: "this is nicer, what else can we improve
+// here?", then "try it" to three of the answers):
+//   • EACH MODE HAS ITS OWN SHAPE (SHAPES below), because they behave differently and the picture
+//     should change when the mode does: GLUE eases down and back; FET grabs almost at once and
+//     lets go fast at first; OPTO falls softly and comes back in two stages, quick then a crawl;
+//     LIMIT is a wall down and a smooth climb.
+//   • THE DIP WEARS THE SIDECHAIN'S COLOUR while the detector listens to something other than
+//     this deck (the SC tab, the meters and the head's band already do): what triggers it, and
+//     what it does, in one colour.
+//   • LOOKAHEAD GETS A FIFTH OF THE WIDTH, not a third: it is usually off, and then its section
+//     is a flat line. Attack and release split the rest, two fifths each.
 //
 // What a mode decides by itself is drawn, not offered (compWorklet.ts): OPTO's attack is fixed at
 // 10 ms (the dip is drawn there, with no dot). FET caps the attack at 0.8 ms; LIMIT caps it at
@@ -80,8 +93,24 @@ function liveRange(mode: number, auto: boolean): Live {
 const fmtAtk = (a: number) => (a < 1 ? `${(a * 1000).toFixed(0)} µs` : `${a.toFixed(1)} ms`);
 const fmtRel = (r: number) => (r >= 1000 ? `${(r / 1000).toFixed(2)} s` : `${r.toFixed(0)} ms`);
 
+// The gain through one hit, PER MODE. `fall(u)`: how much of the dip is done, u = 0 … 1 from the
+// hit to the attack dot. `climb(u)`: how much of the dip is left, u = 0 … 1 from the hit's end to
+// the release dot. Both meet their handles exactly (fall(1) = 1, climb(0) = 1, climb(1) = 0).
+const SHAPES: { fall: (u: number) => number; climb: (u: number) => number }[] = [
+  // GLUE — eases down, eases back
+  { fall: (u) => Math.sin((u * Math.PI) / 2), climb: (u) => Math.cos((u * Math.PI) / 2) },
+  // FET — grabs: most of the dip at once; lets go fast at first
+  { fall: (u) => 1 - (1 - u) ** 4, climb: (u) => (1 - u) ** 2.2 },
+  // OPTO — a soft fall; back in two stages, a quick 60 % and then a slow crawl
+  {
+    fall: (u) => u * u * (3 - 2 * u),
+    climb: (u) => (u < 0.28 ? 1 - 0.6 * Math.sin((u / 0.28) * (Math.PI / 2)) : 0.4 * (1 - (u - 0.28) / 0.72) ** 1.6),
+  },
+  // LIMIT — a wall down; a smooth climb
+  { fall: (u) => 1 - (1 - u) ** 10, climb: (u) => (1 - u) ** 1.4 },
+];
+
 type Grip = "look" | "atk" | "rel";
-const GRIPS: Grip[] = ["look", "atk", "rel"];
 
 let coarseMq: MediaQueryList | null | undefined;
 const isCoarse = () => {
@@ -101,14 +130,20 @@ function layout(w: number, h: number, dev: CompFx) {
   const strip = w > h * 2.2;
   const big = strip || isCoarse();
   const edge = strip ? 12 : 5;
-  const secW = (w - 2 * edge) / 3;
+  const span = w - 2 * edge;
+  // Before the hit: a fifth, as lookahead is usually off, but never under 36 px. In the desktop
+  // square a fifth is 27 px, which left 15 px of travel and put the whole section inside the
+  // diamond's own grab radius. The hit, and after it: the rest, split evenly.
+  const lookW = Math.max(span * 0.2, 36),
+    secW = (span - lookW) / 2;
   const pad = 6; // inside each section, so a handle never sits on the line between two
+  const lookRun = lookW - 6; // the lookahead's travel: from the hit to 6 px short of the box's edge
   const aX0 = edge, // before the hit
-    bX0 = edge + secW, // the hit
-    cX0 = edge + 2 * secW, // the hit's end
+    bX0 = edge + lookW, // the hit
+    cX0 = bX0 + secW, // the hit's end
     end = w - edge;
-  const lookX = (ms: number) => bX0 - (clamp(ms, 0, LOOK_MAX) / LOOK_MAX) * (secW - 2 * pad);
-  const xLook = (x: number) => clamp((bX0 - x) / (secW - 2 * pad), 0, 1) * LOOK_MAX;
+  const lookX = (ms: number) => bX0 - (clamp(ms, 0, LOOK_MAX) / LOOK_MAX) * lookRun;
+  const xLook = (x: number) => clamp((bX0 - x) / lookRun, 0, 1) * LOOK_MAX;
   const ATK_SPAN = Math.log(ATTACK_MAX / ATTACK_MIN),
     REL_SPAN = Math.log(RELEASE_MAX / RELEASE_MIN);
   const atkX = (ms: number) => bX0 + pad + (Math.log(clamp(ms, ATTACK_MIN, ATTACK_MAX) / ATTACK_MIN) / ATK_SPAN) * (secW - 2 * pad);
@@ -119,12 +154,16 @@ function layout(w: number, h: number, dev: CompFx) {
   const yTop = big ? 9 : 8,
     yBot = h - (strip ? 13 : 14);
   const yDb = (db: number) => yTop + (clamp(db, 0, DEPTH_MAX) / DEPTH_MAX) * (yBot - yTop);
-  // How far a full-scale hit is pulled down: the curve beside this box, at 0 dB in.
-  const depth = clamp(-transfer(0, curveParamsOf(dev)), 0, DEPTH_MAX);
+  // How far the LOUDEST hit the curve beside this box shows (+6 dB in, the top of its plot) is
+  // pulled down. Not a 0 dBFS hit: a limiter only takes the overshoot past its ceiling, so at 0 dB
+  // in its dip was a fraction of a dB and LIMIT drew a flat line.
+  const depth = clamp(PLOT_MAX - transfer(PLOT_MAX, curveParamsOf(dev)), 0, DEPTH_MAX);
   return {
     strip,
     big,
     live,
+    shape: SHAPES[clamp(mode, 0, 3)],
+    sc: Math.round(dev.getParam("scSrc")) > 0,
     look,
     attack,
     release,
@@ -156,7 +195,7 @@ type Lay = ReturnType<typeof layout>;
  *  is that handle's. `on`: on the handle itself (it keeps the offset it was pressed with);
  *  otherwise the handle goes to the press. */
 function pick(G: Lay, x: number, coarse: boolean): { g: Grip; on: boolean } | null {
-  const g = GRIPS[clamp(Math.floor((x - G.aX0) / G.secW), 0, 2)];
+  const g: Grip = x < G.bX0 ? "look" : x < G.cX0 ? "atk" : "rel";
   const p = G.grips[g];
   if (!p.shown) return null;
   return { g, on: Math.abs(x - p.x) <= (coarse || G.big ? 16 : 9) };
@@ -246,12 +285,12 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
         ctx.lineTo(gl, yTop);
         for (let x = gl + 1; x < bX0; x += 1) ctx.lineTo(x, yAt(atHit * Math.sin(((x - gl) / Math.max(1, bX0 - gl)) * (Math.PI / 2))));
         ctx.lineTo(bX0, yAt(atHit));
-        for (let x = bX0 + 1; x < ga; x += 1) ctx.lineTo(x, yAt(atHit + (1 - atHit) * Math.sin(((x - bX0) / Math.max(1, ga - bX0)) * (Math.PI / 2))));
+        for (let x = bX0 + 1; x < ga; x += 1) ctx.lineTo(x, yAt(atHit + (1 - atHit) * G.shape.fall((x - bX0) / Math.max(1, ga - bX0))));
         ctx.lineTo(ga, yD);
         ctx.lineTo(cX0, yD); // down for as long as the hit lasts
       };
       const climb = () => {
-        for (let x = cX0 + 1; x < gr2; x += 1) ctx.lineTo(x, yAt(Math.cos(((x - cX0) / Math.max(1, gr2 - cX0)) * (Math.PI / 2))));
+        for (let x = cX0 + 1; x < gr2; x += 1) ctx.lineTo(x, yAt(G.shape.climb((x - cX0) / Math.max(1, gr2 - cX0))));
         ctx.lineTo(gr2, yTop);
         ctx.lineTo(end, yTop);
       };
@@ -261,12 +300,14 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
       path();
       climb();
       ctx.closePath();
-      ctx.fillStyle = `color-mix(in srgb, ${accent} 14%, transparent)`;
+      // the dip wears the sidechain's colour while something else is triggering it
+      const body = G.sc ? SC_COLOR : accent;
+      ctx.fillStyle = `color-mix(in srgb, ${body} ${G.sc ? 20 : 14}%, transparent)`;
       ctx.fill();
       ctx.clip();
       const now = G.yDb(grSmooth);
       if (now > yTop + 0.5) {
-        ctx.fillStyle = `color-mix(in srgb, ${accent} 40%, transparent)`;
+        ctx.fillStyle = `color-mix(in srgb, ${body} 40%, transparent)`;
         ctx.fillRect(0, yTop, w, now - yTop);
       }
       ctx.restore();

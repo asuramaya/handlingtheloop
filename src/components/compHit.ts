@@ -47,7 +47,7 @@ export function hitInput(t: number): number {
 
 /** `gainOf(inDb)` is the static output for an input (the curve CompViz draws), so the target gain
  *  reduction is gainOf(x) - x. Passed in, so this module does not import the component. */
-export function simulateHit(gainOf: (inDb: number) => number, p: HitParams): HitDot[] {
+export function simulateHit(gainOf: (inDb: number) => number, p: HitParams, spacing = 1.25): HitDot[] {
   // compWorklet: FET caps the attack at 0.8 ms, LIMIT at 0.5; OPTO fixes it at 10.
   const atk = p.mode === 1 ? Math.min(p.attack, 0.8) : p.mode === 2 ? 10 : p.mode === 3 ? Math.min(p.attack, 0.5) : p.attack;
   const t0 = -p.look;
@@ -77,7 +77,7 @@ export function simulateHit(gainOf: (inDb: number) => number, p: HitParams): Hit
       const x = hitInput(t);
       dots.push({ inDb: x, outDb: x + env, phase: t < 0 ? "lead" : attacking ? "attack" : "release" });
       k += 1;
-      nextDot = t0 + 0.01 * 1.25 ** k; // log-spaced: the spacing is the time
+      nextDot = t0 + 0.01 * spacing ** k; // log-spaced (CompViz asks for a finer step, to draw a line)
     }
   }
   return dots;

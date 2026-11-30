@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { watchBox } from "./canvasBox";
-import { simulateHit, type HitDot } from "./compHit";
+import { simulateHit, HIT_PEAK, type HitDot } from "./compHit";
 import { COMP_MODES, type Deck, type CompFx } from "@htl/audio";
 
 // The compressor's instrument — a transfer curve you GRAB, not a row of number cells describing one.
@@ -665,30 +665,70 @@ export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, childr
       // alters the main curve next to it instead", then "always but with a different pattern or
       // texture more subtle so its obvious how they interact"). The curve says how far a level is
       // pulled down; this says how fast. A test hit (compHit.ts — the worklet's own gain computer
-      // and ballistics) is drawn as DOTS at log-spaced moments, always, faintly: where the gain
-      // moves fast they spread, where it is slow they bunch. A slow attack lifts the hit's peak
-      // above the curve; a slow release keeps the way back below it; lookahead pulls the start onto
-      // it. While a time slider is touched, the part of the path it governs lights up.
+      // and ballistics) is drawn from its PEAK on: a fine dotted line that stands up from the curve
+      // as far as the attack lets the peak through, then comes back down below it while the
+      // release still holds the gain down, with that sag shaded as a faint wake. Lookahead shortens
+      // the peak's stand. While a time slider is touched, its part of the line lights up.
+      // ★ IT USED TO BE LOOSE DOTS, from the hit's first half-millisecond on ("the feedback line on
+      // the main graph needs work, its kind of ugly"): they clumped into a column, scattered below
+      // the curve and ran up the 1:1 diagonal during the hit's rise, which says nothing about
+      // attack or release. One even line, from the peak, and one soft shape.
       {
         const mode = Math.round(dev.getParam("mode"));
         const hp = { mode, attack: dev.getParam("attack"), release: dev.getParam("release"), look: dev.getParam("lookahead"), auto: dev.getParam("auto") >= 0.5 };
         const key = JSON.stringify([hp, cp.thresh, cp.ratio, cp.knee]);
         if (key !== hitKey) {
           hitKey = key;
-          hitDots = simulateHit((x) => transfer(x, cp), hp);
+          const all = simulateHit((x) => transfer(x, cp), hp, 1.06);
+          const i0 = all.findIndex((d) => d.inDb >= HIT_PEAK - 1e-6);
+          hitDots = i0 < 0 ? [] : all.slice(i0);
         }
         const th = timeHot?.current ?? null;
-        const lit = th === "look" ? "lead" : th === "atk" ? "attack" : th === "rel" ? "release" : null;
-        const r0 = G.big ? 1.6 : 1.3;
-        for (const d of hitDots) {
-          const x = dbToX(d.inDb),
-            y = dbToY(d.outDb);
-          if (x < G.L - 1 || x > G.R + 1 || y < G.T - 1 || y > G.B + 1) continue;
-          const on = lit !== null && d.phase === lit;
+        // lookahead acts on the same stretch the attack does: how far the peak stands up
+        const lit = th === "look" || th === "atk" ? "attack" : th === "rel" ? "release" : null;
+        const pts = hitDots.map((d) => ({ x: dbToX(d.inDb), y: dbToY(d.outDb), ph: d.phase === "release" ? "release" : "attack" }));
+        if (pts.length > 1) {
+          ctx.save();
           ctx.beginPath();
-          ctx.arc(x, y, on ? r0 + 0.8 : r0, 0, Math.PI * 2);
-          ctx.fillStyle = on ? "rgba(255,255,255,0.95)" : lit ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.38)";
-          ctx.fill();
+          ctx.rect(G.L, G.T, G.R - G.L, G.B - G.T);
+          ctx.clip();
+          // the wake: between the curve and the hit's way back, where it runs below the curve
+          const rel = pts.filter((q) => q.ph === "release");
+          if (rel.length > 1) {
+            ctx.beginPath();
+            ctx.moveTo(rel[0].x, rel[0].y);
+            for (const q of rel) ctx.lineTo(q.x, Math.max(q.y, G.onCurve(q.x)));
+            for (let k = rel.length - 1; k >= 0; k--) ctx.lineTo(rel[k].x, G.onCurve(rel[k].x));
+            ctx.closePath();
+            ctx.fillStyle = `color-mix(in srgb, ${accent} ${lit === "release" ? 16 : lit ? 4 : 8}%, transparent)`;
+            ctx.fill();
+          }
+          // the line, a stretch at a time, so the touched one can be lit
+          ctx.lineCap = "round";
+          ctx.lineJoin = "round";
+          ctx.setLineDash([0.01, G.big ? 4 : 3.5]);
+          for (const ph of ["attack", "release"]) {
+            const on = lit === ph;
+            ctx.beginPath();
+            let open = false;
+            for (let k = 0; k < pts.length; k++) {
+              const q = pts[k];
+              const mine = q.ph === ph || (k > 0 && pts[k - 1].ph === ph); // includes the joining point
+              if (!mine) {
+                open = false;
+                continue;
+              }
+              if (!open) ctx.moveTo(q.x, q.y);
+              else ctx.lineTo(q.x, q.y);
+              open = true;
+            }
+            ctx.strokeStyle = on ? "rgba(255,255,255,0.95)" : lit ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.5)";
+            ctx.lineWidth = (G.big ? 2 : 1.7) + (on ? 0.6 : 0);
+            ctx.stroke();
+          }
+          ctx.setLineDash([]);
+          ctx.lineCap = "butt";
+          ctx.restore();
         }
       }
 

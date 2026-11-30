@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { watchBox } from "./canvasBox";
+import { simulateHit, type HitDot } from "./compHit";
 import { COMP_MODES, type Deck, type CompFx } from "@htl/audio";
 
 // The compressor's instrument — a transfer curve you GRAB, not a row of number cells describing one.
@@ -50,6 +51,7 @@ interface CompVizProps {
   set: (param: string, value: number) => void;
   setHot: (v: string | null) => void; // names the control under the pointer — see CompHead
   left?: ReactNode; // the time section and the SC/AUTO switches, rendered before the canvas
+  timeHot?: { current: string | null }; // which time slider is touched ("look" | "atk" | "rel") — lights its part of the hit
   children?: ReactNode;
 }
 
@@ -370,7 +372,7 @@ export function drawScGlyph(ctx: CanvasRenderingContext2D, src: number, x: numbe
   ctx.restore();
 }
 
-export function CompViz({ deck, slot, accent, set, setHot, left, children }: CompVizProps) {
+export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, children }: CompVizProps) {
   const mainRef = useRef<HTMLCanvasElement>(null);
   const drag = useRef<DragState | null>(null);
   const lastTap = useRef(0); // double-tap / double-click reset — see onDown
@@ -386,6 +388,9 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     if (!canvas || !dev0) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+    // The test hit's path (compHit), recomputed only when something it depends on changes.
+    let hitKey = "";
+    let hitDots: HitDot[] = [];
 
     // Only the device's OWN input needs tapping — the worklet's real gainReduction already
     // reflects whatever the sidechain (filtered, external or not) actually did. Approximating
@@ -652,6 +657,37 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
           ctx.beginPath();
           ctx.arc(d0.at, G.onCurve(d0.at), 3.5, 0, Math.PI * 2);
           ctx.fillStyle = "#fff";
+          ctx.fill();
+        }
+      }
+
+      // ── ONE HIT'S PATH ACROSS THE CURVE: what the TIMES do (operator, 2026-11-30: "what if it
+      // alters the main curve next to it instead", then "always but with a different pattern or
+      // texture more subtle so its obvious how they interact"). The curve says how far a level is
+      // pulled down; this says how fast. A test hit (compHit.ts — the worklet's own gain computer
+      // and ballistics) is drawn as DOTS at log-spaced moments, always, faintly: where the gain
+      // moves fast they spread, where it is slow they bunch. A slow attack lifts the hit's peak
+      // above the curve; a slow release keeps the way back below it; lookahead pulls the start onto
+      // it. While a time slider is touched, the part of the path it governs lights up.
+      {
+        const mode = Math.round(dev.getParam("mode"));
+        const hp = { mode, attack: dev.getParam("attack"), release: dev.getParam("release"), look: dev.getParam("lookahead"), auto: dev.getParam("auto") >= 0.5 };
+        const key = JSON.stringify([hp, cp.thresh, cp.ratio, cp.knee]);
+        if (key !== hitKey) {
+          hitKey = key;
+          hitDots = simulateHit((x) => transfer(x, cp), hp);
+        }
+        const th = timeHot?.current ?? null;
+        const lit = th === "look" ? "lead" : th === "atk" ? "attack" : th === "rel" ? "release" : null;
+        const r0 = G.big ? 1.6 : 1.3;
+        for (const d of hitDots) {
+          const x = dbToX(d.inDb),
+            y = dbToY(d.outDb);
+          if (x < G.L - 1 || x > G.R + 1 || y < G.T - 1 || y > G.B + 1) continue;
+          const on = lit !== null && d.phase === lit;
+          ctx.beginPath();
+          ctx.arc(x, y, on ? r0 + 0.8 : r0, 0, Math.PI * 2);
+          ctx.fillStyle = on ? "rgba(255,255,255,0.95)" : lit ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.38)";
           ctx.fill();
         }
       }

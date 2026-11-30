@@ -6,6 +6,9 @@ import { trace, event } from "../debug/trace";
 import { Deck, type SyncRole, type StretchEngineConfig } from "./Deck";
 import { cachedBytes } from "./trackCache";
 import { Sampler } from "./Sampler";
+import { PadPerformer } from "../studio/padPerformer";
+import { clockMoved } from "../clock/deckClock";
+import type { SongClockState } from "../clock/songClock";
 import { MicInput, type MicRoute } from "./MicInput";
 import { Recorder, type RecordSource, type Take } from "./Recorder";
 import { SCRATCH_WORKLET_SRC } from "./scratchWorklet";
@@ -79,6 +82,17 @@ export class AudioEngine {
   // (EQ/filter/fader/crossfader apply), global pads to master (cut through), B-region
   // pads into deck B's channel. Built after the decks so their channel inputs exist.
   readonly sampler: Sampler;
+  /**
+   * Held-pad NOTE REPEAT, timed on each pad's OWN deck grid (ruling 3efa87e3). Engine-owned so the
+   * clocks it runs on are pushed from the engine's sync tick, never pulled from a mounted component
+   * (§3.0, the cd162078 lesson). Time base = audio-context ms (see Deck.padClock). It knows pads only
+   * by number: `padVoice` — set by the sampler hook, which owns buffers and regions — makes the sound.
+   */
+  readonly pads: PadPerformer;
+  /** Sound `pad` at ctx time `when` (0 = now). Null until the sampler hook binds it. */
+  padVoice: ((pad: number, when: number) => (() => void) | void) | null = null;
+  private padClockA: SongClockState | null = null;
+  private padClockB: SongClockState | null = null;
 
   private readonly xfadeA: GainNode;
   private readonly xfadeB: GainNode;
@@ -194,6 +208,11 @@ export class AudioEngine {
     // Sampler routes: region pads inject at each deck's channel INJECT node (→ the master chain →
     // fader → crossfader); global pads at master (pre-limiter, post-crossfade).
     this.sampler = new Sampler(this.ctx, { A: this.deckA.rack.inject, master: this.master, B: this.deckB.rack.inject });
+    this.pads = new PadPerformer({
+      nowServerMs: () => this.ctx.currentTime * 1000,
+      toCtxTime: (ms) => ms / 1000,
+      playPad: (pad, when) => this.padVoice?.(pad, when),
+    });
     // Cue bus: both decks' pre-fader sends mix into cueMaster (unity). Its downstream
     // (the second device sink) is built on demand in setCueSinkId — until then this is
     // a dangling sub-mix with no output, so it costs nothing and makes no sound.
@@ -246,6 +265,7 @@ export class AudioEngine {
         // on change. The viz components are readers now.
         this.deckA.pushTempoGrid();
         this.deckB.pushTempoGrid();
+        this.pushPadClocks();
       }, AudioEngine.SYNC_TICK_MS);
     }
 
@@ -1049,9 +1069,30 @@ export class AudioEngine {
   /** Stop the engine's background timers (the sync phase-lock poll). For teardown /
    *  hot-reload so the interval doesn't leak. */
   dispose(): void {
+    this.pads.dispose();
     if (this.syncCorrectTimer != null) {
       clearInterval(this.syncCorrectTimer);
       this.syncCorrectTimer = null;
+    }
+  }
+
+  /**
+   * Hand each deck's pad clock to the performer — only when it MOVED (clockMoved: a seek, loop wrap,
+   * tempo move, play/stop, a new beat length). Every push re-plans that deck's queued repeats, so
+   * pushing an unchanged clock each tick would cancel and re-voice hits for nothing. Called from the
+   * sync tick; public so a deck event (seek, play) can push at once instead of within 80 ms.
+   */
+  pushPadClocks(): void {
+    const now = this.ctx.currentTime * 1000;
+    const a = this.deckA.padClock();
+    if (clockMoved(this.padClockA, a, now)) {
+      this.padClockA = a;
+      this.pads.setDeckClock("A", a);
+    }
+    const b = this.deckB.padClock();
+    if (clockMoved(this.padClockB, b, now)) {
+      this.padClockB = b;
+      this.pads.setDeckClock("B", b);
     }
   }
 

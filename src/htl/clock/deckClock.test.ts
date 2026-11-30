@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { beatAt, deckClock, type GridLike } from "./deckClock";
+import { beatAt, clockMoved, deckClock, type GridLike } from "./deckClock";
 import { launchTick, repeatTicks } from "./noteRepeat";
 import { PPQ, bpmAt, positionAt, serverMsAtTick, tickAt } from "./songClock";
 
@@ -73,5 +73,35 @@ describe("deckClock — pads anchor to their own deck's grid (operator ruling 3e
 
   it("extreme rates clamp to the clock's legal tempo range instead of throwing", () => {
     expect(bpmAt(deckClock(constant120, { trackSec: 1, rate: 50, playing: true }, NOW)!, 0)).toBe(400);
+  });
+});
+
+describe("clockMoved — when a re-pushed deck clock is worth re-planning", () => {
+  const at = (trackSec: number, rate = 1, playing = true, now = NOW) => deckClock(constant120, { trackSec, rate, playing }, now);
+
+  it("the SAME music re-snapshotted one sync tick later is NOT a move", () => {
+    // 80 ms later the playhead has advanced 80 ms: a new anchor, the same clock.
+    expect(clockMoved(at(10), at(10.08, 1, true, NOW + 80), NOW + 80)).toBe(false);
+  });
+  it("a phase-lock trim's micro drift stays under tolerance (no cancel/re-voice every tick)", () => {
+    expect(clockMoved(at(10), at(10.08 + 2e-7, 1 + 1e-6, true, NOW + 80), NOW + 80)).toBe(false);
+  });
+  it("a seek, a loop wrap or a tempo move IS a move", () => {
+    expect(clockMoved(at(10), at(20, 1, true, NOW + 80), NOW + 80)).toBe(true); // seek
+    expect(clockMoved(at(10), at(10.08 - 2, 1, true, NOW + 80), NOW + 80)).toBe(true); // loop wrap back 2 s
+    expect(clockMoved(at(10), at(10.08, 1.02, true, NOW + 80), NOW + 80)).toBe(true); // +2% tempo
+  });
+  it("a small tempo move shows up over the horizon even when 'now' still matches", () => {
+    // +0.08% is ~0.2 ms apart 250 ms out (under tolerance); +1% is ~2.5 ms (a move).
+    expect(clockMoved(at(10), at(10.08, 1.0008, true, NOW + 80), NOW + 80)).toBe(false);
+    expect(clockMoved(at(10), at(10.08, 1.01, true, NOW + 80), NOW + 80)).toBe(true);
+  });
+  it("play/stop and grid appearing/vanishing are moves; two stops at one spot are not", () => {
+    expect(clockMoved(at(10), at(10, 1, false), NOW)).toBe(true);
+    expect(clockMoved(null, at(10), NOW)).toBe(true);
+    expect(clockMoved(at(10), null, NOW)).toBe(true);
+    expect(clockMoved(null, null, NOW)).toBe(false);
+    expect(clockMoved(at(10, 1, false), at(10, 1, false, NOW + 80), NOW + 80)).toBe(false);
+    expect(clockMoved(at(10, 1, false), at(12, 1, false, NOW + 80), NOW + 80)).toBe(true);
   });
 });

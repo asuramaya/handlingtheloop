@@ -587,11 +587,32 @@ needs a running clock in DJ mode (see below).
 Acceptance: on glass. Note repeat at 1/16 with swing at 58% produces visibly alternating
 intervals in a capture; a loop pad pressed just after a bar line starts in phase.
 
-**Open design question for wiring:** in DJ mode there is no arrangement, so *which clock
-do live pads follow?* The natural answer is the **deck's own beatgrid** — a pad sliced
-from deck A repeats on deck A's grid, a global pad on the sync master's — via a SongClock
-state derived from that deck's tempo and phase. Reasonable as a default; it is the
-operator's call because it decides what "on the beat" means when two decks disagree.
+**Settled (operator, 2026-11-30, decision 3efa87e3):** in DJ mode a pad follows **its
+own deck's grid**. Built: `deckClock.ts` turns a deck's beatgrid, playhead and rate into
+a SongClock state; `padPerformer.ts` runs one LIVE-tier scheduler per deck.
+
+**Wired (2026-11-30):**
+- `Deck.padClock()` — the deck's clock on an **audio-context-ms time base**. `position()`
+  is defined on `ctx.currentTime` and a pad is scheduled on `ctx.currentTime`, so both share
+  one clock and one output latency. Routing through `getOutputTimestamp` would have shifted
+  every pad by the output latency against the deck it locks to.
+- `AudioEngine.pads` (a `PadPerformer`) — fed from the existing 80 ms sync tick by
+  `pushPadClocks()`, which pushes **only when the clock moved** (`clockMoved`: compares
+  where each state puts the music now and 250 ms out, 1 ms tolerance). Each push re-plans
+  queued hits, so an unconditional push would cancel and re-voice them every tick.
+- `engine.padVoice` — bound by `useSampler`, which owns buffers; `playRegion` takes a
+  `when` and returns a canceller that also works before async PCM arrives.
+- UI: SMP mode shows a `1/4 1/8 1/16 1/32 T` row; with a division armed, holding a
+  region pad repeats it. Global pads have no deck, so no grid, and are not offered repeat.
+- **Local only:** repeat hits are not emitted to the room. The right wire form is
+  hold/release as control intents, with each board running its own performer.
+
+**Measured in the real engine** (`scripts/clocklab/padaccept.mjs`, headless Chromium, no
+React): two decks 0.3 s apart, a pad held on each at 1/16. Steps are 125.000 ms; after a
++6% tempo move they are 117.92 ms (expected 117.92). Every hit is within one render quantum
+(0–2.67 ms, run to run; the tap's own calibration resolution) of **its own** deck's grid,
+deck B's hits sit 52.7 ms off deck A's grid, and nothing sounds after release.
+Mutation-checked: feeding deck A's clock to deck B fails it (50 ms).
 
 ### Then, and only then
 Stage 2 of §7 — blocks own their source, plus materialization. That is the next
@@ -691,8 +712,12 @@ Stem-sliced blocks need an availability contract.
 caps (`MAX_SAMPLE_BYTES` / `MAX_SAMPLE_MS`) and the 12 MB recipe cap are sized for
 one-shots, not for a session of vocal passes. Needs measuring before it bites.
 
-**Live defect, deckard's, thread `cd162078`:** Gate, Noise and Mod schedule on stale
-tempo/grid when their panel is closed (see §3.0).
+**Fixed: thread `cd162078`** (originally deckard's): Gate, Noise and Mod scheduled on
+stale tempo/grid when their panel was closed (see §3.0). The deck now pushes from the
+engine's sync tick. **Accepted in the real engine** (`scripts/clocklab/gateaccept.mjs`): a
++8% tempo change with no panel mounted moves the gate's measured period by 0.9255 (expected
+0.9259). With the push disabled, the ratio is exactly 1.000, which reproduces the defect.
+Still open in the same class: NoiseViz sets the deck KEY from its render loop.
 
 ---
 

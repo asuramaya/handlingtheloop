@@ -127,6 +127,8 @@ import { NoiseFx } from "./NoiseFx";
 import { RING_BEND, stepBend } from "./bendPhysics";
 import { nextFollowRate } from "./followClock";
 import { NO_PUSH, pushTempoGrid, type PushMemo } from "./tempoPush";
+import { deckClock } from "../clock/deckClock";
+import type { SongClockState } from "../clock/songClock";
 
 // A single deck: source -> EQ3 -> trim gain -> output (into the crossfader).
 //
@@ -1646,6 +1648,19 @@ export class Deck {
     const { start, length } = barAnchor(g, pos);
     if (!(length > 0)) return null;
     return { at: this.ctx.currentTime + (start - pos) / rate, bar: length / rate };
+  }
+
+  /**
+   * This deck's clock for its pads (operator ruling 3efa87e3: in DJ mode pads anchor to their OWN
+   * deck's grid). ★ TIME BASE = AUDIO-CONTEXT MILLISECONDS, not server time and not performance.now():
+   * position() is defined on ctx.currentTime, and a pad voice is scheduled on ctx.currentTime, so both
+   * sit on one clock and pass through the same output latency. Mapping through getOutputTimestamp would
+   * shift every pad by that latency relative to the deck it is meant to lock to. Null with no grid.
+   */
+  padClock(): SongClockState | null {
+    const g = this.beatgrid;
+    if (!g || !this._loaded) return null;
+    return deckClock(g, { trackSec: this.position(), rate: this.effRate(), playing: this._playing }, this.ctx.currentTime * 1000);
   }
 
   private tempoPushMemo: PushMemo = NO_PUSH;

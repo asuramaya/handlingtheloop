@@ -4,6 +4,7 @@ import { useEmit, useEngine, useRefresh } from "../App/spine";
 import { useMicReady } from "./lib/useMicReady";
 import { CompViz } from "./CompViz";
 import { CompArPad } from "./CompArPad";
+import { CompSwitches } from "./CompSwitches";
 import { CompHead } from "./CompHead";
 import { useFrameSync } from "./useFrameSync";
 import { fxParamIntent } from "@htl/room/fxWire";
@@ -80,12 +81,24 @@ export function CompPanel({ deck, id, slot, accent }: CompPanelProps) {
       {/* ★ NO FOOT STRIP (operator, 2026-11-29: "i want to remove this strip somehow and make it
           more like the eq where the ux and interaction is all part of the design"). What it held:
             MODE       the threshold handle wears it as a glyph; a tap on the handle steps it
-            AUTO       a lamp above the makeup fader: lit with an A while on; a tap switches it
-            SC source  a lamp in the curve's top-left corner (tap steps it); also named in the head
+            AUTO       the right of two equal buttons under the time section (CompSwitches)
+            SC source  the left of those two buttons (tap steps it); also named in the head
             LOOK       the envelope's own handle, left of the hit: how early the fall starts, 0 – 10 ms
           THRESH/RATIO/KNEE are the curve (node, line, grips), MAKEUP the fader in its right gutter;
           ATTACK/RELEASE are the envelope. */}
-      <CompViz deck={deck} id={id} micReady={micReady} slot={slot} accent={accent} set={live} setHot={setHot} left={<CompArPad deck={deck} slot={slot} accent={accent} set={live} setHot={setHot} />} />
+      <CompViz
+        deck={deck}
+        slot={slot}
+        accent={accent}
+        set={live}
+        setHot={setHot}
+        left={
+          <div className="comp-left">
+            <CompArPad deck={deck} slot={slot} accent={accent} set={live} setHot={setHot} />
+            <CompSwitches deck={deck} id={id} slot={slot} accent={accent} micReady={micReady} set={live} setHot={setHot} />
+          </div>
+        }
+      />
     </div>
   );
 }

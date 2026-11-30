@@ -7,7 +7,7 @@ import type { Deck, CompFx } from "@htl/audio";
 // at 0 dB along the top that DIPS when the hit comes and climbs back after it. What you see is
 // what the compressor does: across is time, down is dB of gain reduction.
 //
-//   ACROSS — THREE SECTIONS, one per handle (a fifth, two fifths, two fifths; see ROUND 2), each
+//   ACROSS — THREE EQUAL SECTIONS, one per handle (see ROUND 3), each
 //   with its own time ruler (operator,
 //   2026-11-30: "make attack, release, and lookahead evenly distributed along the horizontal axis
 //   so they are not crammed. relese is not even accesible as is"). On one ruler from 20 µs to 3 s
@@ -26,7 +26,8 @@ import type { Deck, CompFx } from "@htl/audio";
 //   this box pulls its loudest hit (+6 dB) down (threshold, ratio, knee), on a 0 … 24 dB scale, so turning
 //   the threshold or ratio deepens it. The reduction happening NOW fills the dip from the top.
 //
-// The SAME picture on a phone, where the box is a strip under the curve (fx.css).
+// The SAME picture, in the same square beside the curve, on a phone (fx.css). A box much wider
+// than tall (some other host) still works: it only gets the wider margins and bigger handles.
 //
 // ★ ROUND 2 (operator, 2026-11-30, of this picture: "this is nicer, what else can we improve
 // here?", then "try it" to three of the answers):
@@ -37,8 +38,12 @@ import type { Deck, CompFx } from "@htl/audio";
 //   • THE DIP WEARS THE SIDECHAIN'S COLOUR while the detector listens to something other than
 //     this deck (the SC tab, the meters and the head's band already do): what triggers it, and
 //     what it does, in one colour.
-//   • LOOKAHEAD GETS A FIFTH OF THE WIDTH, not a third: it is usually off, and then its section
-//     is a flat line. Attack and release split the rest, two fifths each.
+//   • (LOOKAHEAD GOT A FIFTH OF THE WIDTH; undone in round 3.)
+//
+// ★ ROUND 3 (operator, 2026-11-30): the box is the same square beside the curve on a phone as on a
+// desktop (fx.css; "i dont lke this split on mobile, just keep it the same layout as desktop"), and
+// the three sections are equal thirds again: "these pockets are disproportionate", answered "the
+// sections themselves", not the grid cells inside them.
 //
 // What a mode decides by itself is drawn, not offered (compWorklet.ts): OPTO's attack is fixed at
 // 10 ms (the dip is drawn there, with no dot). FET caps the attack at 0.8 ms; LIMIT caps it at
@@ -125,17 +130,15 @@ function layout(w: number, h: number, dev: CompFx) {
   const look = clamp(dev.getParam("lookahead"), 0, LOOK_MAX);
   const attack = clamp(dev.getParam("attack"), live.atk[0], live.atk[1]);
   const release = clamp(dev.getParam("release"), live.rel[0], live.rel[1]);
-  // A strip (the phone's layout) or a touch screen: bigger handles, and more room at the ends — the
+  // A strip (a box much wider than tall) or a touch screen: bigger handles, and more room at the ends — the
   // left end is the screen's edge, where a phone's own back-swipe lives.
   const strip = w > h * 2.2;
   const big = strip || isCoarse();
   const edge = strip ? 12 : 5;
   const span = w - 2 * edge;
-  // Before the hit: a fifth, as lookahead is usually off, but never under 36 px. In the desktop
-  // square a fifth is 27 px, which left 15 px of travel and put the whole section inside the
-  // diamond's own grab radius. The hit, and after it: the rest, split evenly.
-  const lookW = Math.max(span * 0.2, 36),
-    secW = (span - lookW) / 2;
+  // Three equal thirds (see ROUND 3).
+  const lookW = span / 3,
+    secW = span / 3;
   const pad = 6; // inside each section, so a handle never sits on the line between two
   const lookRun = lookW - 6; // the lookahead's travel: from the hit to 6 px short of the box's edge
   const aX0 = edge, // before the hit

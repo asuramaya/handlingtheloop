@@ -4245,27 +4245,6 @@ body:not(.no-glow) .fx-mix-fill::after {
   outline: none;
 }
 
-/* ★ THE ATTACK/RELEASE ENVELOPE IS A STRIP ON A PHONE (operator, 2026-11-29: "xy pad wastes space on
-   mobile"). Beside the curve it took a square third of a ~390 px deck and left the curve a sliver.
-   On a phone it goes UNDER the curve, full width — and it gets a THIRD of the row rather than a flat
-   46 px (operator, same day, of that: "unusable on mobile"): at 46 px the fall and the climb were 28
-   px apart, with the handles between them. Floored so it stays a strip you can read, capped so the
-   curve keeps the larger share. */
-@media (max-width: 768px) {
-  .comp-panel .fx-viz-row {
-    flex-direction: column;
-  }
-  .comp-panel .fx-viz-row .sat-viz {
-    flex: 1 1 0;
-    min-height: 0;
-  }
-  .comp-panel .comp-ar-pad {
-    order: 2;
-    width: 100%;
-    max-width: none;
-    height: 32%;
-    min-height: 50px;
-    max-height: 80px;
-    aspect-ratio: auto;
-  }
-}
+/* The COMP time section is the SAME square beside the curve on a phone as on a desktop (operator,
+   2026-11-30: "i dont lke this split on mobile, just keep it the same layout as desktop split
+   vertically like this"). Below 768 px it used to drop under the curve as a full-width strip. */

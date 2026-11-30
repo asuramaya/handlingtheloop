@@ -117,7 +117,9 @@ const LABEL_DB = [0, -12, -24, -60];
 // BOTTOM the input meter.
 function padOf(w: number) {
   const narrow = w < NARROW_PLOT_PX;
-  return { l: narrow ? 26 : 32, r: narrow ? 30 : bigOf(w) ? 44 : 32, t: 14, b: 13 };
+  // A narrow plot on a touch screen (a phone, where the time square sits beside the curve) still
+  // gets a gutter wide enough for the touch-sized fader and AUTO tab.
+  return { l: narrow ? 26 : 32, r: narrow ? (isCoarse() ? 40 : 30) : bigOf(w) ? 44 : 32, t: 14, b: 13 };
 }
 
 // ── what the device does to a level ──────────────────────────────────────────────────────────
@@ -193,7 +195,9 @@ function geometry(w: number, h: number, cp: CurveParams, manualMakeup: number) {
   // A grip sits KNEE_GRIP_R0 px outside its end of the knee. One that would be off the plot (or
   // under the ratio's end) is not drawn and not hit; the other does the same job, and at least one
   // always fits.
-  const big = bigOf(w) && w >= NARROW_PLOT_PX;
+  // A touch screen always gets the touch sizes, even on a narrow plot: on a phone the plot is
+  // narrow (the time square sits beside it) and it is still a finger doing the pressing.
+  const big = isCoarse() || (bigOf(w) && w >= NARROW_PLOT_PX);
   const kneeR0 = big ? KNEE_GRIP_R0 + 5 : KNEE_GRIP_R0;
   const kneeLX = dbToX(cp.thresh - cp.knee / 2) - kneeR0,
     kneeRX = dbToX(cp.thresh + cp.knee / 2) + kneeR0;

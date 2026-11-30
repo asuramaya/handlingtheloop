@@ -198,8 +198,19 @@ function geometry(w: number, h: number, cp: CurveParams, manualMakeup: number) {
   const kneeLX = dbToX(cp.thresh - cp.knee / 2) - kneeR0,
     kneeRX = dbToX(cp.thresh + cp.knee / 2) + kneeR0;
   const gx = big ? w - 17 : w - 11; // clear of the ratio's end, which lives on the plot's own right edge
-  // The makeup fader runs the plot's whole height on its own linear scale: the track IS the range.
-  const mkTop = big ? T + 8 : T + 2;
+  // ★ AUTO AND SIDECHAIN ARE TABS IN THE TOP CORNERS, NOT LAMPS (operator, 2026-11-29: "find a
+  // better more pressable location for auto and sc buttons on desktop and mobile"). They were
+  // 10-18 px circles at the canvas's edge. Now each is a rounded tab a fingertip tall: SIDECHAIN in
+  // the plot's top-left corner, which the curve can only reach with extreme auto makeup (quiet
+  // input, +24 dB out, is still below the corner), and AUTO filling the top of the makeup gutter,
+  // over the fader it belongs to. A press anywhere on a tab, or a few px off it, is that tab.
+  const tabY = 3,
+    tabH = big ? 26 : 19;
+  const scTab = { x0: L + 3, y0: tabY, w: big ? 40 : 30, h: tabH };
+  const autoTab = { x0: R + (big ? 7 : 6), y0: tabY, w: w - 3 - (R + (big ? 7 : 6)), h: tabH };
+  // The makeup fader runs from under the AUTO tab to the plot's floor, on its own linear scale: the
+  // track IS the range.
+  const mkTop = tabY + tabH + (big ? 9 : 7);
   const mkY = (db: number) => B - ((db - MAKEUP_MIN) / (MAKEUP_MAX - MAKEUP_MIN)) * (B - mkTop);
   return {
     L,
@@ -216,10 +227,10 @@ function geometry(w: number, h: number, cp: CurveParams, manualMakeup: number) {
     kneeR: { x: kneeRX, y: onCurve(kneeRX), shown: !cp.limit && kneeRX <= R - 12 },
     ratio: { x: R, y: dbToY(transfer(PLOT_MAX, cp)), shown: ratioShown },
     makeup: { x: gx, y: mkY(manualMakeup), top: mkTop, zero: mkY(0), bot: B, yOf: mkY, dbPerPx: (MAKEUP_MAX - MAKEUP_MIN) / Math.max(1, B - mkTop) },
-    // The AUTO lamp sits above the fader, in the canvas's top margin (a limiter has no auto).
-    auto: { x: gx, y: big ? 10 : 7, r: big ? 8.5 : 5, shown: !cp.limit },
-    // The SIDECHAIN lamp: the opposite corner, on top of the GR meter's column.
-    sc: { x: PAD.l / 2 - 2, y: big ? 10 : 9, r: big ? 9 : PAD.l < 30 ? 6 : 7 },
+    // AUTO: the top of the makeup gutter (a limiter has no auto). x, y = the tab's centre.
+    auto: { ...autoTab, x: autoTab.x0 + autoTab.w / 2, y: tabY + tabH / 2, shown: !cp.limit },
+    // SIDECHAIN: the plot's top-left corner.
+    sc: { ...scTab, x: scTab.x0 + scTab.w / 2, y: tabY + tabH / 2 },
     big,
     kneeR0,
   };
@@ -239,8 +250,10 @@ function pick(G: Geo, cp: CurveParams, x: number, y: number, coarse: boolean): {
   if (G.kneeR.shown) cands.push(["kneeR", Math.hypot(x - G.kneeR.x, y - G.kneeR.y), 15 * k]);
   if (G.ratio.shown) cands.push(["ratio", Math.hypot(x - G.ratio.x, y - G.ratio.y), 16 * k]);
   cands.push(["makeup", Math.hypot(x - G.makeup.x, y - G.makeup.y), 14 * k]);
-  if (G.auto.shown) cands.push(["auto", Math.hypot(x - G.auto.x, y - G.auto.y), 12 * k]);
-  cands.push(["sc", Math.hypot(x - G.sc.x, y - G.sc.y), 13 * k]);
+  // A tab is held from anywhere on it (distance 0) or within a few px of its edge.
+  const toTab = (t: { x0: number; y0: number; w: number; h: number }) => Math.hypot(Math.max(t.x0 - x, 0, x - (t.x0 + t.w)), Math.max(t.y0 - y, 0, y - (t.y0 + t.h)));
+  if (G.auto.shown) cands.push(["auto", toTab(G.auto), 5 * k]);
+  cands.push(["sc", toTab(G.sc), 5 * k]);
   let best: [Target, number, number] | null = null;
   for (const c of cands) if (c[1] <= c[2] && (!best || c[1] < best[1])) best = c;
   if (best) return { target: best[0], on: true };
@@ -322,6 +335,17 @@ function drawModeGlyph(ctx: CanvasRenderingContext2D, mode: number, x: number, y
     ctx.stroke();
   }
   ctx.restore();
+}
+
+// A corner tab (AUTO, SIDECHAIN): lit = filled with its colour, else a dark tab with a dim edge.
+function tabPath(ctx: CanvasRenderingContext2D, t: { x0: number; y0: number; w: number; h: number }, grow: number) {
+  ctx.beginPath();
+  const x = t.x0 - grow,
+    y = t.y0 - grow,
+    w = t.w + grow * 2,
+    h = t.h + grow * 2;
+  if (ctx.roundRect) ctx.roundRect(x, y, w, h, 5);
+  else ctx.rect(x, y, w, h);
 }
 
 // The lamp's glyph: a dot for this deck's own signal, a record for the other deck, a microphone,
@@ -744,15 +768,14 @@ export function CompViz({ deck, slot, accent, set, setHot, id, micReady = true, 
         ctx.stroke();
         if (G.auto.shown) {
           const a = G.auto;
-          ctx.beginPath();
-          ctx.arc(a.x, a.y, a.r + (autoHot ? 0.5 : 0), 0, Math.PI * 2);
+          tabPath(ctx, a, autoHot ? 0.5 : 0);
           ctx.fillStyle = autoOn ? accent : "#07090c";
           ctx.fill();
           ctx.strokeStyle = autoHot ? "#fff" : `color-mix(in srgb, ${accent} ${autoOn ? 100 : 45}%, transparent)`;
           ctx.lineWidth = 1.2;
           ctx.stroke();
           ctx.fillStyle = autoOn ? "#07090c" : `color-mix(in srgb, ${accent} 60%, transparent)`;
-          ctx.font = `800 ${G.big ? 11 : 7}px ui-sans-serif, system-ui, sans-serif`;
+          ctx.font = `800 ${G.big ? 13 : 10}px ui-sans-serif, system-ui, sans-serif`;
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
           ctx.fillText("A", a.x, a.y + 0.5);
@@ -768,8 +791,7 @@ export function CompViz({ deck, slot, accent, set, setHot, id, micReady = true, 
         const src = clamp(Math.round(dev.getParam("scSrc")), 0, 3);
         const on = hover.current === "sc" || held === "sc";
         const dead = src === 2 && !micReadyRef.current;
-        ctx.beginPath();
-        ctx.arc(a.x, a.y, a.r + (on ? 0.5 : 0), 0, Math.PI * 2);
+        tabPath(ctx, a, on ? 0.5 : 0);
         ctx.fillStyle = src > 0 && !dead ? SC_COLOR : "#07090c";
         ctx.fill();
         if (dead) ctx.setLineDash([2, 2]);
@@ -777,7 +799,7 @@ export function CompViz({ deck, slot, accent, set, setHot, id, micReady = true, 
         ctx.lineWidth = 1.2;
         ctx.stroke();
         ctx.setLineDash([]);
-        drawScGlyph(ctx, src, a.x, a.y, a.r, src > 0 && !dead ? "#07090c" : src > 0 ? SC_COLOR : "rgba(255,255,255,0.55)");
+        drawScGlyph(ctx, src, a.x, a.y, a.h * 0.42, src > 0 && !dead ? "#07090c" : src > 0 ? SC_COLOR : "rgba(255,255,255,0.55)");
       }
 
       // ── INPUT LEVEL, in the BOTTOM gutter — the x-axis mirror of the GR meter in the left

@@ -28,6 +28,14 @@ import type { Deck, CompFx } from "@htl/audio";
 // that meant nothing, and each section was rescaled per mode, so a position was not a time. Here
 // the only boundary is the hit, and every pixel to its right is a time you could read off.
 //
+// ★ THE SHAPE IS DRAWN ON THE RULER, NOT IN REAL TIME (operator, 2026-11-29, of the strip: "fix
+// this lookahead attack release thing so there is not so much dead space"). Drawn as real time
+// on a log ruler, an attack is nothing for three decades and then everything: the rise lay flat
+// along the floor for half the width and the fill was a sliver. Now each edge is one smooth stroke
+// between its two handles in RULER space (up from the lookahead to the attack, down from the
+// attack to the release), so the shape fills the room between its handles, and the handles are
+// still exactly where their times are. The lookahead's before-the-hit margin is narrower too.
+//
 // What a mode decides by itself is drawn, not offered (compWorklet.ts): OPTO's attack is fixed at
 // 10 ms, so the rise is there with no grip; an automatic release (OPTO always; GLUE while AUTO is
 // on) is drawn out to the slowest release the mode makes, with a dashed edge and no grip. Where a
@@ -92,7 +100,7 @@ function layout(w: number, h: number, dev: CompFx) {
   // left end is the screen's edge, where a phone's own back-swipe lives.
   const big = w > h * 2.2 || isCoarse();
   const edge = big ? 14 : 7;
-  const preW = clamp(w * 0.12, 22, 54); // the 10 ms before the hit
+  const preW = clamp(w * 0.08, 22, 34); // the 10 ms before the hit
   const x0 = edge + preW; // the hit: t = 0, and where the log ruler starts
   const x1 = w - edge;
   const tx = (ms: number) => x0 + (Math.log(clamp(ms, T0, T1) / T0) / SPAN) * (x1 - x0);
@@ -108,8 +116,8 @@ function layout(w: number, h: number, dev: CompFx) {
     preW,
     tx,
     xt,
-    top: big ? 16 : 18, // full gain reduction (the tick numbers sit above it)
-    base: h - (big ? 10 : 9), // none — with room under it for a handle
+    top: big ? 14 : 15, // full gain reduction (the tick numbers sit above it)
+    base: h - 8, // none, with room under it for a handle
     look,
     attack,
     release,
@@ -203,24 +211,23 @@ export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
       ctx.fillStyle = "rgba(255,255,255,0.12)";
       ctx.fillRect(0, Math.round(base), w, 1);
 
-      // ── the shape: up from the lookahead handle to the attack handle, down to the release handle.
-      // Both edges bow the way a real attack and release do (fast at first, then easing in), in
-      // REAL time — which on this ruler puts most of a slow release's fall near its handle.
+      // ── the shape: up from the lookahead handle to the attack handle, down to the release handle,
+      // each edge one smooth stroke in ruler space (see ★ above): it leaves the floor steeply and
+      // rounds over at the peak, then holds and drops into the release handle.
       const yOf = (e: number) => base - e * (base - top);
-      const ease = (u: number) => (1 - Math.exp(-3 * clamp(u, 0, 1))) / (1 - Math.exp(-3));
       const gl = G.grips.look.x,
         ga = G.tx(G.attack);
       const rising = () => {
-        const whole = G.attack + G.look; // from where the gain starts down to where it is fully down
         ctx.moveTo(gl, base);
-        for (let x = gl + 1; x < x0; x += 1) ctx.lineTo(x, yOf(ease((G.look - ((x0 - x) / G.preW) * LOOK_MAX) / whole)));
-        for (let x = Math.max(x0, gl + 1); x < ga; x += 1) ctx.lineTo(x, yOf(ease((G.xt(x) + G.look) / whole)));
+        const run = Math.max(1, ga - gl);
+        for (let x = gl + 1; x < ga; x += 1) ctx.lineTo(x, yOf(Math.sin(((x - gl) / run) * (Math.PI / 2))));
         ctx.lineTo(ga, top);
       };
       const falling = (rel: number) => {
-        const gr2 = G.tx(rel);
-        for (let x = ga + 1; x < gr2; x += 1) ctx.lineTo(x, yOf(1 - ease((G.xt(x) - G.attack) / (rel - G.attack))));
-        ctx.lineTo(Math.max(ga, gr2), base);
+        const gr2 = Math.max(ga, G.tx(rel)),
+          run = Math.max(1, gr2 - ga);
+        for (let x = ga + 1; x < gr2; x += 1) ctx.lineTo(x, yOf(Math.cos(((x - ga) / run) * (Math.PI / 2))));
+        ctx.lineTo(gr2, base);
       };
       const rel = live.relDead ? live.rel[1] : G.release; // an automatic release: out to its slowest
       const lit = Math.round(16 + Math.min(26, grSmooth * 2.5)); // lit by the reduction happening now

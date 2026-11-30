@@ -6,6 +6,7 @@ import { FxBankSettings } from "./FxBankSettings";
 import { InfoDot } from "./InfoDot";
 import { type Settings, isMobileDevice, MIC_NONE } from "@htl";
 import { Slider } from "./Slider";
+import { loadOutputOffsetMs, saveOutputOffsetMs, OUTPUT_OFFSET_MAX_MS } from "@htl/audio/outputOffset";
 
 export function AudioTab({
   settings,
@@ -45,6 +46,11 @@ export function AudioTab({
       navigator.mediaDevices.removeEventListener?.("devicechange", refresh);
     };
   }, [outputSupported]);
+
+  // ★ OUTPUT OFFSET, per output device, stored in this browser only (outputOffset.ts; operator,
+  // 2026-11-18). Re-read whenever the chosen output changes, since each speaker has its own delay.
+  const [offsetMs, setOffsetMs] = useState(() => loadOutputOffsetMs(settings.audioOutputId));
+  useEffect(() => setOffsetMs(loadOutputOffsetMs(settings.audioOutputId)), [settings.audioOutputId]);
 
   // Microphone INPUT devices (for the mic talkover + sampling source). Same label-permission
   // quirk as outputs; gated on getUserMedia. The "Show device names" reveal fills both.
@@ -139,6 +145,19 @@ export function AudioTab({
             This browser cannot switch outputs. Pick a speaker in your system sound settings, or use Chrome or Edge.
           </p>
         )}
+      </div>
+
+      <div className="settings-section">
+        <Slider
+          label="Output offset"
+          info="How late THIS output really sounds, beyond what it tells the browser. Only a shared session uses it: devices line up by what each one plays out, and a Bluetooth speaker or headset often reports no delay at all while sounding 150 to 250 ms late, so everyone else hears it trail. Leave it at 0 for a wired output. To set it, join a session with a second device on a wired output, play a track, and raise this until the two sound together. It is kept on this device, for this output only."
+          hint={offsetMs === 0 ? "0 ms (wired, or reports its own)" : `${offsetMs} ms`}
+          value={offsetMs}
+          onChange={(v) => setOffsetMs(saveOutputOffsetMs(settings.audioOutputId, v))}
+          min={0}
+          max={OUTPUT_OFFSET_MAX_MS}
+          step={5}
+        />
       </div>
 
       {isMobileDevice() && (

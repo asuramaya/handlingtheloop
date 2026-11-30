@@ -63,6 +63,16 @@ export interface Beatgrid {
   // dead intro. Absent on short/structureless tracks (fall back to 0 / duration).
   firstSound?: number;
   lastSound?: number;
+  /** ★ What the analyser decided, so it can be SEEN (operator, 2026-11-18): "constant" = one tempo,
+   *  one comb (beats.constantFit; the tracked beats only chose the phase); "dynamic" = the tracked,
+   *  smoothed beats (live drums, ramps, mixes). Absent on grids from before v6. */
+  gridKind?: "constant" | "dynamic";
+  /** The constant comb was moved half a beat off the tracker's majority onto the kick (beats.ts,
+   *  KICK_SIDE_FLIP_LOW). An automatic choice: X moves it back if it is wrong. */
+  gridMoved?: boolean;
+  /** Moved by hand on this device (audio/gridShift.ts): lines by `ms`, the bar's 1 by `bar` beats.
+   *  Absent on an analysed grid; the lane shows it and one press restores the analysis. */
+  edit?: { ms: number; halves: number; bar: number };
 }
 
 export interface KeyInfo {
@@ -648,8 +658,28 @@ export const GRID_FORMAT_EPOCH = 1;
  *        label (Phase 3 — segment-similarity block clustering off the same SSM).
  *    4 = + perceptual `energy` (trackEnergy): drive + brightness + folded pace, 0..1. Drives the
  *        auto-mix energy arc. A v3 row is still a perfectly good grid, so the loader keeps it and
- *        simply has no energy for that track until something re-analyses it. */
-export const ANALYSIS_VERSION = 4;
+ *        simply has no energy for that track until something re-analyses it.
+ *    5 = beats where the kicks are, to the millisecond (operator, 2026-11-18: "sync has problems with
+ *        phasing and alignment … the grid problems are obvious"): a beat is stamped at its analysis
+ *        window's CENTRE (v4 stamped the start: every line −23 ms early), refined to the attack on a
+ *        0.67 ms envelope (v4 sat on a 21.3 ms lattice: ±11 ms per beat, independent on two tracks),
+ *        and moved onto the kicks when the tracker locked the off-beat hats/bass (beats.onTheKick).
+ *        A v4 grid is NOT good enough to reuse: it disagrees with a v5 grid by ~23 ms on every beat,
+ *        so a v4 deck synced to a v5 deck would flam by that much. Hence the bump.
+ *    6 = v5 measured on REAL tracks (operator, 2026-11-18, after it shipped: "sync is misaligned, from
+ *        the start they are off and they do not stay synced"; scripts/synclab/earlab). The attack
+ *        refinement grabbed hats/snares/bass and tripled per-beat jitter (7 → 25 ms); the off-beat flip
+ *        moved correct grids half a beat (Stardust). Both are gone. Kept: the window-centre stamp.
+ *        Added: robust local-line regularisation of the tracked beats (jitter → ~1 ms) and a tempo
+ *        estimate read between whole lags (131 BPM read as 88; 170/174 folded to half). A v5 grid is
+ *        exactly what the operator heard go wrong, so it must not be reused. */
+/**    7 = one tempo, one comb (operator, 2026-11-18: synced decks "fall out of alignment while in a
+ *        sync/master relationship"): a track whose tracked beats sit on one comb (or its half) is gridded
+ *        as that comb (beats.constantFit; 34 of 60 community tracks), so the tracker's wanderings — on the
+ *        off-beat for a minute of Stardust, a quarter of Summit's beats off by >25 ms — can no longer
+ *        move a synced follower; and the grid says which it is (gridKind, gridMoved). A v6 grid of such
+ *        a track is the wandering one, so it must not be reused. */
+export const ANALYSIS_VERSION = 7;
 
 /** Serialize a Beatgrid to a compact JSON string for the crowdsourced analysis cache. The dynamic
  *  `beats`/`phrases` are Float32Arrays, which JSON.stringify mangles into `{0:..,1:..}` objects —
@@ -669,6 +699,8 @@ export function serializeGrid(g: Beatgrid): string {
     phraseBars: g.phraseBars,
     firstSound: g.firstSound,
     lastSound: g.lastSound,
+    gridKind: g.gridKind,
+    gridMoved: g.gridMoved,
   });
 }
 
@@ -699,6 +731,8 @@ export function deserializeGrid(s: string | null | undefined): Beatgrid | null {
     if (num(o.phraseBars) != null) g.phraseBars = o.phraseBars as number;
     if (num(o.firstSound) != null) g.firstSound = o.firstSound as number;
     if (num(o.lastSound) != null) g.lastSound = o.lastSound as number;
+    if (o.gridKind === "constant" || o.gridKind === "dynamic") g.gridKind = o.gridKind;
+    if (o.gridMoved === true) g.gridMoved = true;
     return g;
   } catch {
     return null;

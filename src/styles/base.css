@@ -95,9 +95,9 @@ body {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  /* Kept a containing block: the .stage-lock overlay now lives on .decks-third (fx.css), but
-     this was the fix for its inset:0 spilling over the full-screen mobile Library modal and
-     swallowing a watch-only remote's touches, so the board stays a positioned ancestor. */
+  /* Kept a containing block. It was the fix for the old listener shield's inset:0 spilling over
+     the full-screen mobile Library modal; the shield is gone (2026-11-14), but absolutely
+     positioned board layers still expect the board as their positioned ancestor. */
   position: relative;
 }
 
@@ -797,6 +797,13 @@ body {
   cursor: pointer;
 }
 .crash-prompt-accept { border-color: color-mix(in srgb, var(--text) 35%, var(--line)); font-weight: 700; }
+/* Restore notices (components/RestoreNotices.tsx): the crash prompt's card in amber — something did
+   not come back, nothing crashed. Stacked below a crash prompt when both show, never under it. */
+.crash-prompts + .restore-notices { top: auto; bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
+.restore-notice {
+  border-color: color-mix(in srgb, #ffb340 55%, var(--line));
+  background: color-mix(in srgb, #ffb340 12%, var(--panel));
+}
 /* A cluster popover holds its amounts side by side, inside the shared menu's width cap. */
 .io-pop-row {
   display: flex;
@@ -960,4 +967,12 @@ body {
   color: #ff8a96;
   font: 700 12px ui-monospace, monospace;
   cursor: pointer;
+}
+
+/* A horizontal overscroll is never a navigation (operator, 2026-11-17: the swipe back "reverts the page
+   and interferes with drags at the edge"). This stops Chrome's swipe-to-go-back; iOS Safari's edge
+   swipe is handled in JS (edgeSwipeGuard.ts), since no CSS reaches it. */
+html,
+body {
+  overscroll-behavior-x: none;
 }

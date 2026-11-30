@@ -49,6 +49,7 @@ export interface Peer {
   stage: boolean; // STEPPED UP from the broadcast floor (drives one deck, never anchors; reverts to a listener on step-down)
   joinedAt: number; // epoch ms this device became a participant (0 until joined) — for "joined 3m ago"
   color: string; // this device's account accent (hex) — the room's "vibe" is the host's
+  handle?: string; // the account's public @handle (absent for anon / no handle), to mark friends
 }
 
 // How a public-lobby LISTENER may get onto the decks (E6). The host picks the gate:
@@ -104,6 +105,18 @@ export interface DeckTick {
   // anchor that doesn't stamp (→ the follower can't detect and behaves as before). See
   // sessionFollow.decideTickResync.
   vid?: string | null;
+  // WHEN `pos` was true, in room-server ms (ClockSync): the anchor's estimate of the server clock at
+  // the moment it read the playhead. `pos` is then what the anchor was HEARING (its playhead minus
+  // its own output + buffer latency), so a follower can compute where the host is audibly NOW and
+  // correct in both directions (sessionFollow.decideTimedFollow). Absent = an older anchor, or one
+  // whose clock has not synced yet → the follower uses the untimed rules.
+  at?: number;
+  // ★ The anchor's ACTIVE loop region on this deck (operator, 2026-11-11: session sync audit). A
+  // follower folds the host's position into it (so a wrap is not read as a loop-length error) and
+  // adopts it when its own loop differs — the self-heal for a lost loop intent. null = no active
+  // loop; ABSENT = an older anchor that does not say (→ no folding, no heal). See sessionFollow
+  // decideLoopHeal / foldIntoLoop.
+  loop?: { s: number; e: number } | null;
 }
 export type TickDecks = Record<DeckId, DeckTick>;
 
@@ -181,10 +194,26 @@ export interface QueuedTrack {
   providerId?: string | null;
 }
 
+/** A loop region on the wire (absolute seconds). */
+export interface WireLoop {
+  start: number;
+  end: number;
+  active: boolean;
+  beats?: number;
+}
+/** A deck's whole loop state on the wire: the region (null = none) and any pending manual in-point. */
+export interface WireLoopState {
+  loop: WireLoop | null;
+  inPoint: number | null;
+}
+
 export type Intent =
   | { kind: "crossfade"; value: number }
   | { kind: "tempoRange"; value: number } // global tempo-fader range (±%)
-  | { kind: "control"; deck: DeckId; param: ControlParam; value: number }
+  // `follow` (optional): this tempo/pitch was PRODUCED by a SYNC/KEY lock on the sender, not moved
+  // by a hand — a receiver whose same deck is the follower applies it without releasing the lock
+  // (syncRoles.isRoleEcho; operator, 2026-11-11: session sync audit). Older peers ignore it.
+  | { kind: "control"; deck: DeckId; param: ControlParam; value: number; follow?: boolean }
   | { kind: "toggle"; deck: DeckId; param: ToggleParam; value: boolean }
   | { kind: "stemGain"; deck: DeckId; stem: StemName; value: number }
   | { kind: "stem"; deck: DeckId; stem: StemName; on: boolean }
@@ -214,12 +243,31 @@ export type Intent =
   // merged into one, which is exactly what stemsAck exists to stop. Queue time is set by OTHER work, so
   // a queued host must HEARTBEAT (it has no progress of its own to gate on); see STEM_ACK_HEARTBEAT_MS.
   | { kind: "stemsAck"; deck: DeckId; model: string; state: "queued" | "loading" | "separating" | "refused"; reason?: string; pct?: number }
-  | { kind: "loopBounds"; deck: DeckId; start: number; end: number; active: boolean } // absolute loop region (fine-adjust / move)
+  // Absolute loop region (fine-adjust / move). `beats` (the sender's own count, for the size
+  // highlight) and `position` (where the move put the sender's head) are optional: older peers omit them.
+  | { kind: "loopBounds"; deck: DeckId; start: number; end: number; active: boolean; beats?: number; position?: number }
+  // `position` on play/pause = where the SENDER's head was when it started/stopped (a quantized start
+  // lands on the beat first). A receiver that is not already playing seeks there before playing, so
+  // both devices start from the same place rather than from wherever each one's needle sat.
   | { kind: "transport"; deck: DeckId; action: "play" | "pause" | "seek"; position?: number }
-  | { kind: "jog"; deck: DeckId; phase: "start" | "move" | "end"; delta?: number } // continuous scrub → platter physics
+  // continuous scrub → platter physics. `slip` (optional, on "start"): the SENDER's slip setting, so
+  // the receiver's release lands where the sender's does instead of by its own toggle (audit 2026-11-11).
+  // `vel` (on end): the sender's measured release speed, × realtime, so the receiver releases the same
+  // way (a backspin catches, a fling coasts) instead of guessing from network-bunched moves.
+  | { kind: "jog"; deck: DeckId; phase: "start" | "move" | "end"; delta?: number; slip?: boolean; vel?: number }
   | { kind: "cue"; deck: DeckId; position: number } // set the cue point
-  | { kind: "loop"; deck: DeckId; action: "in" | "out" | "exit" | "reloop" | "beat"; beats?: number }
-  | { kind: "hotcue"; deck: DeckId; slot: number; action: "press" | "save" | "clear" }
+  // ★ A LOOP INTENT CARRIES ITS RESULT (operator, 2026-11-11: session sync audit). `action` is the
+  // gesture's name, which older peers still re-run at their own playhead; `state` is what the
+  // sender's deck HOLDS after it (region or none, pending in-point), applied verbatim by a newer
+  // receiver (no snap, no recompute), and `position` is where the gesture moved the sender's head
+  // (reloop, roll, recall, a shrunk loop). A loop roll and a SHIFT clear go out as action "exit" plus
+  // their state, because an action an older bundle does not know falls through to a beat loop there.
+  | { kind: "loop"; deck: DeckId; action: "in" | "out" | "exit" | "reloop" | "beat"; beats?: number; state?: WireLoopState; position?: number }
+  // ★ A HOT-CUE INTENT CARRIES ITS RESULT too: `cue` is the slot's cue time after the press (null =
+  // empty, or a saved loop), `loop` the saved loop on it, `position` where the press moved the
+  // sender's head (a jump, quantized or not, or a loop recall). Without them a press on an empty slot
+  // set a cue at the RECEIVER's playhead, and a jump went to whatever the receiver had stored.
+  | { kind: "hotcue"; deck: DeckId; slot: number; action: "press" | "save" | "clear"; cue?: number | null; loop?: WireLoop | null; position?: number }
   // A sampler pad fired in a session. SELF-CONTAINED so a guest reconstructs WITHOUT the
   // host's local pad store: a REGION pad (route A/B) carries its slice — the guest plays it
   // off its OWN decoded copy of that deck's track, so no audio crosses the wire — and `rate`
@@ -307,10 +355,20 @@ export type ClientMsg =
   | { t: "chat"; text: string } // send a chat line (F5) — rate-limited + slow-moded
   | { t: "chat-slow"; seconds: number } // HOST: slow-mode interval (<0 = chat off, 0 = normal, >0 = N-second gate)
   | { t: "chat-followers"; on: boolean } // HOST: followers-only chat (only the host's followers + host/stage may post)
+  // HOST: let guests pass the session's invite link on. `code` is the host's own invite code (the
+  // same one /api/room/invite hands the host), "" to stop. Arrivals by it still knock.
+  | { t: "guest-invite"; code: string }
+  // Flip Decks / Sound on ANOTHER device of my own account (operator, 2026-11-11). The room checks
+  // the two sockets share an account and asks the target to switch itself (`self-set`), so every
+  // rule a device's own switch obeys still applies.
+  | { t: "device-set"; to: string; control?: boolean; listen?: boolean; leave?: boolean }
   | { t: "mute"; to: string; on: boolean } // HOST: mute/unmute a device's chat (L1)
   | { t: "ban"; to: string } // HOST: ban a device — evict + block re-entry for the session (L1)
-  | { t: "intent"; intent: Intent }
+  // `at` = the sender's room-clock ms when it performed the gesture (ClockSync), so a receiver can
+  // carry a landed position across the transit time (applyIntent.carried). Optional: older senders.
+  | { t: "intent"; intent: Intent; at?: number }
   | { t: "tick"; decks: TickDecks }
+  | { t: "ping"; c: number } // clock sync: our send time (ms); the server answers `pong` at once
   | { t: "state"; snapshot: unknown }
   | { t: "automix"; state: unknown } // host streams the auto-DJ queue + status → guests (opaque)
   | { t: "stemview"; deck: DeckId; view: unknown } // per-deck stem waveform envelopes (opaque; for remote display)
@@ -327,13 +385,13 @@ export type ServerMsg =
   // `engineVersion` = the room's authoritative reconstruction-engine version (the anchor's;
   // D5). A client compares it to its local ENGINE_VERSION to detect a mix it can't faithfully
   // rebuild (stale bundle on either side).
-  | { t: "welcome"; you: string; anchorId: string | null; peers: Peer[]; listeners?: number; public?: boolean; pub?: boolean; stage?: StageReq[]; stageGate?: StageGate; requests?: SongRequest[]; chatSlow?: number; chatFollowers?: boolean; muted?: string[]; engineVersion?: number; hostColor?: string }
+  | { t: "welcome"; guestInvite?: string; you: string; anchorId: string | null; peers: Peer[]; listeners?: number; public?: boolean; pub?: boolean; stage?: StageReq[]; stageGate?: StageGate; requests?: SongRequest[]; chatSlow?: number; chatFollowers?: boolean; muted?: string[]; engineVersion?: number; hostColor?: string }
   // The live song-request list (F1), sent to PARTICIPANTS (the DJ acts on them).
   | { t: "requests"; list: SongRequest[] }
   // `stage` = the pending floor→stage hand-raises (listeners asking to play), sent to
   // PARTICIPANTS only (the host acts on them); the anonymous crowd gets the lite payload.
   // `stageGate`/`chatSlow` ride BOTH payloads — a listener needs them to step up / chat.
-  | { t: "presence"; peers: Peer[]; listeners?: number; public?: boolean; stage?: StageReq[]; stageGate?: StageGate; chatSlow?: number; chatFollowers?: boolean; muted?: string[]; engineVersion?: number; hostColor?: string }
+  | { t: "presence"; guestInvite?: string; peers: Peer[]; listeners?: number; public?: boolean; stage?: StageReq[]; stageGate?: StageGate; chatSlow?: number; chatFollowers?: boolean; muted?: string[]; engineVersion?: number; hostColor?: string }
   // Direct, per-socket feedback to a hand-raising LISTENER on the fate of its request — the
   // crowd's lite presence carries no stage data, so a decline is signalled here explicitly.
   | { t: "stage-self"; status: "declined" }
@@ -344,6 +402,8 @@ export type ServerMsg =
   // where a tuning-in listener adopts an empty board (thread d4a56d30). The ask costs nothing in the
   // publish sequence itself — the client answers with the snapshot it already holds.
   | { t: "republish" }
+  // "Switch yourself": another device of this account asked (device-set). Applied like a local press.
+  | { t: "self-set"; control?: boolean; listen?: boolean; leave?: boolean }
   // Chat (F5): a live line to everyone, the recent backlog on join, and a private "you were
   // muted/unmuted" signal to the affected device.
   | { t: "chat"; msg: ChatMsg }
@@ -354,14 +414,22 @@ export type ServerMsg =
   // decaying crowd-energy level 0..1 (drives the meter).
   | { t: "reactions"; counts: Record<string, number>; hype: number }
   | { t: "role"; anchorId: string | null } // the anchor (clock) moved
-  | { t: "intent"; from: string; seq: number; intent: Intent }
+  | { t: "intent"; from: string; seq: number; intent: Intent; at?: number }
   | { t: "tick"; decks: TickDecks }
+  | { t: "pong"; c: number; s: number } // clock sync: the ping's send time echoed + the server clock (ms)
   | { t: "state"; snapshot: unknown }
   | { t: "automix"; state: unknown } // host's auto-DJ queue + status, relayed to remotes
   | { t: "stemview"; deck: DeckId; view: unknown } // host's per-deck stem envelopes, relayed to remotes
   | { t: "lyrics"; deck: DeckId; videoId: string; lines: unknown; source: string } // host's word-timed lyrics, relayed to remotes
   | { t: "settings"; settings: unknown; updatedAt: number } // a same-account device's colour/theme settings, relayed to the owner's OTHER devices
   | { t: "kicked"; reason?: string } // you were denied entry or removed — drop sync + show why
+  // ★ The server has PROCESSED this socket's join (operator, 2026-11-11: session sync audit). A
+  // reconnected socket starts un-joined and the room drops intents from it until the join lands,
+  // so the client holds its outbound intents until this arrives. Older clients ignore it.
+  | { t: "joined" }
+  // ★ An intent this socket sent was REFUSED (not in the session, no deck permission, host-only),
+  // to that socket only. It used to be dropped in silence. Older clients ignore it.
+  | { t: "refused"; kind: string; reason: string }
   | { t: "error"; message: string };
 
 // May a device holding `decks` (its drive permission, "" | "A" | "B" | "AB") drive this

@@ -1,8 +1,10 @@
 import { forwardRef, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Ticker } from "./lib/Ticker";
 import { createPortal } from "react-dom";
 import { ToolbarHostContext } from "./lib/toolbarHost";
 import { RowsStepper } from "./lib/RowsStepper";
-import { trackKey, type TrackMeta } from "@htl/library";
+import { canonicalVideoId, trackKey, type TrackMeta } from "@htl/library";
+import { groupVersions } from "../htl/library/songIdentity";
 import { analysisState, cacheState } from "@htl/media";
 import { displayTrack, fmtTime } from "../util/format";
 import { CachePips, useCacheStatus } from "./CachePips";
@@ -10,7 +12,13 @@ import { useAnalysisStatus } from "./useAnalysisStatus";
 import { TrackContextMenu } from "./lib/TrackContextMenu";
 import { useColumnLayout } from "./lib/useColumnLayout";
 import { startTouchDrag, moveTouchDrag, endTouchDrag, cancelTouchDrag, type TouchDragPayload } from "../htl/state/touchDrag";
+import { resolveCursor, scrollToShow } from "./lib/libraryResume";
 import { loadTableState, saveTableState } from "./lib/trackTableState";
+import { activeCount, passes, type TrackFilter } from "./lib/trackFilter";
+import { TrackFilterPanel } from "./lib/TrackFilterPanel";
+import { useDeckPlaying } from "./lib/deckPlaying";
+import { MetaChip } from "./MetaChip";
+import { useBrowseCue } from "../htl/state/browseCue";
 import {
   TRACK_DND_MIME,
   ROW_INDEX_MIME,
@@ -51,6 +59,13 @@ interface TrackTableProps {
   onSubmitSearch?: (q: string) => void;
   searching?: boolean;
   searchPlaceholder?: string;
+  /** ★ A FILTER THAT FINDS NOTHING OFFERS THE REAL SEARCH (operator, 2026-11-10: a first-time user
+   *  typed into Collection's filter, got nothing, and never learned that Search is elsewhere). */
+  onSearchEverywhere?: (query: string) => void;
+  /** Fold duplicate uploads without offering the "+N uploads" toggle (Community, operator 2026-11-11). */
+  hideVersionsChip?: boolean;
+  /** A button under the empty hint (an empty list's way forward, e.g. "Search for tracks"). */
+  emptyAction?: { label: string; onClick: () => void };
   initialQuery?: string;
   extraCol?: { header: string; render: (t: TrackMeta, i: number) => ReactNode }; // one trailing column (Queue: transition badge)
   topSlot?: ReactNode; // above the table (Queue now-playing + seed; search states)
@@ -63,6 +78,14 @@ interface TrackTableProps {
    *  under this key, and restore them on mount. Omit for a table whose state is owned elsewhere —
    *  the Explorer's search results, whose query belongs to whoever ran the search. */
   stateKey?: string; // show Cached / Stemmed toggle chips that narrow the view by pool state
+  /** ONE ROW PER RECORDING (operator, 2026-11-10: "Headlock — Imogen Heap" three times, a Topic,
+   *  an official and a lyric upload). Uploads of the same recording (library/songIdentity) show as
+   *  their best version — uncensored, then the album audio — with a "+N" mark; the others stay
+   *  reachable from either row menu ("Other versions") and from the "All uploads" chip. DISPLAY
+   *  ONLY: the list handed in is never changed, so nothing in a collection or playlist is lost. The
+   *  version on a deck is always the one shown, so its deck highlight still lands. Ignored on a
+   *  reorderable list (the Queue), whose drag indices must address every row. */
+  collapseVersions?: boolean;
 }
 
 // Imperative surface a hardware controller drives: a browse encoder moves a row cursor,
@@ -72,6 +95,12 @@ export interface TrackTableHandle {
   moveCursor: (delta: number) => void; // step the highlight (encoder detents); opens nothing
   loadCursor: (deck: "A" | "B") => void; // load the cursor row onto a deck
   hasRows: () => boolean;
+  /** Scroll the cursor row on screen if it is not (no-op without a cursor): the library calls it
+   *  when the sources drawer closes off the list, which changes the list's geometry under it. */
+  revealCursor: () => void;
+  /** SHIFT + LOAD: put the cursor on this video (scrolled into view) if this list holds it, and
+   *  say whether it does. */
+  revealTrack: (videoId: string) => boolean;
 }
 
 // rekordbox-style track list with desktop-grade interaction: click selects,
@@ -79,6 +108,21 @@ export interface TrackTableHandle {
 // opens a context menu; rows drag onto sidebar playlists. Double-click loads to A.
 // Headers sort (click to toggle asc/desc); column borders drag to resize; the −/＋
 // stepper scales row size.
+/** The same video, whatever form its id was stored in (bare id, URL). */
+function sameVideo(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  return (canonicalVideoId(a) || a) === (canonicalVideoId(b) || b);
+}
+
+/** Screen pixels per layout pixel for `el` (1 unless an ancestor is transformed, as the library
+ *  panel is during its open animation). getBoundingClientRect is in screen pixels; scrollTop,
+ *  offsetHeight and the spacer heights are in layout pixels. */
+function rectScale(el: HTMLElement | null): number {
+  if (!el || !el.offsetHeight) return 1;
+  const k = el.getBoundingClientRect().height / el.offsetHeight;
+  return k > 0.2 && k < 5 ? k : 1;
+}
+
 export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function TrackTable({
   tracks,
   onLoad,
@@ -96,6 +140,9 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
   onSubmitSearch,
   searching,
   searchPlaceholder,
+  onSearchEverywhere,
+  emptyAction,
+  hideVersionsChip,
   initialQuery,
   extraCol,
   topSlot,
@@ -105,6 +152,7 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
   deckColors,
   cacheFilter,
   stateKey,
+  collapseVersions,
 }: TrackTableProps, ref) {
   const searchMode = !!onSubmitSearch; // toolbar field submits a YouTube search instead of filtering
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -115,10 +163,18 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
   // again. Read once, on mount: `stateKey` changing means a different list, and a different list
   // gets its own remount via React's key, not a mutation of this one.
   const saved = useMemo(() => loadTableState(stateKey), [stateKey]);
+  const deckPlaying = useDeckPlaying(!!(deckLoaded?.A || deckLoaded?.B));
   // ★ THE CURSOR COMES BACK WITH THE LIST (operator, 2026-11-06: "when navigating in and out of the
   // lists make it remember the position of the selector so i dont have to scroll all the way down to
   // the last position"). Held by track identity; saved with the rest of the table's state.
   const cursorKeyRef = useRef<string | null>(saved.cursorKey ?? null);
+  // ----- Hardware browse cursor (FLX4 wheel + LOAD A/B) -----
+  // A highlighted row the browse encoder steps through and the LOAD buttons act on. The
+  // ref is the source of truth so a burst of encoder detents in one frame accumulates
+  // correctly (state would read stale); `cursor` only drives the highlight render.
+  const cursorRef = useRef(-1);
+  const [cursor, setCursor] = useState(-1);
+  const browseCue = useBrowseCue(); // the cursor row is drawn only while a controller or the arrows drive it
   const [sortKey, setSortKey] = useState<SortKey>(saved.sortKey ?? "index");
   const [sortDir, setSortDir] = useState<1 | -1>(saved.sortDir ?? 1);
   // `initialQuery` still wins: a SEARCH table's text belongs to whoever ran the search, and this
@@ -139,15 +195,19 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
     return () => clearTimeout(t);
   }, [query, onSubmitSearch]);
   const [reorderOver, setReorderOver] = useState<number | null>(null); // queue: row being hovered for reorder
-  const [cacheOnly, setCacheOnly] = useState(saved.cacheOnly ?? false); // narrow to pooled (instant-load) tracks
-  const [stemOnly, setStemOnly] = useState(saved.stemOnly ?? false); // narrow to tracks whose stems are cached
+  // The advanced filter (trackFilter.ts / TrackFilterPanel.tsx). A list saved before it existed
+  // carries the old Cached / Stemmed chips, which become the filter's own two pool conditions.
+  const [filter, setFilter] = useState<TrackFilter>(() => saved.filter ?? { cached: saved.cacheOnly || undefined, stemmed: saved.stemOnly || undefined });
+  const filterOn = activeCount(filter) > 0;
   const cacheVer = useCacheStatus(); // re-render rows (+ recompute the filter) when the manifest lands
   const tableRef = useRef<HTMLTableElement>(null);
   // Column sizing (persisted widths, row scale, # / thumb px widths + resize handlers).
-  const { scale, thumbW, numW, startResize, startNumResize, startThumbResize, colWidth } = useColumnLayout(tableRef);
+  const { widths, scale, thumbW, numW, startResize, startNumResize, startThumbResize, colWidth } = useColumnLayout(tableRef);
   // The pinned head's height (toolbar + topSlot) = the column headings' sticky offset.
   const headRef = useRef<HTMLDivElement>(null);
   const [headH, setHeadH] = useState(0);
+  const headHRef = useRef(0);
+  headHRef.current = headH;
   useLayoutEffect(() => {
     const el = headRef.current;
     if (!el) return;
@@ -197,6 +257,35 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
     });
   }, [tracks, analysisVer]);
 
+  // ── one row per recording ────────────────────────────────────────────────────────────────────
+  const [allVersions, setAllVersions] = useState(saved.allVersions ?? false);
+  const collapsing = !!collapseVersions && !onReorder;
+  const deckA = deckLoaded?.A ?? null;
+  const deckB = deckLoaded?.B ?? null;
+  const grouped = useMemo(() => {
+    if (!collapsing) return null;
+    // A version on a deck (or otherwise loaded) is PINNED: it is the row shown, whatever ranks
+    // higher, so the deck highlight finds it. Two pinned versions of one recording (the same song
+    // from two uploads on A and B) both stay rows.
+    const pinned = (t: TrackMeta) => !!t.videoId && (t.videoId === deckA || t.videoId === deckB || !!loadedIds?.has(t.videoId));
+    const groups = groupVersions(rows, { pin: pinned });
+    const shown: TrackMeta[] = [];
+    const others = new Map<string, TrackMeta[]>();
+    for (const g of groups) {
+      for (const row of [g.best, ...g.others.filter(pinned)]) {
+        shown.push(row);
+        const alts = [...(row === g.best ? [] : [g.best]), ...g.others.filter((t) => t !== row)];
+        if (alts.length) others.set(trackKey(row), alts);
+      }
+    }
+    return { shown, others, hidden: rows.length - shown.length };
+  }, [collapsing, rows, deckA, deckB, loadedIds]);
+  const shownRows = grouped && !allVersions ? grouped.shown : rows;
+  const versionsOf = useCallback(
+    (t: TrackMeta): TrackMeta[] => (grouped && !allVersions ? grouped.others.get(trackKey(t)) ?? [] : []),
+    [grouped, allVersions],
+  );
+
   // The rows as currently ordered + filtered. In SEARCH mode the field is a submit box,
   // not a live filter, so rows pass through as provided. Otherwise the filter (title /
   // artist substring) runs first; "index" keeps source order (reversed when descending),
@@ -207,16 +296,13 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
     // No live filter in search mode (the field submits a query) nor in reorder mode (the
     // Queue is a curated order — filtering would misalign the drag indices into it).
     let filtered = searchMode || onReorder || !q
-      ? rows
-      : rows.filter((t) => `${t.title ?? ""} ${t.artist ?? ""}`.toLowerCase().includes(q));
-    // Cache-state chips (Library / Community): narrow to pooled and/or stemmed tracks.
-    // Both on ⇒ require both. Read live from the shared manifest; cacheVer forces the
-    // recompute once it lands. Never applies to the reorderable queue (indices must hold).
-    if (cacheFilter && !onReorder && (cacheOnly || stemOnly)) {
-      filtered = filtered.filter((t) => {
-        const cs = cacheState(t.videoId);
-        return (!cacheOnly || cs.song) && (!stemOnly || cs.stems);
-      });
+      ? shownRows
+      : shownRows.filter((t) => `${t.title ?? ""} ${t.artist ?? ""}`.toLowerCase().includes(q));
+    // The advanced filter (Library / Community / playlists): tempo, length, keys, and the pool state
+    // read live from the shared manifest (cacheVer forces the recompute once it lands). Never on the
+    // reorderable queue, whose indices must hold. BPM and key are the enriched rows' (pooled analysis).
+    if (cacheFilter && !onReorder && filterOn) {
+      filtered = filtered.filter((t) => passes(t, filter, () => cacheState(t.videoId)));
     }
     if (onReorder || sortKey === "index") return sortDir === 1 || onReorder ? filtered : [...filtered].reverse();
     // A track with no BPM / key yet sorts LAST in either direction — "—" is not a small number, and
@@ -228,7 +314,7 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
       if (ua !== ub) return ua ? 1 : -1;
       return compareBy(a, b, sortKey) * sortDir;
     });
-  }, [rows, sortKey, sortDir, query, searchMode, onReorder, cacheFilter, cacheOnly, stemOnly, cacheVer]);
+  }, [shownRows, sortKey, sortDir, query, searchMode, onReorder, cacheFilter, filter, filterOn, cacheVer]);
 
   // ----- Row windowing (only render the visible slice of a large list) -----
   // Reorder lists (the queue) are small and their drag math wants every index present, so
@@ -239,7 +325,10 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
   const firstRowRef = useRef<HTMLTableRowElement>(null);
   const scrollerRef = useRef<HTMLElement | null>(null);
   // The scroll container is the nearest scrollable ancestor (.lib-main in the library).
-  useEffect(() => {
+  // ★ A LAYOUT EFFECT, so the scroller is known before the restore below runs in the same commit.
+  // As a passive effect it was still null at the first restore attempt, the restore waited for a
+  // later re-render, and the cursor's rAF scroll-into-view had already moved the list by then.
+  useLayoutEffect(() => {
     let node = tableRef.current?.parentElement;
     while (node) {
       const oy = getComputedStyle(node).overflowY;
@@ -254,9 +343,33 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
   // on every scroll step let integer-rounded offsetHeight flip ±1px, and the top spacer (vStart *
   // rowH) multiplies that by thousands of rows → the scroll position jumps and jiggles. Functional
   // setter keeps rowH out of the deps (no stale-closure re-measure loop).
+  // ★ THE FRACTIONAL HEIGHT, NOT offsetHeight (operator, 2026-11-08: reopening the library, the
+  // cursor came back "after I scroll, not at open"). Rows are ~42.3px; offsetHeight said 42, and
+  // the cursor's computed position drifts 0.3px per row — 9px short by row 30. scrollCursorIntoView
+  // then judged a row cut off by the bottom edge as fully visible, so the restore left it half
+  // hidden and the first knob step or wheel jumped to it. getBoundingClientRect is exact, and still
+  // measured only here, so the per-scroll jiggle above cannot come back.
+  // The measured height, readable at once (the state lands a render later): the cursor's scroll
+  // math reads this, never a render's captured rowH, which on a fresh mount is still ROW_H_EST.
+  const rowHRef = useRef(ROW_H_EST);
+  // ★ IN LAYOUT PIXELS, NOT SCREEN PIXELS (operator, 2026-11-18: reopening "breaks when the list is
+  // long and songs are far away"). The library opens with an animation that starts at scale(0.985)
+  // (settings.css), and this measure runs on the open, mid-animation: a 32.5px row read as 32.0, the
+  // spacers were sized from that for the rest of the open, and the cursor's row model drifted 0.5px
+  // per row — 723px (a whole screen) by row 1500, so the reopen "scrolled to" a row a screen away
+  // and left the real one off the top. Every rect read below is divided by the element's live
+  // transform scale (rectScale), so the open animation cannot leak into the layout math.
+  const measureRowH = () => {
+    const tr = firstRowRef.current;
+    const h = tr?.getBoundingClientRect().height;
+    return h ? h / rectScale(tableRef.current) : undefined;
+  };
   useLayoutEffect(() => {
-    const h = firstRowRef.current?.offsetHeight;
-    if (h) setRowH((prev) => (Math.abs(h - prev) > 0.5 ? h : prev));
+    const h = measureRowH();
+    if (h) {
+      rowHRef.current = h;
+      setRowH((prev) => (Math.abs(h - prev) > 0.01 ? h : prev));
+    }
   }, [scale, view.length]);
   // ── remembering where you were ───────────────────────────────────────────────────────────────
   // The find-controls are plain state and save on change. The SCROLL position cannot be: writing
@@ -290,8 +403,16 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
     // to the tracked value, which is the only thing available once the node is gone.
     const sc = scrollerRef.current;
     if (sc?.isConnected) savedScroll.current = sc.scrollTop;
-    saveTableState(stateKey, { sortKey, sortDir, query, cacheOnly, stemOnly, scrollTop: savedScroll.current, cursorKey: cursorKeyRef.current });
-  }, [stateKey, sortKey, sortDir, query, cacheOnly, stemOnly]);
+    // Until the restore has run (a list whose rows arrive later: Community, Search), the position
+    // on record is still the saved one; writing the live 0 / no-cursor would erase it.
+    const live = restored.current;
+    saveTableState(stateKey, {
+      sortKey, sortDir, query, filter, cursorKey: cursorKeyRef.current, allVersions,
+      scrollTop: live ? savedScroll.current : saved.scrollTop ?? 0,
+      cursorIdx: live ? (cursorRef.current >= 0 ? cursorRef.current : undefined) : saved.cursorIdx,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stateKey, sortKey, sortDir, query, filter, allVersions]);
   // Save when a control moves, AND on unmount — the cleanup is the one that catches closing the
   // panel or loading a track, where nothing changed but the component is about to be destroyed.
   useEffect(() => {
@@ -300,18 +421,6 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
     return persist;
   }, [stateKey, persist]);
 
-  // ★ RESTORE ONCE, AND ONLY AFTER THERE IS SOMETHING TO SCROLL. Setting scrollTop before the rows
-  // have height silently clamps to 0, so this waits for a scroller and a non-empty list — and then
-  // never runs again, or it would fight the person's own scrolling on every re-render.
-  const restored = useRef(false);
-  useLayoutEffect(() => {
-    if (restored.current || !stateKey) return;
-    const sc = scrollerRef.current;
-    const want = saved.scrollTop ?? 0;
-    if (!sc || view.length === 0) return;
-    restored.current = true;
-    if (want > 0) sc.scrollTop = want;
-  }, [stateKey, saved.scrollTop, view.length, rowH]);
 
   // Compute the visible window from the scroller's position. The table top tracks logical
   // row 0 (the spacers preserve full height), so (scrollerTop − row0Top)/rowH = rows above.
@@ -321,8 +430,9 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
     if (!table || !sc) return;
     const scTop = sc.getBoundingClientRect().top;
     const theadH = table.tHead?.offsetHeight ?? 0;
-    const row0 = table.getBoundingClientRect().top + theadH;
-    const above = (scTop - row0) / rowH;
+    const k = rectScale(table);
+    const row0 = table.getBoundingClientRect().top + theadH * k;
+    const above = (scTop - row0) / k / rowH;
     const visible = sc.clientHeight / rowH;
     const start = Math.max(0, Math.floor(above) - ROW_OVERSCAN);
     const end = Math.min(view.length, Math.ceil(above + visible) + ROW_OVERSCAN);
@@ -345,43 +455,41 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
   }, [virtualize, recompute, view.length]);
   const vStart = virtualize ? Math.min(range.start, Math.max(0, view.length)) : 0;
   const vEnd = virtualize ? Math.min(range.end, view.length) : view.length;
-  const colCount = 7 + (extraCol ? 1 : 0);
 
-  // ----- Hardware browse cursor (FLX4 wheel + LOAD A/B) -----
-  // A highlighted row the browse encoder steps through and the LOAD buttons act on. The
-  // ref is the source of truth so a burst of encoder detents in one frame accumulates
-  // correctly (state would read stale); `cursor` only drives the highlight render.
-  const cursorRef = useRef(-1);
-  const [cursor, setCursor] = useState(-1);
-  // Keep the cursor in range as the filter/sort/length of the view changes underneath it.
-  useEffect(() => {
-    if (cursorRef.current >= view.length) {
-      cursorRef.current = view.length - 1;
-      setCursor(cursorRef.current);
-    }
-  }, [view.length]);
   // Scroll a (possibly virtualized, unrendered) row into view by nudging the scroller —
   // the spacers keep full height, so logical row `idx` sits at row0 + idx*rowH regardless
   // of the rendered window. Math is in live viewport coords, so adjusting scrollTop is exact.
-  const scrollCursorIntoView = useCallback(
-    (idx: number) => {
-      const sc = scrollerRef.current;
-      const table = tableRef.current;
-      if (!sc || !table) return;
-      const theadH = table.tHead?.offsetHeight ?? 0;
-      const scRect = sc.getBoundingClientRect();
-      const row0 = table.getBoundingClientRect().top + theadH;
-      const rowTop = row0 + idx * rowH;
-      const rowBot = rowTop + rowH;
-      // Keep clear of EVERYTHING pinned above the rows: the column headings AND the pinned head over
-      // them (the Queue's Now/Next stage — TrackTable .tt-head, measured as headH). Counting only the
-      // headings left a stepped-up cursor row hidden under the stage (operator, 2026-11-06).
-      const viewTop = scRect.top + headH + theadH;
-      if (rowTop < viewTop) sc.scrollTop -= viewTop - rowTop + rowH;
-      else if (rowBot > scRect.bottom) sc.scrollTop += rowBot - scRect.bottom + rowH;
-    },
-    [rowH, headH],
-  );
+  // ★ READS THE LIVE ROW HEIGHT AND HEAD, NOT A RENDER'S. The restore on reopen calls this from a
+  // requestAnimationFrame scheduled by the FIRST render, whose rowH was still the 34px estimate; on
+  // 42px rows that put row 39 about 300px from where it is and scrolled the list a couple of rows
+  // off the spot you left (measured, libresumelab: closed at 646, came back at 727).
+  const scrollCursorIntoView = useCallback((idx: number) => {
+    const sc = scrollerRef.current;
+    const table = tableRef.current;
+    if (!sc || !table) return;
+    const theadH = table.tHead?.offsetHeight ?? 0;
+    const scRect = sc.getBoundingClientRect();
+    // Keep clear of EVERYTHING pinned above the rows: the column headings AND the pinned head over
+    // them (the Queue's Now/Next stage — TrackTable .tt-head, measured as headH). Counting only the
+    // headings left a stepped-up cursor row hidden under the stage (operator, 2026-11-06).
+    // A row that is rendered is measured where it IS. The spacer model (row0 + idx * rowH) is only
+    // the fallback for a row outside the virtual window: one row's height times the index drifts from
+    // the real layout by a fraction of a pixel per row (measured 12px by row 41), enough to call a
+    // row cut off by the bottom edge visible and leave the cursor half off screen.
+    const k = rectScale(table); // screen px per layout px (the open animation scales the panel)
+    const tr = table.querySelector<HTMLTableRowElement>(`tr[data-ix="${idx}"]`);
+    const rowH = tr ? tr.getBoundingClientRect().height / k : rowHRef.current;
+    const rowsTop = tr
+      ? (tr.getBoundingClientRect().top - scRect.top) / k + sc.scrollTop - idx * rowH
+      : (table.getBoundingClientRect().top - scRect.top) / k + theadH + sc.scrollTop;
+    const next = scrollToShow(idx, sc.scrollTop, {
+      rowH,
+      rowsTop,
+      top: headHRef.current + theadH,
+      viewH: sc.clientHeight,
+    });
+    if (next !== sc.scrollTop) sc.scrollTop = next;
+  }, []);
   // One cursor step, shared by the hardware browse knob, the keyboard (via the handle) and the
   // filter box's ↓ / ↑ below.
   const stepCursor = (delta: number) => {
@@ -396,20 +504,85 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
   };
   // Save the cursor's track as it moves (cheap: one small localStorage write per step).
   const persistCursor = () => persist();
-  // Put the cursor back on its track once the list has rows, after the scroll position is restored.
-  const cursorRestored = useRef(false);
-  useLayoutEffect(() => {
-    if (cursorRestored.current || !stateKey || view.length === 0) return;
-    cursorRestored.current = true;
-    const k = cursorKeyRef.current;
-    if (!k) return;
-    const idx = view.findIndex((t) => trackKey(t) === k);
-    if (idx < 0) return;
+  // ★ A CLICK MARKS THE SPOT (operator, 2026-11-16: "i am unable to mark a spot by clicking on a song
+  // then resuming from that selected spot using the wheel"). The browse cursor only moved with the
+  // knob, so after clicking a row the next detent stepped from wherever the knob had left it, often
+  // hundreds of rows away. A clicked row is now where the knob carries on from (and is remembered
+  // for this list like any knob step). No scroll: the row is under the pointer already.
+  const markCursor = (idx: number) => {
+    if (idx < 0 || idx >= view.length) return;
     cursorRef.current = idx;
     setCursor(idx);
-    requestAnimationFrame(() => scrollCursorIntoView(idx));
+    cursorKeyRef.current = trackKey(view[idx]);
+    persistCursor();
+  };
+  // ★ COMING BACK: THE SCROLL YOU LEFT, THE CURSOR ON ITS TRACK, AND THAT ROW ON SCREEN (operator,
+  // 2026-11-18: "does not resume where i left, position and side need work"). Once, after there is
+  // something to scroll (setting scrollTop before the rows have height silently clamps it) and after
+  // the real row height is in the spacers (virtualized lists are sized from rowH, and an estimate
+  // too short clamps a deep scroll). The cursor goes back to its TRACK wherever that now sits, or,
+  // if the track is gone, to the row that followed it (libraryResume.resolveCursor). The saved
+  // scroll is applied exactly; the cursor row is only scrolled to if it is not already visible.
+  //
+  // After that, the same rule follows the track while the list is open: a re-sort, a queue that
+  // advances, a track removed above the cursor move the ROW but the cursor stays on its track. While
+  // open, a track that drops out (filtered) is NOT replaced: the row index holds, and the track is
+  // found again when the filter clears.
+  const restored = useRef(false);
+  // SHIFT + LOAD (revealTrack, below): the track to put the cursor on once the list can show it.
+  const pendingReveal = useRef<string | null>(null);
+  const [revealTick, setRevealTick] = useState(0);
+  useLayoutEffect(() => {
+    const keys = view.map(trackKey);
+    const setAt = (idx: number) => {
+      cursorRef.current = idx;
+      setCursor(idx);
+    };
+    if (!restored.current && stateKey) {
+      const sc = scrollerRef.current;
+      if (!sc || view.length === 0) return;
+      const h = measureRowH();
+      if (h && Math.abs(h - rowH) > 0.01) return; // the measured height lands next render
+      restored.current = true;
+      const idx = resolveCursor(keys, cursorKeyRef.current, saved.cursorIdx);
+      // The list may have changed while it was closed (the Community pool refetches after every deck
+      // load, with the new tracks on top; a track removed or added above). The cursor's track keeps
+      // its place ON SCREEN: the saved scroll moves by however many rows it moved in the list.
+      const moved = idx >= 0 && saved.cursorIdx != null ? idx - saved.cursorIdx : 0;
+      const want = (saved.scrollTop ?? 0) + moved * rowH;
+      if (want > 0) sc.scrollTop = want;
+      savedScroll.current = sc.scrollTop;
+      setAt(idx);
+      // A fallback row is ADOPTED here (its track is now the one remembered): the saved track is gone
+      // from this list, and keeping its key would send the cursor back to a stale index the next time
+      // the list comes back reordered (measured: removed, then reversed, landed on Song 257 for 43).
+      cursorKeyRef.current = idx >= 0 ? keys[idx] : cursorKeyRef.current;
+      if (idx >= 0 && !pendingReveal.current) {
+        scrollCursorIntoView(idx);
+        requestAnimationFrame(() => scrollCursorIntoView(idx));
+      }
+    } else {
+      restored.current = true;
+      const idx = resolveCursor(keys, cursorKeyRef.current, cursorRef.current);
+      if (idx !== cursorRef.current) setAt(idx);
+    }
+    // A pending SHIFT + LOAD jump wins over both: the cursor goes to the deck's track, which becomes
+    // the remembered one, and its row is brought on screen. Waits (stays pending) until a row for it
+    // exists — a filter being cleared for it, or a list whose rows arrive later.
+    const target = pendingReveal.current;
+    if (target) {
+      const idx = view.findIndex((t) => sameVideo(t.videoId, target));
+      if (idx >= 0) {
+        pendingReveal.current = null;
+        setAt(idx);
+        cursorKeyRef.current = keys[idx];
+        persist();
+        scrollCursorIntoView(idx);
+        requestAnimationFrame(() => scrollCursorIntoView(idx));
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stateKey, view.length]);
+  }, [stateKey, view, rowH, revealTick]);
   useImperativeHandle(
     ref,
     () => ({
@@ -419,6 +592,22 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
         if (t) onLoad(deck, t);
       },
       hasRows: () => view.length > 0,
+      revealCursor: () => {
+        if (cursorRef.current >= 0) scrollCursorIntoView(cursorRef.current);
+      },
+      revealTrack: (videoId: string) => {
+        // In this list at all (before the find-controls narrow it)? If the filter or the advanced
+        // filter hides it, they are cleared: a jump to the track on the deck has to land on it. A
+        // search table's text is the search, not a filter, so it is never cleared.
+        if (!videoId || !tracks.some((t) => sameVideo(t.videoId, videoId))) return false;
+        if (!searchMode && !view.some((t) => sameVideo(t.videoId, videoId))) {
+          setQuery("");
+          setFilter({});
+        }
+        pendingReveal.current = videoId;
+        setRevealTick((n) => n + 1);
+        return true;
+      },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [view, onLoad, scrollCursorIntoView],
@@ -508,6 +697,11 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
         onClick={() => toggleSort(id)}
         title={`Sort by ${label || "track #"}`}
       >
+        {/* ★ The artwork's width grip, when the artwork rides in the title cell (operator, 2026-11-17:
+            "let the art be resizable in this mode too"). The artwork column and its own grip are
+            dropped under 680 px of table (library.css); this one shows only there, on Title's left
+            edge where the art now sits, and drags the same width. */}
+        {id === "title" && <span className="col-resize tt-thumb-grip" title="Drag to resize the artwork" onClick={(e) => e.stopPropagation()} onPointerDown={startThumbResize} />}
         <span className="tt-th-label">
           {label}
           {sortKey === id && <span className="tt-caret">{sortDir === 1 ? "▲" : "▼"}</span>}
@@ -565,9 +759,9 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
                 Search the status of the search. The field is the same box, same width, same place
                 in Collection, Community, a playlist and Search. */}
             <span className="tt-filter-trail">
-              {!searchMode && (query.trim() || cacheOnly || stemOnly) && (
+              {!searchMode && (query.trim() || (cacheFilter && filterOn)) && (
                 <span className="tt-filter-count" aria-live="polite">
-                  {view.length} of {rows.length}
+                  {view.length} of {shownRows.length}
                 </span>
               )}
               {searchMode && (
@@ -575,27 +769,16 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
                   {searching ? "Searching…" : query.trim() && tracks.length ? `${tracks.length} results` : ""}
                 </span>
               )}
+              {/* The Cached / Stemmed chips live inside the advanced filter now (TrackFilterPanel). */}
               {cacheFilter && !onReorder && (
-                <span className="tt-cache-chips" role="group" aria-label="Show only">
-                  <button
-                    className={`tt-chip ${cacheOnly ? "on" : ""}`}
-                    aria-pressed={cacheOnly}
-                    title="Show only tracks whose audio is cached"
-                    onClick={() => setCacheOnly((v) => !v)}
-                  >
-                    <span className="pip pip-song" />
-                    <span className="tt-chip-label">Cached</span>
-                  </button>
-                  <button
-                    className={`tt-chip ${stemOnly ? "on" : ""}`}
-                    aria-pressed={stemOnly}
-                    title="Show only tracks with separated stems"
-                    onClick={() => setStemOnly((v) => !v)}
-                  >
-                    <span className="pip pip-stems" />
-                    <span className="tt-chip-label">Stemmed</span>
-                  </button>
-                </span>
+                <TrackFilterPanel
+                  filter={filter}
+                  onChange={setFilter}
+                  shown={view.length}
+                  total={shownRows.length}
+                  deckColors={deckColors ?? undefined}
+                  versions={grouped && !hideVersionsChip ? { hidden: grouped.hidden, all: allVersions, onToggle: () => setAllVersions((v) => !v) } : undefined}
+                />
               )}
               {toolbarHost && <RowsStepper inField />}
             </span>
@@ -612,17 +795,26 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
           ride directly under it and only the rows move. Sticky, not a nested scroller: the row
           windowing measures the existing scroll container, which stays as it is. */}
       <div className="tt-head" ref={headRef}>
-      {hasToolbar && !toolbarHost && <div className="tt-toolbar">{toolbarBody}</div>}
+      {hasToolbar && toolbarHost === undefined && <div className="tt-toolbar">{toolbarBody}</div>}
       {topSlot}
       </div>
 
       {tracks.length === 0 ? (
-        <div className="lib-empty">{emptyHint}</div>
+        <div className="lib-empty">
+          {emptyHint}
+          {emptyAction && (
+            <button className="lib-empty-action" onClick={emptyAction.onClick}>
+              {emptyAction.label}
+            </button>
+          )}
+        </div>
       ) : (
         <table
           ref={tableRef}
-          className="track-table"
-          style={{ fontSize: `${13 * scale}px`, ["--tt-row-pad" as string]: `${Math.round(7 * scale)}px`, ["--tt-head-h" as string]: `${headH}px` }}
+          // `user-cols`: the Title|Artist divider has been dragged, so the narrow tiers' default
+          // Artist width yields to it (library.css, the 441–680 px tier).
+          className={`track-table ${widths.artist != null ? "user-cols" : ""}`}
+          style={{ fontSize: `${13 * scale}px`, ["--tt-row-pad" as string]: `${Math.round(7 * scale)}px`, ["--tt-head-h" as string]: `${headH}px`, ["--tt-thumb-w" as string]: `${thumbW}px` }}
         >
           {/* Column widths live here (one place) so table-layout:fixed resizing is
               stable — the resizable columns carry the dragged width, Title (auto)
@@ -659,20 +851,35 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
             {/* Top spacer reserves the height of the rows scrolled above the window. */}
             {vStart > 0 && (
               <tr aria-hidden="true" className="tt-spacer">
-                <td colSpan={colCount} style={{ height: vStart * rowH, padding: 0, border: 0 }} />
+                {/* ★ NO colSpan (operator, 2026-11-11: a dead strip right of the phone table). The spacer only
+                    gives height; spanning colCount (7) while the narrow view hides # and artwork made the
+                    browser invent 2 phantom columns at the end, which swallowed the leftover width (measured:
+                    cells ended at 283 of 390 px, Title squeezed to 53 px). */}
+                <td style={{ height: vStart * rowH, padding: 0, border: 0 }} />
               </tr>
             )}
             {view.slice(vStart, vEnd).map((t, k) => {
               const i = vStart + k; // true index into `view` (selection/menus/reorder use it)
               const rowKey = trackKey(t); // identity for selection/menus; NOT for deck/cache state
-              const onDeck = deckLoaded?.A === t.videoId ? "A" : deckLoaded?.B === t.videoId ? "B" : null;
+              // ★ EVERY deck holding this track (both, when the same song sits on A and B), and
+              // which of them is running. The row takes the colour of the deck that is PLAYING it
+              // (else the first deck holding it) — loaded reads as a tint, playing as a lit row.
+              const onDecks = (["A", "B"] as const).filter((d) => deckLoaded?.[d] === t.videoId);
+              const onDeck = onDecks.find((d) => deckPlaying[d]) ?? onDecks[0] ?? null;
+              const playing = onDecks.some((d) => deckPlaying[d]);
+              const badges = onDecks.map((d) => (
+                <span key={d} className={`tt-deck${deckPlaying[d] ? " live" : ""}`} style={{ background: deckColors?.[d] }} title={`${deckPlaying[d] ? "Playing" : "Loaded"} on Deck ${d}`}>
+                  {d}
+                </span>
+              ));
               return (
               <tr
                 ref={k === 0 ? firstRowRef : undefined}
                 key={`${rowKey}:${i}`}
+                data-ix={i}
                 // A loaded row reads in ITS DECK's colour (it was a fixed green whatever the deck was).
                 style={onDeck && deckColors?.[onDeck] ? ({ ["--row-deck" as string]: deckColors[onDeck] } as CSSProperties) : undefined}
-                className={`${loadedIds?.has(t.videoId) ? "loaded" : ""} ${selected.has(rowKey) ? "selected" : ""} ${reorderOver === i ? "reorder-over" : ""} ${i === cursor ? "tt-cursor" : ""}`}
+                className={`${onDecks.length || loadedIds?.has(t.videoId) ? "loaded" : ""} ${playing ? "playing" : ""} ${selected.has(rowKey) ? "selected" : ""} ${reorderOver === i ? "reorder-over" : ""} ${browseCue && i === cursor ? "tt-cursor" : ""}`}
                 draggable
                 onClick={(e) => {
                   // Left click → the "Load to Deck A / B" menu (pick a deck). Modifier-
@@ -683,6 +890,7 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
                     suppressClick.current = false;
                     return;
                   }
+                  markCursor(i);
                   if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) {
                     selectOnClick(e, i, rowKey);
                     return;
@@ -692,6 +900,7 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
                 onContextMenu={(e) => {
                   // Right click → the file menu (add to playlist / collection, remove).
                   e.preventDefault();
+                  markCursor(i);
                   openMenu("add", e.clientX, e.clientY, i, rowKey);
                 }}
                 onTouchStart={(e) => {
@@ -783,36 +992,49 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
                     ahead of the cache dots, so a loaded row's title started ~2em right of every other
                     row's and the Title column read as ragged. The # is the least useful thing on a
                     loaded row; "on deck A" is the most. */}
-                <td className="col-num">
-                  {onDeck ? (
-                    <span className="tt-deck" style={{ background: deckColors?.[onDeck] }} title={`Loaded on Deck ${onDeck}`}>
-                      {onDeck}
-                    </span>
-                  ) : (
-                    i + 1
-                  )}
-                </td>
+                <td className="col-num">{onDecks.length ? <span className="tt-decks">{badges}</span> : i + 1}</td>
                 <td className="col-thumb">{t.thumbnail && <img src={t.thumbnail} alt="" loading="lazy" />}</td>
                 <td className="col-title" title={t.title /* the upload's own title, in full */}>
+                  <div className="tt-cell">
                   {/* Fixed-width slot, so a title starts in the same place with or without dots. */}
                   {/* The # column (and the deck badge in it) is dropped in the narrow view, so the
                       badge is repeated here, shown only there (library.css, the 440px container). */}
-                  {onDeck && (
-                    <span className="tt-deck tt-deck-inline" style={{ background: deckColors?.[onDeck] }} aria-hidden="true">
-                      {onDeck}
+                  {onDecks.length > 0 && (
+                    <span className="tt-decks tt-deck-inline" aria-hidden="true">
+                      {badges}
                     </span>
                   )}
+                  {/* The artwork column is dropped when the table is narrow (the sidebar open, a
+                      phone): the cover rides in the title cell there instead (library.css). */}
+                  {t.thumbnail && <img className="tt-thumb-inline" src={t.thumbnail} alt="" loading="lazy" />}
                   <span className="tt-marks">
                     <CachePips videoId={t.videoId} />
                   </span>
-                  {displayTrack(t.title, t.artist).title}
+                  <Ticker>{displayTrack(t.title, t.artist).title}</Ticker>
+                  {(() => {
+                    const alts = versionsOf(t);
+                    if (!alts.length) return null;
+                    return (
+                      <span
+                        className="tt-versions"
+                        title={`${alts.length} other upload${alts.length === 1 ? "" : "s"} of this song (right-click → Other versions):\n${alts
+                          .map((v) => `• ${v.title} — ${v.artist} (${fmtTime(v.duration)})`)
+                          .join("\n")}`}
+                      >
+                        +{alts.length}
+                      </span>
+                    );
+                  })()}
+                  </div>
                 </td>
                 <td className="col-artist" title={t.artist}>
-                  {displayTrack(t.title, t.artist).artist}
+                  <div className="tt-cell">
+                    <Ticker>{displayTrack(t.title, t.artist).artist}</Ticker>
+                  </div>
                 </td>
-                <td className="col-bpm">{t.bpm != null ? t.bpm.toFixed(1) : "—"}</td>
-                <td className="col-key">{t.key || "—"}</td>
-                <td className="col-time">{fmtTime(t.duration)}</td>
+                <td className="col-bpm"><MetaChip kind="bpm">{t.bpm != null ? t.bpm.toFixed(1) : null}</MetaChip></td>
+                <td className="col-key"><MetaChip kind="key">{t.key || null}</MetaChip></td>
+                <td className="col-time"><MetaChip kind="time">{fmtTime(t.duration)}</MetaChip></td>
                 {extraCol && <td className="col-extra">{extraCol.render(t, i)}</td>}
               </tr>
               );
@@ -820,7 +1042,7 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
             {/* Bottom spacer reserves the height of the rows below the window. */}
             {vEnd < view.length && (
               <tr aria-hidden="true" className="tt-spacer">
-                <td colSpan={colCount} style={{ height: (view.length - vEnd) * rowH, padding: 0, border: 0 }} />
+                <td style={{ height: (view.length - vEnd) * rowH, padding: 0, border: 0 }} />
               </tr>
             )}
           </tbody>
@@ -830,12 +1052,13 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
       {tracks.length > 0 && view.length === 0 && !searchMode && (
         <div className="lib-empty">
           {query.trim()
-            ? `No tracks match “${query.trim()}”.`
-            : stemOnly && cacheOnly
-              ? "No cached tracks with stems here yet."
-              : stemOnly
-                ? "No tracks with cached stems here yet."
-                : "No cached tracks here yet."}
+            ? `No tracks here match “${query.trim()}”.`
+            : "No tracks here pass the filters."}
+          {query.trim() && onSearchEverywhere && (
+            <button className="lib-empty-action" onClick={() => onSearchEverywhere(query.trim())}>
+              Search everywhere for “{query.trim()}”
+            </button>
+          )}
         </div>
       )}
 
@@ -855,6 +1078,7 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
           onAddToCollection={onAddToCollection}
           inCollection={inCollection}
           canFile={canFile}
+          versionsOf={collapsing ? versionsOf : undefined}
           onClearSelection={() => setSelected(new Set())}
         />
       )}

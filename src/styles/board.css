@@ -31,9 +31,38 @@
   display: flex;
   flex-direction: column;
 }
-/* Single-deck view: the tapped lane fills the whole lanes area, the other hides. */
+/* ★ THE WAVEFORMS MEET (operator, 2026-11-10: "moving the header on deck b viewport to be a
+   footer so the two decks touch and aligning is super obvious on the heads and markers").
+   Deck A: header, caption, waveform. Deck B: waveform, caption, header. Nothing sits between the
+   two waveforms but the lanes' 2px seam, so a beat, a bar line or a cue lines up across both as
+   one straight vertical. Setting: Colours ▸ Markers ▸ Waveforms meet in the middle. */
+.lane.meet-top > .lane-info {
+  order: -2;
+}
+.lane.meet-top > .caption-bar {
+  order: -1;
+}
+.lane.meet-bottom > .caption-bar {
+  order: 1;
+}
+.lane.meet-bottom > .lane-info {
+  order: 2;
+  border-bottom: none;
+  border-top: 1px solid var(--line);
+}
+/* Single-deck view: the tapped lane fills the whole lanes area; the other folds down to its
+   HEADER (operator, 2026-11-10: "leave the other deck header/footer visible for quick swap").
+   Its waveform and caption go; the header stays where it lives (on top for A, at the bottom for B
+   when the waveforms meet), and a tap anywhere on it swaps the expanded deck. */
 .lane.collapsed {
+  flex: 0 0 auto;
+}
+.lane.collapsed > :not(.lane-info) {
   display: none;
+}
+.lane.collapsed > .lane-info {
+  pointer-events: auto;
+  cursor: pointer;
 }
 /* Dragging a track row over a lane → "drop here to load" cue: an inset accent ring
    and a faint tint so it's obvious which deck the track will land on. The `.lanes`
@@ -270,21 +299,6 @@
 .lane-head.draggable:active {
   cursor: grabbing;
 }
-/* The ⠿ grip — a small affordance that the header can be dragged to a playlist. */
-.lane-drag {
-  flex: none;
-  pointer-events: auto;
-  cursor: grab;
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1;
-  opacity: 0.55;
-  transition: color 0.1s, opacity 0.1s;
-}
-.lane-head.draggable:hover .lane-drag {
-  opacity: 1;
-  color: var(--accent);
-}
 /* Title = a clipping box; the inner text truncates with an ellipsis when it fits,
    or auto-scrolls (ticker) when it's longer than the box (`.ticker`, set by JS). */
 .lane-title {
@@ -322,22 +336,7 @@
 .lane-artist {
   color: var(--muted);
 }
-/* On phones the header is too narrow for the title to share the row with the
-   time/BPM/key/grid — so the DECK id + title get their OWN full-width row, and the
-   rest wrap beneath. (Desktop keeps everything on one line.) */
-@media (max-width: 768px) {
-  .lane-info {
-    flex-wrap: wrap;
-    row-gap: 1px;
-    column-gap: 10px;
-  }
-  .lane-head {
-    flex-basis: 100%;
-  }
-  .lane-bpm {
-    white-space: nowrap;
-  }
-}
+/* (Phones: the header's two-row grid is at the end of this file, "THE DECK HEADER, LAID OUT".) */
 .lane-time {
   font-variant-numeric: tabular-nums;
 }
@@ -434,18 +433,24 @@
   align-items: center;
   gap: 4px;
 }
+/* − and + are DRAWN, not typed (operator, 2026-11-19: "the glyphs are off"): a font's minus and plus
+   sit on its own baseline and never land in the middle of an 18px square. Two centred bars do. */
 .grid-btn {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
   display: grid;
   place-items: center;
   background: var(--panel-2);
   border: 1px solid var(--line);
   border-radius: 4px;
   color: var(--text);
-  font-size: 14px;
-  line-height: 1;
   cursor: pointer;
+}
+.grid-btn svg {
+  width: 10px;
+  height: 10px;
+  display: block;
 }
 .grid-btn:hover {
   border-color: var(--accent);
@@ -1870,11 +1875,18 @@ body.no-glow .hw-btn.shift.on {
   color: var(--text);
   white-space: nowrap;
 }
+/* ★ THREE RINGS, THREE MEANINGS (operator, 2026-11-10: "during the enabled/on state the tail blends
+   in with the position indicator making it look full"; a tinted fill was tried and rejected, "play
+   with the ring", and hover is a ring move too). On used to be an accent ring ON the border, the
+   same colour on the same line as the value's tail, so a lit cell read as a full one.
+     border tail (full accent) .... the VALUE, always
+     empty track (16 / 36 / 45 %) .. rest / hover / selected, never full strength
+     outer ring + halo ............. ON: a second thin ring 2 px OUTSIDE the cell, and a glow
+   So on never touches the value's line, and hover never looks like on. */
 .bank-load .vcell.play.playing {
-  background: color-mix(in srgb, var(--accent) 16%, var(--bg));
-  box-shadow:
-    inset 0 0 0 1px var(--accent),
-    0 0 12px color-mix(in srgb, var(--accent) 60%, transparent);
+  outline: 1.5px solid color-mix(in srgb, var(--accent) 85%, transparent);
+  outline-offset: 2px;
+  box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 50%, transparent);
 }
 .bank-load .vcell.play.playing .vcell-value {
   color: var(--accent);
@@ -1889,10 +1901,9 @@ body.no-glow .hw-btn.shift.on {
   white-space: nowrap;
 }
 .bank-load .vcell.cue-fader.cue-on {
-  background: color-mix(in srgb, var(--accent) 14%, var(--bg));
-  box-shadow:
-    inset 0 0 0 1px var(--accent),
-    0 0 10px color-mix(in srgb, var(--accent) 50%, transparent);
+  outline: 1.5px solid color-mix(in srgb, var(--accent) 85%, transparent);
+  outline-offset: 2px;
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 45%, transparent);
 }
 .bank-load .vcell.cue-fader.cue-on .vcell-value {
   color: var(--accent);
@@ -1994,14 +2005,14 @@ body.no-glow .hw-btn.shift.on {
 .vcell:hover .vcell-knob-track {
   stroke: color-mix(in srgb, var(--accent) 36%, transparent);
 }
-/* Selected (tapped/clicked) — a ring + bright trace. */
+/* Selected (tapped/clicked) — a brighter empty track and a faint glow, but NEVER the full-accent
+   ring it used to be: that painted the whole border the value's colour, so a tapped cell read as
+   full (the same blend as the old on-state, and tapping play both selects it and turns it on). */
 .vcell:focus .vcell-knob-track {
-  stroke: var(--accent);
+  stroke: color-mix(in srgb, var(--accent) 45%, transparent);
 }
 .vcell:focus {
-  box-shadow:
-    inset 0 0 0 1px var(--accent),
-    0 0 10px color-mix(in srgb, var(--accent) 45%, transparent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 /* ★ THE PRESS LANGUAGE (see ValueCell.tsx). A cell is a BUTTONOID as well as a knob — a tap can
    toggle a mode, a right-click can reset it or open a menu — and a <div> gets none of the :active
@@ -2094,6 +2105,11 @@ body.no-glow .hw-btn.shift.on {
   stroke-width: 2;
   stroke-linecap: round;
   filter: drop-shadow(0 0 2px color-mix(in srgb, var(--accent) 70%, transparent));
+}
+/* An ON cell (see .vcell.play.playing): a heavier tail, so the value reads beside the outer ring. */
+.vcell.play.playing .vcell-knob-fill,
+.vcell.cue-fader.cue-on .vcell-knob-fill {
+  stroke-width: 3;
 }
 .vcell-knob-dot {
   fill: var(--accent);
@@ -2486,3 +2502,421 @@ body.no-glow .hw-btn.shift.on {
    .xtail in base.css), so the row reads as one continuous bar rather than three tiles. */
 .xrow > .xfader-bar .xbar-track { border-radius: 0; }
 .xfader-bar.xfader-off .xbar-val { filter: grayscale(0.7); }
+
+/* ★ PLAY STATE ON THE PLAY/TRIM CELL (operator, 2026-11-10: "a play/pause glyph that darkens and
+   lights up to the left and right sides of the number" — on the TRIM cell, which IS the play button
+   (tap = play/pause, drag = trim), not on the volume handle). A pause glyph left of the number lit
+   while paused, a play glyph right of it lit while playing: a first-time user can see at once which
+   state the deck is in and that this is the button that changes it. */
+.vcell.play .vcell-value::before,
+.vcell.play .vcell-value::after {
+  display: inline-block;
+  font-size: 0.55em;
+  vertical-align: middle;
+  opacity: 0.22;
+  transition: opacity 0.15s, text-shadow 0.15s, color 0.15s;
+}
+.vcell.play .vcell-value::before {
+  content: "❚❚";
+  letter-spacing: -1px;
+}
+.vcell.play .vcell-value::after {
+  content: "▶";
+}
+/* No "TRIM" label (operator, 2026-11-10): pause · number · play centred in the cell and spread
+   evenly across it. SHIFT still labels the cell RESET. */
+.vcell.play .vcell-label:empty {
+  display: none;
+}
+.vcell.play .vcell-value {
+  display: flex;
+  align-self: stretch;
+  width: 100%;
+  align-items: center;
+  justify-content: space-evenly;
+}
+.vcell.play:not(.playing) .vcell-value::before,
+.vcell.play.playing .vcell-value::after {
+  opacity: 1;
+  color: var(--accent);
+  text-shadow: 0 0 6px color-mix(in srgb, var(--accent) 70%, transparent);
+}
+
+/* ★ THE DECK HEADER, LAID OUT (operator, 2026-11-16: "mobile has the problem that it turns into 3
+   rows and desktop has a problem where the pills bundle on the right side and are hard to read at a
+   glance"). DeckLane renders five slots: .lane-id, .lane-head (title), the tell (.lane-status or
+   .lane-proc), .lane-read (time, tempo, key, loop) and .lane-grid.
+   DESKTOP, one row: DECK A, then the readout at fixed widths, then the title, the tell and the grid.
+   The readout is what a DJ glances at, so it sits beside the deck's name and not at the far end of a
+   title, and because every figure has a fixed width it lands at the same x on deck A's header and
+   deck B's footer: the two tempos, keys and times read straight down against each other. */
+.lane-id {
+  order: -2;
+}
+.lane-read {
+  order: -1;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lane-info {
+  font-size: 13px;
+}
+.lane-info .lane-head {
+  padding-left: 12px;
+  border-left: 1px solid var(--line);
+}
+.lane-read .lane-time {
+  min-width: 10ch;
+  white-space: nowrap;
+}
+.lane-read .lane-bpm.mchip {
+  min-width: 7.6em;
+  justify-content: center;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.lane-read .lane-key.mchip {
+  min-width: 7.4em;
+  justify-content: center;
+  font-size: 12px;
+}
+.lane-status,
+.lane-proc {
+  flex: none;
+  white-space: nowrap;
+}
+.lane-grid {
+  flex: none;
+}
+
+/* A NARROW LANE (a phone either way up, a narrow desktop window), two rows and never three: the id, the title and the tell on top; the readout and the grid underneath.
+   Each figure drops its unit word (the tempo is plainly a tempo next to the key; the key's name is
+   in its tooltip), and the grid loses its ⊞, so a 300px lane holds time, tempo, key, a live loop and
+   the grid on one line. */
+/* Keyed on the LANE's width, not the screen's: a desktop window narrowed to ~850px, or a phone on its
+   side, leaves a lane too short for one row as surely as a portrait phone does (measured: at 844px
+   wide the one-row header squeezed the title to nothing). Under 700px of lane, two rows. */
+.lane {
+  container: lane / inline-size;
+}
+@container lane (max-width: 700px) {
+  .stage .lane-info {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "id head tell"
+      "read read grid";
+    align-items: center;
+    column-gap: 8px;
+    row-gap: 2px;
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+  .stage .lane-info .lane-id {
+    grid-area: id;
+    padding: 1px 4px;
+  }
+  .stage .lane-info .lane-head {
+    grid-area: head;
+    flex: none;
+    min-width: 0;
+    padding-left: 0;
+    border-left: none;
+  }
+  /* The right column holds the tell over the grid stepper: both centred in it, so the two read as one
+     block instead of hanging off its left edge (operator, 2026-11-19: "fix this so it's centered"). */
+  .stage .lane-info .lane-status,
+  .stage .lane-info .lane-proc {
+    grid-area: tell;
+    justify-self: center;
+    font-size: 11px;
+  }
+  .stage .lane-info .lane-read {
+    grid-area: read;
+    min-width: 0;
+    gap: 6px;
+  }
+  .stage .lane-info .lane-grid {
+    grid-area: grid;
+    justify-self: center;
+  }
+  .lane-read .lane-time {
+    min-width: 0;
+  }
+  .lane-read .lane-bpm.mchip,
+  .lane-read .lane-key.mchip {
+    min-width: 0;
+    font-size: 12px;
+  }
+  .lane-read .mchip-unit,
+  .lane-grid .grid-glyph {
+    display: none;
+  }
+  .lane-grid .grid-val {
+    min-width: 4em; /* "1 bar", "1/16", "16 bars" all fit without nudging the buttons */
+  }
+}
+
+/* ★ A PRESS FROM THE CONTROLLER, THE KEYBOARD OR ANOTHER SCREEN (hwPress.ts; operator, 2026-11-16:
+   "when i press a button in midi like on an flx it lights up the pressed button in the ui … and show
+   on the guests screen"). The same pushed-in look a finger gives a button (:active, .vcell.pressing),
+   plus an accent ring and a light glow: a controller tap is ~100 ms long and the eye is on the
+   hardware, so it has to read from the corner of the eye, and on a guest's screen it is the only
+   sign the host's hand moved. */
+[data-hw-down] {
+  transform: translateY(1px);
+  box-shadow:
+    inset 0 0 0 2px var(--accent),
+    0 0 12px color-mix(in srgb, var(--accent) 55%, transparent) !important;
+  filter: brightness(1.35);
+  transition: none !important;
+}
+
+/* ★ THE CHAIN, SHOWN (DeckControls, operator 2026-11-16: "when syncing tempo/pitch in z chained mode,
+   revisit the ui feedback"). Key lock off chains pitch to tempo; these make that relationship visible
+   at the moment it matters instead of as a number creeping in the KEY cell.
+   RIDING: the open lock sits BETWEEN TEMPO and KEY, so it becomes the link: while the pitch is riding
+   the tempo, two short shift-tinted bars run out from it toward the two cells it joins. */
+.keylock-btn.riding {
+  border-color: var(--shift, #fc6);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--shift, #fc6) 45%, transparent);
+}
+.keylock-btn.riding::before,
+.keylock-btn.riding::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 7px;
+  height: 2px;
+  margin-top: -5px; /* level with the icon, which sits above the kbd badge */
+  border-radius: 1px;
+  background: var(--shift, #fc6);
+  pointer-events: none;
+}
+.keylock-btn.riding::before {
+  right: 100%;
+}
+.keylock-btn.riding::after {
+  left: 100%;
+}
+/* CHAIN PULSE: a SYNC just engaged and dragged the key with the tempo — the KEY readout flashes in the
+   shift tint, twice, so the eye goes to the thing that moved without being asked to. */
+.vcell.chain-pulse {
+  animation: chain-pulse 0.45s ease-in-out 2;
+}
+@keyframes chain-pulse {
+  50% {
+    box-shadow:
+      inset 0 0 0 1px var(--shift, #fc6),
+      0 0 12px color-mix(in srgb, var(--shift, #fc6) 55%, transparent);
+  }
+}
+/* CLASH: the key the tempo carried this deck to does not sit with the other deck's (Camelot distance
+   over 1). KEY breathes in the shift tint as the suggestion; one press matches them. */
+.hw-btn.key.suggest {
+  border-color: var(--shift, #fc6);
+  color: var(--shift, #fc6);
+  animation: key-suggest 1.4s ease-in-out infinite;
+}
+@keyframes key-suggest {
+  50% {
+    box-shadow: 0 0 12px color-mix(in srgb, var(--shift, #fc6) 50%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vcell.chain-pulse,
+  .hw-btn.key.suggest {
+    animation: none;
+  }
+}
+
+/* ★ ON A DESKTOP, EXPAND IS THE VIEWPORT ONLY (operator, 2026-11-17: "on desktop deck focus expands
+   deck a/b to double width and it does not work very well, i would say expand the viewport but keep
+   both deck controls visible"). The DECK header's expand still gives that deck's waveform the lanes;
+   the control banks stay side by side, each at its own width. Phones keep the solo controls (portrait
+   and sideways: one deck's controls at a time), so this is the desktop shape only: wider than a phone
+   and not a phone on its side. */
+@media (min-width: 769px) and (min-height: 561px), (min-width: 769px) and (pointer: fine) {
+  .decks-row .bank.expanded {
+    flex: 1;
+  }
+  .decks-row .bank.collapsed {
+    display: flex;
+  }
+}
+
+/* ★ KEY LOCK, CALMER (operator, 2026-11-17: the key sync visual "needs rework, it's not very pleasing").
+   The open and riding states were a bright border, an outer glow and two bars sticking out of the
+   button; with a light shift colour it read as a white blob. Now the state is a TINT, not a light:
+   - unlocked: the shackle swings open in the shift colour on a faint wash, no glow;
+   - riding (the pitch is following the tempo): the icon becomes two joined links, on a soft wash
+     with a hairline border in the shift colour. No glow, no bars.
+   The KEY cell's two-beat pulse on SYNC still says "this moved". */
+.keylock-btn.unlocked {
+  filter: none;
+  border-color: color-mix(in srgb, var(--shift, #fc6) 35%, var(--line));
+  background: color-mix(in srgb, var(--shift, #fc6) 7%, var(--panel-2));
+}
+.keylock-btn.riding {
+  color: var(--shift, #fc6);
+  border-color: color-mix(in srgb, var(--shift, #fc6) 55%, transparent);
+  background: color-mix(in srgb, var(--shift, #fc6) 14%, var(--panel-2));
+  box-shadow: none;
+  filter: none;
+}
+.keylock-btn.riding::before,
+.keylock-btn.riding::after {
+  content: none;
+}
+.keylock-icon.keylock-link rect {
+  stroke-width: 1.8;
+}
+/* the second link drawn over the first: knock out where they cross so they read as interlocked */
+.keylock-icon.keylock-link rect + rect {
+  paint-order: stroke;
+}
+
+/* The drawn Play next arrow (PlayNextGlyph) sits on the text's baseline like ＋ and ▶ beside it. */
+.ctx-glyph {
+  display: inline-block;
+  vertical-align: -0.12em;
+  margin-right: 0.15em;
+}
+
+/* ★ UNDER SHIFT THE SET CUES STAY THE LIT ONES (operator, 2026-11-17: "keep lights on so I can look at the
+   board at a glance and remove the pads that are lit that I don't want"). SHIFT turned every EMPTY cue
+   pad shift-coloured and glowing, so the pads with nothing to clear looked as lit as the ones with a
+   cue. Now an empty cue pad dims under SHIFT and a set one keeps its light with CLR on it. */
+.bank.shifted .hotcues .pad:not(.set) {
+  border-color: var(--btn-border, var(--line));
+  color: color-mix(in srgb, var(--muted) 60%, transparent);
+  box-shadow: none;
+  opacity: 0.55;
+}
+.bank.shifted .hotcues .pad.set {
+  border-color: color-mix(in srgb, #ff6b6b 70%, var(--accent));
+}
+
+/* ★ SHIFT, READABLE (operator, 2026-11-17).
+   - PLAY under SHIFT reads RESET in its value's place (DeckControls), in the shift colour; the play /
+     pause glyphs step aside while it does.
+   - CLR on a set cue pad was red on the pad's own bright colour ("hard to read"): it takes the pad's
+     dark ink, heavier and larger, so it reads on any cue colour.
+   - The loop row's buttons share the row in equal parts, not by their text: EXIT -> CLEAR -> RELOOP
+     under SHIFT no longer resizes the row ("clear loop / reloop changes size when I press shift"). */
+.vcell.play.resetting .vcell-value::before,
+.vcell.play.resetting .vcell-value::after {
+  display: none;
+}
+.bank-load .vcell.play.resetting .vcell-value {
+  color: var(--shift, #fc6);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+.hotcues .pad.set .pad-clr {
+  color: #06080c;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+}
+.loops .loop-btn {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* ★ GRID EDIT (gridShift.ts; operator, 2026-11-19). The BPM chip is the only way in: a bare button
+   around it, so the chip looks exactly as before until it is pressed. Open, the chip reads GRID EDIT
+   in the edit colour, and a small bar floats over the foot of the lane (absolute, so opening it never
+   moves the waveform). The edit colour is the same warm yellow the lines are drawn in. */
+.lane-bpm-btn {
+  all: unset;
+  pointer-events: auto;
+  cursor: pointer;
+  display: inline-flex;
+  border-radius: 6px;
+}
+.lane-bpm-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.lane-bpm.mchip.grid-editing {
+  color: #ffd666;
+  border-color: #ffd666;
+  background: rgba(255, 214, 102, 0.14);
+  letter-spacing: 0.04em;
+  font-weight: 700;
+}
+.grid-edit-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  max-width: calc(100% - 16px);
+  border: 1px solid rgba(255, 214, 102, 0.55);
+  border-radius: 10px;
+  background: rgba(8, 10, 14, 0.88);
+  backdrop-filter: blur(6px);
+  pointer-events: auto;
+  touch-action: manipulation;
+  user-select: none;
+}
+.grid-edit-bar button {
+  min-width: 34px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.grid-edit-bar button:hover:not(:disabled) {
+  border-color: #ffd666;
+}
+.grid-edit-bar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.grid-edit-bar .geb-one {
+  color: #ffd666;
+  border-color: rgba(255, 214, 102, 0.6);
+}
+.grid-edit-bar .geb-done {
+  background: #ffd666;
+  border-color: #ffd666;
+  color: #10131a;
+}
+.grid-edit-bar .geb-state {
+  min-width: 0;
+  max-width: 16em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+/* Narrow lane: the readout of the edit goes (the flash on the waveform says it), buttons stay big
+   enough for a thumb. */
+@container lane (max-width: 520px) {
+  .grid-edit-bar .geb-state {
+    display: none;
+  }
+  .grid-edit-bar button {
+    min-width: 30px;
+    padding: 0 6px;
+  }
+}

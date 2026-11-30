@@ -28,7 +28,7 @@ describe("sidechainSourceFor", () => {
     // A param reaches this from presets, saved profiles, room sync and MIDI. An old profile has
     // no scSrc (undefined -> NaN), and a controller can send anything. Falling back to a REAL
     // source would mean a stray value silently patches the mic into someone's compressor.
-    for (const v of [-1, 3, 99, NaN, Infinity, -Infinity]) {
+    for (const v of [-1, 4, 99, NaN, Infinity, -Infinity]) {
       expect(sidechainSourceFor(v)).toBe("off");
     }
   });
@@ -39,9 +39,10 @@ describe("sidechainSourceFor", () => {
     expect(sidechainSourceFor(1.5)).toBe("mic"); // 1.5 rounds up to 2
   });
 
-  it("has exactly three sources — a fourth needs the panel's cycle updated too", () => {
-    // CompPanel cycles with (scSrc + 1) % 3. That 3 and this length are the same fact in two
+  it("has exactly four sources — a fifth needs the panel's cycle updated too", () => {
+    // CompPanel cycles with (scSrc + 1) % 4. That 4 and this length are the same fact in two
     // places; if they disagree, a source becomes unreachable from the UI with no error anywhere.
-    expect(SC_SOURCES).toHaveLength(3);
+    expect(SC_SOURCES).toHaveLength(4);
+    expect(sidechainSourceFor(3)).toBe("sampler"); // SMP: every sampler pad keys the detector
   });
 });

@@ -10,9 +10,10 @@
 // only `../App` import erased at build (no cycle). See htl-refactor-monoliths.
 import { useCallback, useRef } from "react";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
-import { resolveLyrics, cacheRemoteLyrics, type LyricsSource, type LyricsLine } from "@htl/lyrics";
+import { resolveLyrics, cacheRemoteLyrics, isLyricsSource, type LyricsSource, type LyricsLine } from "@htl/lyrics";
 import type { DeckId } from "@htl/audio";
 import { useSpine } from "./spine";
+import { isMobileDevice } from "../htl/stems/models";
 
 export interface LyricsSyncDeps {
   captions: Record<DeckId, LyricsLine[]>;
@@ -24,15 +25,15 @@ export interface LyricsSyncDeps {
   latest: { readonly current: { loaded: Record<DeckId, string | null> } };
   captionVidRef: MutableRefObject<Record<DeckId, string>>;
   loadSeq: MutableRefObject<Record<DeckId, number>>;
-  // Read-only here → covariant `current` so App's MutableRefObject<LyricsModel> assigns in.
-  lyricsModelRef: { readonly current: string };
   // Word-level alignment reads the NEURAL VOCAL STEM — without separation there's nothing to align to.
   stemModelRef: { readonly current: string };
+  /** Is a vocal stem on its way for this deck right now? (App's stem status, read live.) */
+  stemsComing: (id: DeckId) => boolean;
 }
 
 export interface LyricsSync {
   onRoomLyrics: (deck: DeckId, videoId: string, lines: unknown, source: string) => void;
-  reprocessLyrics: (id: DeckId, engineOverride?: "lrclib" | "youtube") => void;
+  reprocessLyrics: (id: DeckId) => void;
   /** `forceKey` is the ROSTER signature: a re-send fires once per roster change (a peer joined),
    *  not once per effect run. Omit it for an ordinary content-driven send. */
   sendHostLyrics: (id: DeckId, forceKey?: string) => void;
@@ -49,22 +50,24 @@ export function useLyricsSync(deps: LyricsSyncDeps): LyricsSync {
     latest,
     captionVidRef,
     loadSeq,
-    lyricsModelRef,
     stemModelRef,
   } = deps;
 
   // The host streams its resolved, word-timed lyrics → apply them to this deck's caption ribbon
   // (and persist), so a guest gets the SAME playhead-accurate captions the host sees — even on a
-  // phone (no GPU) or with the YouTube engine. The host's stream wins over any local fallback.
+  // phone (no GPU). The host's stream wins over any local fallback.
   const onRoomLyrics = useCallback(
     (deck: DeckId, videoId: string, lines: unknown, source: string) => {
       const ls = lines as LyricsLine[];
       if (!Array.isArray(ls) || ls.length === 0) return;
+      // An older host may still be on the YouTube-captions engine: those are not lyrics here any
+      // more (2026-11-19), so they are neither shown nor kept. An absent source reads as "pool".
+      const src = source || "pool";
+      if (!isLyricsSource(src)) return;
       // Only apply/cache the host's lyrics if THIS deck is actually showing that track —
       // otherwise a timing race (host on a different track, or mid-load) would paint and
       // persist the wrong track's lyrics (the cross-track contamination). Always cache the
       // (videoId, lines) pair though: it's correct for that id even if not for this deck now.
-      const src = (source as LyricsSource) || "pool";
       cacheRemoteLyrics(videoId, ls, src);
       if (videoId && videoId !== latest.current.loaded[deck]) return;
       captionVidRef.current[deck] = videoId;
@@ -75,26 +78,26 @@ export function useLyricsSync(deps: LyricsSyncDeps): LyricsSync {
   );
 
   // User "reprocess lyrics": wipe this deck's cached/pooled transcript and re-resolve from
-  // scratch — the escape hatch for wrong/contaminated lyrics. `engineOverride` picks the
-  // source: "lrclib" re-fetches the words and re-aligns to the vocal stem; "youtube" pulls fresh captions.
+  // scratch — the escape hatch for wrong/contaminated lyrics: the words are asked for again (the
+  // server re-asks LRCLIB on a force) and re-aligned to the vocal stem when there is one.
   const reprocessLyrics = useCallback(
-    (id: DeckId, engineOverride?: "lrclib" | "youtube") => {
+    (id: DeckId) => {
       const vid = latest.current.loaded[id];
       if (!vid) return;
       const seq = loadSeq.current[id];
       const stale = () => seq !== loadSeq.current[id];
-      const eng = engineOverride ?? (lyricsModelRef.current === "youtube" ? "youtube" : "lrclib");
       captionVidRef.current[id] = "";
       setCaptions((c) => ({ ...c, [id]: [] })); // drop the wrong lyrics immediately
       setCaptionSource((s) => ({ ...s, [id]: null }));
-      setLyricStatus((s) => ({ ...s, [id]: eng === "youtube" ? "Reloading captions…" : "Re-fetching lyrics…" }));
+      setLyricStatus((s) => ({ ...s, [id]: "Re-fetching lyrics…" }));
       void resolveLyrics({
         videoId: vid,
         deck: engine.deck(id),
-        engine: eng,
         force: true,
         enabled: true, // explicit user action → decode even if auto-lyrics is off
         stemsEnabled: stemModelRef.current !== "off",
+        stemsComing: () => deps.stemsComing(id),
+        canSeparate: !isMobileDevice(),
         sampleRate: engine.ctx.sampleRate,
         stale,
         onCues: (cues, source) => {

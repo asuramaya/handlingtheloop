@@ -1,16 +1,19 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { fetchFriendsOnline } from "@htl/account";
 import { heroState, type RoomState } from "@htl/room";
-import { maskName, toggleRevealed, usePrivacyRevealed } from "@htl/privacy";
+import { maskName, setRevealed, usePrivacyRevealed } from "@htl/privacy";
 import type { PanelKey, PanelPlacement } from "@htl";
-import { QRCode } from "./QRCode";
+import { LinkSheet } from "./social/LinkSheet";
 import { CenterResizeHandles, DockPlacementResizer, panelZIndex, useCenterZIndex } from "./DockResizer";
 import { StageBar } from "./social/StageBar";
 import { SocialCard } from "./social/SocialCard";
+import { relationOf, type Relation } from "./social/relation";
 import { RequestList } from "./social/RequestList";
 import { ChatPanel } from "./social/ChatPanel";
 import { InviteFriends } from "./social/InviteFriends";
 import { SetSavedPrompt } from "./social/SetSavedPrompt";
 import { InfoDot } from "./settings/InfoDot";
+import { ToggleRow } from "./settings/ControlsTab";
 import { deviceIcon } from "./social/util";
 
 // The Session screen — the room you're in or hosting. (The live-rooms DIRECTORY is in People ▸
@@ -37,6 +40,19 @@ import { deviceIcon } from "./social/util";
 //     ("offline outranks live", "a guest is never idle"), and a product decision in a ternary
 //     chain inside a 300-line render is a decision nothing can check.
 
+// ★ TABS, A FIXED TOP AND A FIXED FOOT (operator, 2026-11-11: "an eye sore… hard to understand at
+// first glance… make a footer/header section for static elements and make room/chat 2 different
+// tabs the way people/you are tabbed"). The old panel stacked status, chat and roster as cards in
+// one long scroll, so the chat composer and the Leave button moved with whatever was above them,
+// and the chat card wore two "CHAT" headings. Now:
+//   • TOP (fixed): the title with a one-word status chip, the hero's action, anyone WAITING on the
+//     host, and the Room | Chat tabs.
+//   • BODY (the only thing that scrolls): the chosen tab.
+//   • FOOT (fixed): THIS device: its Decks / Sound switches and Leave / Join.
+type SessionTab = "room" | "chat" | "settings";
+let lastTab: SessionTab = "room"; // survives closing and reopening the panel
+let lastInviteUrl: string | null = null; // one link per session: reopen shows it, never re-creates
+
 export function SocialScreen({
   room,
   onClose,
@@ -52,10 +68,31 @@ export function SocialScreen({
   dockMode?: PanelPlacement; // RESOLVED placement from App (never the raw setting) — "sheet" on a phone
   panelOrder?: PanelKey[]; // stack priority when an edge/bottom dock overlaps another (Settings ▸ Controls)
 }) {
-  const [inviteUrl, setInviteUrl] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [inviteUrl, setInviteUrlState] = useState<string | null>(lastInviteUrl);
+  const setInviteUrl = (u: string | null) => {
+    lastInviteUrl = u;
+    setInviteUrlState(u);
+  };
   const [inviting, setInviting] = useState(false);
-  const [inviteOpen, setInviteOpen] = useState(false); // private-invite card collapses by default
+  const [inviteOpen, setInviteOpen] = useState(false); // the invite card, up from the footer
+  // ★ SESSION SETTINGS, a view of its own (operator, 2026-11-11: "a dedicated settings panel for
+  // social"): names, who can chat, and whether guests may pass the invite on. The chat controls
+  // under the composer and the names button in the footer both read as clutter where they were.
+
+  // My friends' @handles (mutual follows), to colour their rows. Anyone in the session is online,
+  // so the online list is the whole answer. One fetch per open, refreshed when the roster grows.
+  const [friends, setFriends] = useState<ReadonlySet<string>>(new Set());
+  const rosterSize = room.peers.length;
+  useEffect(() => {
+    if (!room.signedIn) return;
+    let alive = true;
+    fetchFriendsOnline()
+      .then((f) => alive && setFriends(new Set(f.map((x) => x.handle.toLowerCase()))))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [room.signedIn, rosterSize]);
   const revealed = usePrivacyRevealed();
 
   const online = room.status === "online";
@@ -67,24 +104,30 @@ export function SocialScreen({
   const stageReqs = room.host ? room.stageRequests : [];
   const waiting = knocks.length + stageReqs.length;
 
-  async function copyLink(url: string) {
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    } catch {
-      /* clipboard blocked — link + QR shown for manual copy/scan */
-    }
-  }
   async function makeInvite() {
     setInviting(true);
     const inv = await room.createInvite();
     setInviting(false);
+    if (inv) setInviteUrl(inv.url);
+  }
+  // A guest invites with the HOST's link, when the host allows it (Session ▸ Settings).
+  const guestShareUrl = room.isGuest && room.guestInvite ? `${location.origin}/?join=${room.guestInvite}` : null;
+  const canInvite = (!room.isGuest && room.signedIn) || !!guestShareUrl;
+  const shownInviteUrl = guestShareUrl ?? inviteUrl;
+  const setGuestsInvite = async (on: boolean) => {
+    if (!on) return room.setGuestInvite("");
+    const inv = await room.createInvite();
     if (inv) {
       setInviteUrl(inv.url);
-      await copyLink(inv.url);
+      room.setGuestInvite(inv.code);
     }
-  }
+  };
+  // Opening the card makes the link if there is none yet: one tap to a QR, not two.
+  const openInvite = () => {
+    const next = !inviteOpen;
+    setInviteOpen(next);
+    if (next && !shownInviteUrl && !inviting) void makeInvite();
+  };
 
   const startSession = () => {
     onActivate?.();
@@ -126,6 +169,40 @@ export function SocialScreen({
     signedIn: room.signedIn,
   });
 
+  // ── Tabs + unread chat ─────────────────────────────────────────────────────────────────────
+  const [tab, setTabState] = useState<SessionTab>(lastTab);
+  // ★ SETTINGS IS A TAB (operator, 2026-11-11: the gear "looks awkward dead in the middle… make it
+  // behave and look more like the room/chat tabs"): a narrow third tab on the same strip.
+  const settingsOpen = tab === "settings";
+  const setTab = (t: SessionTab) => {
+    lastTab = t;
+    setTabState(t);
+  };
+  // Unread = lines that arrived while the Chat tab was not showing. Keyed on the last line SEEN
+  // (the log is a sliding window, so a count would drift).
+  const seenChatId = useRef<string | null>(room.chatLog.at(-1)?.id ?? null);
+  const lastChatId = room.chatLog.at(-1)?.id ?? null;
+  useEffect(() => {
+    if (tab === "chat") seenChatId.current = lastChatId;
+  }, [tab, lastChatId]);
+  const seenIdx = seenChatId.current ? room.chatLog.findIndex((m) => m.id === seenChatId.current) : -1;
+  const unreadChat = tab === "chat" ? 0 : seenChatId.current && seenIdx < 0 ? room.chatLog.length : room.chatLog.length - 1 - seenIdx;
+  const chatOpen = crowdLive || participants.length > 1; // somebody to talk to
+
+  // ── The one-word status, for the settings tab ─────────────────────────────────────────────────
+  const statusChip: { label: string; tone: string } =
+    state === "offline"
+      ? { label: room.status === "error" ? "Offline" : "Connecting", tone: "dim" }
+      : state === "pending"
+        ? { label: "Knocking", tone: "accent" }
+        : state === "listening"
+          ? { label: "Listening", tone: "live" }
+          : state === "live"
+            ? { label: "Live", tone: "live" }
+            : room.joined
+              ? { label: "Private", tone: "accent" }
+              : { label: "Not in a session", tone: "dim" };
+
   // Conditionally mounted by App (only exists while open) — mount itself IS "just opened".
   const centerZ = useCenterZIndex(dockMode, true);
   const zIndex = panelZIndex(dockMode, "session", panelOrder, centerZ);
@@ -135,67 +212,46 @@ export function SocialScreen({
       <DockPlacementResizer mode={dockMode} />
       <div className="panel social-screen" onPointerDown={(e) => e.stopPropagation()}>
         {dockMode === "center" && <CenterResizeHandles panelKey="session" />}
-        <div className="settings-head">
-          <h2>{room.isGuest ? "Guest session" : "Session"}</h2>
-          <button
-            className={`room-eye ${revealed ? "on" : ""}`}
-            onClick={toggleRevealed}
-            aria-label={revealed ? "Hide names" : "Reveal names"}
-          >
-            {revealed ? "🙈" : "👁"}
-          </button>
-        </div>
 
-        {room.engineStale && (
-          <button className="engine-stale-note" onClick={() => location.reload()}>
-            ⚠ This set was made on a different app version — refresh to hear it faithfully.
-          </button>
-        )}
+        {/* ═════════════ TOP — fixed ═════════════ */}
+        <div className="session-top">
+          <div className="settings-head">
+            <h2>{room.isGuest ? "Guest session" : "Session"}</h2>
+          </div>
 
-        {!inSession ? (
-          <p className="settings-note">Sign in under People ▸ You, or open an invite link, to join a shared session.</p>
-        ) : (
-          <div className="social-body">
-            {/* ── THE HERO: what this room IS right now, and the one thing to do about it. ── */}
-            <div className={`room-hero ${state}`}>
-              {state === "offline" && (
-                <div className="hero-row">
-                  <span className="hero-title">{room.status === "error" ? "Offline — retrying…" : "Connecting…"}</span>
-                </div>
-              )}
+          {room.engineStale && (
+            <button className="engine-stale-note" onClick={() => location.reload()}>
+              ⚠ This set was made on a different app version — refresh to hear it faithfully.
+            </button>
+          )}
 
-              {state === "pending" && (
-                <div className="hero-row">
-                  <span className="hero-title">⏳ Waiting for the host to let you in…</span>
-                </div>
-              )}
+          {inSession && (
+            <>
+              {/* THE HERO, slimmed to what it says and the one thing to do about it. */}
+              {state === "pending" && <div className="session-line">Waiting for the host to let you in…</div>}
 
               {state === "listening" && (
-                <>
+                <div className="room-hero listening">
                   <div className="hero-row">
-                    <span className="hero-title">🎧 Listening to <b>@{room.listeningTo}</b></span>
-                    <button className="hero-stop" onClick={room.tuneOut}>Stop</button>
+                    <span className="hero-title">🎧 <b>@{room.listeningTo}</b></span>
+                    <button className="hero-stop" onClick={room.tuneOut}>Stop listening</button>
                   </div>
                   <StageBar room={room} />
-                </>
+                </div>
               )}
 
               {state === "live" && (
-                <>
+                <div className="room-hero live">
                   <div className="hero-row">
                     <span className="hero-title">
-                      <span className="hero-dot" aria-hidden="true">●</span> LIVE
-                      {room.user?.handle && <span className="hero-handle"> @{room.user.handle}</span>}
+                      <span className="hero-dot" aria-hidden="true">●</span>
+                      {room.user?.handle ? <span className="hero-handle"> @{room.user.handle}</span> : " On air"}
                     </span>
                     <span className="hero-listeners">{room.listenerCount} listening</span>
+                    <button className="hero-stop" onClick={() => room.goPublic(false)}>End</button>
                   </div>
-                  <button className="hero-end" onClick={() => room.goPublic(false)}>
-                    ■ End broadcast
-                  </button>
-                  {/* Decks access lives WITH the live controls — one place, and in the same
-                      segmented language as every other cluster of related options in the app. */}
                   {room.host && (
-                    <div className="settings-row">
+                    <div className="hero-row hero-gate">
                       <span className="settings-label">
                         Decks
                         <InfoDot
@@ -203,215 +259,274 @@ export function SocialScreen({
                           label="Decks access"
                         />
                       </span>
-                      <span className="settings-control">
-                        <span className="seg-group">
-                          {gateOpts.map(({ m, label }) => (
-                            <button
-                              key={m}
-                              className={`hw-btn small ${room.stageGate === m ? "on" : ""}`}
-                              onClick={() => room.setStageGate(m)}
-                              aria-pressed={room.stageGate === m}
-                            >
-                              {label}
-                            </button>
-                          ))}
-                        </span>
+                      <span className="seg-group">
+                        {gateOpts.map(({ m, label }) => (
+                          <button
+                            key={m}
+                            className={`hw-btn small ${room.stageGate === m ? "on" : ""}`}
+                            onClick={() => room.setStageGate(m)}
+                            aria-pressed={room.stageGate === m}
+                          >
+                            {label}
+                          </button>
+                        ))}
                       </span>
                     </div>
                   )}
-                </>
+                </div>
               )}
 
-              {state === "idle" && (
-                <>
-                  <span className="hero-title idle-title">◦ Not broadcasting</span>
-                  {room.user?.handle ? (
-                    <>
-                      <button className="hero-golive" onClick={goLive} disabled={!online}>
-                        ● Go live
-                      </button>
-                      <span className="hero-sub">
-                        Opens <b>@{room.user.handle}</b> to anyone. They tune in to listen, and can ask to step up to
-                        the decks.
+              {/* WAITING — every person BLOCKED on you. It stays in the fixed top, above the tabs:
+                  someone waiting outranks whichever tab you happen to be reading. */}
+              {waiting > 0 && (
+                <div className="session-waiting">
+                  {knocks.map((p) => (
+                    <div key={p.id} className="session-wait-row">
+                      <span className="social-knock-ico" aria-hidden="true">{deviceIcon(p.kind)}</span>
+                      <span className="session-wait-who">
+                        <b>{revealed ? p.name : maskName(p.name)}</b> wants to join
                       </span>
-                    </>
+                      <button className="hw-btn small primary" onClick={() => room.approve(p.id)}>Let in</button>
+                      <button className="hw-btn small danger" onClick={() => room.deny(p.id)}>Deny</button>
+                    </div>
+                  ))}
+                  {stageReqs.map((r) => (
+                    <div key={r.id} className="session-wait-row">
+                      <span className="social-knock-ico" aria-hidden="true">🎧</span>
+                      <span className="session-wait-who">
+                        <b>{revealed ? r.name : maskName(r.name)}</b> wants deck {r.deck}
+                      </span>
+                      <button className="hw-btn small primary" onClick={() => room.approveStage(r.id, r.deck)}>
+                        Bring up ▸ {r.deck}
+                      </button>
+                      <button
+                        className="hw-btn small"
+                        onClick={() => room.approveStage(r.id, r.deck === "A" ? "B" : "A")}
+                        aria-label={`Bring up onto deck ${r.deck === "A" ? "B" : "A"} instead`}
+                      >
+                        {r.deck === "A" ? "B" : "A"}
+                      </button>
+                      <button className="hw-btn small danger" onClick={() => room.denyStage(r.id)}>Decline</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {!room.isGuest && room.signedIn && <SetSavedPrompt setsRev={room.setsRev} />}
+
+              <div className="settings-tabs session-tabs" role="tablist" aria-label="Session">
+                <button role="tab" aria-selected={tab === "room"} className={`settings-tab ${tab === "room" ? "on" : ""}`} onClick={() => setTab("room")}>
+                  Room
+                  {participants.length > 0 && <span className="tab-count">{participants.length}</span>}
+                </button>
+                <button role="tab" aria-selected={tab === "chat"} className={`settings-tab ${tab === "chat" ? "on" : ""}`} onClick={() => setTab("chat")}>
+                  {crowdLive ? "Crowd" : "Chat"}
+                  {unreadChat > 0 && <span className="tab-badge">{unreadChat > 9 ? "9+" : unreadChat}</span>}
+                </button>
+                <button
+                  role="tab"
+                  aria-selected={settingsOpen}
+                  aria-label="Session settings"
+                  title="Session settings"
+                  className={`settings-tab session-tab-gear ${settingsOpen ? "on" : ""}`}
+                  onClick={() => {
+                    setInviteOpen(false);
+                    setTab("settings");
+                  }}
+                >
+                  ⚙
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* ═════════════ BODY — the only scroller ═════════════ */}
+        <div className={`settings-body session-body ${tab === "chat" && inSession && !settingsOpen ? "chat" : ""}`}>
+          {!inSession ? (
+            <p className="settings-note">Sign in under People ▸ You, or open an invite link, to join a shared session.</p>
+          ) : settingsOpen ? (
+            <div className="session-settings">
+              {/* The room's state (Private / Live / Listening / Knocking) lives here, not in the title row. */}
+              <div className="settings-section">
+                <div className="settings-row">
+                  <span className="settings-label">Session</span>
+                  <span className={`session-status ${statusChip.tone}`}>{statusChip.label}</span>
+                </div>
+              </div>
+              <div className="settings-section">
+                <ToggleRow
+                  label="Show names"
+                  info="Names of the people and devices in the session. Turn this off while you stream or share your screen: names show as a first letter and dots. Remembered on this device."
+                  on={revealed}
+                  onToggle={() => setRevealed(!revealed)}
+                />
+              </div>
+              {/* Public / private: the broadcast (Go live) as a switch, beside the other room rules. */}
+              {room.host && !room.isGuest && room.signedIn && (
+                <div className="settings-section">
+                  {room.user?.handle ? (
+                    <ToggleRow
+                      label="Public"
+                      info={`Public opens @${room.user.handle} to anyone: they tune in to listen and can ask to step up to the decks. Private: only people you invite.`}
+                      on={room.roomPublic}
+                      onToggle={() => (room.roomPublic ? room.goPublic(false) : goLive())}
+                    />
                   ) : (
-                    <span className="hero-sub">Claim a @handle under People ▸ You to go live.</span>
+                    <div className="settings-row">
+                      <span className="settings-label">Public</span>
+                      <span className="settings-value">Claim a @handle under People ▸ You first</span>
+                    </div>
                   )}
-                </>
+                </div>
+              )}
+              {room.host && (
+                <div className="settings-section">
+                  <div className="settings-section-head">
+                    <span className="settings-label">Chat</span>
+                  </div>
+                  <div className="settings-row">
+                    <span className="settings-label">
+                      Chat
+                      <InfoDot text="Off closes the chat. Slow mode lets each person post one line per 5 or 15 seconds." label="Chat" />
+                    </span>
+                    <span className="settings-control">
+                      <span className="seg-group">
+                        {([
+                          { v: -1, l: "Off" },
+                          { v: 0, l: "On" },
+                          { v: 5, l: "Slow 5s" },
+                          { v: 15, l: "Slow 15s" },
+                        ] as const).map((o) => (
+                          <button
+                            key={o.v}
+                            className={`hw-btn small ${room.chatSlow === o.v ? "on" : ""}`}
+                            onClick={() => room.setChatSlow(o.v)}
+                            aria-pressed={room.chatSlow === o.v}
+                          >
+                            {o.l}
+                          </button>
+                        ))}
+                      </span>
+                    </span>
+                  </div>
+                  <ToggleRow
+                    label="Followers only"
+                    info="Only people who follow you (and anyone on your decks) can post."
+                    on={room.chatFollowers}
+                    onToggle={() => room.setChatFollowers(!room.chatFollowers)}
+                  />
+                </div>
+              )}
+              {room.host && !room.isGuest && room.signedIn && (
+                <div className="settings-section">
+                  <div className="settings-section-head">
+                    <span className="settings-label">Invites</span>
+                  </div>
+                  <ToggleRow
+                    label="Guests can invite"
+                    info="Guests get the Invite button with your session's link, so they can bring friends. Anyone arriving still knocks, and you let them in."
+                    on={!!room.guestInvite}
+                    onToggle={() => void setGuestsInvite(!room.guestInvite)}
+                  />
+                </div>
               )}
             </div>
-
-            {/* ── WAITING — every person BLOCKED on you, in one list, right under the hero.
-                Knocks and stage requests are the same event with different consequences, so
-                they are one block; each row says which. ── */}
-            {waiting > 0 && (
-              <div className="settings-section waiting-section">
-                <div className="settings-section-head">
-                  <span className="settings-label">Waiting on you</span>
-                  <span className="settings-head-note">{waiting}</span>
-                </div>
-
-                {knocks.map((p) => (
-                  <div key={p.id} className="settings-row">
-                    <span className="settings-label">
-                      <span className="social-knock-ico" aria-hidden="true">{deviceIcon(p.kind)}</span>
-                      {revealed ? p.name : maskName(p.name)}
-                    </span>
-                    <span className="settings-control">
-                      <span className="settings-value">wants to join</span>
-                      <span className="seg-group">
-                        <button className="hw-btn small" onClick={() => room.approve(p.id)}>Let in</button>
-                        <button className="hw-btn small danger" onClick={() => room.deny(p.id)}>Deny</button>
-                      </span>
-                    </span>
-                  </div>
-                ))}
-
-                {stageReqs.map((r) => (
-                  <div key={r.id} className="settings-row">
-                    <span className="settings-label">
-                      <span className="social-knock-ico" aria-hidden="true">🎧</span>
-                      {revealed ? r.name : maskName(r.name)}
-                    </span>
-                    <span className="settings-control">
-                      <span className="settings-value">deck {r.deck}</span>
-                      <span className="seg-group">
-                        <button className="hw-btn small" onClick={() => room.approveStage(r.id, r.deck)}>
-                          Bring up ▸ {r.deck}
-                        </button>
-                        <button
-                          className="hw-btn small"
-                          onClick={() => room.approveStage(r.id, r.deck === "A" ? "B" : "A")}
-                          aria-label={`Bring up onto deck ${r.deck === "A" ? "B" : "A"} instead`}
-                        >
-                          {r.deck === "A" ? "B" : "A"}
-                        </button>
-                        <button className="hw-btn small danger" onClick={() => room.denyStage(r.id)}>Decline</button>
-                      </span>
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Just-recorded prompt (G1b): the only recordings affordance in Session — full
-                set management lives on People ▸ You. Self-hides unless a fresh draft landed. */}
-            {!room.isGuest && room.signedIn && <SetSavedPrompt setsRev={room.setsRev} />}
-
-            {/* ── THE CROWD — the DJ's read on the audience, wherever a broadcast exists. ── */}
-            {crowdLive && (
-              <div className="settings-section crowd-section">
-                <div className="settings-section-head">
-                  <span className="settings-label">The crowd</span>
-                  <InfoDot
-                    text="Everyone listening to this broadcast. Song requests are ranked by how many people asked for the same thing, and you can send one straight to the auto-mix queue. Chat and reactions are the room talking back."
-                    label="The crowd"
-                  />
-                  {broadcasting && <span className="settings-head-note">{room.listenerCount} listening</span>}
-                </div>
-                {room.host && <RequestList room={room} host revealed={revealed} onQueue={onQueueRequest} />}
-                <ChatPanel room={room} revealed={revealed} />
-              </div>
-            )}
-
-            {/* Private multi-party chat — a real session with others, but no broadcast. */}
-            {!crowdLive && participants.length > 1 && (
-              <div className="settings-section">
-                <div className="settings-section-head">
-                  <span className="settings-label">Chat</span>
-                </div>
-                <ChatPanel room={room} revealed={revealed} />
-              </div>
-            )}
-
-            {/* ── ROOM — who is here and how you're connected. Hidden while tuned into someone
-                else's broadcast (you're a read-only listener there). ── */}
-            {!room.listeningTo && (
-              <div className="settings-section room-section">
-                <div className="settings-section-head">
-                  <span className="settings-label">Room</span>
-                  <InfoDot
-                    text="Every device and person in this session. Your own other devices join silently as control extensions, so a phone can drive the same decks as the laptop; guests join as listeners until you bring them up."
-                    label="Room"
-                  />
-                  {participants.length > 0 && <span className="settings-head-note">{participants.length}</span>}
-                </div>
+          ) : tab === "room" ? (
+            <>
+              {room.listeningTo ? (
+                <p className="settings-note">You're tuned in to @{room.listeningTo}'s broadcast. The decks and the people on them are theirs.</p>
+              ) : (
                 <ul className="social-roster">
-                  {room.peers
-                    .filter((p) => !p.pending)
-                    .map((p) => (
-                      <SocialCard key={p.id} room={room} p={p} revealed={revealed} onActivate={onActivate} />
-                    ))}
+                  {/* ★ THIS DEVICE FIRST, THEN SECTIONS (operator, 2026-11-11): you, the host, friends,
+                      guests, the crowd, each under a small label. */}
+                  {(() => {
+                    const me = room.peers.find((x) => x.id === room.you) ?? null;
+                    const order: Relation[] = ["you", "host", "friend", "guest", "crowd"];
+                    const title: Record<Relation, string> = { you: "You", host: "Host", friend: "Friends", guest: "Guests", crowd: "From the crowd" };
+                    const rows = room.peers.filter((p) => !p.pending);
+                    const groups = order
+                      .map((rel) => ({
+                        rel,
+                        list: rows
+                          .filter((p) => relationOf(p, me, room.you, friends) === rel)
+                          .sort((a, b) => (a.id === room.you ? -1 : b.id === room.you ? 1 : (a.joinedAt || 0) - (b.joinedAt || 0))),
+                      }))
+                      .filter((g) => g.list.length > 0);
+                    return groups.map((g) => (
+                      <li key={g.rel} className="social-roster-group">
+                        {groups.length > 1 && <div className={`social-roster-sep rel-${g.rel}`}>{title[g.rel]}</div>}
+                        <ul className="social-roster-list">
+                          {g.list.map((p) => (
+                            <SocialCard key={p.id} room={room} p={p} revealed={revealed} onActivate={onActivate} friends={friends} />
+                          ))}
+                        </ul>
+                      </li>
+                    ));
+                  })()}
                   {others.length === 0 && !sessionLive && (
                     <li className="social-ghost">Open htl on another device on this account, or invite someone below.</li>
                   )}
                 </ul>
+              )}
 
-                {/* Session control (secondary — the hero owns Go live). */}
-                {online && (
-                  <div className="settings-row">
-                    <span className="settings-label">This device</span>
-                    <span className="settings-control">
-                      {room.joined ? (
-                        <button className="hw-btn small danger" onClick={room.leave}>Leave session</button>
-                      ) : room.pending ? (
-                        <span className="settings-value">waiting…</span>
-                      ) : sessionLive ? (
-                        <button className="hw-btn small" onClick={joinSession}>{room.host ? "Join as remote" : "Join session"}</button>
-                      ) : room.isGuest ? (
-                        <button className="hw-btn small" onClick={joinSession}>Join session</button>
-                      ) : (
-                        <button className="hw-btn small" onClick={startSession}>Start a private session</button>
-                      )}
-                    </span>
-                  </div>
-                )}
-              </div>
-            )}
+              {/* Friends who are on right now, one tap to invite (absent when nobody is). */}
+              {!room.isGuest && room.signedIn && !room.listeningTo && <InviteFriends live={room.roomPublic} quiet />}
+            </>
+          ) : (
+            <>
+              {crowdLive && room.host && <RequestList room={room} host revealed={revealed} onQueue={onQueueRequest} />}
+              {chatOpen ? (
+                <ChatPanel room={room} revealed={revealed} fill />
+              ) : (
+                <p className="settings-note session-empty">Chat opens once someone else is in the session.</p>
+              )}
+            </>
+          )}
+        </div>
 
-            {/* ── INVITE — bring specific people in. Collapsed: the public lobby is the hero's
-                Go live, and this is the narrower, deliberate door. ── */}
-            {!room.isGuest && room.signedIn && !room.listeningTo && (
-              <div className="settings-section">
-                <button
-                  className="settings-section-head as-toggle"
-                  onClick={() => setInviteOpen((o) => !o)}
-                  aria-expanded={inviteOpen}
-                >
-                  <span className="settings-label">Invite to your session</span>
-                  <span className="settings-head-note">{inviteOpen ? "▾" : "▸"}</span>
+        {room.error && <p className="settings-note bad session-error">{room.error}</p>}
+
+        {/* ═════════════ INVITE SHEET — slides up from the bottom; drag it down (or tap outside) to close ═════════════ */}
+        {inviteOpen && inSession && canInvite && online && (
+          <LinkSheet
+            url={shownInviteUrl}
+            label="Invite to this session"
+            shareTitle="Join my session"
+            onClose={() => setInviteOpen(false)}
+            pending={
+              <div className="session-invite-making">
+                <button className="hw-btn small primary" onClick={makeInvite} disabled={inviting}>
+                  {inviting ? "Making a link…" : "Create link"}
                 </button>
-                {inviteOpen && (
-                  <>
-                    {/* Primary: direct-invite a friend (works live OR private — the landing adapts). */}
-                    <InviteFriends live={room.roomPublic} />
-                    {/* Secondary: an anonymous link for someone WITHOUT an account / a one-off. */}
-                    <div className="settings-row">
-                      <span className="settings-label">Invite link</span>
-                      <span className="settings-control">
-                        <button className="hw-btn small" onClick={makeInvite} disabled={inviting}>
-                          {inviting ? "Creating…" : copied ? "Copied ✓" : "Create link"}
-                        </button>
-                      </span>
-                    </div>
-                    {inviteUrl && (
-                      <div className="room-invite-share">
-                        <button type="button" className="room-invite-link" onClick={() => copyLink(inviteUrl)}>
-                          {copied ? "Link copied ✓" : inviteUrl.replace(/^https?:\/\//, "")}
-                        </button>
-                        <QRCode value={inviteUrl} size={172} className="room-invite-qr" />
-                        <span className="room-invite-scan">Scan to join on another device</span>
-                      </div>
-                    )}
-                  </>
-                )}
               </div>
+            }
+          />
+        )}
+
+        {/* ═════════════ FOOT — fixed: invite + leave ═════════════ */}
+        {inSession && online && !room.listeningTo && (
+          <div className="session-foot">
+            <span className="session-foot-left">
+              {canInvite && (
+                <button className={`hw-btn small ${inviteOpen ? "on" : ""}`} onClick={openInvite} aria-expanded={inviteOpen}>
+                  ＋ Invite
+                </button>
+              )}
+            </span>
+            {room.joined ? (
+              <button className="hw-btn small danger" onClick={room.leave}>Leave session</button>
+            ) : room.pending ? (
+              <span className="settings-value">waiting…</span>
+            ) : sessionLive ? (
+              <button className="hw-btn small primary" onClick={joinSession}>{room.host ? "Join as remote" : "Join session"}</button>
+            ) : room.isGuest ? (
+              <button className="hw-btn small primary" onClick={joinSession}>Join session</button>
+            ) : (
+              <button className="hw-btn small primary" onClick={startSession}>Start a private session</button>
             )}
           </div>
         )}
-
-        {room.error && <p className="settings-note bad">{room.error}</p>}
       </div>
     </div>
   );

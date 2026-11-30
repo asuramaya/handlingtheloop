@@ -1,7 +1,10 @@
 import type { ScratchKind } from "./scratchPatterns";
+import { snapUnit, beatIndexAt, timeAtBeatIndex } from "./gridSnap";
 import type { Beatgrid, KeyInfo, Pyramid, PyramidLevel } from "../analysis/analyze";
 import { perfWork } from "../debug/perfCapture";
 import { barAnchor, beatTimeOffset, shiftKey } from "../analysis/analyze";
+import { quantizeStep, jumpInPhase, type QuantizeMode, type QuantizeRef } from "./quantize";
+import { event } from "../debug/trace";
 import { rackDelta } from "./fxSnapshotReconcile";
 import { chainPlan } from "./fxChainReconcile";
 import { isSameStemApply, stemApplyId } from "./stemApply";
@@ -9,7 +12,7 @@ import { stemViewGeometryAgrees, type StemPick } from "./stemViewGeometry";
 import { stemLaneGeometryAgrees, type StemLane } from "./stemLaneGeometry";
 import { stemsLostOnLoad } from "./stemsLost";
 import { BAND_BUCKETS, MAX_BUCKETS } from "./stemViewBudget";
-import { LoopEngine } from "./LoopEngine";
+import { LoopEngine, type LoopEdit } from "./LoopEngine";
 export { HOT_CUE_COUNT, HOT_CUE_BANK, type Loop } from "./LoopEngine";
 import { HOT_CUE_BANK } from "./LoopEngine";
 import { JogEngine } from "./JogEngine";
@@ -104,10 +107,13 @@ function buildLodPyramid(
   return { sampleRate: sr, length, levels };
 }
 import { STEM_NAMES, type StemName, type Stems, type PackedStems } from "../stems";
+/** The stem behind each FX-chain stem bit, bit 0 first (drums=1, bass=2, vocals=4, other=8) — the
+ *  order StemPicker, the chain chips and the chain presets use. NOT STEM_NAMES' order. */
+export const CHAIN_STEM_ORDER: readonly StemName[] = ["drums", "bass", "vocals", "other"];
 import { isMobileDevice } from "../stems/models";
 import { decodeAudio } from "./decode";
 import { Eq3, EQ_HP, EQ_LP } from "./Eq3";
-import { FxRack, MixFloorGuard, type FxDevice, type FxKind, type FxSlot, type FxChain, type FxAddr } from "./Fx";
+import { FxRack, MixFloorGuard, MIX_SILENT, type FxDevice, type FxKind, type FxSlot, type FxChain, type FxAddr } from "./Fx";
 import type { FxChainSlot } from "../room/protocol";
 import { factoryFxPresets, type FxPreset } from "./fxPresets";
 import { CompFx } from "./CompFx";
@@ -119,6 +125,7 @@ import { ModFx } from "./ModFx";
 import { GateFx } from "./GateFx";
 import { NoiseFx } from "./NoiseFx";
 import { RING_BEND, stepBend } from "./bendPhysics";
+import { nextFollowRate } from "./followClock";
 
 // A single deck: source -> EQ3 -> trim gain -> output (into the crossfader).
 //
@@ -256,6 +263,7 @@ export type MoveKind = "censor" | "brake" | "spin" | "freeze" | ScratchKind;
 export class Deck {
   readonly output: GainNode; // channel level fader (feeds the crossfader)
   readonly cueSend: GainNode; // pre-fader PFL tap (headphone cue) — AudioEngine wires it to the cue bus
+  private readonly cueTrim: GainNode; // the trim, mirrored onto the pre-fader cue tap
   private readonly trimNode: GainNode;
   private readonly cutNode: GainNode;
   private _cut = false;
@@ -384,8 +392,13 @@ export class Deck {
   /** AudioEngine hook: where this deck should really START (play, or a jump while playing) so a
    *  SYNC pair starts in phase. Returns the position unchanged when not synced. See syncAlign.ts. */
   startAlign?: (pos: number) => number;
+  /** The OTHER deck as a quantize reference while it is playing, else null (AudioEngine). */
+  quantizeRef?: () => QuantizeRef | null;
+  private qTimer: ReturnType<typeof setTimeout> | null = null;
   onRateChange?: () => void; // Sampler hook — region voices ride the deck tempo; fired at the end of setTempo
   keyRole: SyncRole = "off"; // harmonic (KEY) lock role — same gate as syncRole
+  /** Following on TEMPO only: a ring nudge took the phase (AudioEngine.syncPhaseFree). */
+  syncPhaseFree = false;
   onPitchChange?: () => void; // AudioEngine hook, fired at the end of setPitch
 
   // --- jog/platter physics + scratch resampler (state + driver) ---
@@ -404,6 +417,7 @@ export class Deck {
   private _bendAcc = 0; // roll distance banked since the last physics frame (bendPhysics.ts)
   private _ringVel = 0; // the ring's smoothed velocity (bendPhysics.ts)
   private _bendScale = 1; // user multiplier on BEND_GAIN (pitch-bend strength)
+  private _bendMax: number = RING_BEND.max; // the ring's bend clamp, fraction of tempo (= the tempo range)
   // Gain / decay / clamp of the ring bend live in bendPhysics (RING_BEND), shared with the
   // Settings ▸ Turntable graph so the curve drawn there is this deck's own.
   private static readonly BEND_SEARCH = 6; // paused: scale a bend nudge into a frame-search seek
@@ -434,10 +448,10 @@ export class Deck {
   get loopInPoint() { return this.loops.loopInPoint; }
   set loopInPoint(v) { this.loops.loopInPoint = v; }
   get adjusting() { return this.loops.adjusting; }
-  /** Fired after a loop BOUNDARY edit (fine-adjust / move) so the App can broadcast the
-   *  absolute region to a session (in/out/exit emit their own intents; this covers the
-   *  nudge/drag/move paths those don't). Not fired for plain in/out/exit/beat loops. */
-  onLoopEdit?: () => void;
+  /** Fired after EVERY local loop mutation (in/out/beat/exit/reloop/roll/clear/move/adjust/recall)
+   *  so the App can broadcast the absolute result to a session (★ operator, 2026-11-11: session sync
+   *  audit). Never fired by applyLoopState/applyLoopRegion (a peer's or a tick's region). */
+  onLoopEdit?: (edit: LoopEdit) => void;
 
   // --- follower visual clock (shared session) ---
   // A co-DJ mirrors the anchor's ~12 Hz playhead tick. Reading the LOCAL audio clock
@@ -457,6 +471,9 @@ export class Deck {
   // locally-computed effRate so our clock + (listener) audio run at the host's exact rate —
   // the host's bend/sync-trim never cross as intents, so self-computing the rate drifts.
   private _followRate: number | null = null;
+  // The session follower's speed trim (sessionFollow.decideTimedFollow): a fraction (±1.5 % max)
+  // folded into the followed rate so a small timing error glides out instead of seeking.
+  private _followTrim = 0;
 
   onEnded?: () => void;
 
@@ -476,7 +493,8 @@ export class Deck {
       playing: () => this._playing,
       loaded: () => this._loaded,
       quantize: () => this.quantizeOn,
-      onLoopEdit: () => this.onLoopEdit?.(),
+      snapUnit: () => snapUnit(this.skipBeats),
+      onLoopEdit: (edit) => this.onLoopEdit?.(edit),
     });
     // The FX rack is the deck's channel-strip device chain. The EQ is the first
     // (pinned, but reorderable) device; new effects (delay/reverb/chorus) slot in
@@ -502,7 +520,12 @@ export class Deck {
     // AudioEngine connects cueSend to the cue bus — see setCueSinkId.
     this.cueSend = ctx.createGain();
     this.cueSend.gain.value = 0;
-    this.trimNode.connect(this.cueSend);
+    // ★ Tapped BEFORE the channel fader, which now sits inside the rack after the EQ (FxRack.fader),
+    // so a deck faded out of the mix is still previewable. cueTrim mirrors the trim, so gain
+    // matching still reads in the headphones.
+    this.cueTrim = ctx.createGain();
+    this.rack.preFader.connect(this.cueTrim);
+    this.cueTrim.connect(this.cueSend);
     // Post-fader meter tap: a channel splitter feeding two analyser sinks (no
     // onward connection) so the meter reads exactly what feeds the crossfader,
     // per channel, without altering the audio path.
@@ -586,7 +609,8 @@ export class Deck {
     }
   }
   get stemTapsEnabled() { return this.stemTapsOn; }
-  /** The tap for one stem (0=DRUM 1=BASS 2=VOICE 3=INST) — a GainNode fed by the matching worklet
+  /** The tap for one stem by CHAIN BIT position (0=DRUM 1=BASS 2=VOICE 3=INST, see CHAIN_STEM_ORDER)
+   *  — a GainNode fed by the matching worklet
    *  output. Turns the taps on as a side effect, because asking for one is the only reason to have
    *  them. Null if no stretch node is attached yet (pre-gesture); ask again after attach. */
   stemTap(index: number): GainNode | null {
@@ -605,7 +629,13 @@ export class Deck {
         this.stemTapNodes.push(n);
       }
     }
-    return this.stemTapNodes[index];
+    // ★ BY NAME, NOT BY POSITION (operator, 2026-11-08: the chain's stem buttons were "mismatched").
+    // `index` is a CHAIN BIT (1=drums 2=bass 4=vocals 8=other: the picker, the chips and the chain
+    // presets), but the worklet's outputs follow the order the stems were PUSHED in, which is
+    // STEM_NAMES (vocals, drums, bass, other). Indexing one with the other routed D→vocals,
+    // B→drums, V→bass; only I happened to line up.
+    const g = STEM_NAMES.indexOf(CHAIN_STEM_ORDER[index]);
+    return g >= 0 ? this.stemTapNodes[g] : null;
   }
 
   /** Attach (or hot-swap) the unified time-stretch worklet — THE playback engine: it owns the
@@ -654,7 +684,10 @@ export class Deck {
   // gain-weighted sum and overlap-adds all groups, so there's no per-stem stretch
   // duplication — the stems are resident once. The engine owns playback from here;
   // this is the only place it gets audio.
-  private loadEnginePcm() {
+  /** `seamless`: the new PCM is the SAME audio at the same position (a stem set landing under a playing
+   *  deck: all stems at unity sum to the mix), so the engine swaps it in and keeps playing — see the
+   *  worklet's loadPcm. */
+  private loadEnginePcm(seamless = false) {
     const node = this.stretchNode;
     const buf = this.buffer;
     const useStems = !!this.stems;
@@ -796,7 +829,7 @@ export class Deck {
       const mixB = this.buffer ? this.buffer.length * this.buffer.numberOfChannels * 4 : 0;
       pcmMark(`deck${this._meterId} stempack`, f32 + this._stemBytes + mixB);
     }
-    node.port.postMessage({ type: "loadPcm", gL, gR, length, int16: packInt16 }, transfer);
+    node.port.postMessage({ type: "loadPcm", gL, gR, length, int16: packInt16, seamless }, transfer);
     // Steady state after the handoff: int16 lives in the worklet, the float32 stems get freed next
     // (setStems). This is what each deck contributes to the resident total for the next load's peak.
     if (useStems) pcmResident(this._meterId, this._stemBytes);
@@ -864,8 +897,17 @@ export class Deck {
    *  tempo-induced shift when key-lock is OFF (the Smart-Fader / vinyl glide). Equals `pitch`
    *  when key-locked. Lets the UI surface the sub-semitone drift that `pitch` alone hides. */
   get livePitchSemis(): number {
-    const r = this.effRate();
+    const r = this.shownRate();
     return this._pitchSemis + (this._keylock || r <= 0 ? 0 : 12 * Math.log2(r));
+  }
+  /** The rate the READOUTS show: the fader and a live bend, not the SYNC phase-lock's trim. The trim
+   *  is the lock pulling the beat into place (measured: +2.4 % for a second after a SYNC), so counting
+   *  it made a freshly synced deck read 156.18 BPM against a 152.8 master and its key drift by cents
+   *  (operator, 2026-11-16: "revisit the ui feedback" of a sync with key lock off). A follower shows
+   *  the anchor's streamed rate, which is what the anchor shows plus its own trim. */
+  private shownRate(): number {
+    if (this._followRate != null && this._followRate > 0) return clampEngineRate(this._followRate);
+    return clampEngineRate(this._rate * (1 + this._bend));
   }
   /** The track's key at the LIVE sounding pitch (nearest semitone) — tracks the glide, unlike
    *  `effectiveKey` which counts only the integer manual shift. */
@@ -875,6 +917,16 @@ export class Deck {
   /** BPM after the tempo fader is applied. */
   get effectiveBpm(): number | null {
     return this.beatgrid ? this.beatgrid.bpm * this._rate : null;
+  }
+  /** The SOUNDING tempo, % — the fader plus a live bend (the outer jog ring, a lane nudge), without the
+   *  sync phase-lock's momentary trim (shownRate); on a follower, the anchor's streamed rate. Equals `tempo` at rest (operator,
+   *  2026-11-16: "when using the outer jog wheel the tempo and pitch react in real time"). */
+  get liveTempo(): number {
+    return (this.shownRate() - 1) * 100;
+  }
+  /** BPM at the sounding rate (see liveTempo). */
+  get liveBpm(): number | null {
+    return this.beatgrid ? this.beatgrid.bpm * this.shownRate() : null;
   }
 
   async loadArrayBuffer(data: ArrayBuffer) {
@@ -886,6 +938,7 @@ export class Deck {
     this._playing = false;
     this.startOffset = 0;
     this._syncTrim = 0; // a new track invalidates any inherited phase-lock trim
+    this.cancelQuantized(); // a start or jump queued for the old track
     this.loops.reset();
     this.jog.reset(); // cancel any platter coast + stale the scratch PCM
     // Drop any decaying pitch-bend (the platter reset above handled the jog half).
@@ -1140,6 +1193,14 @@ export class Deck {
    *  separated" — a different question that merely CORRELATED with this one, and only because
    *  releaseMixBuffer() happens to have a single call site. A proxy that happens to be right is a bug
    *  waiting for its trigger. */
+  /** A track is loaded and playable. ★ ASK THIS, NOT `buffer`. The float32 mix is freed once
+   *  downloaded stems are packed into the worklet (releaseMixBuffer), on desktop as well as phones,
+   *  so `!buffer` means "the mix was released", not "nothing is loaded". SYNC read it as the latter
+   *  and refused, silently, to engage any deck that had stems (operator, 2026-11-15: "one of the
+   *  decks cannot be synced to the other, the sync button is inert"). */
+  get isLoaded(): boolean {
+    return this._loaded;
+  }
   get hasLocalPcm(): boolean {
     return this._loaded && (!!this.buffer || !!this.stretchNode);
   }
@@ -1314,9 +1375,16 @@ export class Deck {
     // the engine REPLAYED the gap (the "repeats a few times then plays" stutter on
     // every stem swap). all-on === the mix, so re-seating at the live position is
     // seamless.
-    this.loadEnginePcm();
+    // ★ A SET LANDING UNDER A PLAYING DECK DOES NOT RESTART IT (operator, 2026-11-25: "when stems are
+    // lowered or I'm transitioning to another song the current song briefly resets and plays… so it
+    // overlaps and makes unwanted noise"). Measured in the app: every set that landed mid-play sent the
+    // engine loadPcm and then a hard `start` at the playhead — the queued output thrown away and the
+    // grain machinery restarted with no fade, an audible jolt. AUTO defers a set that misses the cue
+    // to just after the landing, so it hit right as a transition finished. The set is the same audio
+    // at the same position, so the engine swaps it in and carries on; no start.
+    const seamless = this._playing;
+    this.loadEnginePcm(seamless);
     for (const name of STEM_NAMES) this.rampStem(name); // re-assert current stem gains
-    if (this._playing) this.spawnSource(this.position());
     // Applying a set copies every stem to the engine on THIS thread (hundreds of MB on desktop):
     // time it, so a capture can tell a stem landing from anything else that stalls a frame.
     perfWork("stems.apply", performance.now() - applyT0);
@@ -1535,7 +1603,7 @@ export class Deck {
   private effRate(): number {
     // A follower runs at the ANCHOR's streamed rate (folds in the host's bend + sync-trim,
     // which never cross as intents) so audio + clock stay in lockstep instead of drifting.
-    if (this._followRate != null && this._followRate > 0) return clampEngineRate(this._followRate);
+    if (this._followRate != null && this._followRate > 0) return clampEngineRate(this._followRate * (1 + this._followTrim));
     return clampEngineRate(this._rate * (1 + this._bend) * (1 + this._syncTrim));
   }
   /** The effective sounding rate (tempo·bend·sync-trim) — the anchor publishes this in its tick
@@ -1598,10 +1666,15 @@ export class Deck {
     // Adopt the anchor's effective rate so our clock + (listener) audio run in lockstep with
     // the host (its bend/sync-trim never cross as intents). Re-speed the worklet only when it
     // moved meaningfully, so a listener's own audio tracks the host's tempo/jog.
-    if (rate != null && rate > 0) {
-      const moved = this._followRate == null || Math.abs(this._followRate - rate) > 0.0008;
-      this._followRate = rate;
-      if (moved) this.pushRate();
+    // ★ Re-anchor BEFORE the rate changes, and compare against the rate last PUSHED (operator,
+    // 2026-11-11: session sync audit). Swapping the rate un-anchored rescaled the whole elapsed time
+    // (a playhead jump of elapsed × Δrate, then a needless seek), and comparing to the previous tick
+    // let a slow ramp move the clock without ever reaching the worklet. See followClock.ts.
+    const next = nextFollowRate(this._followRate, rate);
+    if (next != null) {
+      this.reanchorClock();
+      this._followRate = next;
+      this.pushRate();
     }
     if (this.followOn && this.followPlaying && playing) {
       const predicted = this.followExtrapolate(now);
@@ -1621,14 +1694,42 @@ export class Deck {
     this.followAt = now;
     this.followOn = true;
   }
+  /** The follower's speed trim (fraction). Re-speeds the voice only when it moved. */
+  setFollowTrim(trim: number): void {
+    const t = Math.max(-0.05, Math.min(0.05, trim));
+    if (Math.abs(t - this._followTrim) < 1e-4) return;
+    this.reanchorClock(); // freeze position() at the OLD rate before it changes
+    this._followTrim = t;
+    this.pushRate();
+  }
+  get followTrim(): number {
+    return this._followTrim;
+  }
+  /** True while the anchor's tick drives this deck (a session follower). AudioEngine's SYNC loop
+   *  stands down on such a deck: its rate and position are the anchor's (audit 2026-11-11). */
+  get tickFollowing(): boolean {
+    return this.followOn;
+  }
   /** Stop following — the local clock drives the drawn playhead again. */
   endFollow(): void {
     this.followOn = false;
     this.followBias = 0;
-    if (this._followRate != null) {
-      this._followRate = null; // back to our own tempo/pitch
-      this.pushRate();
+    if (this._followRate == null && this._followTrim === 0) return;
+    // ★ Role flip (operator, 2026-11-11: session sync audit). Becoming the anchor (or leaving) used to
+    // drop the host's rate un-anchored (a playhead jump) and step straight to our own _rate (an
+    // audible tempo step: the host's bend + sync trim + our follow trim gone at once). Re-anchor so
+    // the position is continuous, then hand the residual rate difference to the BEND, whose decay
+    // glides it home to the set tempo like a released jog nudge. Clamped to the bend's range.
+    const was = this.effRate();
+    this.reanchorClock();
+    this._followTrim = 0;
+    this._followRate = null; // back to our own tempo/pitch
+    const own = this._rate * (1 + this._syncTrim);
+    if (this._playing && own > 0 && Math.abs(was / own - 1) > 1e-4) {
+      this._bend = Math.max(-this._bendMax, Math.min(this._bendMax, was / own - 1));
+      this.startBendDecay();
     }
+    this.pushRate();
   }
   /** Playhead for DRAWING. A follower draws the smooth, phase-locked extrapolation of
    *  the anchor tick (so the head glides at the display rate even when the local audio
@@ -1653,7 +1754,8 @@ export class Deck {
     return this.followPlaying;
   }
 
-  play() {
+  /** `exact`: start precisely at startOffset, no SYNC phase snap (the session follower's own starts). */
+  play(opts?: { exact?: boolean }) {
     this.moveCancel();
     this.jog.cancelJog(); // a transport action wins over an in-flight platter coast
     this.clearBend();
@@ -1663,11 +1765,15 @@ export class Deck {
     // fresh load + Play (no prior scrub) rendered silence. Resume on the Play gesture.
     if (this.ctx.state === "suspended") void this.ctx.resume();
     // A synced deck starts in phase with the other (nearest in-phase point, ≤ half a beat away).
-    if (this.startAlign) this.startOffset = Math.max(0, Math.min(this._duration, this.startAlign(this.startOffset)));
+    // ★ Not while following the session clock (operator, 2026-11-11: session sync audit): the anchor's
+    // tick governs a follower's position, and a phase snap against our OTHER deck (up to half a beat)
+    // made every follow start land off target, so the next tick seeked again, forever.
+    if (this.startAlign && !opts?.exact && !this.followOn) this.startOffset = Math.max(0, Math.min(this._duration, this.startAlign(this.startOffset)));
     this.spawnSource(this.startOffset);
     this._playing = true;
   }
   pause() {
+    this.cancelQuantized(); // a jump queued while playing is called off by stopping
     this.jog.cancelJog();
     this.clearBend();
     this.moveCancel();
@@ -1691,7 +1797,8 @@ export class Deck {
     this.jog.brakeStop();
   }
 
-  seek(seconds: number) {
+  /** `exact`: land precisely on `seconds`, no SYNC phase snap (the session follower's own seeks). */
+  seek(seconds: number, opts?: { exact?: boolean }) {
     this.moveCancel(); // a jump ends any held FX2 move (no-op on the move stack's own landing)
     this.jog.cancelJog();
     this.clearBend();
@@ -1699,7 +1806,8 @@ export class Deck {
     if (this._playing) {
       // A jump while playing lands in phase with a synced partner (paused, the exact spot is kept:
       // a cue point must stay where it was set, and play() aligns when it starts).
-      if (this.startAlign) target = Math.max(0, Math.min(this.duration, this.startAlign(target)));
+      // Never for a follower (see play): the anchor's tick already says where this deck is.
+      if (this.startAlign && !opts?.exact && !this.followOn) target = Math.max(0, Math.min(this.duration, this.startAlign(target)));
       // Declicked gapless re-seat. The old stopSource()+spawnSource() pair coalesced in
       // the worklet before any audio rendered, so the 5 ms fade never happened → a hard
       // click at the discontinuity on every cue/loop jump (worse on rapid fire). One
@@ -1723,6 +1831,13 @@ export class Deck {
   /** Tune the platter feel. Both 0..1. weight = inertia, drag = coast friction. */
   setJogPhysics(weight: number, drag: number) {
     this.jog.setJogPhysics(weight, drag);
+  }
+
+  /** ★ The ring can bend at most as far as the tempo fader reaches (operator, 2026-11-10: "the outer
+   *  wheel tempo limits to line up with the setting on the tempo range"). `range` is the tempo
+   *  range's ± fraction (0.08 for ±8 %); the ring's own physics clamp stays the ceiling. */
+  setBendMax(range: number) {
+    this._bendMax = Math.max(0.005, Math.min(RING_BEND.max, range));
   }
 
   /** Scale how hard a pitch-bend nudge pushes the tempo (0.25..2, 1 = default). */
@@ -1780,21 +1895,36 @@ export class Deck {
     return this._syncTrim;
   }
 
-  /** Grip the platter (pointer/jog down) — stops it dead, then it follows the finger. */
-  scrubBegin() {
-    this.jog.scrubBegin();
+  /** Grip the platter (pointer/jog down) — stops it dead, then it follows the finger.
+   *  `slip` (a session peer's grab) arms the slip shadow by the SENDER's slip setting instead of
+   *  this device's, so a remote scratch releases where it did on the device that made it
+   *  (operator, 2026-11-11: session sync audit). Omitted = this device's own toggle, as before. */
+  scrubBegin(slip?: boolean) {
+    this.slipOverride = slip ?? null;
+    try {
+      this.jog.scrubBegin(); // calls slipArm synchronously (JogEngine.scrubBegin)
+    } finally {
+      this.slipOverride = null;
+    }
   }
 
   /** One (coalesced) pointer sample of finger motion, in track seconds — applied straight
    *  to the platter and voiced on the worklet immediately (tracks the mouse's true report
    *  rate, not the display refresh). */
-  scrubMove(deltaSec: number) {
-    this.jog.scrubMove(deltaSec);
+  scrubMove(deltaSec: number, ts?: number) {
+    this.jog.scrubMove(deltaSec, ts);
   }
 
-  /** Release the platter — hands it its fling velocity to coast (or a back-spin). */
-  scrubEnd() {
-    this.jog.scrubEnd();
+  /** Release the platter — hands it its fling velocity to coast (or a back-spin). `vel` = a release
+   *  speed measured on the session sender's platter (JogEngine.scrubEnd). */
+  scrubEnd(vel?: number) {
+    this.jog.scrubEnd(undefined, vel);
+  }
+
+  /** The release speed this deck's last platter release used, if it was within `withinMs`. */
+  releaseVel(withinMs = 250): number | undefined {
+    const r = this.jog.lastRelease;
+    return r && performance.now() - r.at <= withinMs ? r.vel : undefined;
   }
 
   // --- Vinyl Speed Adjust: transport motor ramps (brake / soft-start / spinback) ---
@@ -1823,14 +1953,22 @@ export class Deck {
   // There is ONE slip shadow for the whole run, armed on the first press, so however many moves
   // were chained the landing is where the track would be. (CUT is not a move here: it only mutes, so
   // it layers over anything.)
-  private moveStack: MoveKind[] = [];
+  // ★ AND EVERY MOVE HAS TWO LAYERS — PLAIN = SLIP, SHIFT = COMMIT (operator, 2026-11-07: "those are
+  // missing a piece where the actually shift the timeline instead of resuming … i want to
+  // standardize the feeling of all 8 fx2"). A slip move lands where the track would be; a COMMITTED
+  // one leaves the track where the move took it: release carries on from wherever the audio got to
+  // (FREEZE: the frozen instant; CENSOR: where the reverse reached; BRAKE: where it stopped, spun
+  // back up; DRAG/PUSH: a beat behind / ahead). Each stack entry remembers its layer, and the move
+  // SOUNDING when the stack empties decides the landing.
+  private moveStack: { k: MoveKind; commit: boolean }[] = [];
   private moveActive: MoveKind | null = null;
+  private _moveCommit = false; // the sounding move's layer
   private _freezeAt: number | null = null; // FREEZE's frozen instant while it sounds
   private static readonly FREEZE_SPRAY = 0.03; // s each grain may wander around the frozen instant
 
-  /** A move pad went down. */
-  moveDown(k: MoveKind) {
-    if (this.moveStack.includes(k)) return;
+  /** A move pad went down. `commit` = its SHIFT layer: the move really moves the track. */
+  moveDown(k: MoveKind, commit = false) {
+    if (this.moveStack.some((e) => e.k === k)) return;
     let from: number;
     if (this.moveActive) from = this.moveStop(this.moveActive);
     else {
@@ -1838,26 +1976,32 @@ export class Deck {
       this.slipArmForce(); // the one shadow for the whole run
       from = this.position();
     }
-    this.moveStack.push(k);
-    this.moveGo(k, from);
+    this.moveStack.push({ k, commit });
+    this.moveGo(k, from, commit);
   }
   /** A move pad came up. */
   moveUp(k: MoveKind) {
-    const i = this.moveStack.indexOf(k);
+    const i = this.moveStack.findIndex((e) => e.k === k);
     if (i < 0) return;
     this.moveStack.splice(i, 1);
     if (this.moveActive !== k) return; // it was waiting underneath: just forget it
+    const commit = this._moveCommit;
     const from = this.moveStop(k);
     const back = this.moveStack[this.moveStack.length - 1];
-    if (back) this.moveGo(back, from);
-    else this.moveLand(from);
+    if (back) this.moveGo(back.k, from, back.commit);
+    else this.moveLand(from, k, commit);
   }
-  /** Is this move held (sounding or waiting)? */
+  /** Is this move sounding? */
   moveHeld(k: MoveKind): boolean {
     return this.moveActive === k;
   }
-  private moveGo(k: MoveKind, from: number) {
+  /** Is the sounding move its committed (SHIFT) layer? */
+  get moveCommitted(): boolean {
+    return this.moveActive != null && this._moveCommit;
+  }
+  private moveGo(k: MoveKind, from: number, commit: boolean) {
     this.moveActive = k;
+    this._moveCommit = commit;
     if (k === "freeze") {
       if (!this._playing) {
         // Coming from a platter move: the engine voice restarts on the audio's point, frozen.
@@ -1868,16 +2012,18 @@ export class Deck {
       this._freezeAt = from;
       this.stretchNode?.port.postMessage({ type: "freeze", on: true, spray: Deck.FREEZE_SPRAY });
     } else {
-      // Scratch patterns lock to the grid: the track-seconds of a beat and where in the beat `from` is.
+      // A platter pattern needs the grid: the track-seconds of a beat, and — for a rhythmic one
+      // (RUB) — where in the beat `from` is, so it locks to the bar. DRAG and PUSH start at the press.
       const g = this.beatgrid;
       const interval = g?.interval || 0.5;
-      const phase0 = g ? (((from - g.firstBeat) / interval) % 1 + 1) % 1 : 0;
+      const phase0 = g && k === "rub" ? (((from - g.firstBeat) / interval) % 1 + 1) % 1 : 0;
       this.jog.moveEnter(k, from, { interval, phase0 });
     }
   }
   /** Stop the sounding move WITHOUT landing; returns where its audio got to. */
   private moveStop(k: MoveKind): number {
     this.moveActive = null;
+    this._moveCommit = false;
     if (k === "freeze") {
       const at = this._freezeAt ?? this.position();
       this._freezeAt = null;
@@ -1886,20 +2032,28 @@ export class Deck {
     }
     return this.jog.moveExit();
   }
-  /** The run is over: land where the track would be, and play on. */
-  private moveLand(from: number) {
-    const pos = this.slipReleasePos() ?? from;
-    if (this._playing) this.seek(pos); // FREEZE: the voice is running — a declicked re-seat
-    else {
-      this.startOffset = pos;
-      this.spawnSource(pos);
-      this._playing = true;
+  /** The run is over. Slip: land where the track would be. Commit: carry on from where the audio
+   *  got to (a committed BRAKE spins back up from rest, on the Play spin-up time). */
+  private moveLand(from: number, k: MoveKind, commit: boolean) {
+    const shadow = this.slipReleasePos(); // consumed either way: the run is over
+    const pos = commit ? from : (shadow ?? from);
+    if (this._playing) {
+      this.seek(pos); // FREEZE: the voice is running — a declicked re-seat
+      return;
     }
+    this.startOffset = pos;
+    if (commit && k === "brake") {
+      this.jog.softStart();
+      return;
+    }
+    this.spawnSource(pos);
+    this._playing = true;
   }
   /** Drop every held move at once (a transport action took over): no landing. */
   private moveCancel() {
     this.moveStack = [];
     this.moveActive = null;
+    this._moveCommit = false;
     if (this._freezeAt != null) {
       this._freezeAt = null;
       this.stretchNode?.port.postMessage({ type: "freeze", on: false });
@@ -1990,7 +2144,7 @@ export class Deck {
         const next = stepBend({ bend: this._bend, ringVel: this._ringVel }, this._bendAcc, dt, {
           gain: RING_BEND.gain * this._bendScale,
           decay: RING_BEND.decay,
-          max: RING_BEND.max,
+          max: this._bendMax,
         });
         this._bendAcc = 0;
         this._ringVel = next.ringVel;
@@ -2050,6 +2204,60 @@ export class Deck {
   }
   setQuantize(on: boolean) {
     this.quantizeOn = on;
+    if (!on) this.cancelQuantized();
+  }
+
+  // --- Quantize (quantize.ts) ---
+  /** A quantized action is waiting for its moment. */
+  get quantizePending() {
+    return this.qTimer != null;
+  }
+  cancelQuantized() {
+    if (this.qTimer != null) clearTimeout(this.qTimer);
+    this.qTimer = null;
+  }
+  /** Run `run` so that landing at `target` is in step: with grid lock on, at the moment the
+   *  reference (the other deck playing, else this one) reaches target's place in a cycle of the
+   *  deck's grid size; `run` gets the exact position to land on (the target, or a little in when
+   *  the moment is already a hair past). Grid lock off, or nothing playing: at once, at `target`.
+   *  A new quantized action replaces a pending one. */
+  /** How a quantized press fires: at once in phase ("jump", the default) or on the next boundary
+   *  of the grid size ("wait"). This device's preference (Settings), set by App. */
+  quantizeMode: QuantizeMode = "jump";
+  quantized(target: number, run: (pos: number) => void): void {
+    this.cancelQuantized();
+    const asked = performance.now();
+    const go = (fired: boolean) => {
+      const g = this.beatgrid;
+      const other = this.quantizeOn && g ? (this.quantizeRef?.() ?? null) : null;
+      const ref = other ?? (this.quantizeOn && g && this._playing ? { grid: g, pos: this.position(), rate: this.rate } : null);
+      if (!g || !ref) return run(target);
+      if (this.quantizeMode === "jump") {
+        // ★ ONLY THE OTHER DECK SETS THE PHASE (operator, 2026-11-16: hot cues "a lag or a dead period
+        // between presses"). Against THIS deck's own beat, "keep the beat" meant keep wherever the
+        // playhead already was in its beat, which carries on from the last jump: measured, eight
+        // presses 110 ms apart landed 0.01, 0.12, 0.24, 0.36 … s after the mark, a beat-jump that
+        // never restarts from it. Grid lock exists to stay in time with the MIX; with nothing else
+        // playing a hot cue lands exactly on its mark, as CUE does.
+        if (!other) return run(target);
+        const pos = Math.max(0, Math.min(this.duration, jumpInPhase(g, target, ref, this.rate)));
+        event("quantize.fire", { target: +target.toFixed(3), pos: +pos.toFixed(3), waitedMs: 0, mode: "jump", ref: other ? "other" : "self" });
+        return run(pos);
+      }
+      const r = quantizeStep(g, target, ref, this.skipBeats, fired);
+      if (r.waitSec > 0.002) {
+        this.qTimer = setTimeout(() => {
+          this.qTimer = null;
+          go(true);
+        }, Math.max(0, r.waitSec * 1000 - 1));
+        return;
+      }
+      const pos = Math.max(0, Math.min(this.duration, r.pos));
+      // the reference's place in its own cycle at the moment of firing: should match the target's
+      event("quantize.fire", { target: +target.toFixed(3), pos: +pos.toFixed(3), waitedMs: Math.round(performance.now() - asked), unit: this.skipBeats, ref: other ? "other" : "self" });
+      run(pos);
+    };
+    go(false);
   }
 
   // --- Slip mode ---
@@ -2068,8 +2276,11 @@ export class Deck {
    *  unless SLIP is on AND the deck was playing (nothing advances under a paused deck).
    *  Called by JogEngine at the start of a grab (before the source stops). */
   slipArm() {
-    this.slipAnchor = this.slipEnabled && this._playing ? { pos: this.position(), t: this.ctx.currentTime } : null;
+    const slip = this.slipOverride ?? this.slipEnabled;
+    this.slipAnchor = slip && this._playing ? { pos: this.position(), t: this.ctx.currentTime } : null;
   }
+  /** A remote grab's slip setting, held only for the duration of scrubBegin (see there). */
+  private slipOverride: boolean | null = null;
   /** Force-anchor the shadow regardless of the SLIP toggle (CENSOR always slip-returns).
    *  Still playing-only — nothing advances under a paused deck. */
   slipArmForce() {
@@ -2125,14 +2336,20 @@ export class Deck {
     this.seek(Math.max(0, Math.min(this._duration, pos)));
     if (!this._playing) this.play();
   }
+  /** PLAY pressed during a preview hold: keep playing from here; the release no longer returns. */
+  previewCommit() {
+    this.previewAnchor = null;
+  }
   /** Release a preview hold: SLIP on (and we were playing) → snap to the shadow and keep
    *  playing (the hold was a non-destructive roll); else return to the pre-press position
    *  and restore the prior play state (classic cue-preview). */
-  previewRelease() {
+  previewRelease(slip?: boolean) {
     const a = this.previewAnchor;
     this.previewAnchor = null;
     if (!a) return;
-    if (this.slipEnabled && a.wasPlaying) {
+    // `slip` = a session peer's setting (the hold crossed as a board `preview` gesture), so the far
+    // side returns exactly where the presser did; omitted = this device's own toggle.
+    if ((slip ?? this.slipEnabled) && a.wasPlaying) {
       this.seek(this.shadowOf(a.pos, a.t)); // slip: snap to where it would be, keep playing
     } else if (a.wasPlaying) {
       this.seek(a.pos); // was playing, slip off: return to the press point, keep rolling
@@ -2159,8 +2376,10 @@ export class Deck {
     // can equal where we already are, leaving the jump stuck (the deck-B "jog forward dead"
     // bug: its skip was 0.5). The local interval = the gap between this beat and the next,
     // valid on a dynamic grid too; scaling it by `beats` always advances by the skip amount.
-    const interval = beatTimeOffset(g, pos, 1) - beatTimeOffset(g, pos, 0);
-    this.seek(pos + beats * interval);
+    // ★ COUNTED ON THE REAL GRID (gridSnap): the fractional beat index moves by exactly `beats`, so
+    // a jump keeps its place in the beat on a tracked grid that drifts. The local interval × beats
+    // it replaced landed a 16-beat jump a fraction of a beat off wherever the tempo moved.
+    this.seek(timeAtBeatIndex(g, beatIndexAt(g, pos) + beats));
   }
 
   /** Jump to the next (dir>0) / previous (dir<0) phrase boundary — an 8/16/32-bar
@@ -2190,6 +2409,8 @@ export class Deck {
 
   // --- cue / loop / hot-cue: state + logic live in this.loops (LoopEngine); delegated. ---
   setCue() { this.loops.setCue(); }
+  /** Leave an active loop if `t` is outside it (LoopEngine.leaveLoopFor). */
+  leaveLoopFor(t: number): boolean { return this.loops.leaveLoopFor(t); }
   jumpToCue() { this.loops.jumpToCue(); }
   hotCue(i: number) { this.loops.hotCue(i); }
   clearHotCue(i: number) { this.loops.clearHotCue(i); }
@@ -2199,8 +2420,14 @@ export class Deck {
   setBeatLoop(beats: number) { this.loops.setBeatLoop(beats); }
   loopIn() { this.loops.loopIn(); }
   loopOut() { this.loops.loopOut(); }
+  /** IN / OUT as the performer presses them: set the edge, or while looping pick it up for the jog. */
+  pressIn() { this.loops.pressIn(); }
+  pressOut() { this.loops.pressOut(); }
   loopRegion() { return this.loops.loopRegion(); }
   applyLoopRegion(start: number, end: number, active: boolean) { this.loops.applyLoopRegion(start, end, active); }
+  loopState() { return this.loops.loopState(); }
+  applyLoopState(loop: { start: number; end: number; active: boolean; beats?: number } | null, inPoint?: number | null, seek?: number) { this.loops.applyLoopState(loop, inPoint, seek); }
+  applyHotCue(i: number, cue: number | null, loop: { start: number; end: number; beats?: number } | null) { this.loops.applyHotCue(i, cue, loop); }
   moveLoop(beats: number) { this.loops.moveLoop(beats); }
   reloop() { this.loops.reloop(); }
   toggleLoop() { this.loops.toggleLoop(); }
@@ -2229,7 +2456,9 @@ export class Deck {
   }
   setTrim(gain: number) {
     this._trim = gain;
+    // Post-rack: trim at 0 silences the track AND the effects' tails (operator, 2026-11-18).
     this.trimNode.gain.value = gain;
+    this.cueTrim.gain.value = gain;
   }
   get level() {
     return this._level;
@@ -2248,9 +2477,28 @@ export class Deck {
   get cutting() {
     return this._cut;
   }
+  /** CUT's committed (SHIFT) layer: a real PAUSE while held — silence with time stopped — then it
+   *  picks up exactly where it left off. */
+  private _cutPaused = false;
+  cutPause(on: boolean) {
+    if (on) {
+      if (!this._playing) return;
+      this.pause();
+      this._cutPaused = true;
+    } else if (this._cutPaused) {
+      this._cutPaused = false;
+      this.play();
+    }
+  }
+  get cutPaused() {
+    return this._cutPaused;
+  }
   setLevel(gain: number) {
     this._level = gain;
-    this.output.gain.value = gain;
+    // ★ The channel fader is the rack's, after the EQ and before the ringing effects: at 0 it mutes
+    // what feeds them and the tails ring out (operator, 2026-11-18: "if i 0 fade a or fade b it
+    // would mute the input and leave the tail"). `output` stays at unity.
+    this.rack.fader.gain.value = gain;
   }
   get cueLevel() {
     return this._cueLevel;
@@ -2448,7 +2696,8 @@ export class Deck {
       this.eqSnapshot = this.eq.snapshotParams();
       this.eqThrowWasBypassed = this.eq.bypassed;
       if (this.eq.bypassed) this.eq.setBypass(false); // a thrown curve is audible even from bypass
-      this.eqMixGuard.engage(() => this.eq.mix, (v) => this.eq.setMix(v, Deck.EQ_THROW_RAMP_S), this.eq.paramDefault("mix"));
+      // the dialled mix stands; the floor only rescues one that is off (see BaseFxDevice.setThrow)
+      this.eqMixGuard.engage(() => this.eq.mix, (v) => this.eq.setMix(v, Deck.EQ_THROW_RAMP_S), this.eq.mix < MIX_SILENT ? this.eq.paramDefault("mix") : null);
       this.eq.applyCurve(p.params);
     } else {
       if (!this.clearEqThrow()) return;

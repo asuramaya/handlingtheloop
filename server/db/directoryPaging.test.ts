@@ -473,6 +473,66 @@ describe("every paged read resolves over a set proven unique", () => {
   // reads where it is not, each with the reason — an exemption has to say why, not just appear.
   const EXEMPT: { file: string; orderBy: RegExp; why: string }[] = [
     {
+      file: "server/db/bugReports.ts",
+      orderBy: /^last DESC, b\.signature$/,
+      why: "crashGroups is GROUP BY b.signature, so the signature is unique per row and ends the order totally.",
+    },
+    {
+      file: "server/db/bugReports.ts",
+      orderBy: /^first DESC, version$/,
+      why: "buildGroups is GROUP BY version, so the build SHA is unique per row and ends the order totally.",
+    },
+    {
+      file: "server/db/notices.ts",
+      orderBy: /^removed DESC, plays DESC, u\.room$/,
+      why: "Rows are GROUP BY u.room, so the room handle is unique per row and ends the order totally.",
+    },
+    {
+      file: "server/db/recordingMeta.ts",
+      orderBy: /^SUM\(k\.heard\) DESC, k\.isrc$/,
+      why: "Rows are GROUP BY k.isrc, so isrc is unique per row and ends the order totally.",
+    },
+    {
+      file: "server/db/usageAnomalies.ts",
+      orderBy: /^seconds DESC, listener, day$/,
+      why:
+        "Rows are GROUP BY listener, day: that pair is unique per row, so ending on both makes the order total. " +
+        "The scan only recognises a table's own primary key, not a GROUP BY key.",
+    },
+    {
+      file: "server/db/usageAnomalies.ts",
+      orderBy: /^p\.s DESC, p\.listener$/,
+      why:
+        "`per` is GROUP BY video_id, listener and the subquery pins p.video_id, so listener is unique among " +
+        "its rows and the order is total. Ends if the video_id correlation goes.",
+    },
+    {
+      file: "server/db/usageAnomalies.ts",
+      orderBy: /^t\.total DESC, t\.video_id$/,
+      why: "`tot` is GROUP BY video_id, so video_id is unique per row and ends the order totally.",
+    },
+    {
+      file: "server/db/usageReports.ts",
+      orderBy: /^version DESC$/,
+      why:
+        "usage_reports' PK is (period, version) and `WHERE period = ?` pins the other half, so version is " +
+        "total for this query's rows. Same kind as the transcripts row. Ends if the period filter goes.",
+    },
+    {
+      file: "server/db/usageReports.ts",
+      orderBy: /^period DESC, version DESC$/,
+      why:
+        "Ordered by BOTH columns of the composite PK (period, version), which is total by definition; the " +
+        "scan only recognises single-column keys.",
+    },
+    {
+      file: "server/db/usage.ts",
+      orderBy: /period DESC$/,
+      why:
+        "`SELECT DISTINCT period` returns each month once, so `period` is total over the rows it orders: " +
+        "the DISTINCT is what makes it unique, not a key of usage_events. Ends if the DISTINCT goes.",
+    },
+    {
       file: "server/db/transcripts.ts",
       orderBy: /model DESC$/,
       why:

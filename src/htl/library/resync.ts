@@ -92,3 +92,66 @@ export function reconcileResync(opts: {
   }
   return { newMap, addIds, removeIds };
 }
+
+/** A stored source map in the membership id space. Imports used to write bare videoIds as the
+ *  VALUES while membership (and re-sync) compares trackKeys (`yt:ID`), so the first re-sync after
+ *  an import found none of its songs carried, re-matched the whole list (search quota) and added
+ *  any song that came back as a different video beside the one already there. Idempotent: values
+ *  already carrying an id-space prefix pass through. */
+export function normalizeSourceMatch(map: Record<string, string> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(map ?? {})) out[k] = v.includes(":") ? v : trackKey({ videoId: v, title: "", artist: "" });
+  return out;
+}
+
+/** A source song the user took out of a synced playlist (a wrong match, or just unwanted). Its map
+ *  entry holds this instead of a video, so re-sync neither re-matches it nor puts it back — before,
+ *  the next re-sync (and the daily refresh) matched it again and re-added it, so a bad match could
+ *  never be removed (operator, 2026-11-26: "i cannot remove them from playlists synced from
+ *  services"). Importing that song again through review replaces the marker with the new pick. */
+export const SKIP_MATCH = "skip:";
+
+/** The source tracks a re-sync should consider: those the user has not taken out. */
+export function withoutSkipped<T>(sources: T[], keyOf: (t: T) => string, map: Record<string, string>): T[] {
+  return sources.filter((s) => map[keyOf(s)] !== SKIP_MATCH);
+}
+
+/** The map a re-sync stores: its result, with every user-removed marker carried over. */
+export function keepSkips(next: Record<string, string>, old: Record<string, string>): Record<string, string> {
+  const out = { ...next };
+  for (const [k, v] of Object.entries(old)) if (v === SKIP_MATCH) out[k] = SKIP_MATCH;
+  return out;
+}
+
+/** Mark the source songs that brought `key` into the playlist as removed by the user. */
+export function markSkipped(map: Record<string, string>, key: string): Record<string, string> {
+  const out = { ...map };
+  for (const [k, v] of Object.entries(map)) if (v === key) out[k] = SKIP_MATCH;
+  return out;
+}
+
+/** The source map after an AUTOMATIC re-sync that held its removals back: the dropped songs stay in
+ *  the playlist AND in the map, so the next manual re-sync still recognises them as the source's and
+ *  asks about them (rather than taking them for tracks the user added by hand). */
+export function holdRemovals(newMap: Record<string, string>, oldMap: Record<string, string>, removeIds: string[]): Record<string, string> {
+  const map = { ...newMap };
+  const drop = new Set(removeIds);
+  for (const [k, v] of Object.entries(oldMap)) if (drop.has(v) && !(k in map)) map[k] = v;
+  return map;
+}
+
+/** Re-sync of a YouTube-sourced playlist: the source tracks ARE the videos, so each one is its own
+ *  match. Same guarantees as `reconcileResync` — above all, a track the user added by hand (never
+ *  in the source map) is never pruned; only a track the source itself brought in and then dropped.
+ *  A playlist with no map yet (imported before maps were kept for YouTube) prunes nothing this
+ *  run and is mapped from here on. */
+export function reconcileYouTubeResync(opts: {
+  oldMap: Record<string, string>;
+  currentIds: Set<string>;
+  freshKeys: string[];
+  truncated: boolean;
+}): ResyncReconcile {
+  const matched: Record<string, string> = {};
+  for (const k of opts.freshKeys) matched[k] = k;
+  return reconcileResync({ oldMap: opts.oldMap, currentIds: opts.currentIds, sourceKeys: opts.freshKeys, matched, truncated: opts.truncated });
+}

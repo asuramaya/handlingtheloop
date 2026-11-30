@@ -61,13 +61,22 @@ function knob(target: "tempo" | "level" | "trim" | "eqHi" | "eqMid" | "eqLow" | 
 // mode — BUT each block is TAGGED with its `padBank`, so pressing a pad first switches the deck's pad
 // mode to that hardware bank (see the button case in useMidiRouting). The hardware bank you're
 // physically in becomes the source of truth, which is why switching banks used to leave every pad
-// stuck on CUE (the software mode never followed). Shifted peers (roll/fx2/global) share their base
-// bank's block, so they come from the SHIFT byte + the shifted bank buttons, not a distinct block.
-const PAD_BANKS: { base: number; bank: "cue" | "fx" | "loop" | "sampler" }[] = [
+// stuck on CUE (the software mode never followed).
+// ★ THE SHIFTED PEERS HAVE THEIR OWN BLOCKS (operator, 2026-11-09: "fx2 pads dont work"). This used
+// to say the peers share their base bank's block. That was never captured, and the DDJ-400 / FLX4
+// family gives each SHIFTED pad mode its own: KEYBOARD 0x40 (our CUE2), PAD FX2 0x50, BEAT LOOP 0x60
+// (our ROLL), KEY SHIFT 0x70 (our GLOBAL). Unbound, every FX2 pad press was dropped. Bound with
+// their own tags, a press there also switches the deck to that peer. If this unit DID share blocks
+// these bindings simply never fire. (Confirm in Debug ▸ MIDI monitor: SHIFT+PAD FX, then a pad.)
+const PAD_BANKS: { base: number; bank: "cue" | "fx" | "loop" | "sampler" | "cue2" | "fx2" | "roll" | "global" }[] = [
   { base: 0x00, bank: "cue" },
   { base: 0x10, bank: "fx" },
   { base: 0x20, bank: "loop" },
   { base: 0x30, bank: "sampler" },
+  { base: 0x40, bank: "cue2" },
+  { base: 0x50, bank: "fx2" },
+  { base: 0x60, bank: "roll" },
+  { base: 0x70, bank: "global" },
 ];
 function padBanks(): MidiBinding[] {
   const out: MidiBinding[] = [];
@@ -114,8 +123,15 @@ export const DDJ_FLX4: DeviceProfile = {
     // fire with shift off (jump), the shifted notes fire while SHIFT is held (move loop).
     ...btn("jogBack", 0x51), // ◀ unshifted → jump back
     ...btn("jogFwd", 0x53), //  ▶ unshifted → jump forward
-    ...btn("jogFwd", 0x3d), //  shifted (fires while SHIFT held) → move loop forward
-    ...btn("jogBack", 0x3e), // shifted → move loop back
+    // ★ SHIFT + CUE/LOOP CALL ◀ / ▶ = the deck's GRID (operator, 2026-11-10, the keyboard's G):
+    // ◀ or ▶ alone steps the jump size (SHIFT+G) down / up, both together toggle grid lock (G).
+    // Was "move loop", which plain ◀ ▶ already does while a loop runs. Notes captured live: the
+    // shifted ◀ sends 0x3E, ▶ 0x3D. The chord is resolved in useMidiRouting (jumpSize*).
+    ...btn("jumpSizeUp", 0x3d),
+    ...btn("jumpSizeDown", 0x3e),
+    // Key lock (the keyboard's Z) is deliberately UNMAPPED on the FLX4 (operator, 2026-11-10). The
+    // single headphone/master CUE button (0x96 0x63, SHIFT: 0x96 0x78, captured live) is unbound and
+    // reserved by the operator for something else.
     // Shifted SYNC/MASTER button (note 0x60) → HTL KEY (key-match). KEY ignores shift,
     // so force shift:false or the held SHIFT would suppress it.
     { control: { kind: "action", action: "keyMatch" }, deck: "A", status: NOTE_A, data: 0x60, type: "note", shift: false },
@@ -242,6 +258,13 @@ export const DDJ_FLX4: DeviceProfile = {
     { control: { kind: "selector" }, status: 0x96, data: 0x41, type: "note" },
     { control: { kind: "load" }, deck: "A", status: 0x96, data: 0x46, type: "note" },
     { control: { kind: "load" }, deck: "B", status: 0x96, data: 0x47, type: "note" },
+    // SHIFT + LOAD A / B → jump the library to the track on that deck (operator, 2026-11-18). The DDJ
+    // family resolves SHIFT in hardware and sends the shifted LOAD on its own note (DDJ-400 / FLX4:
+    // 0x58 / 0x59 on the browse status, per the Mixxx maps; unconfirmed on this board, so the engine
+    // also reads a plain LOAD with SHIFT held as the same thing). Before these bindings the shifted
+    // notes were unbound and dropped: SHIFT + LOAD did nothing.
+    { control: { kind: "load" }, deck: "A", status: 0x96, data: 0x58, type: "note", shift: true },
+    { control: { kind: "load" }, deck: "B", status: 0x96, data: 0x59, type: "note", shift: true },
     // Performance pads — every unshifted bank → generic position pads (see padBanks).
     ...padBanks(),
   ],
@@ -256,10 +279,21 @@ export const DDJ_FLX4: DeviceProfile = {
     loopOut: 0x11, // manual loop OUT button lamp
     cuePfl: 0x54, // channel CUE (headphone PFL) button lamp
     hotcues: [0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07],
+    // ★ SAMPLER PADS LIGHT LIKE CUES (operator, 2026-11-09: "in sampler mode, let the slots that are
+    // filled light up like cue mode"). Each bank's pads are their own notes (PAD_BANKS above).
+    padLampBase: { cue: 0x00, fx: 0x10, loop: 0x20, sampler: 0x30 },
+    padLampBaseAlt: { cue: 0x40, fx: 0x50, loop: 0x60, sampler: 0x70 },
     // Mode-button LEDs (same notes as the inputs). Lit when our software is in that bank,
     // so changing mode by keyboard / screen / gamepad / session reflects on the board —
     // IF the unit accepts incoming note-on for these (verify with the Debug output prober).
     padModes: { cue: 0x1b, fx: 0x1e, loop: 0x20, sampler: 0x22 },
+    // ★ The blink first went to the base addresses only and the lamp stayed solid in CUE2 (operator,
+    // 2026-11-08): in a shifted layer the firmware shows the button's SHIFTED lamp, addressed by the
+    // note it sends with SHIFT held (HOT CUE 0x69, PAD FX 0x6B, BEAT JUMP 0x6D, SAMPLER 0x6F).
+    padModesAlt: { cue: 0x69, fx: 0x6b, loop: 0x6d, sampler: 0x6f },
+    // The blink pulses dim ↔ bright, not off ↔ on (operator, 2026-11-08). First guess at the dim
+    // level; a board whose lamps are on/off only will show it as on, i.e. no blink at all.
+    padModeDim: 0x20,
   },
   // Channel LEVEL METERS: CC 0x02 on each deck's channel (0xB0 / 0xB1), 0–127 lights the column
   // bottom-up — the same message rekordbox / Mixxx drive them with. Fed from the deck's post-fader

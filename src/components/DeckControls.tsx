@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { useEmit, useRefresh } from "../App/spine";
-import type { Deck, PadMode } from "@htl/audio";
+import type { Deck, FxKind, PadMode } from "@htl/audio";
 import { HOT_CUE_BANK, cueBankBase, PAD_MODE_SHIFT, PAD_MODE_RESERVED } from "@htl/audio";
 import { deckPadBase, GLOBAL_COUNT, type SamplerApi, type SamplerPad } from "./useSampler";
 import { padsForDeck, fxPadArg, fxPadPress, fxPadRelease, fxPadIsOn } from "./fxPads";
@@ -13,7 +13,14 @@ import { nextSkip, skipLabel, skipTitle, TEMPO_RANGES, PITCH_RANGES } from "@htl
 import { ValueCell } from "./ValueCell";
 import { useLongPress } from "./useLongPress";
 import { FxStrip, type FxStripCtl } from "./FxStrip";
+import { quantizedHotCue, quantizedTogglePlay } from "./quantizedTransport";
+import { cueDown, cueUp } from "./cueButton";
+import { jogMode } from "./jogMode";
 import { LevelFader } from "./LevelFader";
+import { hw } from "./hwPress";
+import { VIEW_BOARD_ID } from "../App/listenerFocus";
+import { isBent, useLiveRate } from "./useLiveRate";
+import { harmonicDistance } from "@htl/analysis";
 
 // Per-stem cells (under the PITCH foot). Each is a level knob AND the mute toggle:
 // tap = mute / unmute, scroll/drag = level. `kbd` is the global keyboard hint.
@@ -47,6 +54,14 @@ interface DeckControlsProps {
   onToggleShift: () => void;
   onSync: () => void;
   onKey: () => void;
+  /** Grid lock for the whole board (App.toggleGridLock): the ⌗ button no longer toggles only this deck. */
+  onGridLock: () => void;
+  /** A listener following the host (App): show the FX page (and that effect) or the controls. `n`
+   *  changes on every follow move, so the same target can be shown again after the listener moved. */
+  follow?: { fx: boolean; kind?: FxKind; slot?: number; n: number } | null;
+  /** SYNC / KEY are BOARD-wide (a role spans both decks): a session device that does not hold both
+   *  decks may not press them (the server refuses the intent; audit 2026-11-11). Shown disabled. */
+  roleLocked?: boolean;
   cueFader?: boolean; // a separate cue device is selected → CUE becomes a headphone-level fader
   /** What the controller's HI/MID/LOW/CFX knobs drive right now (App eqStemMode), or undefined with
    *  no controller. The bank tags that row; on the board the SMART CFX lamp mirrors it. */
@@ -88,7 +103,7 @@ const PAD_MODE_BTNS: { base: PadMode; label: string; shiftLabel: string; kbd: st
 //   • ⌗ → a skip-size selector (1/16 beat … 8 bars) instead of the grid magnet
 //   • a pad → save the active loop to that pad (empty) / clear it (set)
 // `mirror` flips deck B so the two banks are symmetric around the center mixer.
-export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused, onFocus, expanded, collapsed, mirror, shift, stemPending, stemPendingPct, otherStemPending, tempoRange, pitchRange, levelGainDb, onCycleTempoRange, onCyclePitchRange, onToggleShift, onSync, onKey, cueFader, knobs, locked, emitControls, sampler, onFxSelect, fxCtlRef }: DeckControlsProps) {
+export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused, onFocus, expanded, collapsed, mirror, shift, stemPending, stemPendingPct, otherStemPending, tempoRange, pitchRange, levelGainDb, onCycleTempoRange, onCyclePitchRange, onToggleShift, onSync, onKey, onGridLock, follow, roleLocked, cueFader, knobs, locked, emitControls, sampler, onFxSelect, fxCtlRef }: DeckControlsProps) {
   const emit = useEmit();
   const refresh = useRefresh();
   // Beat size currently rolling (Shift-held loop pad), or null. A roll engages a
@@ -97,28 +112,11 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
   const endRoll = () => {
     if (rolling.current == null) return;
     rolling.current = null;
-    deck.rollOut();
-    emit({ kind: "loop", deck: id, action: "exit" });
+    deck.rollOut(); // broadcasts the roll's result (inactive loop + snap-back position) via onLoopEdit
     refresh();
   };
-  // Hot-cue HOLD: pressing a set hot cue and holding (past TAP_MS) previews from it (plays
-  // from the cue, slip-aware return on release); a quick tap is the normal jump. The timer
-  // arms the hold; `padSuppress` swallows the trailing click so a hold doesn't also jump.
-  const HOLD_MS = 220;
-  const padHold = useRef<{ held: boolean; tmr: number } | null>(null);
-  const padSuppress = useRef(false);
-  const endPadHold = () => {
-    const rec = padHold.current;
-    padHold.current = null;
-    if (!rec) return;
-    clearTimeout(rec.tmr);
-    if (rec.held) {
-      deck.previewRelease(); // slip → snap to shadow; else return to where we were
-      padSuppress.current = true; // a hold consumed the gesture — don't also jump on click
-      refresh();
-    }
-    // a quick tap (timer never fired) falls through to onClick = the normal jump
-  };
+  // (The hot-cue HOLD preview went 2026-11-15: a hot cue now plays from its mark on the press, see
+  // quantizedHotCue, so there is nothing for a hold to add.)
   // Performance-pad mode lives on the DECK (so the keymap/MIDI route 1-8 by it); this is
   // just the UI mirror + persistence. Restore the saved mode onto the deck once on mount.
   // PHONE PAGE. The bank shows PERFORM or FX, never both — measured, the two together want
@@ -131,6 +129,65 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
   // wired to the FLX4's hardware bank buttons, so folding the page into it would mean a
   // controller press — or another device in the session — silently re-laying-out your phone.
   const [page, setPage] = useState<"perform" | "fx">("perform");
+  // TEMPO and KEY follow a bend from the outer jog ring as it happens (useLiveRate.ts).
+  useLiveRate(deck);
+  const bent = isBent(deck);
+  // ★ THE CHAIN, SHOWN (operator, 2026-11-16: "when syncing tempo/pitch in z chained mode, revisit the
+  // ui feedback of such an action"). Key lock off (Z) chains pitch to tempo, so a SYNC that moves the
+  // tempo moves the key with it, and the board said so only as a KEY number creeping. Now:
+  //   riding: the lock between TEMPO and KEY lights as a link while the pitch is riding the tempo;
+  //   chainPulse: the KEY readout pulses when a SYNC engages and drags the pitch with it;
+  //   clash: if that leaves the two decks' keys incompatible (Camelot distance > 1), KEY is offered.
+  const riding = !deck.keylock && Math.abs(deck.livePitchSemis - deck.pitch) > 0.05;
+  const otherLiveKey = otherDeck.liveKey;
+  const clash = riding && deck.keyRole === "off" && !!deck.liveKey && !!otherLiveKey && harmonicDistance(deck.liveKey, otherLiveKey) > 1;
+  const [chainPulse, setChainPulse] = useState(false);
+  const prevSync = useRef(deck.syncRole);
+  useEffect(() => {
+    const was = prevSync.current;
+    prevSync.current = deck.syncRole;
+    if (was !== "slave" && deck.syncRole === "slave" && !deck.keylock) {
+      setChainPulse(true);
+      const t = window.setTimeout(() => setChainPulse(false), 900);
+      return () => window.clearTimeout(t);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deck.syncRole]);
+  // Following the host: open (or close) this deck's FX page, and on it the effect being worked.
+  const followN = follow?.n;
+  useEffect(() => {
+    if (!follow) return;
+    setPage(follow.fx ? "fx" : "perform");
+    if (follow.fx && follow.slot != null) fxCtlRef?.current?.selectSlot(follow.slot);
+    else if (follow.fx && follow.kind) fxCtlRef?.current?.selectKind(follow.kind);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [followN]);
+  // ★ THE DRIVER'S VIEW CROSSES (operator, 2026-11-16: "when i opened eq it would not load the detailed
+  // view on the iphone, so that transport needs work"). Opening a device's panel sent nothing, so a
+  // following listener only learned of it from the knobs, and the EQ's main gains are board knobs, not
+  // its panel. A driver now announces its view as a board `view` (App/listenerFocus.ts): `fx:<kind>`
+  // when it picks a device or opens the FX page on one, `perform` when the page closes. Not sent on
+  // mount (a board coming up is not a look), nor from a watch-only screen (that one is the follower).
+  const viewSent = useRef<string | null>(null);
+  const viewKind = useRef<string | null>(null);
+  const sendView = (v: string) => {
+    if (locked || viewSent.current === v) return;
+    const first = viewSent.current === null;
+    viewSent.current = v;
+    if (!first) emit({ kind: "board", deck: id, id: VIEW_BOARD_ID, arg: v });
+  };
+  const onDeviceSelect = (i: number) => {
+    onFxSelect?.(id, i);
+    const k = deck.fxDeviceAt(i)?.kind;
+    if (!k) return;
+    viewKind.current = `${k}:${i}`; // the kind, and the slot (which device, so which chain)
+    sendView(`fx:${viewKind.current}`);
+  };
+  useEffect(() => {
+    if (page === "fx") sendView(viewKind.current ? `fx:${viewKind.current}` : "fx:");
+    else if (viewSent.current !== null) sendView("perform");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page]);
   // The stem-mixer row: cells / this deck loading / a silent alignment spacer / nothing.
   // "Marked" covers a mirror still waiting for the host's envelopes — see stemRowState.ts.
   const stemRow = stemRowState({
@@ -288,12 +345,16 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
   // Broadcast the deck's current playhead as a seek (after a jump/cue) so co-DJs follow.
   const emitSeek = () => emit({ kind: "transport", deck: id, action: "seek", position: deck.position() });
   // Loop-boundary adjust mode (Shift-IN / Shift-OUT armed) takes priority: the jog
-  // buttons step the armed edge — until the loop is exited. Otherwise Shift moves the
-  // whole loop, and a plain press jumps the playhead — both by the deck's skip.
+  // buttons step the armed edge — until the loop is exited. Otherwise Shift (or a live
+  // loop) moves the whole loop, and a plain press jumps the playhead — both by the deck's skip.
+  // ★ A LIVE LOOP TRAVELS, AS ON THE KEYBOARD AND MIDI (operator, 2026-11-11: session sync audit):
+  // the on-screen arrows beat-jumped the head inside an active loop while the keys moved the loop.
+  // Adjust and move broadcast their absolute result themselves (deck.onLoopEdit).
   const jog = (beats: number) =>
     act(() => {
-      if (deck.adjusting) deck.adjustStep(beats);
-      else if (shift) deck.moveLoop(beats);
+      const jogHow = jogMode({ adjusting: !!deck.adjusting, shift, loopActive: !!deck.loop?.active });
+      if (jogHow === "adjust") deck.adjustStep(beats);
+      else if (jogHow === "move") deck.moveLoop(beats);
       else {
         deck.beatJump(beats);
         emitSeek();
@@ -301,60 +362,24 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
     });
   // CUE-point action (set / jump-to-cue / START-on-shift). Shared by the plain CUE
   // button and — when a separate cue device is selected — the CUE fader's tap.
-  const cueAction = () => {
-    // ★ THE SITE THE WATCH-ONLY SWEEP ABOVE MISSED. Every branch below changes what THIS device
-    // plays — seek(0), jumpToCue, setCue — which the note above changePadMode names as exactly the
-    // violation: local divergence between a performer and a listener. CUE was reachable only
-    // through `.bank.locked { pointer-events: none }` and the stage shield, and that note says in
-    // its own words that a class sitting over a handler is not a guard.
-    //
-    // It matters NOW rather than eventually, because the listener FX fix (thread 3a1da460) removes
-    // one of those two blockers by design. DeckLane's onDrop was the same shape and became live the
-    // moment the shield moved (d29dcd1); this one is guarded before that happens, not after.
-    if (locked) return; // watch-only: see the lock note above changePadMode
-    if (shift) {
-      deck.seek(0);
-      emit({ kind: "transport", deck: id, action: "seek", position: 0 });
-    } else if (deck.playing) {
-      deck.jumpToCue();
-      emitSeek();
-    } else {
-      deck.setCue();
-      emit({ kind: "cue", deck: id, position: deck.cuePoint });
-    }
-  };
-  // CUE button HOLD = momentary preview from the cue point (CDJ "cue play"): paused + held
-  // past HOLD_MS plays from the cue while down; release snaps back (slip-aware previewRelease,
-  // the same primitive as the hot-cue hold). A quick tap stays the normal cueAction. Only
-  // arms when paused & un-shifted — holding while playing, or with Shift, is just a tap.
-  const cueHold = useRef<{ held: boolean; tmr: number } | null>(null);
-  const cueSuppress = useRef(false);
-  const cueDown = () => {
-    if (locked) return; // watch-only — the hold preview moves this device's playhead too
-    if (shift || deck.playing) return; // tap-only path (START / jump-to-cue) resolves on click
-    const rec = { held: false, tmr: 0 };
-    rec.tmr = window.setTimeout(() => {
-      rec.held = true;
-      deck.previewHold(deck.cuePoint); // play from the cue while held
-      refresh();
-    }, HOLD_MS);
-    cueHold.current = rec;
-  };
-  const cueEndHold = () => {
-    const rec = cueHold.current;
-    cueHold.current = null;
-    if (!rec) return;
-    clearTimeout(rec.tmr);
-    if (rec.held) {
-      deck.previewRelease(); // slip-aware return to the cue point
-      cueSuppress.current = true; // the hold owned it — don't also set/jump on the trailing click
-      refresh();
-    }
-  };
-  const cueClick = () => {
-    if (cueSuppress.current) { cueSuppress.current = false; return; }
-    cueAction(); // quick tap (or the play/shift tap-only path)
+  // ★ CUE IS ONE STATE MACHINE FOR EVERY SURFACE (cueButton.ts, rekordbox / FLX4 rules): playing →
+  // back to the mark and pause; paused elsewhere → set the mark; paused ON the mark → play while held,
+  // release returns. The press does the work and the release ends a hold; there is no hold delay any
+  // more, so taps at the mark each play a burst from it. Watch-only decks never reach it (`locked`).
+  const cuePress = () => {
+    if (locked) return; // watch-only: the cue moves this device's playhead
+    cueDown(deck, id, emit, shift);
     refresh();
+  };
+  const cueRelease = () => {
+    if (locked) return;
+    cueUp(deck, id, emit);
+    refresh();
+  };
+  // The CUE fader's tap (a separate cue device): a press and its release, at once.
+  const cueAction = () => {
+    cuePress();
+    cueRelease();
   };
 
   return (
@@ -363,11 +388,12 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
         {/* Beat-jump / loop-move row (SHIFT remaps it to move the loop; the ⌗ in
             the middle is the grid magnet, or the skip selector under SHIFT). */}
         <div className="jog">
-          <button className="jog-btn" title={deck.adjusting ? `Nudge ${deck.adjusting} marker back` : shift ? "Move loop back" : "Jump back"} onClick={jog(-deck.skipBeats)}>◀◀<span className="kbd">↓</span></button>
-          <button className="jog-btn" title={deck.adjusting ? `Nudge ${deck.adjusting} marker back a beat` : shift ? "Move loop back a beat" : "Back a beat"} onClick={jog(-1)}>◀<span className="kbd">←</span></button>
+          <button className="jog-btn" title={deck.adjusting ? `Nudge ${deck.adjusting} marker back` : shift || deck.loop?.active ? "Move loop back" : "Jump back"} data-hw={hw(id, "jogBack")} onClick={jog(-deck.skipBeats)}>◀◀<span className="kbd">↓</span></button>
+          <button className="jog-btn" title={deck.adjusting ? `Nudge ${deck.adjusting} marker back a beat` : shift || deck.loop?.active ? "Move loop back a beat" : "Back a beat"} data-hw={hw(id, "jogBackBeat")} onClick={jog(-1)}>◀<span className="kbd">←</span></button>
           {shift ? (
             <button
               className="jog-btn mag skip"
+              data-hw={hw(id, "jumpSizeUp", "jumpSizeDown")}
               title={skipTitle(deck.skipBeats)}
               onClick={act(() => {
                 deck.skipBeats = nextSkip(deck.skipBeats);
@@ -380,16 +406,16 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
           ) : (
             <button
               className={`jog-btn mag ${deck.quantizing ? "on" : ""}`}
+              data-hw={hw(id, "grid")}
               onClick={act(() => {
-                deck.setQuantize(!deck.quantizing);
-                emit({ kind: "toggle", deck: id, param: "quantize", value: deck.quantizing });
+                onGridLock();
               })}
             >
               ⌗<span className="kbd">G</span>
             </button>
           )}
-          <button className="jog-btn" title={deck.adjusting ? `Nudge ${deck.adjusting} marker forward a beat` : shift ? "Move loop forward a beat" : "Forward a beat"} onClick={jog(1)}>▶<span className="kbd">→</span></button>
-          <button className="jog-btn" title={deck.adjusting ? `Nudge ${deck.adjusting} marker forward` : shift ? "Move loop forward" : "Jump forward"} onClick={jog(deck.skipBeats)}>▶▶<span className="kbd">↑</span></button>
+          <button className="jog-btn" title={deck.adjusting ? `Nudge ${deck.adjusting} marker forward a beat` : shift || deck.loop?.active ? "Move loop forward a beat" : "Forward a beat"} data-hw={hw(id, "jogFwdBeat")} onClick={jog(1)}>▶<span className="kbd">→</span></button>
+          <button className="jog-btn" title={deck.adjusting ? `Nudge ${deck.adjusting} marker forward` : shift || deck.loop?.active ? "Move loop forward" : "Jump forward"} data-hw={hw(id, "jogFwd")} onClick={jog(deck.skipBeats)}>▶▶<span className="kbd">↑</span></button>
         </div>
 
         {/* SLIP moved to a Controls setting (it's a scrub behaviour); BRAKE is the Vinyl
@@ -397,17 +423,18 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
 
         {/* Manual loop strip — ALWAYS visible (IN / OUT / EXIT), constant across pad modes. */}
         <div className="loops">
-          {/* IN / OUT drop the loop boundaries; SHIFT-IN / SHIFT-OUT instead arm a
-              fine-adjust mode where the waveform (drag / scroll) and arrow keys nudge
-              that boundary. RELOOP/EXIT toggles the loop; SHIFT clears it outright. */}
+          {/* IN / OUT drop the loop boundaries; while looping a plain press picks that edge up for
+              the jog / a drag / the arrows, and SHIFT-IN / SHIFT-OUT move it to the playhead.
+              RELOOP/EXIT toggles the loop; SHIFT clears it outright. */}
           <button
             className={`loop-btn ${deck.loopInPoint != null ? "armed" : ""} ${deck.adjusting === "in" ? "adjust" : ""}`}
-            title={deck.adjusting === "in" ? "Tap to exit loop-in adjust" : shift ? "Adjust loop-in — drag / scroll / arrow-key (snaps to grid when ⌗ is on)" : "Loop in"}
+            data-hw={hw(id, "loopIn")}
+            title={deck.adjusting === "in" ? "Tap to put the loop-in edge down" : deck.loop?.active ? "Pick up the loop-in edge: the jog, a drag or the arrows move it (snaps to grid when ⌗ is on) · SHIFT: move it to the playhead" : "Loop in"}
             onClick={(e) => {
               // Already armed → a plain tap disarms (no need to re-hold Shift to release).
               if (locked) return; // watch-only: a loop is the host's to place
-              if (shift || e.shiftKey || deck.adjusting === "in") deck.toggleAdjust("in");
-              else { deck.loopIn(); emit({ kind: "loop", deck: id, action: "in" }); }
+              if (shift || e.shiftKey) deck.loopIn(); // SHIFT: move the in edge to the playhead
+              else deck.pressIn(); // while looping: pick the edge up for the jog (rekordbox / FLX4)
               refresh();
             }}
           >
@@ -415,12 +442,13 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
           </button>
           <button
             className={`loop-btn ${deck.adjusting === "out" ? "adjust" : ""}`}
-            title={deck.adjusting === "out" ? "Tap to exit loop-out adjust" : shift ? "Adjust loop-out — drag / scroll / arrow-key (snaps to grid when ⌗ is on)" : "Loop out"}
+            data-hw={hw(id, "loopOut")}
+            title={deck.adjusting === "out" ? "Tap to put the loop-out edge down" : deck.loop?.active ? "Pick up the loop-out edge: the jog, a drag or the arrows move it (snaps to grid when ⌗ is on) · SHIFT: move it to the playhead" : "Loop out"}
             onClick={(e) => {
               // Already armed → a plain tap disarms (no need to re-hold Shift to release).
               if (locked) return; // watch-only
-              if (shift || e.shiftKey || deck.adjusting === "out") deck.toggleAdjust("out");
-              else { deck.loopOut(); emit({ kind: "loop", deck: id, action: "out" }); }
+              if (shift || e.shiftKey) deck.loopOut(); // SHIFT: move the out edge to the playhead
+              else deck.pressOut(); // while looping: pick the edge up for the jog
               refresh();
             }}
           >
@@ -428,20 +456,15 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
           </button>
           <button
             className={`loop-btn ${deck.loop?.active ? "on" : ""}`}
+            data-hw={hw(id, "loopExit")}
             disabled={!deck.loop}
             title={shift ? "Clear the loop" : deck.loop && !deck.loop.active ? "Reloop" : "Exit loop"}
             onClick={(e) => {
               if (locked) return; // watch-only
-              if (shift || e.shiftKey) {
-                deck.clearLoop();
-                emit({ kind: "loop", deck: id, action: "exit" });
-              } else if (deck.loop?.active) {
-                deck.exitLoop();
-                emit({ kind: "loop", deck: id, action: "exit" });
-              } else {
-                deck.reloop();
-                emit({ kind: "loop", deck: id, action: "reloop" });
-              }
+              // Each broadcasts its own result (a clear wipes the region on receivers too).
+              if (shift || e.shiftKey) deck.clearLoop();
+              else if (deck.loop?.active) deck.exitLoop();
+              else deck.reloop();
               refresh();
             }}
           >
@@ -476,6 +499,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             return (
               <button
                 key={base}
+                data-hw={hw(id, `padMode${base[0].toUpperCase()}${base.slice(1)}`)}
                 disabled={reserved}
                 className={`${on ? "on" : ""} ${showPeer ? "alt" : ""} ${reserved ? "reserved" : ""}`}
                 title={reserved ? `${shiftLabel} — coming soon` : activeIsPeer ? `In ${shiftLabel} (shifted) mode` : undefined}
@@ -494,6 +518,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             return (
               <button
                 key={s.n}
+                data-hw={hw(id, `hotcue${i + 1}`, `beatLoop${i + 1}`)}
                 className={`loop-btn ${active || rolling.current === s.n ? "on" : ""}`}
                 title={deck.padMode === "roll" ? `Loop roll ${s.label} — hold` : `Beat loop ${s.label}`}
                 onPointerDown={(e) => {
@@ -504,8 +529,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
                   e.preventDefault();
                   e.currentTarget.setPointerCapture(e.pointerId);
                   rolling.current = s.n;
-                  deck.setBeatLoop(s.n);
-                  emit({ kind: "loop", deck: id, action: "beat", beats: s.n });
+                  deck.setBeatLoop(s.n); // broadcasts its region via deck.onLoopEdit
                   refresh();
                 }}
                 onPointerUp={endRoll}
@@ -515,13 +539,8 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
                   if (deck.padMode === "roll") return; // ROLL handled by the pointer events above
                   if (shift || e.shiftKey) return; // LOOP-mode pad+shift is freed (was roll) — no-op
                   // Re-clicking the ACTIVE size exits; a different size resizes; else set.
-                  if (active) {
-                    deck.exitLoop();
-                    emit({ kind: "loop", deck: id, action: "exit" });
-                  } else {
-                    deck.setBeatLoop(s.n);
-                    emit({ kind: "loop", deck: id, action: "beat", beats: s.n });
-                  }
+                  if (active) deck.exitLoop();
+                  else deck.setBeatLoop(s.n);
                   refresh();
                 }}
               >
@@ -545,35 +564,21 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
                 key={i}
                 className={`pad ${set ? "set" : ""} ${isLoop ? "loop" : ""}`}
                 data-cue={p + 1}
-                title={shift ? "Clear cue" : isLoop ? "Recall loop" : "Hot cue — tap to jump, hold to preview"}
+                data-hw={hw(id, `hotcue${p + 1}`)}
+                title={shift ? "Clear cue" : isLoop ? "Recall loop" : set ? "Hot cue — plays from here, every press" : "Hot cue — tap to set"}
+                // ★ ON THE PRESS, every time (operator, 2026-11-15: hot cues could not be spammed like
+                // CUE and PLAY). It acted on the click (the release) and needed a 220 ms hold to sound
+                // from a paused deck; quantizedHotCue now plays from the mark on any press.
                 onPointerDown={(e) => {
                   if (locked) return; // watch-only
-                  // Set hot-cue (not a loop, no shift): hold = momentary roll/preview.
-                  if (shift || e.shiftKey || !set || isLoop) return;
-                  const cuePos = deck.hotCues[i];
-                  if (cuePos == null) return;
-                  const rec = { held: false, tmr: 0 };
-                  rec.tmr = window.setTimeout(() => {
-                    rec.held = true;
-                    deck.previewHold(cuePos); // play from the cue while held
-                    refresh();
-                  }, HOLD_MS);
-                  padHold.current = rec;
-                }}
-                onPointerUp={endPadHold}
-                onPointerLeave={endPadHold}
-                onClick={(e) => {
-                  if (locked) return; // watch-only
-                  if (padSuppress.current) { padSuppress.current = false; return; } // a hold already handled it
-                  const shiftNow = shift || e.shiftKey;
-                  if (shiftNow) {
+                  if (e.button !== 0) return;
+                  if (shift || e.shiftKey) {
                     // SHIFT on a cue pad = clear, ALWAYS (the old shift=save-loop was the vestigial
                     // hotLoops path — a saved region is a SONG sample now, not a cue-pad loop).
                     deck.clearHotCue(i);
                     emit({ kind: "hotcue", deck: id, slot: i, action: "clear" });
                   } else {
-                    deck.hotCue(i);
-                    emit({ kind: "hotcue", deck: id, slot: i, action: "press" });
+                    quantizedHotCue(deck, id, i, emit, refresh);
                   }
                   refresh();
                 }}
@@ -594,6 +599,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               key={pad.index}
               className={`pad smp ${pad.kind === "empty" ? "" : "set"} ${pad.playing ? "playing" : ""} ${pad.stems ? "stemmed" : ""}`}
               data-cue={i + 1}
+              data-hw={hw(id, `hotcue${i + 1}`)}
               disabled={pad.kind === "empty" && !pad.hasTrack}
               title={
                 pad.kind === "empty"
@@ -625,6 +631,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               key={pad.index}
               className={`pad smp glb ${pad.kind === "empty" ? "" : "set"} ${pad.playing ? "playing" : ""} ${pad.uploading ? "uploading" : ""}`}
               data-cue={i + 1}
+              data-hw={hw(id, `hotcue${i + 1}`)}
               title={
                 pad.kind === "empty"
                   ? "Load an audio file into this global pad"
@@ -653,6 +660,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               key={pad?.label ?? `empty${i}`}
               className={`pad fx ${pad ? "" : "empty"} ${pad && fxPadIsOn(deck, pad) ? "playing latched" : ""}`}
               data-cue={i + 1}
+              data-hw={hw(id, `hotcue${i + 1}`)}
               disabled={!pad}
               title={pad ? `${pad.label} — hold = live, SHIFT = latch · ${pad.hint} · right-click to tweak` : "Empty slot — add an effect to this chain in the rack below"}
               onPointerDown={(e) => fxPadDown(e, i)}
@@ -676,8 +684,8 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             not follow it — the one place the two can disagree, and an unlabelled disagreement is
             how this bank accumulated three contradictory comments in the first place (9ee26ff4).
             Until 2026-09-10 this was an exact duplicate of the bank above. */}
-        {/* FX2 = deck moves, not effects (movePads.ts): SPIN · CENSOR · BRAKE, the rest to be decided.
-            Same gesture as the FX bank. */}
+        {/* FX2 (movePads.ts): FREEZE · SPIN · BRAKE · CUT, then the four stems on pads 5-8
+            (2026-11-15). Same gesture as the FX bank; the stem pads are toggles. */}
         {deck.padMode === "fx2" && (
         <div className="hotcues fx-bank fx2-bank" ref={fxBankRef}>
           {padsForDeck(deck).map((pad, i) => (
@@ -685,6 +693,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               key={pad?.label ?? `e${i}`}
               className={`pad fx fx2 ${pad ? "" : "empty"} ${pad && fxPadIsOn(deck, pad) ? "playing" : ""}`}
               data-cue={i + 1}
+              data-hw={hw(id, `hotcue${i + 1}`)}
               disabled={!pad}
               title={pad ? `${pad.label} — ${pad.hint} · hold = live, SHIFT = latch` : ""}
               onPointerDown={(e) => fxPadDown(e, i)}
@@ -700,9 +709,14 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
 
         {smpMenu && sampler && (
           <Menu
+            // On a phone the pad's menu takes over this deck's controls, as the effect menus do
+            // (operator, 2026-11-17: "some menus clip out of bounds, apply this pattern on mobile").
+            cover={`.bank[data-deck="${id}"]`}
             x={smpMenu.x}
             y={smpMenu.y}
-            head={`PAD ${smpMenu.i + 1}`}
+            // A pad's name is its BANK and its place in it (operator, 2026-11-09: "its not a pad its
+            // local n or global n"): pads 0-7 are the GLOBAL bank, 8-15 / 16-23 each deck's LOCAL one.
+            head={sampler.pads[smpMenu.i].route === "master" ? `GLOBAL ${smpMenu.i + 1}` : `LOCAL ${((smpMenu.i - 8) % 8) + 1}`}
             onClose={() => setSmpMenu(null)}
             acts={[
               // Glyphs, like every other menu in the app — these were sentences at the bottom of
@@ -775,6 +789,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               step={0.02}
               reset={0}
               kbd="C"
+              hw={hw(id, "cue")}
               onTap={() => { cueAction(); refresh(); }}
               onChange={(v) => { deck.setCueLevel(v); refresh(); }}
               format={(v) => `${Math.round(v * 100)}`}
@@ -782,11 +797,14 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
           ) : (
             <button
               className="hw-btn cue"
-              title={shift ? "Jump to start" : "Cue — tap to set/jump, hold to preview from the cue"}
-              onPointerDown={cueDown}
-              onPointerUp={cueEndHold}
-              onPointerLeave={cueEndHold}
-              onClick={cueClick}
+              data-hw={hw(id, "cue")}
+              title={shift ? "Jump to start" : "Cue — playing: back to the mark and pause · paused: set the mark · on the mark: hold to play from it"}
+              onPointerDown={(e) => {
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+                cuePress();
+              }}
+              onPointerUp={cueRelease}
+              onPointerCancel={cueRelease}
             >
               {shift ? "START" : "CUE"}
               <span className="kbd">C</span>
@@ -796,8 +814,12 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               reset channel), scroll / drag = TRIM gain, shown as a percentage. Double-
               click resets trim to unity. The board's TRIM knob drives the same value. */}
           <ValueCell
-            className={`play ${deck.playing ? "playing" : ""}`}
-            label={shift ? "RESET" : "TRIM"}
+            className={`play ${deck.playing ? "playing" : ""} ${shift ? "resetting" : ""}`}
+            hw={hw(id, "play")}
+            // ★ UNDER SHIFT THE CELL SAYS WHAT IT DOES, WHOLE (operator, 2026-11-17: "replace the number and
+            // glyphs with reset instead of making it a little illegible thing on top"): RESET in place of the
+            // trim and the play / pause glyphs, not a tiny label over them.
+            label="" /* no "TRIM": the glyphs and the number say what it is (operator) */
             value={deck.trim}
             min={0}
             max={2}
@@ -816,13 +838,12 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
                 emit({ kind: "control", deck: id, param: "level", value: 1 });
                 emitControls(id);
               } else {
-                deck.togglePlay();
-                emit({ kind: "transport", deck: id, action: deck.playing ? "play" : "pause" });
+                quantizedTogglePlay(deck, id, emit, refresh);
               }
               refresh();
             }}
             onChange={(v) => { if (locked) return; deck.setTrim(v); refresh(); emit({ kind: "control", deck: id, param: "trim", value: v }); }}
-            format={(v) => `${Math.round(v * 100)}`}
+            format={(v) => (shift ? "RESET" : `${Math.round(v * 100)}`)}
           />
           <button
             className={`hw-btn shift ${shift ? "on" : ""}`}
@@ -838,17 +859,25 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             where those two keys actually sit on the keyboard (A left of S). */}
         <div className="pitch-row">
           <button
-            className={`hw-btn key ${deck.keyRole !== "off" || deck.pitch !== 0 ? "on" : ""} ${deck.keyRole === "master" ? "master" : ""}`}
+            data-hw={hw(id, "keyMatch")}
+            className={`hw-btn key ${deck.keyRole !== "off" || deck.pitch !== 0 ? "on" : ""} ${deck.keyRole === "master" ? "master" : ""} ${clash ? "suggest" : ""}`}
             title={
-              deck.keyRole === "master"
+              clash
+                ? `Key lock is off, so the key rides the tempo: this deck sounds in ${deck.liveKey?.camelot}, which clashes with ${otherLiveKey?.camelot} on the other deck. KEY matches them`
+                : deck.keyRole === "master"
                 ? "KEY MASTER — the other deck matches this one's key (tap to follow it instead)"
                 : deck.keyRole === "slave"
                   ? "Key-locked — harmonically matched to the other deck (tap to release)"
                   : "Key match — harmonically shift to be compatible with the other deck"
             }
+            // ★ App's pressKey emits the role AND both pitches in order (syncRoles.keyStateIntents); a
+            // plain pitch emitted here after it would land on the far follower as a hand on the KEY
+            // knob and release the lock it just took (operator, 2026-11-11: session sync audit).
+            disabled={roleLocked}
+            style={roleLocked ? { opacity: 0.35, cursor: "not-allowed" } : undefined}
             onClick={act(() => {
+              if (roleLocked) return;
               onKey();
-              emit({ kind: "control", deck: id, param: "pitch", value: deck.pitch });
             })}
           >
             {/* Very narrow phones (same 380px breakpoint the chin already uses to drop its
@@ -866,8 +895,14 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             max={tempoRange}
             step={0.05}
             pivot={0}
+            // While the outer ring bends the deck, the READOUT is the sounding tempo (useLiveRate), lit
+            // like KEY's glide; the knob itself stays on the fader, where the bend returns to.
+            className={bent ? "gliding" : ""}
             onChange={(v) => { if (locked) return; deck.setTempo(v); refresh(); emit({ kind: "control", deck: id, param: "tempo", value: v }); }}
-            format={(v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`}
+            format={(v) => {
+              const t = bent ? deck.liveTempo : v;
+              return `${t > 0 ? "+" : ""}${t.toFixed(bent ? 2 : 1)}`;
+            }}
             onTap={() => { onCycleTempoRange(); refresh(); }}
             kbd="F"
           >
@@ -887,9 +922,12 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               the state readout too: locked is quiet, unlocked swings the shackle open and
               picks up the board's shift-tint/glow language. */}
           <button
-            className={`keylock-btn ${deck.keylock ? "locked" : "unlocked"}`}
+            data-hw={hw(id, "keylock")}
+            className={`keylock-btn ${deck.keylock ? "locked" : "unlocked"} ${riding ? "riding" : ""}`}
             title={
-              deck.keylock
+              riding
+                ? `Key lock OFF — the pitch is riding the tempo: ${deck.livePitchSemis - deck.pitch >= 0 ? "+" : ""}${(deck.livePitchSemis - deck.pitch).toFixed(2)} st. Tap to lock the key (or Z).`
+                : deck.keylock
                 ? "Key lock ON — pitch holds steady as tempo changes. Tap to decouple (or Z)."
                 : "Key lock OFF — pitch rides with tempo, vinyl-style. Tap to relock (or Z)."
             }
@@ -901,10 +939,19 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               refresh();
             }}
           >
-            <svg className="keylock-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-              <rect x="3" y="7" width="10" height="7" rx="1.5" />
-              <path className="keylock-shackle" d="M5.5 7 V5.5 a2.5 2.5 0 0 1 5 0 V7" />
-            </svg>
+            {riding ? (
+              // The key is riding the tempo: the lock becomes a LINK, two joined links between
+              // the two cells it chains (operator, 2026-11-17: the glow "is not very pleasing").
+              <svg className="keylock-icon keylock-link" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                <rect x="1.2" y="5.2" width="7.6" height="5.6" rx="2.8" />
+                <rect x="7.2" y="5.2" width="7.6" height="5.6" rx="2.8" />
+              </svg>
+            ) : (
+              <svg className="keylock-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                <rect x="3" y="7" width="10" height="7" rx="1.5" />
+                <path className="keylock-shackle" d="M5.5 7 V5.5 a2.5 2.5 0 0 1 5 0 V7" />
+              </svg>
+            )}
             <span className="kbd">Z</span>
           </button>
           <ValueCell
@@ -916,7 +963,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             pivot={0}
             // Tap/scroll still set the integer manual shift, but the READOUT shows the LIVE sounding
             // pitch (incl. the keylock-off Smart-Fader glide), so the cell isn't dead during a blend.
-            className={Math.abs(deck.livePitchSemis - deck.pitch) > 0.05 ? "gliding" : ""}
+            className={`${Math.abs(deck.livePitchSemis - deck.pitch) > 0.05 ? "gliding" : ""} ${chainPulse ? "chain-pulse" : ""}`}
             onChange={(v) => { if (locked) return; deck.setPitch(Math.round(v)); refresh(); emit({ kind: "control", deck: id, param: "pitch", value: Math.round(v) }); }}
             format={() => {
               const live = deck.livePitchSemis;
@@ -934,20 +981,28 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             </div>
           </ValueCell>
           <button
+            data-hw={hw(id, "sync")}
             className={`hw-btn sync ${deck.syncRole !== "off" ? "on" : ""} ${deck.syncRole === "master" ? "master" : ""}`}
             title={
               deck.syncRole === "master"
                 ? "MASTER — the other deck follows this one (tap to follow it instead)"
-                : deck.syncRole === "slave"
+                : deck.syncRole === "slave" && deck.syncPhaseFree
+                  ? "Tempo synced — your jog nudge holds the beat where you put it (tap to re-lock the beat to the grid)"
+                  : deck.syncRole === "slave"
                   ? "Synced — following the other deck (tap to release)"
                   : "Beat sync — lock tempo + phase to the other deck"
             }
+            // ★ No emitControls here any more: App's pressSync sends the role, the tempos and the align
+            // seek in the order a receiver needs (syncRoles.syncStateIntents). Re-broadcasting the whole
+            // strip after it put an unmarked tempo on the far follower, which released the lock.
+            disabled={roleLocked}
+            style={roleLocked ? { opacity: 0.35, cursor: "not-allowed" } : undefined}
             onClick={act(() => {
+              if (roleLocked) return;
               onSync();
-              emitControls(id);
             })}
           >
-            <span className="btn-label-full">{deck.syncRole === "master" ? "MASTER" : "SYNC"}</span>
+            <span className="btn-label-full">{deck.syncRole === "master" ? "MASTER" : deck.syncRole === "slave" && deck.syncPhaseFree ? "BPM" : "SYNC"}</span>
             <span className="btn-label-short">{deck.syncRole === "master" ? "M" : "S"}</span>
             <span className="kbd">S</span>
           </button>
@@ -1000,7 +1055,11 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
           // No stems HERE, but the other deck shows a row: a silent spacer keeps two side-by-side
           // decks aligned. It says nothing (it used to say "loading", falsely) and collapses on a
           // phone, where the other deck is off screen. See stemRowState.ts.
-          <div className="stems-row stems-reserve" aria-hidden="true" />
+          <div className="stems-row stems-reserve" aria-hidden="true">
+            {/* Says what the space is (operator, 2026-11-17: "add a marker placeholder ... that says no
+                stems"), at the stem cells' exact height so the two decks' FX racks line up. */}
+            No stems
+          </div>
         ) : null}
 
         {/* FX strip (bottom third) — the channel-strip device rack. The EQ tab is the
@@ -1008,7 +1067,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             up/down = gain; mid wheel = bell width; right-click / double-click = reset).
             Further tabs are stacked effects (delay…); + adds one. */}
         <div className="eq-row">
-          <FxStrip deck={deck} id={id} accent={accent} otherDeck={otherDeck} otherAccent={otherAccent} emitControls={emitControls} onSelect={(i) => onFxSelect?.(id, i)} onOpenFx={() => setPage("fx")} fxPageOpen={page === "fx"} onCloseFx={() => setPage("perform")} ctlRef={fxCtlRef} locked={locked} />
+          <FxStrip deck={deck} id={id} accent={accent} otherDeck={otherDeck} otherAccent={otherAccent} emitControls={emitControls} onSelect={onDeviceSelect} onOpenFx={() => setPage("fx")} fxPageOpen={page === "fx"} onCloseFx={() => setPage("perform")} ctlRef={fxCtlRef} locked={locked} />
         </div>
 
         {/* Channel volume — a horizontal level fader (rendered at the bank TOP via

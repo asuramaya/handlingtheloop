@@ -306,9 +306,13 @@
 }
 
 /* -- row 1: the control bar -- */
+/* The side cells never shrink below their content (they used to be minmax(0, 1fr), so on a narrow
+   panel the left group spilled under the centred Mix now / Skip / Hold). Equal 1fr sides keep the
+   middle centred while there is room; below 680 px the middle takes its own row (see the
+   container query further down). */
 .mixq-bar {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr);
   align-items: center;
   gap: 8px;
 }
@@ -319,8 +323,10 @@
   gap: 6px;
   min-width: 0;
 }
-.mixq-bar-right { justify-content: flex-end; }
-.mixq-bar-mid { display: flex; justify-content: center; }
+.mixq-bar-left { grid-column: 1; }
+.mixq-bar-mid { grid-column: 2; display: flex; justify-content: center; }
+.mixq-bar-right { grid-column: 3; justify-content: flex-end; }
+.mixq-bar-mid:empty { display: none; }
 .mixq-group {
   display: inline-flex;
   padding: 2px;
@@ -368,9 +374,14 @@
 /* -- row 2: the stage -- */
 .mixq-stage {
   display: grid;
-  /* The middle grows with the room — a wire, not a gap — and the cards share the rest. */
-  grid-template-columns: minmax(0, 1fr) clamp(96px, 13cqi, 220px) minmax(0, 1fr);
-  align-items: center;
+  /* The middle grows with the room — a wire, not a gap — and the cards share the rest. It is never
+     narrower than its pill (max-content), so the move's name and the clock always read whole
+     ("Blend 16  1:46", not "B…  1:46"); the cards give up the width instead, and their titles
+     already truncate. */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-areas: "now next" "line line";
+  gap: 8px 10px;
+  align-items: stretch;
 }
 
 /* the cards: art · text · stats */
@@ -394,6 +405,8 @@
 .mixq-top.is-mixing .mixq-card.next {
   border-color: color-mix(in srgb, var(--col) calc(var(--p) * 55%), var(--line));
   background: color-mix(in srgb, var(--col) calc(var(--p) * 8%), var(--panel));
+  /* it glows as it takes the room over (the mockup's "arriving" card) */
+  box-shadow: 0 0 calc(var(--p) * 36px) color-mix(in srgb, var(--col) 32%, transparent);
 }
 .mixq-card-art {
   width: clamp(36px, 3.4cqi, 52px);
@@ -448,138 +461,423 @@
 .mixq-stat.stat-key dd { color: color-mix(in srgb, var(--col) 60%, var(--text)); }
 .mixq-stat.stat-time dd { font-weight: 500; color: color-mix(in srgb, var(--text) 75%, var(--muted)); }
 
-/* the connector */
-.mixq-bridge {
-  --tone: var(--muted);
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  min-width: 0;
-  align-self: stretch;
-}
-.mixq-top.tone-run .mixq-bridge { --tone: var(--text); }
-.mixq-top.tone-mix .mixq-bridge { --tone: var(--neon-lime); }
-.mixq-top.tone-hold .mixq-bridge { --tone: #ffb13c; }
-.mixq-top.tone-wait .mixq-bridge { --tone: var(--neon-yellow); }
-.mixq-top.tone-manual .mixq-bridge { --tone: var(--neon-purple); }
-/* The wire runs edge to edge, touching both cards, at the cards' vertical middle. */
-.mixq-wire {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  height: 2px;
-  margin-top: -1px;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--now-col) 35%, transparent), color-mix(in srgb, var(--next-col) 35%, transparent));
-}
-.mixq-top:not(.is-auto) .mixq-wire { background: linear-gradient(90deg, var(--line), color-mix(in srgb, var(--line) 50%, var(--muted)), var(--line)); }
-.mixq-wire-fill {
-  position: absolute;
-  left: 0;
-  top: -1px;
-  height: 4px;
-  border-radius: 2px;
-  width: calc(var(--approach) * 100%);
-  background: linear-gradient(90deg, transparent, var(--now-col));
-  box-shadow: 0 0 8px color-mix(in srgb, var(--now-col) 60%, transparent);
-  transition: width 1s linear;
-}
-.mixq-top:not(.is-auto) .mixq-wire-fill { display: none; }
-.mixq-top.is-mixing .mixq-wire-fill {
-  width: calc(var(--p) * 100%);
-  background: linear-gradient(90deg, var(--now-col), var(--next-col));
-  box-shadow: 0 0 12px color-mix(in srgb, var(--next-col) 70%, transparent);
-}
-.mixq-kicker {
-  position: absolute;
-  top: calc(50% - 30px);
-  max-width: 100%;
-  font-size: 8.5px;
-  font-weight: 700;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--tone);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-/* The pill: a gradient ring from deck to deck around the move's name and the clock. */
-.mixq-pill {
-  position: relative;
-  z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: calc(100% - 8px);
-  padding: 4px 10px 4px 8px;
-  border-radius: 999px;
-  background:
-    linear-gradient(var(--panel), var(--panel)) padding-box,
-    linear-gradient(90deg, var(--now-col), var(--next-col)) border-box;
-  border: 1.5px solid transparent;
-  box-shadow: 0 0 14px color-mix(in srgb, var(--next-col) 18%, transparent);
-}
-.mixq-top:not(.is-auto) .mixq-pill {
-  background:
-    linear-gradient(var(--panel), var(--panel)) padding-box,
-    linear-gradient(90deg, color-mix(in srgb, var(--now-col) 45%, var(--line)), color-mix(in srgb, var(--next-col) 45%, var(--line))) border-box;
-  box-shadow: none;
-}
-.mixq-pill-ico { width: 18px; height: 11px; flex: 0 0 auto; }
-.mixq-pill-ico path { fill: none; stroke-width: 1.8; stroke-linecap: round; }
-.mixq-pill-ico .out { stroke: var(--now-col); }
-.mixq-pill-ico .in { stroke: var(--next-col); }
-.mixq-pill-name { min-width: 0; font-size: 11.5px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mixq-pill-clock {
-  flex: 0 0 auto;
-  padding-left: 2px;
-  font-size: 13px;
-  font-weight: 750;
-  font-variant-numeric: tabular-nums;
-  color: var(--tone);
-}
-.mixq-top.tone-run .mixq-bridge[data-soon] .mixq-pill-clock { color: var(--next-col); }
-.mixq-top.is-mixing .mixq-pill { animation: mixq-pill 1.4s ease-in-out infinite; }
-@keyframes mixq-pill {
-  50% { box-shadow: 0 0 22px color-mix(in srgb, var(--next-col) 55%, transparent); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .mixq-top.is-mixing .mixq-pill { animation: none; }
-}
-
 /* Mid-width docks: energy as icons, slimmer stats (time goes), smaller art. */
 @container (max-width: 760px) {
   .mixq-energy .mixq-chip-label { display: none; }
   .mixq-energy .mixq-chip { padding: 0 6px; }
-  .mixq-stage { grid-template-columns: minmax(0, 1fr) minmax(96px, 130px) minmax(0, 1fr); }
+}
+/* The stage steps down a little earlier (880 px): the pill now always takes its full width, and at
+   800 px a third stat column and big art left each title ~90 px. */
+@container (max-width: 880px) {
   .mixq-card-art { width: 36px; height: 36px; }
   .mixq-card-stats { grid-template-columns: 2.6em 2.6em; }
   .mixq-stat.stat-time { display: none; }
-  .mixq-pill-ico { display: none; }
 }
 /* Phones: every control an icon (one row), no art, stats down to BPM, the pill to its clock. */
 @container (max-width: 480px) {
   .mixq-top { padding: 6px 8px 8px; gap: 6px; }
   .mixq-bar { gap: 4px; }
-  .mixq-bar .mixq-chip-label { display: none; }
-  .mixq-bar .mixq-chip { padding: 0 7px; }
-  .mixq-stage { grid-template-columns: minmax(0, 1fr) 54px minmax(0, 1fr); }
+  /* source and energy go to icons; Mix now / Skip / Hold keep their words on their own row */
+  .mixq-source .mixq-chip-label,
+  .mixq-energy .mixq-chip-label { display: none; }
+  .mixq-source .mixq-chip,
+  .mixq-energy .mixq-chip { padding: 0 7px; }
   .mixq-card { grid-template-columns: minmax(0, 1fr) auto; padding: 6px 8px; gap: 6px; }
   .mixq-card-art { display: none; }
   .mixq-card-title { font-size: 12.5px; }
   .mixq-card-stats { grid-template-columns: 2.4em; }
   .mixq-stat.stat-key { display: none; }
-  .mixq-pill { padding: 3px 6px; }
-  .mixq-pill-name { display: none; }
-  .mixq-pill-clock { padding: 0; font-size: 12px; }
-  .mixq-top:not(.is-auto) .mixq-pill-name { display: inline; font-size: 10px; }
-  .mixq-kicker { display: none; }
 }
 
 @media (max-width: 768px) {
   /* Phones: the rail is 40 px — too narrow for a word — so AUTO keeps the 128 px slot. */
   .chin-btn.chin-auto { flex-basis: 128px; width: 128px; }
+}
+
+/* ★ PHONE STAGE: STACKED (operator, 2026-11-10: the queue "breaks catastrophically" on mobile; the
+   two cards side by side at ~555 px left "Str8 …" / "The S…"). Below 600 px of list the cards take
+   the full width one above the other, the bridge becomes a short vertical link between them with
+   the pill on it, and each card gets its art and BPM/KEY back — so a title reads whole. Placed
+   after the 760/480 rules on purpose: it overrides them. Raised to 680 px (2026-11-10): side by
+   side at 640 the pill, art and stats left each title ~90 px.
+   The control bar goes to two rows here too: source and energy share the first, Mix now / Skip /
+   Hold take the whole second row, evenly spaced (at ~555 px the centred group sat on top of the
+   Suggestions / Playlist toggle). A container query on .mixq-top, so a narrow desktop dock
+   behaves like a phone. */
+@container (max-width: 680px) {
+  .mixq-bar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 6px;
+  }
+  .mixq-bar-left { grid-column: 1; grid-row: 1; }
+  .mixq-bar-right { grid-column: 2; grid-row: 1; }
+  .mixq-bar-mid { grid-column: 1 / -1; grid-row: 2; }
+  .mixq-auto-ctl { flex: 1 1 auto; }
+  .mixq-auto-ctl .mixq-chip { flex: 1 1 0; justify-content: center; min-width: 0; }
+  /* a long playlist name gives way before anything overflows */
+  .mixq-source { min-width: 0; max-width: 100%; }
+  .mixq-source .mixq-chip { min-width: 0; }
+  .mixq-source .mixq-chip-label { min-width: 0; }
+  /* one line that scrolls (Ticker in MixQueuePanel), not a two-line wrap: NOW and NEXT keep one height */
+  .mixq-card-title {
+    white-space: nowrap;
+  }
+  .mixq-stage {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "now" "line" "next";
+    row-gap: 6px;
+  }
+  .mixq-card {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    padding: 6px 10px 6px 6px;
+    gap: 10px;
+  }
+  .mixq-card-art {
+    display: block;
+    width: 38px;
+    height: 38px;
+  }
+  .mixq-card-art.is-blank {
+    display: grid;
+  }
+  .mixq-card-title {
+    font-size: 14px;
+  }
+  .mixq-card-stats {
+    grid-template-columns: 2.6em 2.6em;
+  }
+  .mixq-stat.stat-key {
+    display: flex;
+  }
+  .mixq-stat.stat-time {
+    display: none;
+  }
+}
+
+/* The card's ticker fills the title / artist line. */
+.mixq-card-title .ticker-box,
+.mixq-card-artist .ticker-box {
+  display: block;
+}
+
+/* ★ THE QUEUE'S SOURCE AND ENERGY IN THE LIBRARY'S TITLE ROW (MixQueuePanel portals them into the row's
+   tools slot): centred between the title and − / ＋. On a narrow screen they go to icons, so the row fits. */
+.lib-head-tools:has(> .mixq-head-source) {
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+}
+.mixq-head-source {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-inline: auto; /* the tools slot is display: contents, so this centres it in the title row itself */
+}
+@media (max-width: 600px) {
+  .mixq-head-source .mixq-chip-label,
+  .mixq-head-source .mixq-chip-caret {
+    display: none;
+  }
+  .mixq-head-source .mixq-chip {
+    padding: 0 8px;
+  }
+  .mixq-head-source {
+    gap: 6px;
+  }
+}
+
+/* ★ NOW AND NEXT, BIG ON A PHONE (operator, 2026-11-17: "give [them] more space to be big and shine on
+   mobile"). Stacked one above the other, each card takes the room the moved controls gave back: larger
+   art, a title that reads from across the booth, the numbers as real chips. */
+@container (max-width: 680px) {
+  .mixq-card {
+    gap: 12px;
+    padding: 12px 14px 12px 12px;
+    border-radius: 14px;
+  }
+  .mixq-card-art {
+    display: block;
+    width: 64px;
+    height: 64px;
+    border-radius: 10px;
+  }
+  .mixq-card-title {
+    font-size: 18px;
+  }
+  .mixq-card-artist {
+    font-size: 14px;
+  }
+  .mixq-card-kicker {
+    font-size: 11px;
+  }
+  .mixq-card-stats {
+    grid-template-columns: 3.4em 3.4em;
+  }
+  .mixq-card-stats .mchip {
+    font-size: 14px;
+  }
+  .mixq-stat.stat-key {
+    display: flex;
+  }
+  .mixq-stat dt {
+    font-size: 10px;
+  }
+}
+
+/* The title row's − / ＋ were hidden whenever the tools slot held anything (a table's field carries its
+   own − / ＋ inside it); the queue's source / energy group has no stepper of its own, so they stay
+   (operator, 2026-11-17: "fix plus minus buttons disappeared here, fix spacing between elements"). */
+.lib-head-tools:has(> .mixq-head-source) + .lib-head-rows {
+  display: inline-flex;
+  margin-left: 12px;
+}
+.mixq-head-source {
+  padding: 0 12px;
+}
+
+/* ★ BPM AND KEY ARE THE CARD'S BIG NUMBERS (operator, 2026-11-17: "make key and bpm larger and more colorful,
+   let the color take over and cover a larger square / section"). Each is a filled tile in its own colour
+   (KEY in its Camelot hue, BPM in the card's deck colour), not a thin outlined pill. */
+/* TIME is a tile too, in a neutral grey (operator, 2026-11-24: "time needs to look like key and bpm"). */
+.mixq-card-stats .mixq-stat dd .mchip {
+  display: grid;
+  place-items: center;
+  min-width: 3.4em;
+  min-height: 2em;
+  padding: 0.3em 0.55em;
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 800;
+  box-shadow: none;
+  color: color-mix(in srgb, var(--mc) 35%, #fff);
+  background: color-mix(in srgb, var(--mc) 32%, var(--panel));
+}
+.mixq-card-stats .mixq-stat.stat-bpm dd .mchip,
+.mixq-card-stats .mixq-stat dd .mchip-bpm {
+  --mc: var(--col);
+}
+.mixq-card-stats .mixq-stat.stat-time dd .mchip {
+  --mc: color-mix(in srgb, var(--text) 45%, var(--muted));
+  font-weight: 700;
+}
+.mixq-card-stats .mixq-stat dd .mchip.empty {
+  color: var(--muted);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+/* The columns are as wide as their tiles: they were fixed at 2.7em while a tile is 3.4em at least, so
+   BPM and KEY ran into each other with no gap (same day's screenshot). */
+.mixq-card-stats {
+  grid-template-columns: none;
+  grid-auto-flow: column; /* one column per tile that shows: a narrow card hides TIME (and KEY) */
+  column-gap: 8px;
+}
+@container (max-width: 680px) {
+  .mixq-card-stats .mixq-stat dd .mchip {
+    font-size: 17px;
+    min-width: 3.6em;
+    min-height: 2.1em;
+  }
+  .mixq-card-stats {
+    grid-template-columns: auto auto;
+    column-gap: 8px;
+  }
+}
+
+/* ★ THE MIX TIMELINE (MixQueuePanel MixTimeline; operator, 2026-11-24, chose it over the pill on a wire).
+   Wide: under both cards, the full width. Narrow: between them. One row: the move, the playing track
+   drawn as a bar with the mix window on it, and the clock with where the window sits. */
+.mixq-card.now { grid-area: now; }
+.mixq-card.next { grid-area: next; }
+.mixq-line { grid-area: line; }
+.mixq-line {
+  display: grid;
+  grid-template-columns: auto minmax(40px, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 2px 4px;
+}
+.mixq-line-move {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+}
+.mixq-line-name {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text);
+}
+.mixq-line-bars,
+.mixq-line-span {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.mixq-line-track {
+  position: relative;
+  height: 8px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+.mixq-line-played {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--now-col) 45%, transparent);
+}
+.mixq-line-window {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  min-width: 3px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1.5px var(--next-col);
+  background: color-mix(in srgb, var(--next-col) 14%, transparent);
+  overflow: hidden;
+}
+.mixq-line-blend {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: linear-gradient(90deg, var(--now-col), var(--next-col));
+}
+.mixq-line-head {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--text);
+}
+.mixq-line-when {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  white-space: nowrap;
+}
+.mixq-line-clock {
+  font-size: 13px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.mixq-line.is-soon .mixq-line-clock,
+.mixq-line.is-mixing .mixq-line-clock { color: var(--next-col); }
+.mixq-top.tone-hold .mixq-line-clock { color: #ffb13c; }
+.mixq-top.tone-wait .mixq-line-clock { color: var(--neon-yellow); }
+.mixq-top.tone-manual .mixq-line-clock { color: var(--neon-purple); }
+/* A narrow stage: the window's times go, the move and the clock stay. */
+@container (max-width: 480px) {
+  .mixq-line { gap: 8px; }
+  .mixq-line-span { display: none; }
+}
+
+/* ★ ONE UNIT SIZES THE STAGE (operator, 2026-11-24: the queue "feels disproportionate across layouts,
+   needs more life and better more consistent proportions"; tried as the "Queue Stage Redesign" mockup,
+   then "let's try that but without the left side edge accents"). Every part is a multiple of --u, so
+   wide, docked and phone are the same object at three sizes: card 10u, cover 8u, number tiles 5u × 7u,
+   title 2.25u, lane 9u. Only --u changes (8 px; 7 px at 680 and under), and on a phone the cards stack. */
+.mixq-stage { --u: 8px; gap: calc(var(--u) * 2); }
+@container (max-width: 680px) {
+  .mixq-stage { --u: 7px; }
+}
+.mixq-stage .mixq-card {
+  height: calc(var(--u) * 10);
+  box-sizing: border-box;
+  padding: var(--u) calc(var(--u) * 2) var(--u) var(--u);
+  gap: calc(var(--u) * 2);
+  border-radius: calc(var(--u) * 1.5);
+  grid-template-columns: calc(var(--u) * 8) minmax(0, 1fr) auto;
+}
+.mixq-stage .mixq-card.is-empty { padding-left: calc(var(--u) * 2); }
+.mixq-stage .mixq-card-art {
+  display: block;
+  width: calc(var(--u) * 8);
+  height: calc(var(--u) * 8);
+  border-radius: var(--u);
+}
+.mixq-stage .mixq-card-art.is-blank { display: grid; }
+.mixq-stage .mixq-card-kicker { font-size: calc(var(--u) * 1.375); }
+.mixq-stage .mixq-card-title { font-size: calc(var(--u) * 2.25); }
+.mixq-stage .mixq-card-artist { font-size: calc(var(--u) * 1.75); }
+.mixq-stage .mixq-card-stats { column-gap: var(--u); }
+/* The tiles say what they are by their colour and shape; the labels stay for screen readers. */
+.mixq-stage .mixq-stat dt {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.mixq-stage .mixq-card-stats .mixq-stat dd .mchip {
+  box-sizing: border-box;
+  min-width: calc(var(--u) * 7);
+  min-height: calc(var(--u) * 5);
+  padding: 0 calc(var(--u) * 0.75);
+  border-radius: var(--u);
+  font-size: calc(var(--u) * 2);
+}
+
+/* The lane: a panel the cards' width, 9u tall — the move, the two waveforms, the clock. */
+.mixq-stage .mixq-line {
+  height: calc(var(--u) * 9);
+  box-sizing: border-box;
+  padding: 0 calc(var(--u) * 2);
+  gap: calc(var(--u) * 2);
+  border-radius: calc(var(--u) * 1.5);
+  background: color-mix(in srgb, var(--panel) 80%, #000);
+  border: 1px solid var(--line);
+}
+.mixq-stage .mixq-line-move { flex-direction: column; align-items: flex-start; gap: calc(var(--u) * 0.5); }
+.mixq-stage .mixq-line-name { font-size: calc(var(--u) * 1.625); }
+.mixq-stage .mixq-line-bars,
+.mixq-stage .mixq-line-span { font-size: calc(var(--u) * 1.5); }
+.mixq-stage .mixq-line-when { flex-direction: column; align-items: flex-end; gap: calc(var(--u) * 0.5); }
+.mixq-stage .mixq-line-clock { font-size: calc(var(--u) * 2.5); font-weight: 800; }
+.mixq-lane {
+  display: block;
+  width: 100%;
+  height: calc(var(--u) * 7);
+  min-width: 0;
+}
+/* A phone: the move and the clock on one row, the waveforms the full width under them. */
+@container (max-width: 480px) {
+  .mixq-stage .mixq-line {
+    height: auto;
+    padding: calc(var(--u) * 1.25) calc(var(--u) * 1.5);
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "move when" "lane lane";
+    row-gap: var(--u);
+  }
+  .mixq-stage .mixq-line-move { grid-area: move; flex-direction: row; align-items: baseline; gap: var(--u); }
+  .mixq-stage .mixq-line-when { grid-area: when; }
+  .mixq-stage .mixq-line > .mixq-lane,
+  .mixq-stage .mixq-line > .mixq-line-track { grid-area: lane; }
+  .mixq-lane { height: calc(var(--u) * 6); }
+  .mixq-stage .mixq-line-span { display: none; }
+}
+
+/* ★ MIX NOW / SKIP / HOLD IN THE TITLE ROW ON A WIDE DESKTOP (operator, 2026-11-25): the head copy shows and
+   the bar under it — which then holds nothing else — goes. Narrower, the head copy hides and the bar stays.
+   Measured on the library panel, not the screen: a 900 px floating library on a wide monitor has no room
+   for three groups between the title and − / ＋ (it pushed them onto a second line). */
+.lib-panel {
+  container: libpanel / inline-size; /* its width is always set (clamp, or 100% docked) */
+}
+.mixq-head-auto {
+  display: none;
+}
+@container libpanel (min-width: 1000px) {
+  .mixq-head-auto {
+    display: contents;
+  }
+  .mixq-bar.has-head-auto {
+    display: none;
+  }
 }

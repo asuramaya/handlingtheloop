@@ -1,5 +1,5 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
-import { usePhone } from "../htl/state/usePhone";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useLandscapePhone, usePhone } from "../htl/state/usePhone";
 import { useEmit, useRefresh } from "../App/spine";
 import type { Deck, FxKind } from "@htl/audio";
 import { MIC_CHAIN, chainWaitingForStems } from "@htl/audio";
@@ -18,11 +18,14 @@ import { PromptModal } from "./Dialog";
 import { StemPicker, STEMS } from "./StemPicker";
 import { Menu, MenuFly } from "./ContextMenu";
 import { aimEnter } from "./lib/menuAim";
+import { back as boardBack, move as boardMove, openAdd as boardOpenAdd, openEdit as boardOpenEdit, press as boardPress, stepTabs, top as boardTop, type BoardEffect, type BoardRow, type BoardState } from "./fxBoardMenu";
 import { bankChainRows, chainOf, CHAIN_KIND, resolveFxRows, presetOf, isGroup, isRef, reorderTop, reorderInGroup, fileIntoGroup, moveOutOfGroup, moveBetweenGroups, addFxSection, deleteFxSection, deleteFxRow, revertFxRow, renameFxSection, materialiseFxRow, type FxRow, type FxLeaf, type FxPath } from "@htl/audio";
 
 // Every kind a chain can be given. The pad-FX bank plus the two channel devices — the same set
 // the rack has always known, now offered per chain instead of once globally.
 const ALL_KINDS = ["eq", "delay", "reverb", "saturator", "crush", "mod", "gate", "noise", "comp"] as const;
+// SHIFT+FX SELECT removes the selected effect on a SECOND press inside this window.
+const REMOVE_ARM_MS = 2000;
 
 import { MixFader } from "./MixFader";
 import { useLongPress } from "./useLongPress";
@@ -67,10 +70,16 @@ export interface FxStripCtl {
   navSel: (dir: number) => void; // BEAT ◀▶: move the selected effect tab
   moveSel: (dir: number) => void; // SHIFT+BEAT ◀▶: reorder the selected effect left/right
   selectKind: (kind: FxKind) => void; // reveal a device's panel by kind (FX pad right-click)
+  selectSlot: (slot: number) => void; // reveal one exact device (and its chain): a listener following the host
   stepChain: (dir: number) => void; // walk the chain row — this is what AIMS the pad bank
   openMenu: (kind: FxKind, x: number, y: number) => void; // that device's own menu, at a cursor
   cyclePreset: (dir: number) => void; // FX SELECT: step Default → factory bank → wrap, on the selected effect
   closeMenu: () => void; // dismiss the preset browse (hardware bypass/mix — a DJ never clicks the backdrop)
+  /** FX SELECT drives the SAME menus the mouse opens (fxBoardMenu.ts). Closed: `open` opens the
+   *  selected effect's preset menu, or the add picker when the ＋ stop is selected; `remove` is
+   *  SHIFT+FX SELECT (arms, then removes on a second press). Open: `move` = BEAT ◀▶, `press` =
+   *  FX SELECT (in / choose), `back` = SHIFT+BEAT ◀ (out; at the top close, undoing an audition). */
+  boardMenu: { isOpen: () => boolean; open: () => void; press: () => void; back: () => void; move: (dir: number) => void; remove: () => void; plusStop: () => boolean };
 }
 
 /** Where a flyout hangs, and how wide it is. ★ THE WIDTH IS MEASURED, NOT CHOSEN — it comes off
@@ -97,7 +106,13 @@ function flyFrom(el: HTMLElement): { anchor: FlyAnchor } {
   return { anchor: { left: menu?.left ?? r.left, right: menu?.right ?? r.right, top: r.top, dir } };
 }
 
+// The effect menus DRILL DOWN on every device (ContextMenu, cover): a section or an effect's presets opens
+// as a page in the menu's own box, by a click / tap, never by hovering past a row.
+const DRILL_MENUS = true;
+
 export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls, onSelect, onOpenFx, fxPageOpen, onCloseFx, ctlRef, locked = false }: FxStripProps) {
+  // On a phone this strip's menus take over the deck's controls (ContextMenu, cover).
+  const coverSel = `.bank[data-deck="${id}"]`;
   // ★ WATCH-ONLY IS ENFORCED AT THE MUTATORS, not at the surface. A listener needs to SEE the
   // host's rack — pick a tab, turn to the FX page — and `.bank.locked { pointer-events: none }`
   // took that away with everything else. Opening a hole in that blanket means the blanket is no
@@ -114,6 +129,15 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
   // so inline it cannot fit, and floating it over the board only hides the controls underneath.
   // Picking a tab is therefore also the gesture that TURNS THE PAGE.
   const phone = usePhone();
+  // ★ A PHONE HELD SIDEWAYS PAGES TOO (operator, 2026-11-12: "the fx panel disappears or is
+  // overflown to where i cannot see it"). Landscape (844x390) is wider than the phone breakpoint,
+  // so a tab tap did not turn the page: the panel opened BELOW the transport, pads and stems, under
+  // the bottom of a 390px screen, inside the deck's own scroll. And a deck left on its FX page in
+  // portrait kept the ✕ in landscape with its panel out of sight. Now the same pages apply in both
+  // orientations (mobile.css, the landscape block): a tab shows the effect in place of the
+  // controls, ✕ brings them back.
+  const landscapePhone = useLandscapePhone();
+  const pages = phone || landscapePhone;
   const [menu, setMenu] = useState<{ slot: number; x: number; y: number } | null>(null); // preset menu (right-click summon)
   const [presetTick, setPresetTick] = useState(0); // bump to re-read presets after save/delete
   // Hardware preset browsing (FLX FX SELECT): a per-kind cursor (0 = Default, 1..N = factory bank)
@@ -242,6 +266,25 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
   // animation on its own. The closing copy is inert (no drag bindings, no ＋, pointer-events:none),
   // so it can never be a second live tab row claiming the same drag group.
   const [closingId, setClosingId] = useState<string | null>(null);
+  // ★ THE FOLD ANIMATES ONLY WHILE A CHAIN IS BEING OPENED (operator, 2026-11-10: the FX bar
+  // "spazzing when i switch between deck a and b"). The fold is CSS keyframe animations, and a
+  // browser RESTARTS keyframes whenever an element comes back from display:none — so every time a
+  // deck's controls were shown again, every pill replayed its open, its count and its ＋ at once.
+  // `.folding` on the bar gates them (fx.css): on for one fold after a chain change, off otherwise.
+  // Set DURING the render that changes the chain (derived state), so the group that opens mounts
+  // with its animation already allowed; an effect would turn it on a frame late, after the box had
+  // been drawn at full width once.
+  const [folding, setFolding] = useState(false);
+  const [foldSel, setFoldSel] = useState(selChainId);
+  if (foldSel !== selChainId) {
+    setFoldSel(selChainId);
+    setFolding(true);
+  }
+  useEffect(() => {
+    if (!folding) return;
+    const f = window.setTimeout(() => setFolding(false), 260);
+    return () => clearTimeout(f);
+  }, [folding, selChainId]);
   const prevChainId = useRef(selChainId);
   useEffect(() => {
     if (prevChainId.current === selChainId) return;
@@ -359,6 +402,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
   // with the pre-restore value (the EQ) and overwrite the very thing it was about to read back.
   const select = (i: number) => {
     setSel(i);
+    setPlusStop(false);
     const k = deck.fxDevices[i]?.kind;
     if (k) {
       try {
@@ -526,6 +570,259 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
     refresh();
   };
 
+  // ★ FX SELECT DRIVES THE MENUS THE MOUSE OPENS (operator, 2026-11-08: "making the menus the same
+  // even the flyovers so there is not two menus"). The board used to draw its own small menu; now
+  // its cursor walks the right-click preset menu (and its section flyouts) and the ＋ add picker
+  // (and its effect → preset flyouts) — see fxBoardMenu.ts for the grammar. The highlighted row
+  // wears `.board-cursor`; a flyout the cursor lands on opens exactly as a hover opens it. Every
+  // apply / add / remove goes through the same functions the mouse uses, so it syncs the same.
+  type Board = { st: BoardState; slot: number; orig: { params: Record<string, number>; name: string } };
+  const [board, setBoard] = useState<Board | null>(null);
+  const boardLive = useRef<Board | null>(null);
+  boardLive.current = board;
+  // The ＋ as one more stop on BEAT ◀▶ (after the last tab, wrapping): FX SELECT there opens the
+  // add picker. Selecting a tab by any route leaves it.
+  const [plusStop, setPlusStop] = useState(false);
+  const plusStopRef = useRef(false);
+  plusStopRef.current = plusStop;
+  const plusRef = useRef<HTMLButtonElement | null>(null);
+  // SHIFT+FX SELECT removes the selected effect — on the SECOND press within REMOVE_ARM_MS. The
+  // first one tints the tab and says so; any other gesture disarms. (A dialled effect is too much
+  // to lose to one stray SHIFT.)
+  const [armed, setArmed] = useState<number | null>(null);
+  const armTimer = useRef<number | undefined>(undefined);
+  const disarm = () => {
+    if (armTimer.current) clearTimeout(armTimer.current);
+    armTimer.current = undefined;
+    setArmed(null);
+  };
+  useEffect(() => () => { if (armTimer.current) clearTimeout(armTimer.current); }, []);
+  // An effect's arrangement as cursor rows: what the menu renders, in its order, each row carrying
+  // its index in that list (`at`) so the strip can mark the highlighted element.
+  const boardRowsFor = (kind: string): BoardRow[] =>
+    resolveFxRows(kind).flatMap((r, i): BoardRow[] => {
+      if (isGroup(r)) {
+        const items = r.items.flatMap((leaf, j): BoardRow[] => {
+          const p = presetOf(kind, leaf);
+          return p ? [{ t: "preset", at: j, preset: p }] : [];
+        });
+        return [{ t: "section", at: i, name: r.name, items }];
+      }
+      const p = presetOf(kind, r);
+      return p ? [{ t: "preset", at: i, preset: p }] : [];
+    });
+  const focusOthers = (): FxKind[] => {
+    const c = deck.fxChain(deck.fxFocus);
+    return c ? (ALL_KINDS.filter((k) => !c.devices.some((d) => d.kind === k)) as FxKind[]) : [];
+  };
+  const closeAdd = () => { setAddMenu(null); setAddHover(null); setAddFly(null); };
+  // The live operations, re-bound every render (the ctl closure below is created once).
+  const openRetry = useRef(false);
+  const plusChainRef = useRef<string | null>(null); // which chain the ＋ stop was chosen in
+  const boardOps = useRef({ open: () => {}, run: (_s: BoardState | null, _e?: BoardEffect) => {}, remove: () => {}, disarm: () => {}, focusOthers: (): FxKind[] => [], aim: () => {} });
+  // ★ THE BOARD'S STOP LIVES IN THE FOCUSED CHAIN (operator, 2026-11-08: "the controls on chainfx
+  // and when no fx selected are buggy if no fx default to add"). The selected tab is a deck-wide
+  // index, so after the focus moved to another chain it still pointed into the old one: FX SELECT
+  // opened, and SHIFT+FX SELECT armed, an effect the board was not aimed at (on an empty chain,
+  // the master EQ). Every board gesture aims first: an empty chain sits on the ＋; a selection
+  // outside the chain moves to the chain's first effect.
+  const aim = () => {
+    const c = deck.fxChain(deck.fxFocus);
+    if (!c) return;
+    if (!c.devices.length) {
+      plusStopRef.current = true;
+      plusChainRef.current = c.id;
+      setPlusStop(true);
+      return;
+    }
+    // the ＋ belongs to the chain it was chosen in: a focus moved to a chain WITH effects (a
+    // click on its chip) lands on that chain's first effect, not on its ＋
+    if (plusStopRef.current && plusChainRef.current === c.id) return;
+    if (plusStopRef.current) {
+      plusStopRef.current = false;
+      setPlusStop(false);
+    }
+    if (c.devices.includes(deck.fxDeviceAt(live.current.cur) as (typeof c.devices)[number])) return;
+    const idx = deck.fxDevices.indexOf(c.devices[0]);
+    if (idx >= 0) {
+      live.current = { ...live.current, cur: idx };
+      select(idx);
+    }
+  };
+  boardOps.current = {
+    disarm,
+    focusOthers,
+    aim,
+    open: () => {
+      if (locked) return;
+      // ★ ANCHOR TO THE CHAIN THE BOARD IS AIMED AT (operator, 2026-11-08: the menu "spawns way
+      // off where it should"). Two things say "which chain": the board's focus (deck.fxFocus, set
+      // by SHIFT+BEAT ◀▶) and the chain drawn open (selChainId, set by clicking a chip). When they
+      // differed, the menu looked for the effect's tab — or the ＋ — in the chain on screen, found
+      // nothing, and fell back to the middle of the window. So open the board's chain first and
+      // place the menu on the next frame, once its tabs exist.
+      if (deck.fxFocus !== selChainId && deck.fxChain(deck.fxFocus) && !openRetry.current) {
+        openRetry.current = true; // once: if the chain will not open, place the menu anyway
+        setSelChainId(deck.fxFocus);
+        requestAnimationFrame(() => boardOps.current.open());
+        return;
+      }
+      openRetry.current = false;
+      aim();
+      disarm();
+      cancelMenuTimer();
+      setRowMenu(null);
+      if (plusStopRef.current) {
+        const kinds = focusOthers();
+        if (!kinds.length) return;
+        const r = plusRef.current?.getBoundingClientRect();
+        setMenu(null);
+        setPresetFly(null);
+        setSelChainId(deck.fxFocus); // the picker lists what THIS chain can still take
+        setAddHover(null);
+        setAddFly(null);
+        setAddMenu({ x: r ? r.left : window.innerWidth / 2, y: r ? r.bottom + 4 : window.innerHeight / 3 });
+        setBoard({ st: boardOpenAdd(kinds.map((k, i): BoardRow => ({ t: "kind", at: i, kind: k }))), slot: -1, orig: { params: {}, name: "" } });
+        return;
+      }
+      const slot = live.current.cur;
+      const dev = deck.fxDeviceAt(slot);
+      if (!dev) return;
+      closeAdd();
+      const tabEl = tabsRef.current?.children[tabAt(slot)] as HTMLElement | undefined;
+      const r = tabEl?.getBoundingClientRect();
+      const name = presetNameRef.current[dev.kind] ?? "";
+      setPresetFly(null);
+      setMenu({ slot, x: r ? r.left : window.innerWidth / 2, y: r ? r.bottom + 4 : window.innerHeight / 3 });
+      setBoard({ st: boardOpenEdit(boardRowsFor(dev.kind), name), slot, orig: { params: dev.snapshotParams(), name } });
+    },
+    run: (st, effect) => {
+      const b = boardLive.current;
+      if (!b) return;
+      const dev = b.slot >= 0 ? deck.fxDeviceAt(b.slot) : null;
+      const restore = () => {
+        if (!dev) return;
+        for (const k in b.orig.params) deck.setFxParam(b.slot, k, b.orig.params[k]);
+        presetNameRef.current[dev.kind] = b.orig.name;
+        armEq(dev, b.orig.name || "Default", b.orig.params);
+        syncDevice(dev);
+        refresh();
+      };
+      if (effect?.t === "audition" && dev) {
+        if (effect.row.t === "default") {
+          presetNameRef.current[dev.kind] = "";
+          applyDefault(b.slot, false);
+        } else if (effect.row.t === "preset") applyPresetNamed(b.slot, effect.row.preset, false);
+      } else if (effect?.t === "restore" || effect?.t === "revert") restore();
+      else if (effect?.t === "add") addDeviceToChain(effect.kind as FxKind, deck.fxFocus, effect.preset ?? undefined);
+      if (st) return setBoard({ ...b, st });
+      // closing: whichever window the board had open goes with it
+      setBoard(null);
+      setPresetFly(null);
+      if (b.st.mode === "edit") closeMenu();
+      else closeAdd();
+    },
+    remove: () => {
+      if (locked) return;
+      aim();
+      if (plusStopRef.current) return;
+      const slot = live.current.cur;
+      const dev = deck.fxDeviceAt(slot);
+      if (!dev) return disarm();
+      if (armed !== slot) {
+        if (armTimer.current) clearTimeout(armTimer.current);
+        setArmed(slot);
+        armTimer.current = window.setTimeout(() => { armTimer.current = undefined; setArmed(null); }, REMOVE_ARM_MS);
+        return;
+      }
+      disarm();
+      const holder = deck.fxChainList.find((c) => c.devices.includes(dev));
+      removeDeviceFromChain(dev.kind, holder?.id ?? "master"); // refused (the master EQ): just disarmed
+    },
+  };
+  const boardSource = {
+    kindRows: (kind: string): BoardRow[] | null => {
+      const rows = boardRowsFor(kind);
+      return rows.some((r) => r.t !== "section" || r.items.length > 0) ? rows : null;
+    },
+  };
+  const boardSourceRef = useRef(boardSource);
+  boardSourceRef.current = boardSource;
+  // The mouse can close these menus by itself (a click applies and closes, the backdrop closes):
+  // the board's cursor goes with the window it was in.
+  useEffect(() => {
+    if (board && ((board.st.mode === "edit" && !menu) || (board.st.mode === "add" && !addMenu))) setBoard(null);
+  }, [board, menu, addMenu]);
+  /** Where the highlight is, as the row index `win` renders — or null when it is in another window.
+   *  Windows: "p" the preset menu, "pf" its section flyout, "a" the add picker, "af" an effect's
+   *  presets beside it, "aff" a section inside those. */
+  const cursorAt = (win: "p" | "pf" | "a" | "af" | "aff"): number | null => {
+    if (!board) return null;
+    const depth = board.st.stack.length;
+    const want = board.st.mode === "edit" ? (win === "p" ? 1 : win === "pf" ? 2 : 0) : win === "a" ? 1 : win === "af" ? 2 : win === "aff" ? 3 : 0;
+    if (want !== depth) return null;
+    const l = boardTop(board.st);
+    return l.rows[l.cursor]?.at ?? null;
+  };
+  const bc = (win: "p" | "pf" | "a" | "af" | "aff", at: number) => (cursorAt(win) === at ? "board-cursor" : "");
+  // A drill page's ‹ Back, clicked while the board is in it, takes the board back out too — otherwise
+  // the board, still a level in, opens the page again on the next render.
+  // The board's own BACK, so leaving a folder by mouse restores an audition exactly as SHIFT+◀ does.
+  const popBoard = () => {
+    const b = boardLive.current;
+    if (!b || b.st.stack.length <= 1) return;
+    const r = boardBack(b.st);
+    boardOps.current.run(r.state, r.effect);
+  };
+  // Which flyouts are open follows the board.
+  // ★ DRILL MENUS OPEN ON PRESS, NOT ON ARRIVAL (operator, 2026-11-29: "fx add controls from the board
+  // is broken on desktop … the auto open as I scroll, instead of being able to select and enter in
+  // and out of a folder"). With side-by-side flyouts a window opening beside the cursor was harmless;
+  // a drill page opens OVER the list, so landing on a folder while scrolling swallowed the list and
+  // the cursor could not get past it. Now a window is open only once the board has gone INTO it
+  // (PRESS pushes a level; SHIFT+BEAT ◀ pops it) — the stack depth, not the row under the cursor.
+  useLayoutEffect(() => {
+    if (!board) return;
+    const st = board.st;
+    const rowAt = (d: number) => st.stack[d]?.rows[st.stack[d].cursor];
+    const el = (sel: string) => document.querySelector<HTMLElement>(sel);
+    // In drill mode, the window for level d is open only when the board is inside level d+1.
+    const entered = (d: number) => !DRILL_MENUS || st.stack.length > d + 1;
+    if (st.mode === "edit") {
+      const r = entered(0) ? rowAt(0) : undefined;
+      if (r?.t === "section") {
+        if (presetFly?.at !== r.at) {
+          const e = menuRef.current?.querySelector<HTMLElement>(`[data-fly-row="fx:${r.at}"]`);
+          if (e) setPresetFly({ at: r.at, name: r.name, ...flyFrom(e) });
+        }
+      } else if (presetFly) setPresetFly(null);
+    } else {
+      const k = entered(0) ? rowAt(0) : undefined;
+      if (!k && addHover) {
+        setAddFly(null);
+        setAddHover(null);
+      }
+      if (k?.t === "kind") {
+        const has = boardSourceRef.current.kindRows(k.kind) != null;
+        if (!has) {
+          if (addHover) setAddHover(null);
+        } else if (addHover?.kind !== k.kind) {
+          const e = el(`[data-add-row="${k.kind}"]`);
+          if (e) { setAddFly(null); setAddHover({ kind: k.kind as FxKind, ...flyFrom(e) }); }
+        }
+      }
+      const r = st.stack.length >= 2 && entered(1) ? rowAt(1) : undefined;
+      if (r?.t === "section") {
+        if (addFly?.at !== r.at) {
+          const e = el(`[data-addfly-row="add:${r.at}"]`);
+          if (e) setAddFly({ at: r.at, name: r.name, ...flyFrom(e) });
+        }
+      } else if (addFly) setAddFly(null);
+    }
+    // the highlighted row stays in view inside its scroller (a 240px menu, a flyout)
+    requestAnimationFrame(() => document.querySelectorAll<HTMLElement>(".fx-preset-menu .board-cursor").forEach((e) => e.scrollIntoView({ block: "nearest" })));
+  });
+
   // The FLX BEAT FX section drives this strip over `ctlRef`. The rack is fixed-membership now
   // (EQ + the permanent pad-FX bank — no add/remove), so the section is a SINGLE-EFFECT unit over
   // the chain: BEAT ◀▶ select / reorder, DEPTH wet/dry, ON/OFF engage, FX SELECT latch-throw
@@ -542,14 +839,29 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
       navSel: (dir) => {
         if (menuTimerRef.current) { clearTimeout(menuTimerRef.current); menuTimerRef.current = null; }
         setMenu(null); // moving to another effect closes the preset browse
+        boardOps.current.disarm();
+        boardOps.current.aim();
         const c = deck.fxChain(deck.fxFocus);
-        if (!c || !c.devices.length) return;
-        const here = c.devices.findIndex((d) => d === deck.fxDeviceAt(live.current.cur));
-        const next = c.devices[Math.max(0, Math.min(c.devices.length - 1, (here < 0 ? 0 : here) + dir))];
-        const idx = deck.fxDevices.indexOf(next);
+        if (!c) return;
+        const n = c.devices.length;
+        // ★ THE ＋ IS ONE MORE STOP (operator, 2026-11-08: "making add accesible with the right left
+        // arrows"): after the last tab, wrapping — when the chain can still take an effect.
+        const plus = boardOps.current.focusOthers().length > 0;
+        const here = plusStopRef.current ? n : Math.max(0, c.devices.findIndex((d) => d === deck.fxDeviceAt(live.current.cur)));
+        const to = stepTabs(here, n, plus, dir);
+        if (to >= n) {
+          plusChainRef.current = deck.fxFocus;
+          return setPlusStop(true);
+        }
+        const idx = deck.fxDevices.indexOf(c.devices[to]);
         if (idx >= 0) select(idx);
       },
-      moveSel: (dir) => moveSelBy(dir),
+      moveSel: (dir) => {
+        boardOps.current.aim();
+        if (plusStopRef.current) return; // the ＋ is not a device: nothing to reorder
+        boardOps.current.disarm();
+        moveSelBy(dir);
+      },
       // Right-clicking an FX pad opens the DEVICE's menu, the way right-clicking a sampler pad
       // opens that pad's. Two banks side by side answering the same gesture two different ways was
       // the last thing separating them.
@@ -562,13 +874,30 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
         setMenu({ slot, x, y });
       },
       stepChain: (dir) => {
+        boardOps.current.disarm();
         const list = deck.fxChainList;
         if (list.length < 2) return;
         const at = Math.max(0, list.findIndex((c) => c.id === deck.fxFocus));
         const next = list[(at + dir + list.length) % list.length];
         setSelChainId(next.id);
         deck.setFxFocus(next.id);
+        // land inside the new chain: its first effect, or the ＋ when it has none
+        plusStopRef.current = false;
+        setPlusStop(false);
+        boardOps.current.aim();
         refresh();
+      },
+      // A following listener lands on the host's exact device: the slot names it, and its chain comes
+      // with it (operator, 2026-11-16: the host changing "effect attention using the arrow, or from
+      // chain to chain" did not reach the guest).
+      selectSlot: (slot) => {
+        const dev = deck.fxDeviceAt(slot);
+        if (!dev) return;
+        const ch = deck.fxChainList.find((c) => c.devices.includes(dev));
+        if (ch) setSelChainId(ch.id);
+        plusStopRef.current = false;
+        setPlusStop(false);
+        select(slot);
       },
       selectKind: (kind) => {
         // ★ There can be several devices of a kind now — one per chain. Reveal the one in the
@@ -623,6 +952,31 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
         refresh();
       },
       closeMenu,
+      boardMenu: {
+        isOpen: () => boardLive.current != null,
+        plusStop: () => plusStopRef.current,
+        remove: () => boardOps.current.remove(),
+        open: () => boardOps.current.open(),
+        move: (dir) => {
+          const b = boardLive.current;
+          if (!b) return;
+          boardOps.current.disarm();
+          const r = boardMove(b.st, dir);
+          boardOps.current.run(r.state, r.effect);
+        },
+        press: () => {
+          const b = boardLive.current;
+          if (!b) return;
+          const r = boardPress(b.st, boardSourceRef.current);
+          boardOps.current.run(r.state, r.effect);
+        },
+        back: () => {
+          const b = boardLive.current;
+          if (!b) return;
+          const r = boardBack(b.st);
+          boardOps.current.run(r.state, r.effect);
+        },
+      },
     };
     return () => {
       if (ctlRef) ctlRef.current = null;
@@ -655,7 +1009,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
   // and then nothing appeared, and chain sections had no rename and no remove at all while every
   // effect bank had both. A row menu belongs to the bank whose row was clicked, not to whichever
   // menu happens to be open.
-  const [rowMenu, setRowMenu] = useState<{ x: number; y: number; kind: string; path: FxPath; group: boolean; name: string; factory: boolean } | null>(null);
+  const [rowMenu, setRowMenu] = useState<{ x: number; y: number; kind: string; path: FxPath; group: boolean; name: string; factory: boolean; pick?: boolean } | null>(null);
   const openRowMenu = (kind: string, x: number, y: number, path: FxPath, group: boolean, name: string, factory: boolean) => setRowMenu({ x, y, kind, path, group, name, factory });
   const longRow = useLongPress<{ kind: string; path: FxPath; group: boolean; name: string; factory: boolean }>((d, x, y) => openRowMenu(d.kind, x, y, d.path, d.group, d.name, d.factory));
   // Which second window a bank's edits have to close, and which tick re-reads it.
@@ -833,7 +1187,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
   const armEq = (d: { kind: FxKind; snapshotParams(): Record<string, number> }, name: string, params?: Record<string, number>) => {
     if (d.kind === "eq") deck.armEqPreset({ name, params: params ?? d.snapshotParams() });
   };
-  const applyPreset = (slot: number, p: { name: string; params: Record<string, number> }) => {
+  const applyPreset = (slot: number, p: { name: string; params: Record<string, number> }, close = true) => {
     if (locked) return; // watch-only
     const d = deck.fxDeviceAt(slot);
     if (!d) return;
@@ -842,7 +1196,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
     for (const k in p.params) if (k !== "mix") deck.setFxParam(slot, k, p.params[k]);
     armEq(d, p.name, p.params);
     syncDevice(d);
-    setMenu(null);
+    if (close) setMenu(null); // the board's audition keeps it open
     refresh();
   };
   // "Default" is the flat PRESET, and a preset never touches the blend or the on/off — same rule
@@ -864,14 +1218,14 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
     refresh();
   };
 
-  const applyDefault = (slot: number) => {
+  const applyDefault = (slot: number, close = true) => {
     if (locked) return; // watch-only
     const d = deck.fxDeviceAt(slot);
     if (!d) return;
     deck.resetFxParamsAt(slot);
     armEq(d, "Default"); // the device is AT its defaults now → snapshot them as the armed curve
     syncDevice(d);
-    setMenu(null);
+    if (close) setMenu(null);
     refresh();
   };
   const saveCurrent = (slot: number) => {
@@ -883,11 +1237,11 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
   /** Apply a preset AND remember it by NAME. The cursor used to be the factory bank's INDEX, which
    *  stopped meaning anything the moment the list became reorderable, groupable and deletable —
    *  and would have silently browsed to the wrong preset rather than failing. */
-  const applyPresetNamed = (slot: number, p: { name: string; params: Record<string, number> }) => {
+  const applyPresetNamed = (slot: number, p: { name: string; params: Record<string, number> }, close = true) => {
     if (locked) return; // watch-only
     const d = deck.fxDeviceAt(slot);
     if (d) presetNameRef.current[d.kind] = p.name;
-    applyPreset(slot, p);
+    applyPreset(slot, p, close);
   };
 
   // --- shared toolbar (acts on the selected device) ---
@@ -1000,7 +1354,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
           openRowMenu(menuDev.kind, e.clientX, e.clientY, path, false, p.name, factory);
         }}
       >
-        <button className={`fx-palette-item fx-preset-apply ${factory ? "is-factory" : ""}`} role="menuitem" title={`Apply ${p.name} — right-click for more, drag to reorder`} onClick={() => { if (presetDragged.current) return; applyPresetNamed(menu.slot, p); }}>
+        <button className={`fx-palette-item fx-preset-apply ${factory ? "is-factory" : ""} ${path.length === 1 ? bc("p", path[0]) : bc("pf", path[1])}`} role="menuitem" title={`Apply ${p.name} — right-click for more, drag to reorder`} onClick={() => { if (presetDragged.current) return; applyPresetNamed(menu.slot, p); }}>
           {p.name}
         </button>
       </div>
@@ -1049,12 +1403,12 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
   }, [addMenu, others.join(","), presetTick]);
   const addGone = useMemo(() => (addHover ? loadFxBank(addHover.kind).gone.length : 0), [addHover, presetTick]);
   // One row, both windows — the same markup the preset menu uses for a leaf, minus the editing.
-  const addLeaf = (l: FxLeaf, key: string) => {
+  const addLeaf = (l: FxLeaf, key: string, cursor = "") => {
     if (!addHover) return null;
     const p = presetOf(addHover.kind, l);
     if (!p) return null;
     return (
-      <button key={key} className={`fx-palette-item fx-preset-apply ${isRef(l) ? "is-factory" : ""}`} role="menuitem" title={p.name} onClick={() => { addDeviceToChain(addHover.kind, selChainId, p); setAddMenu(null); setAddHover(null); setAddFly(null); }}>
+      <button key={key} className={`fx-palette-item fx-preset-apply ${isRef(l) ? "is-factory" : ""} ${cursor}`} role="menuitem" title={p.name} onClick={() => { addDeviceToChain(addHover.kind, selChainId, p); setAddMenu(null); setAddHover(null); setAddFly(null); }}>
         {p.name}
       </button>
     );
@@ -1073,22 +1427,22 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
   // closes them at all in that case. The peek is a KEEP for the chain one: it opens from a row
   // inside that window, and closing its parent out from under it is the same bug inverted.
   useHoverDismiss(
-    presetFly && !rowMenu && presetDrag.from == null && sectionDrag.from == null ? `pfly:${presetFly.at}` : null,
+    !DRILL_MENUS && presetFly && !board && !rowMenu && presetDrag.from == null && sectionDrag.from == null ? `pfly:${presetFly.at}` : null,
     [".fx-menu-fly", `[data-fly-row="fx:${presetFly?.at ?? -1}"]`],
     () => setPresetFly(null),
   );
   useHoverDismiss(
-    chainFly && !chainRowMenu && !rowMenu && chainTopDrag.from == null && chainSectionDrag.from == null ? `cfly:${chainFly.at}` : null,
+    !DRILL_MENUS && chainFly && !chainRowMenu && !rowMenu && chainTopDrag.from == null && chainSectionDrag.from == null ? `cfly:${chainFly.at}` : null,
     [".fx-menu-fly", `[data-fly-row="chain:${chainFly?.at ?? -1}"]`],
     () => setChainFly(null),
   );
   useHoverDismiss(
-    addHover && !addFly ? `add:${addHover.kind}` : null,
+    !DRILL_MENUS && addHover && !addFly && !board ? `add:${addHover.kind}` : null,
     [".fx-menu-fly", `[data-add-row="${addHover?.kind ?? ""}"]`],
     () => setAddHover(null),
   );
   useHoverDismiss(
-    addFly ? `addfly:${addFly.at}` : null,
+    !DRILL_MENUS && addFly && !board ? `addfly:${addFly.at}` : null,
     [".fx-menu-fly", `[data-addfly-row="add:${addFly?.at ?? -1}"]`],
     () => setAddFly(null),
   );
@@ -1171,13 +1525,14 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
                     {tabs.map((d, i) => (
                       <button
                         key={d.kind}
-                        className={`fx-tab ${cur === gi(i) ? "sel" : ""} ${d.bypassed || (d.kind === "eq" && deck.eqBypassed) ? "bypassed" : ""} ${tabDrag.at === i ? "drop-before" : ""} ${tabDrag.at === i + 1 ? "drop-after" : ""} ${tabDrag.from === i ? "is-dragging" : ""}`}
-                        onClick={() => { if (draggedRef.current) { draggedRef.current = false; return; } if (tabLong.fired.current) return; select(gi(i)); if (phone) onOpenFx?.(); }}
+                        className={`fx-tab ${cur === gi(i) && !plusStop ? "sel" : ""} ${armed === gi(i) ? "remove-armed" : ""} ${d.bypassed || (d.kind === "eq" && deck.eqBypassed) ? "bypassed" : ""} ${tabDrag.at === i ? "drop-before" : ""} ${tabDrag.at === i + 1 ? "drop-after" : ""} ${tabDrag.from === i ? "is-dragging" : ""}`}
+                        onClick={() => { if (draggedRef.current) { draggedRef.current = false; return; } if (tabLong.fired.current) return; select(gi(i)); if (pages) onOpenFx?.(); }}
                         onContextMenu={(e) => { e.stopPropagation(); openPresetMenu(e, gi(i)); }}
                         {...tabLong.bind(gi(i))}
                         {...tabDrag.bind(i)}
                         role="tab"
                         aria-selected={cur === gi(i)}
+                        title={armed === gi(i) ? "SHIFT+FX SELECT again to remove" : undefined}
                       >
                         {KIND_LABEL[d.kind] ?? d.kind.toUpperCase()}
                       </button>
@@ -1190,7 +1545,8 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
                       chain's own device list, the target is the thing you are looking at. */}
                   {others.length > 0 && (
                     <button
-                      className="fx-tab fx-tab-add"
+                      ref={plusRef}
+                      className={`fx-tab fx-tab-add ${plusStop ? "sel" : ""}`}
                       onClick={(e) => { cancelMenuTimer(); setMenu(null); setAddMenu({ x: e.clientX, y: e.clientY }); }}
                       aria-label="Add an effect to this chain"
                     >
@@ -1243,7 +1599,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
           now literally that gesture, and dropping onto an OPEN group asks where among its tabs. */}
       {ready && (
       <div
-        className="fx-rack-bar"
+        className={`fx-rack-bar ${folding ? "folding" : ""}`}
         // ★ THE CLICK-AFTER-DRAG GUARD BELONGS TO THE WHOLE BAR. `draggedRef` is what stops the
         // click that ends a drag from also counting as a selection, and it was reset by a capture
         // handler on `.fx-chains`. The moment the master moved OUT of that scroller to be pinned,
@@ -1298,7 +1654,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
         ) : !selDev ? (
           <div className="fx-panel fx-unknown">Loading effects…</div>
         ) : selDev.kind === "eq" ? (
-          <EqCurve deck={deck} id={id} accent={accent} otherDeck={otherDeck} otherAccent={otherAccent} />
+          <EqCurve deck={deck} id={id} accent={accent} otherDeck={otherDeck} otherAccent={otherAccent} locked={locked} />
         ) : selDev.kind === "delay" ? (
           <DelayPanel deck={deck} id={id} slot={cur} accent={accent} />
         ) : selDev.kind === "reverb" ? (
@@ -1351,7 +1707,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
       {/* Preset menu — right-click an effect tab. Same FxMenu as the chain menu and the picker:
           one widget, one place to change it. */}
       {menu && menuDev && (
-        <Menu
+        <Menu drill cover={coverSel}
           x={menu.x}
           y={menu.y}
           innerRef={menuRef}
@@ -1363,7 +1719,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
           // screen and no longer where the list happens to end.
           chin={
             <>
-              <button className={`fx-palette-item ${activePresetName === "" ? "sel" : ""}`} role="menuitem" onClick={() => applyDefault(menu.slot)}>
+              <button className={`fx-palette-item ${activePresetName === "" ? "sel" : ""} ${bc("p", -1)}`} role="menuitem" onClick={() => applyDefault(menu.slot)}>
                 Default
               </button>
               {/* The factory bank used to be pinned here as a second, read-only list. It is merged
@@ -1440,7 +1796,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
                   // …and not while EITHER drag runs: a heading that re-targets the open flyout
                   // mid-drag would also re-target the source group a flyout drop reads from, so
                   // the row would be taken out of whichever section you last passed over.
-                  onMouseEnter={(e) => { const el = e.currentTarget; aimEnter(el, () => { if (!rowMenu && presetDrag.from == null && sectionDrag.from == null) setPresetFly({ at: i, name: r.name, ...flyFrom(el) }); }); }}
+                  onMouseEnter={(e) => { if (DRILL_MENUS) return; const el = e.currentTarget; aimEnter(el, () => { if (!rowMenu && presetDrag.from == null && sectionDrag.from == null) setPresetFly({ at: i, name: r.name, ...flyFrom(el) }); }); }}
                   {...presetDrag.bind(i)}
                   {...presetDrag.foreign(String(i))}
                   {...longRow.bind({ kind: menuDev.kind, path: [i] as FxPath, group: true, name: r.name, factory: false })}
@@ -1453,7 +1809,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
                   {/* The COUNT LEADS, at a fixed width so every name starts on the same column —
                       a count that re-indents each heading by its own number of digits reads as a
                       ragged list. */}
-                  <button className="fx-palette-item fx-section-name" role="menuitem" title={`${r.name} — ${r.items.length} preset${r.items.length === 1 ? "" : "s"} · right-click for more`} onClick={(e) => { if (presetDragged.current) return; setPresetFly({ at: i, name: r.name, ...flyFrom(e.currentTarget.parentElement as HTMLElement) }); }}>
+                  <button className={`fx-palette-item fx-section-name ${bc("p", i)}`} role="menuitem" title={`${r.name} — ${r.items.length} preset${r.items.length === 1 ? "" : "s"} · right-click for more`} onClick={(e) => { if (presetDragged.current) return; setPresetFly({ at: i, name: r.name, ...flyFrom(e.currentTarget.parentElement as HTMLElement) }); }}>
                     <i className="fx-section-n">{r.items.length}</i>
                     <span className="fx-section-label">{r.name}</span>
                   </button>
@@ -1477,7 +1833,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
           is a labelled item here rather than a bare right-click, because a right-click that
           destroys a chain is a gesture with no name and no second chance. */}
       {chainMenu && chains.some((c) => c.id === chainMenu.id) && (
-        <Menu
+        <Menu drill cover={coverSel}
           x={chainMenu.x}
           y={chainMenu.y}
           wide
@@ -1530,7 +1886,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
                     <div
                       data-fly-row={`chain:${i}`}
                       className={`fx-preset-row fx-section-row ${chainFly?.at === i ? "hot" : ""} ${chainTopDrag.onto === String(i) || (chainSectionDrag.onto === String(i) && chainFly?.at !== i) ? "drop" : ""} ${chainTopDrag.from === i ? "reorder-source" : ""}`}
-                      onMouseEnter={(e) => { if (chainRowMenu || chainTopDrag.from != null || chainSectionDrag.from != null) return; const el = e.currentTarget; aimEnter(el, () => { dropPeek(true); setChainFly({ at: i, name: r.name, ...flyFrom(el) }); }); }}
+                      onMouseEnter={(e) => { if (DRILL_MENUS || chainRowMenu || chainTopDrag.from != null || chainSectionDrag.from != null) return; const el = e.currentTarget; aimEnter(el, () => { dropPeek(true); setChainFly({ at: i, name: r.name, ...flyFrom(el) }); }); }}
                       {...chainTopDrag.bind(i)}
                       {...chainTopDrag.foreign(String(i))}
                       {...longRow.bind({ kind: CHAIN_KIND, path: [i] as FxPath, group: true, name: r.name, factory: false })}
@@ -1567,7 +1923,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
         const g = menuRows[presetFly.at];
         if (!g || !isGroup(g)) return null;
         return (
-          <MenuFly
+          <MenuFly drill cover={coverSel}
             anchor={presetFly.anchor}
             head={g.name}
             inert={presetDrag.from != null || sectionDrag.from != null}
@@ -1582,7 +1938,10 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
             // then has no source group to move FROM and silently does nothing, which is exactly
             // what "dragging out of a group doesn't work" looked like.
             onLeave={() => {
-              if (!rowMenu && sectionDrag.from == null && presetDrag.from == null) setPresetFly(null);
+              if (!rowMenu && sectionDrag.from == null && presetDrag.from == null) {
+                setPresetFly(null);
+                popBoard();
+              }
             }}
           >
             {g.items.length === 0 ? null : (
@@ -1604,52 +1963,89 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
           it needs its own layer: the preset menu sits at z-index 41 and its flyout at 43, so a menu
           opened FROM the flyout has to sit above both or it opens underneath the thing that spawned
           it. Closing it must not close the menu behind it, which is why the backdrop is its own. */}
-      {rowMenu && (
-        <Menu x={rowMenu.x} y={rowMenu.y} head={rowMenu.name} onClose={() => setRowMenu(null)} layer={rowMenu.kind === CHAIN_KIND ? 4 : 3}>
-          <button
-            className="fx-palette-item"
-            role="menuitem"
-            onClick={() => {
-              const r = rowMenu;
-              setRowMenu(null);
-              if (r.group) setDialog({ mode: "section", kind: r.kind, at: r.path[0], name: r.name });
-              else setDialog({ mode: "renameRow", kind: r.kind as FxKind, path: r.path, name: r.name });
-            }}
+      {rowMenu && (() => {
+        const r0 = rowMenu;
+        const sections = r0.group ? [] : (r0.kind === CHAIN_KIND ? bankChainRows() : resolveFxRows(r0.kind)).flatMap((g, gi) => (isGroup(g) && gi !== (r0.path.length === 2 ? r0.path[0] : -1) ? [{ g, gi }] : []));
+        const remove = () => {
+          setRowMenu(null);
+          if (r0.group) {
+            deleteFxSection(r0.kind, r0.path[0]);
+            closeBankFly(r0.kind);
+          } else deleteFxRow(r0.kind, r0.path);
+          bumpBank(r0.kind);
+        };
+        const moveTo = (gi: number) => {
+          if (r0.path.length === 2) moveBetweenGroups(r0.kind, r0.path[0], r0.path[1] as number, gi);
+          else fileIntoGroup(r0.kind, r0.path[0], gi);
+          setRowMenu(null);
+          closeBankFly(r0.kind);
+          bumpBank(r0.kind);
+        };
+        // ★ MOVING IS ONE MORE PAGE, NOT A WALL OF SECTIONS (operator, 2026-11-17: listing every group "breaks
+        // the visual flow and it's hard to navigate, does not scale to a lot of groups"). A row's page keeps
+        // its few verbs and one "Move to section ›"; that opens a page of the sections drawn exactly like the
+        // menu's own section list (count, name), scrolling however many there are, and back returns to the
+        // row. Same pattern as every other page in this menu: drill in, pick, done.
+        if (r0.pick)
+          return (
+            <Menu drill cover={coverSel} x={r0.x} y={r0.y} head={`Move ${r0.name} to`} onClose={() => setRowMenu({ ...r0, pick: false })} layer={r0.kind === CHAIN_KIND ? 4 : 3}>
+              {sections.map(({ g, gi }) => (
+                <div key={`mv:${gi}`} className="fx-preset-row fx-section-row">
+                  <button className="fx-palette-item fx-section-name" role="menuitem" title={`Move ${r0.name} into ${g.name}`} onClick={() => moveTo(gi)}>
+                    <i className="fx-section-n">{g.items.length}</i>
+                    <span className="fx-section-label">{g.name}</span>
+                  </button>
+                </div>
+              ))}
+            </Menu>
+          );
+        // A row's menu is a page of the same box (operator: on a desk it "spawned a new huge card"); the
+        // destructive verb sits in the foot beside back, out of the list you are reading.
+        return (
+          <Menu
+            cover={coverSel}
+            x={r0.x}
+            y={r0.y}
+            head={r0.name}
+            onClose={() => setRowMenu(null)}
+            layer={r0.kind === CHAIN_KIND ? 4 : 3}
+            chin={
+              <button className="fx-palette-item danger fx-foot-danger" role="menuitem" title={r0.group ? "The presets inside it are kept" : r0.factory ? "Restore it from Settings ▸ Audio" : undefined} onClick={remove}>
+                {r0.group ? "Remove section" : "Delete"}
+              </button>
+            }
           >
-            Rename
-          </button>
-          {/* Only a preset that HAS a factory original behind it can go back to one — an untouched
-              reference has nothing to revert, and something you wrote yourself never had a shipped
-              version to return to. */}
-          {!rowMenu.group && !rowMenu.factory && factoryFxPresets(rowMenu.kind).some((f) => f.name === rowMenu.name) && (
-            <button className="fx-palette-item" role="menuitem" onClick={() => { revertFxRow(rowMenu.kind, rowMenu.path); setRowMenu(null); bumpPresets(); }}>
-              Revert to factory
+            <button
+              className="fx-palette-item"
+              role="menuitem"
+              onClick={() => {
+                setRowMenu(null);
+                if (r0.group) setDialog({ mode: "section", kind: r0.kind, at: r0.path[0], name: r0.name });
+                else setDialog({ mode: "renameRow", kind: r0.kind as FxKind, path: r0.path, name: r0.name });
+              }}
+            >
+              Rename
             </button>
-          )}
-          {!rowMenu.group && rowMenu.path.length === 2 && (
-            <button className="fx-palette-item" role="menuitem" onClick={() => { moveOutOfGroup(rowMenu.kind, rowMenu.path[0], rowMenu.path[1] as number); setRowMenu(null); closeBankFly(rowMenu.kind); bumpBank(rowMenu.kind); }}>
-              Move out of section
-            </button>
-          )}
-          <div className="fx-preset-sep" />
-          <button
-            className="fx-palette-item danger"
-            role="menuitem"
-            title={rowMenu.group ? "The presets inside it are kept" : rowMenu.factory ? "Restore it from Settings ▸ Audio" : undefined}
-            onClick={() => {
-              const r = rowMenu;
-              setRowMenu(null);
-              if (r.group) {
-                deleteFxSection(r.kind, r.path[0]);
-                closeBankFly(r.kind);
-              } else deleteFxRow(r.kind, r.path);
-              bumpBank(r.kind);
-            }}
-          >
-            {rowMenu.group ? "Remove section" : "Delete"}
-          </button>
-        </Menu>
-      )}
+            {/* Only a preset that HAS a factory original behind it can go back to one. */}
+            {!r0.group && !r0.factory && factoryFxPresets(r0.kind).some((f) => f.name === r0.name) && (
+              <button className="fx-palette-item" role="menuitem" onClick={() => { revertFxRow(r0.kind, r0.path); setRowMenu(null); bumpPresets(); }}>
+                Revert to factory
+              </button>
+            )}
+            {!r0.group && r0.path.length === 2 && (
+              <button className="fx-palette-item" role="menuitem" onClick={() => { moveOutOfGroup(r0.kind, r0.path[0], r0.path[1] as number); setRowMenu(null); closeBankFly(r0.kind); bumpBank(r0.kind); }}>
+                Move out of section
+              </button>
+            )}
+            {sections.length > 0 && (
+              <button className="fx-palette-item fx-move-to" role="menuitem" onClick={() => setRowMenu({ ...r0, pick: true })}>
+                <span>Move to section</span>
+                <span className="fx-add-more" aria-hidden="true">›</span>
+              </button>
+            )}
+          </Menu>
+        );
+      })()}
 
       {/* ★ THE SECTION'S CHAINS — the second window, exactly the preset menu's. The window that
           used to live here showed one chain's CONTENTS on hover; that manifest is in the row menu
@@ -1659,7 +2055,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
         const g = chainRows[chainFly.at];
         if (!g || !isGroup(g)) return null;
         return (
-          <MenuFly
+          <MenuFly drill cover={coverSel}
             anchor={chainFly.anchor}
             head={g.name}
             inert={chainTopDrag.from != null || chainSectionDrag.from != null}
@@ -1712,7 +2108,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
       {/* ★ THE CHAIN ROW MENU — the FOURTH tier now: the peek above is a window at 45, and a menu
           opened from a row that can also be peeked has to clear it. */}
       {chainMenu && chainRowMenu && (
-        <Menu x={chainRowMenu.x} y={chainRowMenu.y} head={chainRowMenu.preset.name} onClose={() => setChainRowMenu(null)} layer={4}>
+        <Menu drill cover={coverSel} x={chainRowMenu.x} y={chainRowMenu.y} head={chainRowMenu.preset.name} onClose={() => setChainRowMenu(null)} layer={4}>
           <button className="fx-palette-item" role="menuitem" onClick={() => { applyChainPreset(chainMenu.id, chainRowMenu.preset); setChainRowMenu(null); setChainFly(null); }}>
             Recall into this chain
           </button>
@@ -1737,7 +2133,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
           chain in an unknown state. Both steps are the same list widget, so there is nothing new
           to learn and nothing new to style. */}
       {addMenu && chain && (
-        <Menu x={addMenu.x} y={addMenu.y} onClose={() => { setAddMenu(null); setAddHover(null); setAddFly(null); }}>
+        <Menu drill cover={coverSel} x={addMenu.x} y={addMenu.y} onClose={() => { setAddMenu(null); setAddHover(null); setAddFly(null); }}>
           {/* CLICK ADDS. The two-step version made you answer a question you usually don't have —
               most of the time you want the effect, not a particular preset of it. So the click is
               the whole gesture, and the presets live in a flyout that opens on HOVER beside the
@@ -1754,9 +2150,9 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
               <button
                 key={k}
                 data-add-row={k}
-                className={`fx-palette-item ${addHover?.kind === k ? "hot" : ""}`}
+                className={`fx-palette-item ${addHover?.kind === k ? "hot" : ""} ${bc("a", others.indexOf(k))}`}
                 role="menuitem"
-                onMouseEnter={(e) => { const el = e.currentTarget; aimEnter(el, () => { if (has) openFly(el); else { setAddHover(null); setAddFly(null); } }); }}
+                onMouseEnter={(e) => { if (DRILL_MENUS) return; const el = e.currentTarget; aimEnter(el, () => { if (has) openFly(el); else { setAddHover(null); setAddFly(null); } }); }}
                 onClick={() => { addDeviceToChain(k); setAddMenu(null); setAddHover(null); setAddFly(null); }}
               >
                 {KIND_LABEL[k] ?? k.toUpperCase()}
@@ -1786,19 +2182,19 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
           bank. A picker that quietly rearranged your bank on the way past would be a worse
           disparity than the one this fixes. */}
       {addMenu && addHover && (
-        <MenuFly
+        <MenuFly drill cover={coverSel}
           anchor={addHover.anchor}
           head={KIND_LABEL[addHover.kind] ?? addHover.kind.toUpperCase()}
           onEnter={() => setAddHover(addHover)}
           // Not while the section window is open: the pointer leaves this one to reach that one.
-          onLeave={() => { if (!addFly) { setAddHover(null); setAddFly(null); } }}
+          onLeave={() => { if (!addFly) { setAddHover(null); setAddFly(null); popBoard(); } }}
           // DEFAULT SITS WHERE IT SITS IN THE OTHER DOOR — a pinned chin under the list, behind the
           // same rule: it is the device's own reset state, not a preset, so it is never IN the list
           // and never scrolls with it. It used to lead here, which put the same two lists in two
           // different orders.
           chin={
             <>
-              <button className="fx-palette-item" role="menuitem" onClick={() => { addDeviceToChain(addHover.kind); setAddMenu(null); setAddHover(null); setAddFly(null); }}>
+              <button className={`fx-palette-item ${bc("af", -1)}`} role="menuitem" onClick={() => { addDeviceToChain(addHover.kind); setAddMenu(null); setAddHover(null); setAddFly(null); }}>
                 Default
               </button>
               {addGone > 0 && <div className="fx-preset-note">{addGone} hidden — Settings ▸ Audio</div>}
@@ -1811,15 +2207,15 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
                 key={`as:${i}:${r.name}`}
                 data-addfly-row={`add:${i}`}
                 className={`fx-preset-row fx-section-row ${addFly?.at === i ? "hot" : ""}`}
-                onMouseEnter={(e) => { const el = e.currentTarget; aimEnter(el, () => setAddFly({ at: i, name: r.name, ...flyFrom(el) })); }}
+                onMouseEnter={(e) => { if (DRILL_MENUS) return; const el = e.currentTarget; aimEnter(el, () => setAddFly({ at: i, name: r.name, ...flyFrom(el) })); }}
               >
-                <button className="fx-palette-item fx-section-name" role="menuitem" title={`${r.name} — ${r.items.length} preset${r.items.length === 1 ? "" : "s"}`} onClick={(e) => setAddFly({ at: i, name: r.name, ...flyFrom(e.currentTarget.parentElement as HTMLElement) })}>
+                <button className={`fx-palette-item fx-section-name ${bc("af", i)}`} role="menuitem" title={`${r.name} — ${r.items.length} preset${r.items.length === 1 ? "" : "s"}`} onClick={(e) => setAddFly({ at: i, name: r.name, ...flyFrom(e.currentTarget.parentElement as HTMLElement) })}>
                   <i className="fx-section-n">{r.items.length}</i>
                   <span className="fx-section-label">{r.name}</span>
                 </button>
               </div>
             ) : (
-              addLeaf(r, `al:${i}`)
+              addLeaf(r, `al:${i}`, bc("af", i))
             ),
           )}
         </MenuFly>
@@ -1828,8 +2224,8 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
         const g = addRows[addFly.at];
         if (!g || !isGroup(g)) return null;
         return (
-          <MenuFly layer={3} anchor={addFly.anchor} head={g.name} onEnter={() => setAddFly(addFly)} onLeave={() => setAddFly(null)}>
-            {g.items.map((l, i) => addLeaf(l, `af:${i}`))}
+          <MenuFly drill cover={coverSel} layer={3} anchor={addFly.anchor} head={g.name} onEnter={() => setAddFly(addFly)} onLeave={() => { setAddFly(null); popBoard(); }}>
+            {g.items.map((l, i) => addLeaf(l, `af:${i}`, bc("aff", i)))}
           </MenuFly>
         );
       })()}

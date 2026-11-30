@@ -17,7 +17,14 @@ interface Cached {
 const store = new Store<Record<string, Cached>>("htl:playlistLists", {}, 1);
 const TTL_MS = 5 * 60_000; // consider a list fresh for 5 minutes
 
-export type SourceState = "idle" | "loading" | "error";
+export type SourceState = "idle" | "loading" | "error" | "expired";
+
+// ★ A LAPSED SIGN-IN SHOWS AS LAPSED (operator, 2026-11-26: "even though the login expired all this user
+// data is still shown"). A failed refresh kept the cached list on screen — right for a network blip,
+// wrong when the reason is that the sign-in is gone (htl's own, or the provider's). Those errors clear
+// the cache and report "expired" so the UI can ask for a reconnect instead of showing stale lists.
+const AUTH_RE = /sign in first|not connected|reconnect|\b401\b|invalid_grant|userCollections/i;
+export const isAuthError = (msg: string) => AUTH_RE.test(msg);
 
 export interface PlaylistSource<T> {
   items: T[];
@@ -27,8 +34,14 @@ export interface PlaylistSource<T> {
   refresh: () => Promise<void>;
 }
 
+/** `key` should name the account as well as the service: the cache is per device, and one account's
+ *  playlists must never show under another's. */
 export function usePlaylistSource<T>(key: string, fetcher: () => Promise<T[]>, enabled: boolean): PlaylistSource<T> {
   const [items, setItems] = useState<T[]>(() => (store.get()[key]?.items as T[] | undefined) ?? []);
+  // A different account (or none): show that account's cache, not the last one's.
+  useEffect(() => {
+    setItems((store.get()[key]?.items as T[] | undefined) ?? []);
+  }, [key]);
   const [state, setState] = useState<SourceState>("idle");
   const [err, setErr] = useState("");
   const inflight = useRef(false);
@@ -56,8 +69,17 @@ export function usePlaylistSource<T>(key: string, fetcher: () => Promise<T[]>, e
         store.set(all);
         setState("idle");
       } catch (e) {
-        setErr((e as Error).message);
-        setState(itemsRef.current.length ? "idle" : "error"); // keep cached on failure
+        const msg = (e as Error).message;
+        setErr(msg);
+        if (isAuthError(msg)) {
+          const all = store.get();
+          delete all[key];
+          store.set(all);
+          setItems([]);
+          setState("expired");
+          return;
+        }
+        setState(itemsRef.current.length ? "idle" : "error"); // keep cached on a transient failure
       } finally {
         inflight.current = false;
       }

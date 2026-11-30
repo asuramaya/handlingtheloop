@@ -1,7 +1,7 @@
 import { barAnchor, barPhase, beatPhase, beatTimeOffset, commonPhaseError, localTempoDev, nearestBeat, piTrim, slaveFoldTarget, smartKeyShift } from "../analysis/analyze";
 import { crossfadeGains } from "./crossfadeCurve";
-import { phaseAlignedStart } from "./syncAlign";
-import { SYNC_INTEGRAL_K, SYNC_PHASE_K, SYNC_TICK_MS } from "./syncLoop";
+import { barAlignedStart, phaseAlignedStart } from "./syncAlign";
+import { SYNC_INTEGRAL_K, SYNC_PHASE_K, SYNC_TICK_MS, loopKeepsPhase } from "./syncLoop";
 import { trace, event } from "../debug/trace";
 import { Deck, type SyncRole, type StretchEngineConfig } from "./Deck";
 import { cachedBytes } from "./trackCache";
@@ -21,6 +21,8 @@ import { RING_REC_WORKLET_SRC, RING_SECONDS } from "./ringRecorderWorklet";
 import { bufferToWav } from "./encodeWav";
 import { nextReserve, primedFloor, reserveCfg, ZERO_RESERVE, POLL_MS, type ReserveState } from "./wirelessGuard";
 import { watchProcessor } from "./workletWatch";
+import { ModuleLoader } from "./workletLoad";
+import { isRoleEcho, SYNC_ECHO_TEMPO_EPS, type AutoRoleCause } from "../room/syncRoles";
 
 type DeckId = "A" | "B";
 
@@ -31,12 +33,12 @@ type DeckId = "A" | "B";
  *  "mic"  — the live mic: the music compresses when you talk. Distinct from MicInput's talkover
  *           duck, which is a flat gain pull on the whole music bus; this runs through the
  *           compressor's own detector, so the sidechain HP/LP, ratio, attack and release shape it. */
-export type SidechainSource = "off" | "deck" | "mic";
+export type SidechainSource = "off" | "deck" | "mic" | "sampler";
 
 /** `scSrc`'s numeric param value -> the source it names. Index IS the param value, so this array
  *  is the single definition of that mapping — the panel and the engine read the same one rather
  *  than each hard-coding 0/1/2 and drifting apart. */
-export const SC_SOURCES: readonly SidechainSource[] = ["off", "deck", "mic"];
+export const SC_SOURCES: readonly SidechainSource[] = ["off", "deck", "mic", "sampler"];
 
 /** `scSrc` -> source, total over any number. A param arrives from presets, saved profiles, room
  *  sync and MIDI, so it is not guaranteed to be one of 0/1/2 — an old profile predating this
@@ -222,6 +224,13 @@ export class AudioEngine {
     this.deckB.onTempoChange = () => this.onDeckTempo("B");
     this.deckA.startAlign = (pos) => this.syncedStart("A", pos);
     this.deckB.startAlign = (pos) => this.syncedStart("B", pos);
+    // Quantize lines a deck up with the OTHER deck while that one is playing (quantize.ts).
+    for (const id of ["A", "B"] as const) {
+      this.deck(id).quantizeRef = () => {
+        const o = this.deck(other(id));
+        return o.playing && o.beatgrid && !o.jogging ? { grid: o.beatgrid, pos: o.position(), rate: o.rate } : null;
+      };
+    }
     // Key-lock follow/release: any pitch change routes through the KEY machine.
     this.deckA.onPitchChange = () => this.onDeckPitch("A");
     this.deckB.onPitchChange = () => this.onDeckPitch("B");
@@ -436,17 +445,53 @@ export class AudioEngine {
         } catch {
           /* wasn't connected */
         }
-        if (src === "deck") peer.sidechainTap.connect(comp.sidechain);
-        else if (src === "mic") this.mic.tap.connect(comp.sidechain);
+        const peerPads = this.sampler.taps[id === "A" ? "B" : "A"];
+        for (const t of [peerPads, this.sampler.tapAll]) {
+          try {
+            t.disconnect(comp.sidechain);
+          } catch {
+            /* wasn't connected */
+          }
+        }
+        // "deck" is everything the other deck plays, its pads included; "sampler" is every pad.
+        if (src === "deck") {
+          peer.sidechainTap.connect(comp.sidechain);
+          peerPads.connect(comp.sidechain);
+        } else if (src === "mic") this.mic.tap.connect(comp.sidechain);
+        else if (src === "sampler") this.sampler.tapAll.connect(comp.sidechain);
       }
     } catch (e) {
       console.warn("[htl] sidechain patch failed:", e);
     }
   }
 
-  // Modules we've successfully addModule()'d — so a re-run never double-registers (which
-  // throws), but still re-creates any NODE that failed to attach.
-  private modulesAdded = new Set<string>();
+  // Modules registered so far — so a re-run never double-registers, but still re-creates any NODE
+  // that failed to attach. ★ A module that misses its deadline no longer hangs ensureWorklets() (see
+  // workletLoad.ts: one addModule() that never settles used to wedge the shared promise, and with it
+  // the unlock gesture's retry). If it lands later, the nodes it gates are attached then.
+  private modules = new ModuleLoader(
+    async (_name, src) => {
+      const url = URL.createObjectURL(new Blob([src], { type: "application/javascript" }));
+      try {
+        await this.ctx.audioWorklet.addModule(url);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    },
+    event,
+    () => {
+      void this.ensureWorklets()
+        .then(() => {
+          this.deckA.ensurePadFx();
+          this.deckB.ensurePadFx();
+          this.repairDegradedFx("late");
+        })
+        .catch(() => {});
+    },
+  );
+
+  /** Fired after every ensureWorklets() pass settles — the unlock gate re-evaluates on it. */
+  onWorkletsChanged?: () => void;
 
   /** The FX devices' worklets (reverb, crush, mod delay, comp, tape) are all registered, so a rack
    *  built now gets real devices, not pass-throughs. Callers that RESTORE a rack (a stored room
@@ -454,26 +499,20 @@ export class AudioEngine {
    *  building every device degraded and leaning on the repair (operator console, 2026-11-04: two
    *  "worklet unavailable" warnings per boot, then "fx repaired… 4 device(s) rebuilt"). */
   get fxWorkletsReady(): boolean {
-    return ["reverb", "crush", "moddelay", "comp", "tape"].every((m) => this.modulesAdded.has(m));
+    return this.modules.hasAll(["reverb", "crush", "moddelay", "comp", "tape"]);
+  }
+
+  /** Both decks can make sound: each has its playback (stretch) and scratch node attached. False is
+   *  the "waveform scrolls, nothing comes out" state — the unlock gate keeps listening for a gesture
+   *  until this is true, instead of stopping at the first running context. */
+  get playbackReady(): boolean {
+    return this.deckA.stretchAttached && this.deckB.stretchAttached && this.deckA.scratchAttached && this.deckB.scratchAttached;
   }
 
   /** addModule() a worklet source exactly once. Records the failure (surfaced in Settings ▸
    *  Debug) and returns false so the caller skips node creation this round. */
-  private async addModuleOnce(name: string, src: string): Promise<boolean> {
-    if (this.modulesAdded.has(name)) return true;
-    try {
-      const url = URL.createObjectURL(new Blob([src], { type: "application/javascript" }));
-      await this.ctx.audioWorklet.addModule(url);
-      URL.revokeObjectURL(url);
-      this.modulesAdded.add(name);
-      return true;
-    } catch (e) {
-      // Warn AND record: an addModule failure is why every device of that kind will degrade, so
-      // it is the cause line a reader needs next to the effect lines.
-      console.warn(`[htl] ${name} worklet addModule failed:`, e);
-      event("worklet-fail", { name });
-      return false;
-    }
+  private addModuleOnce(name: string, src: string): Promise<boolean> {
+    return this.modules.load(name, src);
   }
 
   /** Load + attach the per-deck worklets (scratch resampler, time-stretch playback engine,
@@ -494,13 +533,27 @@ export class AudioEngine {
     if (this.workletsReady) return this.workletsReady;
     this.workletsReady = this.loadWorklets().finally(() => {
       this.workletsReady = null;
+      this.onWorkletsChanged?.();
     });
     return this.workletsReady;
   }
   private workletsReady: Promise<void> | null = null;
 
   private async loadWorklets(): Promise<void> {
-    if (await this.addModuleOnce("scratch", SCRATCH_WORKLET_SRC)) {
+    // ★ ALL MODULES START AT ONCE. Each one's wait is capped (workletLoad.ts), and awaited one after
+    // another eight caps would add up to forty seconds of "the engine is still loading" on a device
+    // where addModule() stalls; started together, a stall costs one deadline for the whole pass.
+    const mod = {
+      scratch: this.addModuleOnce("scratch", SCRATCH_WORKLET_SRC),
+      stretch: this.addModuleOnce("stretch", STRETCH_WORKLET_SRC),
+      reverb: this.addModuleOnce("reverb", REVERB_WORKLET_SRC),
+      crush: this.addModuleOnce("crush", CRUSH_WORKLET_SRC),
+      moddelay: this.addModuleOnce("moddelay", MOD_DELAY_WORKLET_SRC),
+      comp: this.addModuleOnce("comp", COMP_WORKLET_SRC),
+      tape: this.addModuleOnce("tape", TAPE_WORKLET_SRC),
+      ringrec: this.addModuleOnce("ringrec", RING_REC_WORKLET_SRC),
+    };
+    if (await mod.scratch) {
       try {
         // deckId (shared with the stretch node below) keys the PCM registry both
         // worklets read/write in their common AudioWorkletGlobalScope — see
@@ -519,7 +572,7 @@ export class AudioEngine {
         console.warn("[htl] scratch node attach failed (will retry):", e);
       }
     }
-    if (await this.addModuleOnce("stretch", STRETCH_WORKLET_SRC)) {
+    if (await mod.stretch) {
       try {
         if (!this.deckA.stretchAttached) {
           // FIVE outputs: [0] the mix (what has always been here) and [1..4] the per-stem taps
@@ -546,12 +599,12 @@ export class AudioEngine {
         console.warn("[htl] stretch node attach failed (will retry on next gesture):", e);
       }
     }
-    await this.addModuleOnce("reverb", REVERB_WORKLET_SRC); // ReverbFx creates nodes on demand
-    await this.addModuleOnce("crush", CRUSH_WORKLET_SRC); // CrushFx creates nodes on demand
-    await this.addModuleOnce("moddelay", MOD_DELAY_WORKLET_SRC); // ModFx chorus/flanger
-    await this.addModuleOnce("comp", COMP_WORKLET_SRC); // CompFx (deck dynamics + the master brickwall)
-    await this.addModuleOnce("tape", TAPE_WORKLET_SRC); // SaturatorFx's TAPE style (hysteresis); other styles stay native
-    if (!this.ringNode && (await this.addModuleOnce("ringrec", RING_REC_WORKLET_SRC))) {
+    await mod.reverb; // ReverbFx creates nodes on demand
+    await mod.crush; // CrushFx creates nodes on demand
+    await mod.moddelay; // ModFx chorus/flanger
+    await mod.comp; // CompFx (deck dynamics + the master brickwall)
+    await mod.tape; // SaturatorFx's TAPE style (hysteresis); other styles stay native
+    if (!this.ringNode && (await mod.ringrec)) {
       try {
         const size = Math.floor(RING_SECONDS * this.ctx.sampleRate);
         const node = new AudioWorkletNode(this.ctx, "ringrec", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 2, channelCountMode: "explicit", processorOptions: { size } });
@@ -594,7 +647,9 @@ export class AudioEngine {
   // playback is audible. Runs the primer once (idempotent after the first unlock).
   private unlocked = false;
   unlock() {
-    if (this.ctx.state === "suspended") void this.ctx.resume();
+    // Any state but running or closed: iOS parks the context in a non-standard "interrupted" state (a
+    // call, Siri, another app), and a tap is the moment resume() is most likely to be honoured.
+    if (this.ctx.state !== "running" && this.ctx.state !== "closed") void this.ctx.resume().catch(() => {});
     if (this.unlocked) return;
     this.unlocked = true;
     try {
@@ -657,6 +712,39 @@ export class AudioEngine {
    *  clean and the drop is downstream (the route). `reserveMs` is the current pre-roll cushion and
    *  which of the three drivers set it. */
   audioHealth(): {
+    underruns: number;
+    reserveMs: number;
+    sepMs: number;
+    wirelessMs: number;
+    adaptiveMs: number;
+    sampleRate: number;
+    outputLatencyMs: number;
+    state: string;
+    playing: boolean;
+  } {
+    return this.audioHealthNow();
+  }
+  /** ★ WHAT YOU HEAR TRAILS THE PLAYHEAD BY THIS (seconds): the context's processing + output
+   *  latency (Bluetooth and USB interfaces report most of theirs here) and the stretch worklet's
+   *  pre-roll cushion (stretchCfg.reserve, the wireless/separation guards). A session follower and
+   *  its host each subtract their own, so they line up what they PLAY OUT, not what they compute. */
+  audibleLatency(): number {
+    const c = this.ctx as unknown as { baseLatency?: number; outputLatency?: number };
+    const reserve = (this.stretchCfg.reserve ?? 0) / this.ctx.sampleRate;
+    return (c.baseLatency ?? 0) + (c.outputLatency ?? 0) + reserve + this.outputOffsetS;
+  }
+  /** ★ The output delay this device does NOT report, entered by hand per output (Settings ▸ Audio ▸
+   *  Output offset; outputOffset.ts). Bluetooth often reports outputLatency = 0 while sounding
+   *  150-250 ms late, which a session cannot otherwise see (operator, 2026-11-18). Added to
+   *  audibleLatency, so the anchor's tick and a guest's follow both count it. */
+  private outputOffsetS = 0;
+  setOutputOffsetMs(ms: number) {
+    this.outputOffsetS = Number.isFinite(ms) ? Math.max(0, ms) / 1000 : 0;
+  }
+  get outputOffsetMs(): number {
+    return Math.round(this.outputOffsetS * 1000);
+  }
+  private audioHealthNow(): {
     underruns: number;
     reserveMs: number;
     sepMs: number;
@@ -1144,9 +1232,33 @@ export class AudioEngine {
     return this.slaveId != null;
   }
 
+  /** ★ A NUDGE ON THE FOLLOWER HOLDS (operator, 2026-11-15: lining decks up "and finesse them into
+   *  place using the outer jog wheels"; chose the CDJ rule). Turning the follower's ring used to
+   *  pause the phase lock and then, the moment the hand left, pull the deck straight back onto the
+   *  grid: a hand nudge could not stick while SYNC was on. Now the first bend of the follower drops
+   *  the pair to TEMPO-only sync, as a CDJ does ("Beat Sync turns off and only the BPM
+   *  synchronizes"): tempos stay matched, the phase you nudged into stays put. SYNC on the follower
+   *  then re-locks the beat (relockPhase) instead of releasing. */
+  private phaseFree = false;
+  get syncPhaseFree(): boolean {
+    return this.phaseFree && this.slaveId != null;
+  }
+  /** Re-lock the beat after a nudge: align the follower to the nearest beat again and resume the
+   *  phase lock. A no-op unless the pair is synced. */
+  relockPhase() {
+    if (this.slaveId == null) return;
+    this.alignSeek = null;
+    this.phaseFree = false;
+    this.alignSlave();
+    this.writeRoles();
+    event("sync.relock", { deck: this.slaveId });
+  }
   private writeRoles() {
+    if (this.slaveId == null) this.phaseFree = false;
     this.deckA.syncRole = this.syncRole("A");
     this.deckB.syncRole = this.syncRole("B");
+    this.deckA.syncPhaseFree = this.phaseFree && this.slaveId === "A";
+    this.deckB.syncPhaseFree = this.phaseFree && this.slaveId === "B";
     // Releasing sync (or losing a grid) must drop any residual phase-lock trim so the
     // freed deck returns to its exact set tempo.
     if (this.slaveId == null) {
@@ -1174,6 +1286,23 @@ export class AudioEngine {
     const sg = slave.beatgrid;
     const mg = master.beatgrid;
     if (!sg || !mg) {
+      // ★ No grid to lock to (a deck mid-load, a track not analysed yet): the follower plays at the
+      // matched tempo. Returning with the last trim still applied walked it off by that trim for as
+      // long as the analysis took (operator, 2026-11-18: "lock and sync fails on edge cases").
+      slave.setSyncTrim(0);
+      this.syncIntegral = 0;
+      this.syncFF = 0;
+      this.syncDiagState = this.idleSyncDiag(sid);
+      return;
+    }
+    // ★ A FOLLOWING DECK IS GOVERNED BY THE ANCHOR'S TICK, NOT BY THIS LOOP (operator, 2026-11-11:
+    // session sync audit). A received `sync` now gives a guest's engine the REAL role, so this loop
+    // would otherwise run on a deck whose rate and position the anchor's tick already set. Its trim
+    // is inert there (Deck.effRate ignores _syncTrim while a follow rate is set), but the hand-off
+    // below is not: a guest would re-assign roles and re-tune the new leader on its own clock. The
+    // anchor runs the loop and its hand-off crosses as intents (onRolesAuto), so a follower skips.
+    if (slave.tickFollowing || master.tickFollowing) {
+      slave.setSyncTrim(0);
       this.syncDiagState = this.idleSyncDiag(sid);
       return;
     }
@@ -1194,8 +1323,32 @@ export class AudioEngine {
       this.syncDiagState = this.idleSyncDiag(sid);
       return;
     }
-    if (slave.jogging || master.jogging || slave.bending || master.bending) return; // keep last diag + integral
-    if (slave.loop?.active || master.loop?.active) return; // a loop intentionally breaks phase
+    // The follower's ring turning is the hand taking the phase: from here the pair is tempo-only.
+    if (slave.bending && !this.phaseFree) {
+      this.phaseFree = true;
+      this.syncIntegral = 0;
+      this.writeRoles();
+      event("sync.phaseFree", { deck: sid });
+    }
+    // The MASTER under a hand (scratch, platter, nudge) has no phase worth following, and the trim
+    // the follower last had would walk it the whole time; it holds the matched tempo instead and the
+    // lock picks up from wherever the master lands. The follower under a hand keeps its trim: the
+    // hand owns its sound, and phaseFree above has already handed the phase to it.
+    if (master.jogging || master.bending) {
+      slave.setSyncTrim(0);
+      this.syncIntegral = 0;
+      return;
+    }
+    if (slave.jogging || slave.bending) return; // keep last diag + integral
+    // A loop of whole beats keeps the phase across its wrap and the lock carries on through it; one
+    // that does not (a roll of a fraction of a beat, an IN/OUT off the grid) holds the matched tempo
+    // with no trim, instead of the stale trim it used to keep (syncLoop.loopKeepsPhase).
+    if (!loopKeepsPhase(sg, slave.loop) || !loopKeepsPhase(mg, master.loop)) {
+      slave.setSyncTrim(0);
+      this.syncIntegral = 0;
+      this.syncFF = 0;
+      return;
+    }
     // fold = ratio of the two grids' beat frequencies (effRate·bpm). ~1 = locked; ~2 / ~0.5 = a
     // half/double DENSITY gap. commonPhaseError folds the phase onto the audible beat so the gap
     // can't make the error cycle at 2× (the chase that never settled).
@@ -1220,6 +1373,13 @@ export class AudioEngine {
       this.syncFF += AudioEngine.SYNC_FF_SMOOTH * (ffTarget - this.syncFF);
     }
     const ff = Math.max(-Deck.SYNC_TRIM_MAX, Math.min(Deck.SYNC_TRIM_MAX, this.syncFF));
+    if (this.phaseFree) {
+      // Tempo-only: keep riding the grids' local tempo (the feed-forward is tempo, not phase), and
+      // leave the phase where the hand put it.
+      slave.setSyncTrim(ff);
+      this.syncDiagState = { active: true, slave: sid, masterBpm: mg.bpm, slaveBpm: sg.bpm, fold, errBeats: err, trim: slave.syncTrim, feedFwd: ff, saturated: false };
+      return;
+    }
     // The PI cleans up residual phase within whatever headroom the feed-forward leaves — so the
     // integral's anti-windup sees the true remaining budget and never winds up behind a saturated ff.
     const headroom = Math.max(0, Deck.SYNC_TRIM_MAX - Math.abs(ff));
@@ -1256,12 +1416,100 @@ export class AudioEngine {
   get syncSlave(): DeckId | null {
     return this.slaveId;
   }
-  /** Mirror a peer's SYNC role for the BUTTON only. We do NOT engage the tempo engine
-   *  here: the master's tempo already crosses as control intents, so a follower that
-   *  also matched would fight those values. Display state only. */
-  mirrorSyncDisplay(slave: DeckId | null) {
-    this.deckA.syncRole = slave == null ? "off" : slave === "A" ? "slave" : "master";
-    this.deckB.syncRole = slave == null ? "off" : slave === "B" ? "slave" : "master";
+  /** ★ A PEER'S SYNC ROLE, TAKEN FOR REAL (operator, 2026-11-11: session sync audit). This used to be
+   *  `mirrorSyncDisplay`: it lit the button and left `slaveId` null, so the next press here read the
+   *  ENGINE ("off"), engaged instead of releasing, and its tempo intent released the sender — both
+   *  ends inverted. Now the receiver holds the same role a local press would give it: the follower
+   *  tempo-matches its leader and later leader moves re-match it. What it does NOT do is the
+   *  phase-align SEEK: positions come from the sender's explicit seek (syncStateIntents), so two
+   *  devices never each pick their own alignment. Idempotent, so a republished snapshot is free.
+   *  On a following device this is harmless by construction: Deck.effRate runs at the anchor's tick
+   *  rate (ignoring _rate and _syncTrim), and phaseCorrect skips following decks. */
+  applySyncRole(slave: DeckId | null) {
+    if (slave === this.slaveId) return;
+    this.alignSeek = null;
+    this.slaveId = slave;
+    if (slave != null) {
+      this.syncFoldFactor = null;
+      this.matchSlaveTempo();
+      this.deck(slave).setSyncTrim(0);
+      this.syncIntegral = 0;
+      this.syncFF = 0;
+    }
+    this.writeRoles();
+  }
+
+  /** Apply a REMOTE tempo setpoint. On the deck that is this engine's sync FOLLOWER the shared rule
+   *  (syncRoles.isRoleEcho) decides whether it is the lock's own echo — applied without releasing —
+   *  or a hand on the other device's fader, which releases here exactly as it did there. */
+  applyRemoteTempo(id: DeckId, pct: number, follow?: boolean) {
+    const deck = this.deck(id);
+    if (isRoleEcho({ isFollower: this.slaveId === id, current: deck.tempo, incoming: pct, follow, eps: SYNC_ECHO_TEMPO_EPS })) {
+      this.propagating = true;
+      deck.setTempo(pct);
+      this.propagating = false;
+      return;
+    }
+    this.remoteWrite = true;
+    try {
+      deck.setTempo(pct);
+    } finally {
+      this.remoteWrite = false;
+    }
+  }
+
+  /** Apply a REMOTE pitch setpoint — KEY's twin of applyRemoteTempo (integer semitones, so equal
+   *  means equal). */
+  applyRemotePitch(id: DeckId, semis: number, follow?: boolean) {
+    const deck = this.deck(id);
+    if (isRoleEcho({ isFollower: this.keySlaveId === id, current: deck.pitch, incoming: semis, follow, eps: 0 })) {
+      this.keyPropagating = true;
+      deck.setPitch(semis);
+      this.keyPropagating = false;
+      return;
+    }
+    this.remoteWrite = true;
+    try {
+      deck.setPitch(semis);
+    } finally {
+      this.remoteWrite = false;
+    }
+  }
+
+  /** Run `fn` with the role hooks held: tempo/pitch writes inside it neither release a lock nor
+   *  re-match a follower. For restoring an AUTHORITATIVE board (a snapshot carries the roles and
+   *  every deck's tempo/pitch together, so each value is already the answer). */
+  withRolesHeld<T>(fn: () => T): T {
+    const p = this.propagating;
+    const k = this.keyPropagating;
+    this.propagating = true;
+    this.keyPropagating = true;
+    try {
+      return fn();
+    } finally {
+      this.propagating = p;
+      this.keyPropagating = k;
+    }
+  }
+
+  /** ★ ROLE CHANGES NOBODY PRESSED (operator, 2026-11-11: session sync audit). The automatic
+   *  hand-off (handMasterTo), a re-assert after a load, a release by a tempo/pitch move: all change
+   *  roles on this engine without a button, and so without an intent — guests' MASTER label went
+   *  stale. App listens here and, when this device is the anchor, sends the resulting state. */
+  onRolesAuto?: (what: "sync" | "key", cause: AutoRoleCause) => void;
+  /** True while a PEER's tempo/pitch is being written (applyRemoteTempo/Pitch), so a release it
+   *  causes is reported as remote (syncRoles.shouldAnnounceAutoRole). */
+  private remoteWrite = false;
+  /** The follower was re-matched to its leader (every leader tempo move). App rate-limits this into
+   *  `follow` tempo intents on the anchor (syncRoles.FollowTempoGate). */
+  onFollowTempo?: (id: DeckId, pct: number) => void;
+  /** Where the last engage/re-align put the follower, if it moved it — consumed by whoever emits the
+   *  role change, so the far side lands on the same phase instead of being yanked by the tick. */
+  private alignSeek: { deck: DeckId; pos: number } | null = null;
+  takeAlignSeek(): { deck: DeckId; pos: number } | null {
+    const a = this.alignSeek;
+    this.alignSeek = null;
+    return a;
   }
 
   /**
@@ -1273,12 +1521,13 @@ export class AudioEngine {
    * lock to) so the button never lights on an un-syncable pair.
    */
   toggleSync(id: DeckId) {
+    this.alignSeek = null; // only THIS press's alignment may be reported (takeAlignSeek)
     if (this.syncRole(id) === "slave") {
       this.slaveId = null; // toggle off
     } else {
       const me = this.deck(id);
       const them = this.deck(other(id));
-      if (!me.beatgrid || !them.beatgrid || !me.buffer) return;
+      if (!me.beatgrid || !them.beatgrid || !me.isLoaded) return; // not `buffer`: see Deck.isLoaded
       this.slaveId = id; // engage / flip: `id` follows the other
       this.alignSlave();
     }
@@ -1291,6 +1540,7 @@ export class AudioEngine {
     if (this.slaveId == null || this.masterId === id) return;
     trace("sync.handoff", { master: id });
     this.slaveId = other(id);
+    this.phaseFree = false; // a new pair starts beat-locked
     this.syncFoldFactor = null;
     this.syncIntegral = 0;
     this.syncFF = 0;
@@ -1304,10 +1554,12 @@ export class AudioEngine {
     this.propagating = false;
     this.matchSlaveTempo();
     this.writeRoles();
+    this.onRolesAuto?.("sync", { kind: "handoff", remote: false }); // nobody pressed this: say so (the anchor sends it)
   }
 
   /** Release the pair (both off) without touching either deck's tempo. */
   releaseSync() {
+    this.alignSeek = null;
     if (this.slaveId == null) return;
     this.slaveId = null;
     this.writeRoles();
@@ -1345,6 +1597,7 @@ export class AudioEngine {
     this.propagating = true; // this setTempo is the echo — don't let it release sync
     slave.setTempo(slavePct);
     this.propagating = false;
+    this.onFollowTempo?.(sid, slavePct);
   }
 
   /** Where deck `id` should start so it is in phase with the other deck of the SYNC pair (see
@@ -1357,14 +1610,14 @@ export class AudioEngine {
     const them = this.deck(other(id));
     if (!them.playing || !me.beatgrid || !them.beatgrid) return pos;
     if (me.loop?.active || them.loop?.active) return pos;
-    const next = phaseAlignedStart(
-      { grid: me.beatgrid, pos, rate: me.rate },
-      { grid: them.beatgrid, pos: them.position(), rate: them.rate },
-    );
-    if (next !== pos) {
-      this.syncIntegral = 0; // a fresh, already-aligned start: the PI starts from zero
-      trace("sync.start", { deck: id, from: +pos.toFixed(3), to: +next.toFixed(3) });
-    }
+    const selfSide = { grid: me.beatgrid, pos, rate: me.rate };
+    const otherSide = { grid: them.beatgrid, pos: them.position(), rate: them.rate };
+    // A deck STARTING lines up its bar (syncAlign.barAlignedStart); a jump on a deck already playing
+    // only its beat, so a hot cue or a beat jump never moves further than half a beat.
+    const next = (!me.playing ? barAlignedStart(selfSide, otherSide) : null) ?? phaseAlignedStart(selfSide, otherSide);
+    if (next !== pos) this.syncIntegral = 0; // a fresh, already-aligned start: the PI starts from zero
+    // An EVENT, not a trace: a synced start that lands off the beat is the thing a debug report needs.
+    event("sync.start", { deck: id, from: +pos.toFixed(3), to: +next.toFixed(3) });
     return next;
   }
 
@@ -1372,11 +1625,12 @@ export class AudioEngine {
   private alignSlave() {
     const sid = this.slaveId;
     if (sid == null) return;
+    this.phaseFree = false; // a fresh engage or re-align locks the beat again
     const slave = this.deck(sid);
     const master = this.deck(other(sid));
     const sg = slave.beatgrid;
     const mg = master.beatgrid;
-    if (!sg || !mg || !slave.buffer) return;
+    if (!sg || !mg || !slave.isLoaded) return; // not `buffer`: a deck with stems has released it
     this.syncFoldFactor = null; // fresh engage / re-arm (roles may have swapped) → re-capture the octave
     this.matchSlaveTempo();
     slave.setSyncTrim(0); // start the lock from zero; the corrector takes over from here
@@ -1386,6 +1640,22 @@ export class AudioEngine {
     // (A stopped follower is still placed here, bar-aligned: the auto-mixer and Smart Fader engage
     // and press play in the same moment and rely on this for phrase alignment. play() then re-checks
     // the BEAT phase at the real start, which is what a manual engage-then-play-later needs.)
+    // ★ A PLAYING FOLLOWER LOCKS TO THE NEAREST BEAT (operator, 2026-11-10: "when i sync beats there
+    // is a huge jump skip ahead in time interrupting the flow instead of just locking to the nearest
+    // beat"). Bar-level alignment moves up to HALF A BAR (~0.9 s at 128 bpm): fine for a deck no one
+    // hears yet, a skip in the music for one that is playing. A live deck moves at most half a beat
+    // (phaseAlignedStart, half/double-time aware), and not at all against a stopped master.
+    if (slave.playing) {
+      if (!master.playing) return;
+      const pos = slave.position();
+      const next = phaseAlignedStart({ grid: sg, pos, rate: slave.rate }, { grid: mg, pos: master.position(), rate: master.rate });
+      if (Math.abs(next - pos) > 1e-4) {
+        slave.seek(next);
+        this.alignSeek = { deck: sid, pos: next };
+      }
+      event("sync.engage", { deck: sid, live: true, moveMs: Math.round((next - pos) * 1000) });
+      return;
+    }
     // Phase align: bar-level when both downbeats are known (the two "1"s land
     // together — a phrase-tight mix), else per-beat. Minimal move (wrap to nearest).
     if (sg.downbeat != null && mg.downbeat != null) {
@@ -1395,12 +1665,19 @@ export class AudioEngine {
       const pos = slave.position();
       if (target - pos > bar.length / 2) target -= bar.length;
       else if (pos - target > bar.length / 2) target += bar.length;
+      // ★ BEFORE THE TOP OF THE TRACK IS NOT A PLACE (operator, 2026-11-15: decks that will not line
+      // up). A deck parked at 0 found its nearest in-phase point a fraction of a bar BEHIND the
+      // start; seek() clamped it to 0, so it started off the beat and the slow lock had to drag it
+      // in. The next in-phase point forward is just as in phase.
+      while (target < 0) target += bar.length;
       slave.seek(target);
+      this.alignSeek = { deck: sid, pos: slave.position() };
     } else {
       const oFrac = beatPhase(mg, master.position());
       const sBeat = nearestBeat(sg, slave.position());
       const interval = beatTimeOffset(sg, sBeat, 1) - sBeat || sg.interval;
       slave.seek(sBeat + oFrac * interval);
+      this.alignSeek = { deck: sid, pos: slave.position() };
     }
   }
 
@@ -1421,6 +1698,7 @@ export class AudioEngine {
     if (id === this.slaveId) {
       this.slaveId = null;
       this.writeRoles();
+      this.onRolesAuto?.("sync", { kind: "release", remote: this.remoteWrite }); // released by a tempo move (here, or a peer's fader): say so
     } else {
       this.matchSlaveTempo();
     }
@@ -1429,6 +1707,7 @@ export class AudioEngine {
   /** Re-assert the lock after a deck in the pair loads a new track (grid changed). */
   reassertSync(id: DeckId) {
     if (this.slaveId == null || (id !== this.slaveId && id !== this.masterId)) return;
+    this.alignSeek = null;
     // The MASTER deck took a new track while the follower plays out: the follower is the music now.
     // Re-aligning the old way re-tuned and re-seeked the LIVE deck to a track nobody can hear yet.
     // Pass the master role to the live deck; the new track follows it (see handMasterTo).
@@ -1442,6 +1721,7 @@ export class AudioEngine {
       this.alignSlave();
     }
     this.writeRoles();
+    this.onRolesAuto?.("sync", { kind: "reassert", remote: false }); // a load re-aligned (or dropped) the pair: the anchor sends the result
   }
 
   // ---- key-lock state machine --------------------------------------------------
@@ -1475,11 +1755,23 @@ export class AudioEngine {
   get keySlave(): DeckId | null {
     return this.keySlaveId;
   }
-  /** Mirror a peer's KEY role for the button only (the master's pitch crosses as a
-   *  control intent, so the follower must not also re-shift). Display state only. */
-  mirrorKeyDisplay(slave: DeckId | null) {
-    this.deckA.keyRole = slave == null ? "off" : slave === "A" ? "slave" : "master";
-    this.deckB.keyRole = slave == null ? "off" : slave === "B" ? "slave" : "master";
+  /** A peer's KEY role, taken for real — the twin of applySyncRole (was `mirrorKeyDisplay`, which
+   *  lit the button only and inverted the next press; operator, 2026-11-11: session sync audit).
+   *  Exactly what a local press does, minus the broadcast: engaging shifts the follower to a key
+   *  compatible with its leader; releasing returns the old follower to its own key; a flip leaves
+   *  the old follower's shift alone (toggleKey on a master does the same). */
+  applyKeyRole(slave: DeckId | null) {
+    const prev = this.keySlaveId;
+    if (slave === prev) return;
+    this.keySlaveId = slave;
+    if (slave == null && prev != null) {
+      this.keyPropagating = true;
+      this.deck(prev).setPitch(0);
+      this.keyPropagating = false;
+    } else if (slave != null) {
+      this.matchKeyToMaster();
+    }
+    this.writeKeyRoles();
   }
 
   /** KEY toggle. off → become key-SLAVE, smart-shifted to a key compatible with the
@@ -1514,14 +1806,21 @@ export class AudioEngine {
     slave.setPitch(shift);
     this.keyPropagating = false;
   }
+  /** A deck's key shift changed, from anywhere: a KEY match (engage, reload, the master's key moving),
+   *  its release, AUTO's own key match and its reset at the end of a mix, a session peer. App: redraw,
+   *  so that deck's KEY readout shows it (operator, 2026-11-25: "key match does not show the pitch
+   *  knob changing" — the readout only redrew when a press happened to refresh the app). */
+  onPitchShown?: (id: DeckId) => void;
 
   // Deck pitch hook: master key moves → slave re-matches; the user moving the
   // SLAVE's own key takes it off the leash → release the lock.
   private onDeckPitch(id: DeckId) {
+    this.onPitchShown?.(id);
     if (this.keyPropagating || this.keySlaveId == null) return;
     if (id === this.keySlaveId) {
       this.keySlaveId = null;
       this.writeKeyRoles();
+      this.onRolesAuto?.("key", { kind: "release", remote: this.remoteWrite });
     } else {
       this.matchKeyToMaster();
     }
@@ -1536,6 +1835,7 @@ export class AudioEngine {
       this.matchKeyToMaster();
     }
     this.writeKeyRoles();
+    this.onRolesAuto?.("key", { kind: "reassert", remote: false });
   }
 
   /** position in [-1, 1]: -1 = full A, 0 = both, +1 = full B. Smoothed with a short time

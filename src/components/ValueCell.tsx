@@ -25,6 +25,8 @@ interface ValueCellProps {
   // Right-click / long-press handler. When set, it REPLACES the default reset-on-right-click (e.g.
   // a buttonoid that holds a mode picker — MIC right-click → destination menu). Double-click still resets.
   onContextMenu?: (e: ReactMouseEvent) => void;
+  /** `data-hw` press tag (hwPress.ts): lights this cell when its controller / key twin is pressed. */
+  hw?: string;
 }
 
 // Pixels of vertical drag that span the WHOLE range. Lower = more sensitive.
@@ -50,7 +52,7 @@ const TAP_SLOP = 4;
 //   .pulsing   — a one-shot flash when a HIDDEN action actually fired (onTap, a right-click
 //                reset/menu, a double-click reset). The value cells show their own result in
 //                the number; these are the ones that otherwise showed nothing. See usePulse.
-export function ValueCell({ label, value, min, max, step = 0.01, pivot, reset, onChange, format, className, disabled, children, style, onTap, kbd, active, onContextMenu }: ValueCellProps) {
+export function ValueCell({ label, value, min, max, step = 0.01, pivot, reset, onChange, format, className, disabled, children, style, onTap, kbd, active, onContextMenu, hw }: ValueCellProps) {
   const el = useRef<HTMLDivElement>(null);
   // A press is classified ONCE, on its first move past the slop: mostly-vertical → this cell's
   // value drag; mostly-horizontal → it SLIDES the row the cell sits in (see hscrollRows.ts —
@@ -100,6 +102,7 @@ export function ValueCell({ label, value, min, max, step = 0.01, pivot, reset, o
   return (
     <div
       ref={el}
+      data-hw={hw}
       tabIndex={disabled ? -1 : 0}
       className={`vcell ${className ?? ""} ${bipolar ? "bipolar" : ""} ${disabled ? "disabled" : ""} ${active === false ? "muted" : ""} ${onTap ? "tappable" : ""} ${pressing ? "pressing" : ""} ${pulseCls}`}
       style={{ touchAction: "none", ...style }}

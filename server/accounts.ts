@@ -75,6 +75,13 @@ import {
   userByHandle,
   listConnections,
   logUserPlay,
+  ensureUsageTable,
+  parseUsageBatch,
+  recordUsage,
+  admitDeltas,
+  playStates,
+  listenerSecondsToday,
+  recordRejects,
   putUserSettings,
   saveConnection,
   setUserHandle,
@@ -82,6 +89,7 @@ import {
   upsertGoogleUser,
   userBySession,
 } from "./db";
+import { listenerKey, playToken, utcDay, verifyPlayToken } from "./usageToken";
 import { type RateLimiter, allow, cleanProfile, cleanText, clientIp, foldHandle, sniffImage, validateHandle } from "./security";
 import { imageIsUnsafe, textIsUnsafe } from "./moderation";
 import {
@@ -121,6 +129,7 @@ export interface AccountEnv {
   TIDAL_CLIENT_SECRET?: string;
   TIDAL_SCOPES?: string; // optional override of the requested TIDAL OAuth scopes
   TOKEN_ENC_KEY?: string;
+  USAGE_SECRET?: string; // HMAC key for usage play tokens (falls back to TOKEN_ENC_KEY)
   // DEV-ONLY: when set (a .dev.vars secret, NEVER a production secret), enables the
   // /api/auth/dev shortcut login so the DO/social features are testable under
   // `pnpm worker` without the Google OAuth round-trip. Absent in prod → route 404s.
@@ -128,6 +137,11 @@ export interface AccountEnv {
   RL_SEARCH?: RateLimiter; // per-IP cap on people-search (enumeration/scrape guard); no-ops in dev
   RL_WRITE?: RateLimiter; // also keyed per-ACCOUNT here to cap mass-follow / invite-spam velocity
   AI?: AiBinding; // Workers AI — content moderation on avatar/profile writes (fails open if absent)
+}
+
+/** The play-token key: its own secret if set, else the token-encryption key, else none (dev). */
+function usageSecret(env: AccountEnv): string | null {
+  return env.USAGE_SECRET || (env.TOKEN_ENC_KEY ? `usage:${env.TOKEN_ENC_KEY}` : null);
 }
 
 async function currentUser(env: AccountEnv, req: Request) {
@@ -858,6 +872,63 @@ export async function handleAccountRoute(url: URL, req: Request, env: AccountEnv
         thumbnail: b.thumbnail?.slice(0, 400),
       });
       return json(200, { ok: true });
+    }
+
+    // ★ THE USAGE LEDGER (operator, 2026-11-17: "industry standard reporting for usage, improving the
+    // ledger details"). Devices report the seconds each deck was actually AUDIBLE, as deltas keyed by
+    // a play id (src/htl/usage). Signed-out listeners count too: a room's crowd is mostly anonymous,
+    // and an anonymous play is still a play a rights holder is owed for. They are keyed by an opaque
+    // per-device id hashed here, never by IP. sendBeacon posts text/plain, so the body is parsed
+    // from text rather than trusting the content type.
+    // A play token for (this listener, this video, today): minted when a deck loads a track, rate-
+    // limited per IP, required on every usage delta once a secret is configured (server/usageToken.ts).
+    case "/api/usage/token": {
+      if (req.method !== "POST") return json(405, { error: "POST only" });
+      const b = (await req.json().catch(() => ({}))) as { videoId?: unknown; device?: unknown };
+      if (typeof b.videoId !== "string" || !/^[\w-]{11}$/.test(b.videoId)) return json(400, { error: "bad videoId" });
+      const user = await currentUser(env, req);
+      const listener = await listenerKey(user?.id ?? null, b.device);
+      if (!listener) return json(400, { error: "no listener" });
+      const secret = usageSecret(env);
+      if (!secret) return json(200, { token: null, required: false });
+      if (!(await allow(env.RL_WRITE, `usagetok:${clientIp(req)}`))) return json(429, { error: "slow down" });
+      return json(200, { token: await playToken(secret, listener, b.videoId, utcDay(Date.now())), required: true });
+    }
+
+    // ★ THE USAGE LEDGER (operator, 2026-11-17: "industry standard reporting for usage, improving the
+    // ledger details"). Devices report the seconds each deck was actually AUDIBLE, as deltas keyed by
+    // a play id (src/htl/usage). Signed-out listeners count too: a room's crowd is mostly anonymous,
+    // and an anonymous play is still a play a rights holder is owed for. They are keyed by an opaque
+    // per-device id hashed here, never by IP. sendBeacon posts text/plain, so the body is parsed
+    // from text rather than trusting the content type. Every delta passes the admission gate
+    // (admitDeltas): a valid play token, a per-play cap, a per-listener daily cap, no reused play
+    // ids; what fails is counted by reason, never stored.
+    case "/api/usage": {
+      if (req.method !== "POST") return json(405, { error: "POST only" });
+      if (!env.DB) return json(200, { ok: true, recorded: 0 });
+      let body: unknown = null;
+      try {
+        body = JSON.parse(await req.text());
+      } catch {
+        return json(400, { error: "bad body" });
+      }
+      const deltas = parseUsageBatch(body);
+      if (!deltas.length) return json(200, { ok: true, recorded: 0 });
+      const user = await currentUser(env, req);
+      const listener = await listenerKey(user?.id ?? null, (body as { device?: unknown }).device);
+      if (!listener) return json(400, { error: "no listener" });
+      if (!(await allow(env.RL_WRITE, `usage:${clientIp(req)}`))) return json(429, { error: "slow down" });
+      const country = (req as unknown as { cf?: { country?: string } }).cf?.country ?? req.headers.get("cf-ipcountry");
+      await ensureUsageTable(env.DB);
+      const secret = usageSecret(env);
+      const tokenOk = await Promise.all(
+        deltas.map((d) => (secret ? verifyPlayToken(secret, listener, d.videoId, d.token) : Promise.resolve(true))),
+      );
+      const [plays, today] = await Promise.all([playStates(env.DB, deltas.map((d) => d.playId)), listenerSecondsToday(env.DB, listener)]);
+      const { accepted, rejected } = admitDeltas(listener, deltas, tokenOk, plays, today);
+      if (Object.keys(rejected).length) await recordRejects(env.DB, rejected).catch(() => {});
+      const recorded = await recordUsage(env.DB, listener, country ?? null, accepted);
+      return json(200, { ok: true, recorded, rejected });
     }
 
     // Cross-device UI settings sync (the @htl Settings blob). GET pulls the stored

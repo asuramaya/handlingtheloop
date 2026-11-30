@@ -1,5 +1,7 @@
 import type { LyricsSource } from "@htl/lyrics";
 import { isMobileDevice, type Settings } from "@htl";
+import { InfoDot } from "./settings/InfoDot";
+import { OptionRow } from "./settings/OptionRow";
 
 /** What a deck's lyrics ARE right now — the lyric twin of the stem per-deck row. */
 export interface LyricDeck {
@@ -17,8 +19,9 @@ export interface LyricDeck {
 // existed to support a component that, on real tracks, mostly INVENTED THE WORDS.
 //
 // The words now come from a lyrics database — a published fact, not a guess — so there is nothing to
-// download, nothing to configure, and nothing that can hallucinate. What's left is one honest
-// choice: a real lyrics database, or YouTube's captions.
+// download, nothing to configure, and nothing that can hallucinate. The YouTube-captions option that
+// sat beside it is gone too (operator, 2026-11-19: "clear them out and take out youtube lyrics"), so
+// there is no source to pick: one line says what the source is and how it is timed.
 //
 // The vocal stem still matters, but it is now an UPGRADE (line-level → word-level), not a
 // prerequisite. That is why lyrics finally work by default, on a phone, with nothing switched on.
@@ -34,22 +37,23 @@ export function LyricsSettings({
   onRetranscribe?: (deck: "A" | "B") => void;
 }) {
   const set = (patch: Partial<Settings>) => onChange({ ...settings, ...patch });
-  const isYt = settings.lyricsModel === "youtube";
   const wordLevel = settings.stemModel !== "off"; // a neural vocal stem → per-word timing
   const mobile = isMobileDevice();
 
   return (
     <div className="settings-section">
       <div className="settings-section-head">
-        <span className="settings-label">
-          Lyrics
-          <span className="settings-sub muted"> · timed to the vocal</span>
-        </span>
+        <span className="settings-label">Lyrics</span>
+        <InfoDot
+          text="Lyrics for each loaded track, timed to the vocal. Word-by-word timing needs the track's vocal stem; without one they still show, line by line."
+          label="Lyrics"
+        />
         <button
           className={`toggle ${settings.lyricsAuto ? "on" : ""}`}
           onClick={() => set({ lyricsAuto: !settings.lyricsAuto })}
           role="switch"
           aria-checked={settings.lyricsAuto}
+          aria-label="Lyrics"
         >
           <span className="toggle-knob" />
         </button>
@@ -57,36 +61,19 @@ export function LyricsSettings({
 
       {settings.lyricsAuto && (
         <>
-          <div className="stem-models">
-            <button
-              className={`stem-model ${!isYt ? "on" : ""}`}
-              onClick={() => set({ lyricsModel: "lrclib" })}
-            >
-              <span className="stem-model-label">
-                Lyrics database
-                <span className="stem-badge ok">Free · no download</span>
-                {wordLevel && <span className="stem-badge cached">Word-timed</span>}
-              </span>
-              <span className="stem-model-note">
-                Published lyrics, matched by acoustic fingerprint · any language ·{" "}
-                {wordLevel ? "every word timed to the vocal" : "line-by-line until stems are on"}
-              </span>
-            </button>
-            <button
-              className={`stem-model ${isYt ? "on" : ""}`}
-              onClick={() => set({ lyricsModel: "youtube" })}
-            >
-              <span className="stem-model-label">
-                YouTube captions
-                <span className="stem-badge ok">Instant</span>
-              </span>
-              <span className="stem-model-note">The uploader's captions · line-level, often auto-generated or missing</span>
-            </button>
+          {/* The one source, one badge, the explanation behind the ⓘ. */}
+          <div className="stem-models" aria-label="Lyrics source">
+            <OptionRow
+              on
+              onPick={() => {}}
+              label="Lyrics database"
+              badge={<span className={`stem-badge ${wordLevel ? "cached" : "ok"}`}>{wordLevel ? "Word-timed" : "Line-timed"}</span>}
+              info={`Published lyrics, matched by acoustic fingerprint, in any language. Free, nothing to download. ${wordLevel ? "Every word is timed to the vocal stem." : "Line by line until stems are on; with a vocal stem every word is timed."}`}
+            />
           </div>
 
           {/* Per-deck state — the answer to "are they even firing?" */}
-          {!isYt &&
-            (decks.length === 0 ? (
+          {decks.length === 0 ? (
               <div className="stem-reanalyze-empty">Load a track to look up its lyrics.</div>
             ) : (
               <div className="stem-deck-list">
@@ -100,8 +87,8 @@ export function LyricsSettings({
                         ? `✓ word-timed (pooled) · ${d.lines} lines`
                         : d.source === "lrclib"
                           ? `line-synced · ${d.lines} lines`
-                          : d.source === "youtube"
-                            ? `YouTube captions · ${d.lines} lines`
+                          : d.source === "estimated"
+                            ? `timed from the vocal (no line clock) · ${d.lines} lines`
                             : "no lyrics";
                   return (
                     <div className={`stem-deck-row${good ? " is-current" : ""}`} key={d.id}>
@@ -119,13 +106,13 @@ export function LyricsSettings({
                   );
                 })}
               </div>
-            ))}
+            )}
 
           {/* With Auto-enhance on, a track whose stems are in the shared cache still gets its vocal
               stem (and so word timing) even with separation off, so "stems are off" was only true
               for the tracks nobody had separated yet. */}
-          {!isYt && !wordLevel && !mobile && (
-            <p className="settings-hint warn">
+          {!wordLevel && !mobile && (
+            <p className="settings-note warn">
               {settings.autoEnhance
                 ? "Separation is off: word timing only for tracks with cached stems, line-by-line otherwise."
                 : "Stems are off — right words, line-by-line timing."}

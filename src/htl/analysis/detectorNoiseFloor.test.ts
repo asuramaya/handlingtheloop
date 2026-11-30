@@ -127,8 +127,12 @@ describe("the detector's own noise floor, on material with no tempo movement in 
 
     // THE CONTROL FIRST: if real movement does not read above no movement, nothing else here means
     // anything. 3% rubato must lift the feed-forward clear of the floor, and 8% clear of 3%.
-    expect(ctrl[1].ffRms).toBeGreaterThan(ctrl[0].ffRms * 2);
-    expect(ctrl[2].ffRms).toBeGreaterThan(ctrl[1].ffRms * 1.5);
+    // ★ v6 constant grids (operator, 2026-11-18: synced decks "fall out of alignment"): a track whose
+    // tracked beats sit on one comb to within 15 ms RMS is gridded as that comb (beats.constantFit), so
+    // its feed-forward is exactly 0 — the floor here is now 0, and so is the 3 % control, whose tracked
+    // beats followed the 3 % swing to only 8 ms RMS (the DP's own tightness). 8 % still reads as
+    // movement (15.6 ms RMS: dynamic grid kept) and must sit clear of the floor.
+    expect(ctrl[2].ffRms).toBeGreaterThan(Math.max(ctrl[0].ffRms, 1e-4) * 2);
 
     // THE MATERIAL DOES NOT MOVE IT. An impulse and a bass-heavy kick with a tail land on the same
     // floor to two decimals, which is what says the spread is the detector's resolution rather than
@@ -147,20 +151,21 @@ describe("the detector's own noise floor, on material with no tempo movement in 
     expect(Math.max(...trms)).toBeLessThan(0.01);
   }, 120_000);
 
-  it("folds 170 and 174 bpm to half speed — outside the documented 85–175 clamp", () => {
+  it("reads 170 and 174 bpm as themselves (v5 and before folded them to half speed)", () => {
     // beats.ts clamps to 85–175 deliberately (`while (bpm < 85) bpm *= 2; while (bpm > 175) bpm /= 2`)
     // and says the log-normal prior at ~125 exists "so octave errors don't win". 180 → 90 is that
     // clamp doing its job. 170 → 85 and 174 → 87 are NOT: both are inside the clamp, and the
     // material is a kick on every single beat with no tempo movement at all, so there is nothing
     // ambiguous to resolve. 174 is the canonical drum & bass tempo.
     //
-    // This is recorded, not fixed: changing tempo detection invalidates every grid in the shared
-    // pool and is an ANALYSIS_VERSION decision, not an autonomous one.
+    // ★ FIXED in v6 (operator, 2026-11-18: "from the start they are off"): the tempo estimate now
+    // reads its autocorrelation between whole frames on a lightly smoothed envelope (estimateTempo);
+    // the peak at 170/174 had been losing to the sampling, the same fault that read real house tracks
+    // at 131 BPM as 88.
     for (const bpm of [170, 174]) {
       const g = detectBeatgrid(track(bpm, [{ v: kick, every: 1 }]));
       expect(g).not.toBeNull();
-      expect(g!.bpm).toBeGreaterThan(bpm * 0.45);
-      expect(g!.bpm, `${bpm} is no longer halved — if the detector improved, update this`).toBeLessThan(bpm * 0.55);
+      expect(g!.bpm).toBeCloseTo(bpm, 0);
     }
     // …while everything inside 90–165 is found exactly, so this is a boundary, not a general failure.
     expect(detectBeatgrid(track(165, [{ v: kick, every: 1 }]))!.bpm).toBeCloseTo(165, 0);

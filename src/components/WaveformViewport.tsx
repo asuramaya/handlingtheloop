@@ -4,8 +4,11 @@ import type { Pyramid } from "@htl/analysis";
 import { hexRGB, bandRamp, tiltLuma, debrick, sampleBands } from "@htl/analysis";
 import { deckShades } from "../htl/state/randomPalette";
 import { GRID_ALPHA, GRID_W, gridLod } from "./gridLod";
+import { MARK_EDGE, type MarkerStyle } from "./markerStyle";
 import { pickLevel, envelope } from "./waveformEnvelope";
 import { perfWork } from "@htl/debug/perfCapture";
+import { event } from "@htl/debug/trace";
+import { analysedGrid, gridFlash, type GridAction } from "@htl/audio/gridShift";
 
 interface WaveformViewportProps {
   // The deck is read LIVE inside an imperative rAF (position, beatgrid, loop,
@@ -31,6 +34,7 @@ interface WaveformViewportProps {
   debrick: boolean; // re-expand local contrast on brick-walled masters (see debrick())
   glow: boolean; // neon bloom halo behind the waveform
   markerThickness: number; // px width of the cue/loop/hot-cue + phrase marker bars
+  markerStyle?: MarkerStyle; // playhead width, grid weight, dark edges (Settings ▸ Colours ▸ Markers)
   gridSize: number;
   // A replacement stem set is being computed (model switch / enhance), as a 0–100 %, or
   // null when idle. Only dims/overlays when stems are ALREADY shown — the FIRST separation
@@ -39,6 +43,10 @@ interface WaveformViewportProps {
   windowSec: number; // REAL seconds across the view (shared by both decks)
   onZoom: (nextWindowSec: number) => void;
   wheelSeeks?: boolean; // plain wheel: false = zoom the view (default), true = seek the playhead
+  /** GRID EDIT is open on this deck: lines highlighted, the analysis shown as ghosts, and a one-finger
+   *  drag slides the grid (onGridDrag) instead of scrubbing the track. */
+  gridEditing?: boolean;
+  onGridDrag?: (what: GridAction, arg?: number) => void;
   onScrubStart: () => void;
   onScrub: (deltaSeconds: number) => void;
   onScrubEnd: () => void;
@@ -119,15 +127,30 @@ const stemColsKey = (c: Record<string, string>) => STEM_ORDER.map((n) => c[n] ||
 // Cache key for the stem lanes: which stems exist + each one's BRIGHTNESS state
 // (muted, or its knob level quantised to 0.25 steps). Quantising means dragging a
 // stem knob only re-rasterises when it crosses a step, not every sub-pixel.
-function stemMask(deck: Deck, st: Record<string, Pyramid> | null): string {
+function stemMask(_deck: Deck, st: Record<string, Pyramid> | null): string {
   if (!st) return "";
   return STEM_ORDER.filter((n) => st[n])
-    .map((n) => (deck.stemActive(n) ? Math.round(Math.min(1.5, deck.stemLevel(n)) * 4) : "m"))
+    .map((n) => n[0]) // which lanes exist — their brightness is applied per frame (laneDim), not baked
     .join(",");
 }
 
 // hex (#rgb / #rrggbb) → rgba() string at the given alpha; passes other inputs
 // through unchanged so named/rgb colours still work.
+/** The colour mixed toward white by `k` (0 = unchanged, 1 = white), as an rgba at alpha `a`. */
+function lightRgba(hex: string, k: number, a: number): string {
+  let h = hex.replace("#", "").trim();
+  if (h.length === 3) h = h.split("").map((c) => c + c).join("");
+  const n = parseInt(h, 16);
+  if (h.length !== 6 || Number.isNaN(n)) return `rgba(255, 255, 255, ${a})`;
+  const mix = (c: number) => Math.round(c + (255 - c) * k);
+  return `rgba(${mix((n >> 16) & 255)}, ${mix((n >> 8) & 255)}, ${mix(n & 255)}, ${a})`;
+}
+/** ★ THE LANES ZOOM TOGETHER, LIVE (operator, 2026-11-15: "on twin zoom i notice a lag between the
+ *  lane on which zoom is applied and the lane that follows it"). Zoom is one value for both decks
+ *  (App.setZoomFor), but a gesture zooms its own lane locally and commits to App only after it
+ *  settles (90 ms), so the other lane trailed by that much plus a render. Every step of a gesture is
+ *  now handed straight to the other lanes' local zoom too, the same frame. The commit is unchanged. */
+const zoomPeers = new Set<(win: number) => void>();
 function rgba(hex: string, a: number): string {
   let h = hex.replace("#", "").trim();
   if (h.length === 3) h = h.split("").map((c) => c + c).join("");
@@ -207,6 +230,9 @@ const DRAFT_SETTLE_MS = 130;
 interface WaveMeta {
   draft?: boolean; // a motion-time layer: view-wide only, no glow (see rebuildWave)
   cols: number; // columns of the layer canvas in use (a draft uses fewer than its width)
+  /** RING OFFSET: the physical canvas column holding LOGICAL column 0 (the one at `left`). The
+   *  layer is a ring buffer, so scrolling moves this instead of the pixels — see shiftToCover. */
+  ring: number;
   left: number;
   span: number;
   win: number; // the VIEW window (zoom) this layer was built for — RATE-INDEPENDENT, so a
@@ -239,6 +265,8 @@ export function WaveformViewport(props: WaveformViewportProps) {
   // `started` flips true only once the finger has moved past MOVE_PX — until then
   // it's a potential tap (instant seek), not a scrub.
   const drag = useRef<{ x: number; started: boolean } | null>(null);
+  // A one-finger drag while GRID EDIT is open: slides the lines, the track stays put.
+  const gridDrag = useRef<{ x0: number; started: boolean } | null>(null);
   const tap = useRef<{ startX: number; relX: number; w: number } | null>(null);
   const pinch = useRef<Map<number, number>>(new Map());
   const pinchDist = useRef(0);
@@ -254,9 +282,9 @@ export function WaveformViewport(props: WaveformViewportProps) {
   const sizeRef = useRef({ w: 0, h: 0, dpr: 1 }); // cached device-px size (no per-frame reflow)
   const dirty = useRef(true); // request one composite (set on any React render / resize)
   const waveRef = useRef<HTMLCanvasElement | null>(null); // offscreen rasterised waveform
-  const scratchRef = useRef<HTMLCanvasElement | null>(null); // scratch for the scroll-shift blit
   const waveMeta = useRef<WaveMeta | null>(null);
   const prevPos = useRef<number>(Number.NaN); // last frame's playhead, to detect a seek/cue JUMP
+  const prevPosT = useRef<number>(Number.NaN); // …and when it was read (the expected advance scales with it)
   const geomKey = useRef(""); // last frame's zoom/size signature — so a zoom DEBOUNCE settles
   const rebuildTimer = useRef(0); // debounced crisp rebuild after a zoom settles
   const draftRaster = useRef(false); // rasterize() skips the glow while this is set
@@ -280,12 +308,24 @@ export function WaveformViewport(props: WaveformViewportProps) {
   const applyZoom = (next: number) => {
     localWin.current = next;
     dirty.current = true;
+    for (const peer of zoomPeers) if (peer !== followZoom) peer(next); // the other lanes, this frame
     if (zoomCommit.current) clearTimeout(zoomCommit.current);
     zoomCommit.current = window.setTimeout(() => {
       zoomCommit.current = 0;
       if (localWin.current != null) onZoom(localWin.current);
     }, 90);
   };
+
+  // This lane following another lane's live gesture (see zoomPeers). The rAF redraws via `dirty`;
+  // App's committed zoom then lands on the same value and clears the override (above).
+  const followZoom = useRef((win: number) => {
+    localWin.current = win;
+    dirty.current = true;
+  }).current;
+  useEffect(() => {
+    zoomPeers.add(followZoom);
+    return () => void zoomPeers.delete(followZoom);
+  }, [followZoom]);
 
   const MOVE_PX = 4;
 
@@ -653,9 +693,8 @@ export function WaveformViewport(props: WaveformViewportProps) {
         if (!py) continue;
         const ssr = py.sampleRate;
         const raw = !draftRaster.current && secPerPx * ssr < RAW_SPP ? deck.stemChannel(name) : null;
-        // Brightness tracks the stem's KNOB level (muted/0 → dim, unity → full).
-        const amp = deck.stemActive(name) ? deck.stemLevel(name) : 0;
-        const alpha = 0.16 + 0.84 * Math.min(1, amp);
+        // Rasterised at FULL brightness; the knob level dims the lane at blit time (laneDim, in draw).
+        const alpha = 1;
         const yc = (li + 0.5) * laneH;
         if (p.freqColors && hasBands(py)) {
           // Each stem in ITS OWN hue family (bandRamp), layered where the lane can show the
@@ -741,7 +780,7 @@ export function WaveformViewport(props: WaveformViewportProps) {
   const metaFor = (draft: boolean, cols: number, left: number, span: number, win: number, secPerPx: number, colSec: number, w: number, h: number): WaveMeta => {
     const p = view.current;
     const stems = deck.stemPyramids;
-    return { draft, cols, left, span, win, secPerPx, colSec, w, h, pyr: p.pyramid, stems, mask: stemMask(deck, stems), strip: p.stripColor, accent: p.accent, freq: p.freqColors, freqCols: p.freqLow + p.freqMid + p.freqHigh, viv: p.vividness, layers: p.bandLayers, fromDeck: p.bandFromDeck, stemsDeck: p.stemsFollowDeck, dbrk: p.debrick, glow: p.glow, stemCols: stemColsKey(p.stemColors) };
+    return { draft, cols, ring: 0, left, span, win, secPerPx, colSec, w, h, pyr: p.pyramid, stems, mask: stemMask(deck, stems), strip: p.stripColor, accent: p.accent, freq: p.freqColors, freqCols: p.freqLow + p.freqMid + p.freqHigh, viv: p.vividness, layers: p.bandLayers, fromDeck: p.bandFromDeck, stemsDeck: p.stemsFollowDeck, dbrk: p.debrick, glow: p.glow, stemCols: stemColsKey(p.stemColors) };
   };
 
   // ★ REFINE: THE FULL LAYER IS BUILT IN SLICES, NOT IN ONE FRAME. After a draft (motion) or a zoom,
@@ -828,39 +867,59 @@ export function WaveformViewport(props: WaveformViewportProps) {
     if (!wctx) return false;
     const tShift = performance.now();
 
-    // Shift existing pixels via a scratch copy (robust vs. overlapping self-blit). Forward play
-    // (shiftCols > 0) moves content LEFT; a backward seek moves it right.
-    let sc = scratchRef.current;
-    if (!sc) {
-      sc = document.createElement("canvas");
-      scratchRef.current = sc;
-    }
-    if (sc.width !== wc.width || sc.height !== h) {
-      sc.width = wc.width;
-      sc.height = h;
-    }
-    const sctx = sc.getContext("2d");
-    if (!sctx) return false;
-    sctx.clearRect(0, 0, ow, h);
-    sctx.drawImage(wc, 0, 0, ow, h, 0, 0, ow, h);
-    wctx.clearRect(0, 0, ow, h);
-    wctx.drawImage(sc, 0, 0, ow, h, -shiftCols, 0, ow, h);
-
-    // Re-rasterise the now-uncovered band (+ PAD on the preserved side so glow joins seamlessly).
+    // ★ A RING, NOT A COPY (operator, 2026-11-09: "super hard performance drops at full 4k"). This
+    // used to move the pixels: the whole layer into a scratch canvas and back, every frame a deck
+    // scrolled. At 3840 px the layer is ~10,700 x 716, so that was ~15 Mpx of GPU fill per deck
+    // per frame before the visible blit, and an Iris Xe at 4K with two decks playing ran 34-38 fps
+    // with the main thread 84% idle. Now the pixels stay put: `ring` says which physical column
+    // holds logical column 0, a scroll advances it, and only the newly exposed band is drawn.
+    const ring = (((m.ring + shiftCols) % ow) + ow) % ow;
     const newStart = shiftCols > 0 ? ow - shiftCols : 0;
     const c0 = Math.max(0, newStart - PAD);
     const c1 = Math.min(ow, newStart + Math.abs(shiftCols) + PAD);
     const newLeft = m.left + shiftCols * m.colSec;
-    wctx.clearRect(c0, 0, c1 - c0, h);
-    wctx.save();
-    wctx.translate(c0, 0);
     draftRaster.current = !!m.draft; // a draft's edge strips match its body (no glow)
-    rasterize(wctx, newLeft + c0 * m.colSec, m.colSec, c1 - c0, h);
+    // The band [c0, c1) in LOGICAL columns lands at physical (ring + c) mod ow, so it is one
+    // contiguous piece or two (when it crosses the end of the canvas). Each piece is drawn PAD
+    // columns wider on both sides and clipped to itself, so the glow is continuous across the
+    // seams exactly as in a one-shot build (the same trick the refine slices use).
+    let a = c0;
+    while (a < c1) {
+      const pa = (ring + a) % ow;
+      const b = Math.min(c1, a + (ow - pa)); // up to the canvas end
+      const pw = b - a;
+      wctx.save();
+      wctx.beginPath();
+      wctx.rect(pa, 0, pw, h);
+      wctx.clip();
+      wctx.clearRect(pa, 0, pw, h);
+      wctx.translate(pa - PAD, 0);
+      rasterize(wctx, newLeft + (a - PAD) * m.colSec, m.colSec, pw + 2 * PAD, h);
+      wctx.restore();
+      a = b;
+    }
     draftRaster.current = false;
-    wctx.restore();
+    m.ring = ring;
     m.left = newLeft;
     perfWork("wave.shift", performance.now() - tShift);
     return true;
+  };
+
+  /** Copy LOGICAL columns [srcX, srcX + srcW) of the ring layer onto the view (0..w). The part of
+   *  the window that lies outside the layer stays empty, as a plain out-of-bounds drawImage left
+   *  it; the part inside is one drawImage, or two where it crosses the ring's seam. */
+  const blitRing = (ctx: CanvasRenderingContext2D, wc: HTMLCanvasElement, m: WaveMeta, srcX: number, srcW: number, w: number, h: number) => {
+    if (srcW <= 0) return;
+    const cols = m.cols;
+    const pxPerCol = w / srcW;
+    let a = Math.max(0, srcX);
+    const end = Math.min(cols, srcX + srcW);
+    while (a < end - 1e-6) {
+      const pa = (m.ring + a) % cols;
+      const b = Math.min(end, a + (cols - pa));
+      ctx.drawImage(wc, pa, 0, b - a, m.h, (a - srcX) * pxPerCol, 0, (b - a) * pxPerCol, h);
+      a = b;
+    }
   };
 
   // Per-frame composite: background, loop tint, the blitted waveform, grid,
@@ -868,10 +927,17 @@ export function WaveformViewport(props: WaveformViewportProps) {
   const draw = () => {
     const el = canvasRef.current;
     if (!el) return;
-    const ctx = el.getContext("2d");
+    // OPAQUE (2026-11-09, 4K perf): the lane is painted edge to edge every frame (bg fill first), so
+    // an alpha channel bought nothing and made the compositor BLEND a ~2.5 Mpx layer per deck per frame.
+    const ctx = el.getContext("2d", { alpha: false });
     if (!ctx) return;
     const { w, h, dpr } = sizeRef.current;
-    if (w === 0) return;
+    // ★ A HIDDEN LANE DRAWS NOTHING (operator, 2026-11-10: a flash of smeared colour, no waveform,
+    // when the other deck collapses back). Folded away, the canvas measures 1×1, and a playing
+    // deck kept drawing: it rebuilt its layer AT 1×1, and on restore that 1-px layer was
+    // blit-stretched over the full lane until the debounced rebuild landed ~130 ms later. Skipping
+    // the frame keeps the full-size layer, which the restore then simply scales.
+    if (w <= 2 || h <= 2) return;
     const p = view.current;
 
     ctx.fillStyle = bgRef.current;
@@ -900,8 +966,19 @@ export function WaveformViewport(props: WaveformViewportProps) {
     // (smooth play is ≤ rate·dt ≈ rate/60 s). The incremental scroll-shift below is built
     // for smooth scrolling, NOT a discontinuity — trusting it across a jump left the stem
     // lanes blank. Detect the jump and force a clean full rebuild instead.
-    const jumped = Number.isFinite(prevPos.current) && Math.abs(pos - prevPos.current) > r * 0.1 + 0.02;
+    // ★ AGAINST WHERE PLAYBACK SHOULD BE, NOT AGAINST THE LAST FRAME (operator capture 2026-11-09,
+    // 4K @ dpr 2: both decks rebuilt every ~0.5 s for 25 s straight). The test was "moved more than
+    // 0.1 s·rate since the last frame", which assumes frames are ~16 ms apart. One stalled frame
+    // (≥ 120 ms) let normal playback cross it, the "jump" forced a rebuild, the rebuild stalled the
+    // next frame, and the loop fed itself. Now the expected advance (rate × elapsed, while playing)
+    // is subtracted first, so only a real seek / cue / loop wrap reads as a jump however slow the
+    // frames are.
+    const nowT = performance.now();
+    const dtS = Number.isFinite(prevPosT.current) ? Math.min(1, (nowT - prevPosT.current) / 1000) : 0;
+    const expected = Number.isFinite(prevPos.current) ? prevPos.current + (deck.playing ? deck.rate * dtS : 0) : pos;
+    const jumped = Number.isFinite(prevPos.current) && Math.abs(pos - expected) > r * 0.1 + 0.02;
     prevPos.current = pos;
+    prevPosT.current = nowT;
     const secPerPx = trackWindow / w;
     const toX = (t: number) => ((t - left) / trackWindow) * w;
 
@@ -937,6 +1014,10 @@ export function WaveformViewport(props: WaveformViewportProps) {
       !m0 ||
       m0.pyr !== p.pyramid ||
       m0.stems !== stemsNow ||
+      // ★ NOT the stem LEVELS (operator capture 2026-11-09, 4K @ dpr 2, stems on both decks: 100 full
+      // rebuilds in 48 s at ~38 ms each, frames up to 457 ms). The mask used to carry each stem's
+      // level in quarter steps, so every knob move, fade or AUTO ride re-rasterised the whole layer.
+      // Levels only set a lane's BRIGHTNESS, which draw() now applies over the blit (laneDim).
       m0.mask !== maskNow ||
       m0.strip !== p.stripColor ||
       m0.accent !== p.accent ||
@@ -957,7 +1038,11 @@ export function WaveformViewport(props: WaveformViewportProps) {
     // Window unchanged but a big sustained TEMPO move coarsened/sharpened the layer past
     // usefulness — the one rate case that needs a fresh rasterise (checked only when NOT
     // mid-zoom, so it never pre-empts the smooth-zoom blit-scale below).
-    const ratioOff = !!m0 && (secPerPx > m0.colSec * 2.2 || secPerPx < m0.colSec * 0.4);
+    // ★ Against the VIEW's secPerPx at build time, not the layer's colSec. colSec also carries the
+    // wave-quality downscale (dpr > 1) and a draft's half density, so at dpr 2 every DRAFT read as
+    // "too coarse" (secPerPx < 0.4·colSec) and was replaced by a full ~38 ms rebuild on the very next
+    // frame — the drafts never saved anything there. Only a real tempo change moves this ratio.
+    const ratioOff = !!m0 && (secPerPx > m0.secPerPx * 2.2 || secPerPx < m0.secPerPx * 0.45);
     // Does the cached layer still span the visible view? (the blit-scale below reads
     // [srcX, srcX+srcW] columns out of [0, ow] — if that runs off either edge the
     // uncovered side draws BLANK.) Used to bail out of the deferred-rebuild path the
@@ -1045,7 +1130,25 @@ export function WaveformViewport(props: WaveformViewportProps) {
       // a box resize stretches the old layer correctly until the debounced rebuild lands.
       const srcX = (left - m.left) / m.colSec;
       const srcW = trackWindow / m.colSec;
-      ctx.drawImage(wc, srcX, 0, srcW, m.h, 0, 0, w, h);
+      blitRing(ctx, wc, m, srcX, srcW, w, h);
+      // Each stem lane's knob level as brightness: a strip of the lane background over the lane at
+      // (1 - alpha), which is exactly the old baked-in alpha (wave·a + bg·(1-a)) — 4 rects a frame
+      // instead of a re-rasterise per knob step.
+      if (m.stems) {
+        const laneH = h / STEM_ORDER.length;
+        ctx.save();
+        ctx.fillStyle = bgRef.current;
+        for (let li = 0; li < STEM_ORDER.length; li++) {
+          const name = STEM_ORDER[li];
+          if (!m.stems[name]) continue;
+          const amp = deck.stemActive(name) ? deck.stemLevel(name) : 0;
+          const a = 0.16 + 0.84 * Math.min(1, amp);
+          if (a >= 0.999) continue;
+          ctx.globalAlpha = 1 - a;
+          ctx.fillRect(0, li * laneH, w, laneH);
+        }
+        ctx.restore();
+      }
     }
 
     // A replacement stem set is computing over the stems already on screen — dim the wave
@@ -1104,14 +1207,46 @@ export function WaveformViewport(props: WaveformViewportProps) {
       // suite also asserts the tiers this replaced FAIL both guarantees, so it can actually fail.
       const lod = gridLod(pxPerBeat, beatsPerBar, subs);
       const { barStep, halfFade, beatFade, subFade, showLabels } = lod;
-      const subCol = (f: number) => rgba(p.markerColor, GRID_ALPHA.sub * f);
-      const beatCol = (f: number) => rgba(p.markerColor, GRID_ALPHA.beat * f);
-      const barCol = (f = 1) => rgba(p.markerColor, GRID_ALPHA.bar * f);
+      // Beat grid weight (Settings ▸ Markers): widths scale, and above 1× the ink deepens too.
+      const gw = Math.max(0.25, p.markerStyle?.grid ?? 1);
+      const ga = (a: number) => Math.min(1, gw > 1 ? a * gw : a);
+      // ★ THE GRID HAS TO READ OVER A SOLID WAVE (operator, 2026-11-15: "the grid lines in single
+      // track mode are near invisible", against a rekordbox screenshot). Lines in the marker colour
+      // at 22-52% alpha vanished into a dense full-mix waveform: same family of hue, no contrast,
+      // no gaps to show through (the stem lanes have black between their waves, which is why the
+      // grid read there). rekordbox does two things this now does too:
+      //   • the line through the wave is a LIGHT core with a thin dark edge either side, so it
+      //     reads on a bright wave and on black alike;
+      //   • every beat gets a TICK at the lane's top and bottom edge, the bar a longer one in the
+      //     marker colour, where the wave is quietest: the ruler stays legible whatever the music
+      //     draws underneath it.
+      // The line weights (GRID_ALPHA / GRID_W, swept in gridLod.test.ts) are unchanged; the core is
+      // lightened and cased instead of made heavier, so the density work there still holds.
+      const subCol = (f: number) => lightRgba(p.markerColor, 0.6, ga(GRID_ALPHA.sub) * f);
+      const beatCol = (f: number) => lightRgba(p.markerColor, 0.6, Math.min(1, ga(GRID_ALPHA.beat) * 1.7) * f);
+      const barCol = (f = 1) => lightRgba(p.markerColor, 0.45, Math.min(1, ga(GRID_ALPHA.bar) * 1.5) * f);
+      const casing = { bar: 0.5, beat: 0.32, sub: 0 };
+      const TICK = { bar: 11 * dpr, beat: 6 * dpr };
 
-      const vline = (t: number, wpx: number, color: string, top = 0, frac = 1) => {
+      const vline = (t: number, wpx: number, color: string, top = 0, frac = 1, edge = 0) => {
         if (t < 0 || t > dur || t < left || t > right) return;
+        const x = toX(t);
+        const cw = Math.max(1, wpx * gw * dpr);
+        if (edge > 0) {
+          ctx.fillStyle = `rgba(0, 0, 0, ${edge})`;
+          ctx.fillRect(x - cw / 2 - dpr, top, cw + 2 * dpr, h * frac);
+        }
         ctx.fillStyle = color;
-        ctx.fillRect(toX(t) - (wpx * dpr) / 2, top, Math.max(1, wpx * dpr), h * frac);
+        ctx.fillRect(x - cw / 2, top, cw, h * frac);
+      };
+      /** The edge ticks: top and bottom of the lane, opaque, so the ruler survives any wave. */
+      const ticks = (t: number, len: number, color: string) => {
+        if (t < 0 || t > dur || t < left || t > right) return;
+        const x = toX(t);
+        const tw = Math.max(1, 1.5 * dpr);
+        ctx.fillStyle = color;
+        ctx.fillRect(x - tw / 2, 0, tw, len);
+        ctx.fillRect(x - tw / 2, h - len, tw, len);
       };
       // Time of a (possibly fractional) beat index — interpolated between tracked beats so
       // sub-beat / coarse lines ride the real groove; extrapolated past the ends.
@@ -1140,7 +1275,9 @@ export function WaveformViewport(props: WaveformViewportProps) {
         if (t > right) break;
         // A line that belongs to the COARSE tier is solid; a half-step line rides the fade.
         const onCoarse = ((b / barStep) | 0) * barStep === b;
-        vline(t, GRID_W.bar, barCol(onCoarse ? 1 : halfFade));
+        const bf = onCoarse ? 1 : halfFade;
+        vline(t, GRID_W.bar, barCol(bf), 0, 1, casing.bar * bf);
+        ticks(t, TICK.bar, rgba(p.markerColor, bf));
         // Only the coarse tier is ever labelled — numbering the fading half-steps would double
         // the label density for the length of every transition, which is the noisiest possible
         // moment to do it.
@@ -1159,7 +1296,10 @@ export function WaveformViewport(props: WaveformViewportProps) {
         const drawFine = (i: number, t: number) => {
           if (subFade > 0) for (let j = 1; j < subs; j++) vline(beatTimeAt(i + j / subs), GRID_W.sub, sc);
           const isBar = (((i - downbeat) % beatsPerBar) + beatsPerBar) % beatsPerBar === 0;
-          if (!isBar && beatFade > 0) vline(t, GRID_W.beat, bc);
+          if (!isBar && beatFade > 0) {
+            vline(t, GRID_W.beat, bc, 0, 1, casing.beat * beatFade);
+            ticks(t, TICK.beat, `rgba(255, 255, 255, ${0.85 * beatFade})`);
+          }
         };
         if (beats && beats.length >= 2) {
           let lo = 0;
@@ -1196,11 +1336,11 @@ export function WaveformViewport(props: WaveformViewportProps) {
           // loose from that slider (see gridLod.ts) the phrase bars were left as the heaviest
           // thing on the lane by a factor of six. Fixed weight, sized against the bar line it
           // sits above: strongest tier in the grid, roughly 2× a bar, not a wall.
-          const pw = GRID_W.phrase * dpr;
+          const pw = GRID_W.phrase * gw * dpr;
           // Same reason as the rail's: the deck accent IS the waveform's own hue, so a phrase
           // line drawn in it disappears into the loudest part of the track — exactly where the
           // structure you want to see usually is.
-          ctx.fillStyle = rgba(p.markerColor, GRID_ALPHA.phrase);
+          ctx.fillStyle = rgba(p.markerColor, ga(GRID_ALPHA.phrase));
           ctx.fillRect(x - pw / 2, 0, pw, h);
           // ★ THE LETTER IS INK, THE LINE IS A WASH. The label was inheriting the bar's own
           // translucency and sitting on top of the waveform at 10px — thin strokes at 0.72 alpha
@@ -1217,21 +1357,101 @@ export function WaveformViewport(props: WaveformViewportProps) {
           ctx.fillText(lbl, x + 4 * dpr, 11 * dpr);
         }
       }
+
+      // ★ A HAND EDIT SHOWS (operator, 2026-11-18: "the manual grid adjustment does not have visual
+      // feedback"). For a moment after X / ; / ' / \ the lines just moved glow over the wave and a
+      // label says what the press did and where the grid now stands against the analysis.
+      // GRID EDIT open: every line in the edit colour with each bar's 1 heavier, and the analysed
+      // grid underneath as faint ghosts, so how far the hand has moved it is always visible.
+      if (p.gridEditing) {
+        const editCol = "rgba(255, 214, 102, 0.9)";
+        const lwE = Math.max(1, 1.5 * dpr);
+        const ghost = analysedGrid(deck);
+        if (ghost) {
+          ctx.fillStyle = "rgba(255, 255, 255, 0.28)";
+          const gb = ghost.beats;
+          const gl = (t: number) => {
+            if (t < left || t > right || t < 0 || t > dur) return;
+            const x = toX(t);
+            for (let y = 0; y < h; y += 6 * dpr) ctx.fillRect(x - dpr / 2, y, dpr, 3 * dpr); // dashed
+          };
+          if (gb && gb.length) for (let i = 0; i < gb.length; i++) gl(gb[i]);
+          else if (ghost.interval > 0) for (let t = ghost.firstBeat + Math.ceil((left - ghost.firstBeat) / ghost.interval) * ghost.interval; t <= right; t += ghost.interval) gl(t);
+        }
+        const mark = (t: number, i: number) => {
+          if (t < left || t > right || t < 0 || t > dur) return;
+          const one = (((i - downbeat) % beatsPerBar) + beatsPerBar) % beatsPerBar === 0;
+          const wpx = one ? lwE * 2 : lwE;
+          ctx.fillStyle = one ? "rgba(255, 214, 102, 1)" : editCol;
+          ctx.fillRect(toX(t) - wpx / 2, 0, wpx, h);
+        };
+        if (beats && beats.length) for (let i = 0; i < beats.length; i++) mark(beats[i], i);
+        else if (interval > 0) {
+          const k0 = Math.ceil((left - firstBeat) / interval);
+          // a comb counts bars from firstBeat (analyze.barAnchor), so its 1s are k ≡ 0
+          for (let k = k0, t = firstBeat + k0 * interval; t <= right; k++, t += interval) mark(t, k + downbeat);
+        }
+      }
+      const fl = gridFlash(deck);
+      if (fl) {
+        const k = fl.k;
+        ctx.fillStyle = `rgba(255, 236, 160, ${0.85 * k})`;
+        const lw = Math.max(1, 2 * dpr);
+        const glow = (t: number) => {
+          if (t < left || t > right || t < 0 || t > dur) return;
+          ctx.fillRect(toX(t) - lw / 2, 0, lw, h);
+        };
+        if (beats && beats.length) {
+          for (let i = 0; i < beats.length; i++) glow(beats[i]);
+        } else if (interval > 0) {
+          for (let t = firstBeat + Math.ceil((left - firstBeat) / interval) * interval; t <= right; t += interval) glow(t);
+        }
+        ctx.font = `bold ${11 * dpr}px ui-monospace, monospace`;
+        const bx = 6 * dpr;
+        const by = 4 * dpr;
+        // Never wider than the lane: a narrow phone lane gets the label cut with an ellipsis.
+        let text = fl.text;
+        const room = w - 2 * bx - 12 * dpr;
+        if (ctx.measureText(text).width > room) {
+          while (text.length > 4 && ctx.measureText(`${text}…`).width > room) text = text.slice(0, -1);
+          text = `${text.trimEnd()}…`;
+        }
+        const tw = ctx.measureText(text).width;
+        ctx.fillStyle = `rgba(4, 6, 10, ${0.82 * k})`;
+        ctx.fillRect(bx, by, tw + 12 * dpr, 17 * dpr);
+        ctx.fillStyle = `rgba(255, 236, 160, ${k})`;
+        ctx.fillText(text, bx + 6 * dpr, by + 12.5 * dpr);
+      }
     }
 
     // Markers.
     const mt = Math.max(1, p.markerThickness || 2); // user marker-bar width (px), centred on the point
+    // ★ A DARK EDGE EITHER SIDE (Settings ▸ Markers, on by default): a flat coloured bar on a bright,
+    // full-height single-track waveform has nothing separating it from the wave behind it.
+    const edged = p.markerStyle?.outline ?? true;
+    const bar = (x: number, wpx: number, color: string) => {
+      if (edged) {
+        ctx.fillStyle = MARK_EDGE;
+        ctx.fillRect(x - wpx / 2 - dpr, 0, wpx + 2 * dpr, h);
+      }
+      ctx.fillStyle = color;
+      ctx.fillRect(x - wpx / 2, 0, wpx, h);
+    };
     const flag = (t: number, color: string, label?: string) => {
       if (t < left || t > left + trackWindow) return;
       const x = toX(t);
-      const tab = 13 * dpr;
+      const tab = Math.max(13, mt + 9) * dpr; // the tab grows with a thick bar so it still reads as a flag
+      bar(x, mt * dpr, color);
+      if (edged) {
+        ctx.fillStyle = MARK_EDGE;
+        ctx.fillRect(x, 0, tab + dpr, tab + dpr);
+      }
       ctx.fillStyle = color;
-      ctx.fillRect(x - (mt * dpr) / 2, 0, mt * dpr, h);
       ctx.fillRect(x, 0, tab, tab);
       if (label) {
         ctx.fillStyle = "#06080c";
-        ctx.font = `bold ${9.5 * dpr}px ui-monospace, monospace`;
-        ctx.fillText(label, x + 2.5 * dpr, 10 * dpr);
+        ctx.font = `bold ${(tab / dpr) * 0.73 * dpr}px ui-monospace, monospace`;
+        ctx.fillText(label, x + (tab / dpr) * 0.19 * dpr, tab * 0.77);
       }
     };
     // ★ SAVED LOOPS WERE ON NO SURFACE AT ALL HERE. `deck.hotCues` was drawn and `deck.hotLoops`
@@ -1280,7 +1500,8 @@ export function WaveformViewport(props: WaveformViewportProps) {
       ctx.fillRect(x0, 0, Math.max(x1 - x0, dpr), h);
       ctx.fillStyle = rgba(p.selectorColor, 0.55);
       for (let y = 0; y < h; y += 6 * dpr) ctx.fillRect(gx - dpr, y, 2 * dpr, 3 * dpr); // dashed ghost
-      const label = move === "hydro" ? "HYDROPLANE" : move.toUpperCase();
+      // A committed (SHIFT) move says so: on release the track stays where the ghost is.
+      const label = move.toUpperCase() + (deck.moveCommitted ? " · COMMIT" : "");
       ctx.font = `700 ${Math.round(10 * dpr)}px system-ui, sans-serif`;
       ctx.textBaseline = "top";
       const tw = ctx.measureText(label).width;
@@ -1289,9 +1510,8 @@ export function WaveformViewport(props: WaveformViewportProps) {
       ctx.fillText(label, lx, 4 * dpr);
     }
 
-    // Centre playhead.
-    ctx.fillStyle = p.selectorColor;
-    ctx.fillRect(w / 2 - dpr, 0, 2 * dpr, h);
+    // Centre playhead (width: Settings ▸ Markers ▸ Playhead).
+    bar(w / 2, Math.max(1, p.markerStyle?.playhead ?? 2) * dpr, p.selectorColor);
 
     // (The "separating" % is shown ONCE, in the deck header — the dim above is the only
     // on-waveform cue that a replacement stem set is pending.)
@@ -1306,7 +1526,11 @@ export function WaveformViewport(props: WaveformViewportProps) {
     deck.onStemPyramids = () => {
       dirty.current = true;
     };
+    let flashing = false; // a grid-edit flash is fading: keep drawing, and once more to clear it
     const loop = () => {
+      const f = gridFlash(deck) != null;
+      if (f || flashing) dirty.current = true;
+      flashing = f;
       if (deck.visualPlaying || deck.jogging || deck.slipMove || deck.adjusting || dirty.current) {
         dirty.current = false;
         const t = performance.now();
@@ -1359,8 +1583,36 @@ export function WaveformViewport(props: WaveformViewportProps) {
           }
         }}
         onPointerDown={(e) => {
-          e.currentTarget.setPointerCapture(e.pointerId);
+          // ★ A NEW GESTURE STARTS WITH NO FINGERS DOWN (operator, 2026-11-15: "on mobile sometimes
+          // i get one viewport that cannot be scrubbed"). This map is how one finger (scrub) is told
+          // from two (pinch zoom / censor), and it only ever forgot a finger on pointerup or
+          // pointercancel. Miss one of those (iOS dropping the cancel on a system gesture, a capture
+          // lost without an up) and the dead finger stayed in it for the life of the page: every
+          // later single touch counted as the SECOND finger, so a drag zoomed instead of scrubbing
+          // and a tap did nothing. The primary pointer is by definition the first finger of a fresh
+          // touch sequence (and always the mouse), so anything still recorded then is stale.
+          if (e.isPrimary && pinch.current.size) {
+            event("lane.stalePointers", { n: pinch.current.size });
+            pinch.current.clear();
+            pinchDist.current = 0;
+            twoFinger.current = null;
+          }
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            /* a pointer the browser already considers gone: the gesture still works without capture */
+          }
           pinch.current.set(e.pointerId, e.clientX);
+          if (pinch.current.size === 1 && props.gridEditing && props.onGridDrag) {
+            // GRID EDIT: this finger moves the grid. A tap without movement still seeks (that is
+            // how you put the playhead on a kick before "1 here"); no hold-to-brake, no scratch.
+            const rect = e.currentTarget.getBoundingClientRect();
+            gridDrag.current = { x0: e.clientX, started: false };
+            tap.current = { startX: e.clientX, relX: e.clientX - rect.left, w: rect.width };
+            drag.current = null;
+            clearLongPress();
+            return;
+          }
           if (pinch.current.size === 1) {
             const rect = e.currentTarget.getBoundingClientRect();
             drag.current = { x: e.clientX, started: false };
@@ -1399,6 +1651,21 @@ export function WaveformViewport(props: WaveformViewportProps) {
             pinchDist.current = d;
             return;
           }
+          const gd = gridDrag.current;
+          if (gd) {
+            const dx = e.clientX - gd.x0;
+            if (!gd.started) {
+              if (Math.abs(dx) <= MOVE_PX) return;
+              gd.started = true;
+              tap.current = null;
+              props.onGridDrag?.("dragStart");
+            }
+            // The lines follow the finger: right = later, at the lane's own seconds-per-pixel.
+            const w = sizeRef.current.w / sizeRef.current.dpr;
+            props.onGridDrag?.("drag", (dx / w) * trackWindowNow());
+            dirty.current = true;
+            return;
+          }
           const dr = drag.current;
           if (!dr) return;
           if (!dr.started) {
@@ -1431,6 +1698,16 @@ export function WaveformViewport(props: WaveformViewportProps) {
         onPointerUp={(e) => {
           pinch.current.delete(e.pointerId);
           if (pinch.current.size < 2) pinchDist.current = 0;
+          if (pinch.current.size === 0 && gridDrag.current) {
+            const gd = gridDrag.current;
+            const t = tap.current;
+            gridDrag.current = null;
+            tap.current = null;
+            if (gd.started) props.onGridDrag?.("dragEnd");
+            else if (t) onNeedleDrop((t.relX / t.w - 0.5) * trackWindowNow());
+            e.currentTarget.releasePointerCapture(e.pointerId);
+            return;
+          }
           if (pinch.current.size === 0) {
             clearLongPress();
             const t = tap.current;
@@ -1450,7 +1727,24 @@ export function WaveformViewport(props: WaveformViewportProps) {
           }
           e.currentTarget.releasePointerCapture(e.pointerId);
         }}
+        onLostPointerCapture={(e) => {
+          // Capture lost without an up (the element hidden, the browser taking the touch): forget
+          // that finger, or it is counted as still down by the next gesture.
+          if (!pinch.current.delete(e.pointerId)) return;
+          if (pinch.current.size < 2) pinchDist.current = 0;
+          if (pinch.current.size === 0) {
+            if (gridDrag.current?.started) props.onGridDrag?.("dragEnd");
+            gridDrag.current = null;
+            releaseScrub();
+            clearLongPress();
+            drag.current = null;
+            tap.current = null;
+            twoFinger.current = null;
+          }
+        }}
         onPointerCancel={() => {
+          if (gridDrag.current?.started) props.onGridDrag?.("dragEnd");
+          gridDrag.current = null;
           releaseScrub();
           clearLongPress();
           twoFinger.current = null;

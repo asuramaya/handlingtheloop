@@ -178,3 +178,25 @@ describe("the FX layer is drawn OVER the shown deck, not in competition with it"
     expect(switches(ride())).toBe(1); // opens once, never blinks
   });
 });
+
+describe("focusOf: the host's hands on a deck, not only its knobs (operator, 2026-11-16)", () => {
+  it("cue, hot cue, jog, loops, transport and loads are attention on that deck", () => {
+    const kinds: Intent[] = [
+      { kind: "cue", deck: "B", position: 1 } as Intent,
+      { kind: "hotcue", deck: "B", slot: 0, action: "press" } as Intent,
+      { kind: "jog", deck: "B", phase: "move" } as Intent,
+      { kind: "loop", deck: "B", action: "in" } as Intent,
+      { kind: "loopBounds", deck: "B", start: 1, end: 2 } as Intent,
+      { kind: "transport", deck: "B", action: "play" } as Intent,
+      { kind: "load", deck: "B" } as Intent,
+    ];
+    for (const i of kinds) expect(focusOf(i), i.kind).toEqual({ deck: "B", fx: false });
+  });
+  it("FX bypass, the rack, and an FX pad throw open the FX layer; an FX2 move does not", () => {
+    expect(focusOf({ kind: "fxBypass", deck: "A" } as Intent)).toEqual({ deck: "A", fx: true });
+    expect(focusOf({ kind: "fxRack", deck: "A" } as Intent)).toEqual({ deck: "A", fx: true });
+    expect(focusOf({ kind: "board", deck: "A", id: "fxPad", phase: "down", arg: "master:0" } as Intent)).toEqual({ deck: "A", fx: true });
+    expect(focusOf({ kind: "board", deck: "A", id: "fxPad", phase: "down", arg: "@moves:1" } as Intent)).toEqual({ deck: "A", fx: false });
+    expect(focusOf({ kind: "board", deck: "A", id: "brake" } as Intent)).toEqual({ deck: "A", fx: false });
+  });
+});

@@ -225,7 +225,7 @@ export class CompFx extends BaseFxDevice {
         def: 0,
         get: () => this.wp.scSrc,
         set: (v) => {
-          const src = clamp(Math.round(v), 0, 2);
+          const src = clamp(Math.round(v), 0, 3); // INT, other deck, MIC, SMP (sampler pads)
           this.wp.scSrc = src;
           // The worklet gate follows the source. Setting one without the other is how the old
           // shape got into its dead state: every shipped preset carried scExt:0 while the audio

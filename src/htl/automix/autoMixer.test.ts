@@ -220,15 +220,20 @@ describe("entryRamp — how the incoming track arrives", () => {
     expect(landed.eqLow).toBeCloseTo(0, 9);
   });
 
-  test("`riseIn` swells the whole way with the low end arriving late", () => {
+  test("`riseIn` swells the whole way, and its bass hands over on the swap", () => {
     // Filter climbs from the very start…
     expect(entryRamp("riseIn", 0, 0).filter).toBeCloseTo(-0.9, 6);
     expect(entryRamp("riseIn", 0.5, 0).filter).toBeCloseTo(-0.45, 6);
     expect(entryRamp("riseIn", 1, 0).filter).toBe(0);
-    // …but the bass is still killed at the midpoint, and only then starts to come.
+    // …the bass waits for the swap, however late in the blend that is…
     expect(entryRamp("riseIn", 0.4, 0).eqLow).toBe(EQ_KILL);
-    expect(entryRamp("riseIn", 0.75, 0).eqLow).toBeGreaterThan(EQ_KILL);
-    expect(entryRamp("riseIn", 1, 0).eqLow).toBe(0);
+    // …and from the swap on it is exactly what the outgoing gives up: never a moment with neither
+    // track's bass (2026-11-24: the back half of a riseIn blend had a hole where the bass was).
+    for (const s of [0, 0.25, 0.5, 0.75, 1]) {
+      const sum = 10 ** (entryRamp("riseIn", 0.6, s).eqLow / 20) ** 2 + 10 ** (bassSwapDb(s).out / 20) ** 2;
+      expect(sum).toBeGreaterThan(0.95); // equal power: the two lows add up to one
+    }
+    expect(entryRamp("riseIn", 0.6, 1).eqLow).toBeCloseTo(0, 9);
   });
 
   // ★ The invariant every entry shares: by the end of the transition the incoming deck must be

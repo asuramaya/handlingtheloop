@@ -276,6 +276,14 @@
     transform: none;
   }
 }
+/* ★ ONLY WHILE FOLDING. Keyframes restart when an element is re-shown after display:none, so a
+   deck's FX bar replayed every open at once each time you switched decks (operator, 2026-11-10:
+   "spazzing"). FxStrip sets .folding on the bar for one fold after a chain change. */
+.fx-rack-bar:not(.folding) .fx-group-body,
+.fx-rack-bar:not(.folding) .fx-group.open .fx-tab-add,
+.fx-rack-bar:not(.folding) .fx-group-count {
+  animation: none;
+}
 @media (prefers-reduced-motion: reduce) {
   .fx-chains {
     scroll-behavior: auto;
@@ -1423,9 +1431,7 @@ body:not(.no-glow) .fx-chip.on {
    .eq-curve-canvas carries the cursor's freq/level in its middle zone now — see EqCurve.tsx.) */
 .eq-curve {
   position: relative;
-  /* The curve is the surplus-absorber inside .eq-pro (which owns --fx-body-h): it fills
-     whatever height is left after the band-edit subrow below. The nodes still control
-     freq/gain/Q by drag; the subrow is the Pro-Q-style numeric companion. */
+  /* The curve fills .eq-pro (which owns --fx-body-h): every control is on its nodes now. */
   flex: 1 1 0;
   min-height: 48px;
   border: 1px solid var(--line);
@@ -1439,66 +1445,12 @@ body:not(.no-glow) .fx-chip.on {
   inset: 0;
   display: block;
 }
-/* Pro-Q-style band-edit subrow: precise numeric cells for the SELECTED node's
-   secondary params (freq / gain / Q-or-resonance), coloured in the band's hue. A fixed
-   short row so the curve keeps the bulk of --fx-body-h. */
-.eq-subrow {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: stretch;
-  gap: 7px;
-  min-height: 0;
-  height: 38px;
-  /* Each cell's ValueCell knob-dot rides on the cell's BOTTOM edge (KnobBorder traces
-     from bottom-centre; dot r=4 + glow ≈ 6px below the box). The subrow is the last
-     child of .eq-pro, which clips at a fixed --fx-body-h (overflow:hidden) — so the
-     dot's lower half was shaved off against the BYPASS/RESET/COPY toolbar. Lift the
-     row off the clip edge so the dot clears (the curve, flex:1, yields the room). */
-  margin-bottom: 6px;
-}
-.eq-subrow .vcell {
-  flex: 1 1 0;
-  min-width: 0;
-}
-/* The EQ's band-edit cells live inside .eq-row too, so the `.eq-row .vcell{height:50px}`
-   foot-row rule was inflating FREQ/GAIN/Q to 50px inside the 38px subrow — they spilled
-   DOWN over the BYPASS/RESET/COPY toolbar. Pin them to the subrow height so they match
-   the MID band chip (which just stretches to it). Higher specificity (0,3,0) beats the
-   50px rule (0,2,0) on every breakpoint. The curve (flex 1 1 0) yields the room. */
-.eq-row .eq-subrow .vcell {
-  height: 100%;
-}
 /* No band selector lives down here: the curve's NODES are the selector. A rail of band chips
    was built and cut — it was a second selector for a job the nodes already do. */
 /* The currently-edited node reads as selected (a brighter ring) so the subrow's
    band is unambiguous. */
 .eq-node.selected::before {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--node) 70%, #fff 30%), 0 0 10px var(--node);
-}
-/* SHAPE is a SWITCH (discrete: bell / lo-shelf / hi-shelf / notch) — it cycles on tap. It sits
-   in the band rail, in the SELECTED band's hue, because it describes that band. Absent
-   entirely for HP/LP, which have no shape to choose. */
-.eq-shape-btn {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 52px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid color-mix(in srgb, var(--band) 45%, transparent);
-  background: color-mix(in srgb, var(--band) 12%, transparent);
-  color: var(--band);
-  cursor: pointer;
-  font-size: 9.5px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  font-variant-numeric: tabular-nums;
-  transition: background 0.1s, border-color 0.1s;
-}
-.eq-shape-btn:hover {
-  border-color: var(--band);
-  background: color-mix(in srgb, var(--band) 22%, transparent);
 }
 /* A draggable band node: a ringed dot in the band's colour, sitting on the curve. */
 /* ★ THE HIT BOX AND THE DOT ARE DIFFERENT THINGS. They used to be the same element, which forces
@@ -1628,18 +1580,20 @@ body.no-glow .stem-btn.on {
   box-shadow: none;
 }
 
-/* Settings stem-model picker: a stacked list of selectable backends. */
+/* Settings option picker (stem engine, lyrics source) — OptionRow. ONE compact line per option:
+   a radio dot, the name, at most one badge, and the explanation behind an ⓘ (operator,
+   2026-11-08). It was a tall card with a sentence under every name. */
 .stem-models {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 .stem-model {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 10px 12px;
+  align-items: center;
+  gap: 9px;
+  min-height: 36px;
+  padding: 6px 10px 6px 12px;
   text-align: left;
   background: var(--surface, #12141c);
   border: 1px solid var(--line, #2a3140);
@@ -1647,21 +1601,52 @@ body.no-glow .stem-btn.on {
   cursor: pointer;
   transition: border-color 0.12s, background 0.12s;
 }
-.stem-model:hover {
-  border-color: var(--neon-cyan, #36d1ff);
+.stem-model:hover:not(.blocked) {
+  border-color: color-mix(in srgb, var(--neon-cyan, #36d1ff) 60%, var(--line));
+}
+.stem-model:focus-visible {
+  outline: 2px solid var(--neon-cyan, #36d1ff);
+  outline-offset: 1px;
 }
 .stem-model.on {
   border-color: var(--neon-cyan, #36d1ff);
-  box-shadow: inset 0 0 0 1px var(--neon-cyan, #36d1ff);
+  background: color-mix(in srgb, var(--neon-cyan, #36d1ff) 7%, var(--surface, #12141c));
+}
+.stem-model.blocked {
+  opacity: 0.5;
+  cursor: default;
+}
+/* The radio dot: a ring, filled when chosen — the same read as any OS radio, in the theme. */
+.stem-model-dot {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid var(--muted, #8a94a6);
+  box-sizing: border-box;
+}
+.stem-model.on .stem-model-dot {
+  border-color: var(--neon-cyan, #36d1ff);
+  background: radial-gradient(circle, var(--neon-cyan, #36d1ff) 0 3px, transparent 3.5px);
 }
 .stem-model-label {
   font-weight: 700;
   font-size: 13px;
   color: var(--text, #ecedfb);
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stem-model > .stem-badge {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stem-model-info {
+  margin-left: auto;
+  flex: 0 0 auto;
+  display: inline-flex;
 }
 .stem-model-note {
   font-size: 11px;
@@ -1740,7 +1725,6 @@ body.no-glow .stem-btn.on {
 }
 /* Per-deck stem status + contextual re-analyze (replaces the single both-decks button). */
 .stem-reanalyze-empty {
-  margin-top: 10px;
   font-size: 12px;
   color: var(--text-dim, #888);
 }
@@ -1748,7 +1732,6 @@ body.no-glow .stem-btn.on {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  margin-top: 10px;
 }
 .stem-deck-row {
   display: flex;
@@ -1777,8 +1760,29 @@ body.no-glow .stem-btn.on {
 }
 .stem-deck-state {
   flex: 1 1 auto;
+  min-width: 0;
   font-size: 12px;
   color: var(--text-dim, #aaa);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A deck row carrying a live stem status is coloured by its phase (the old Stem status card's
+   colours, now on the row itself). */
+.stem-deck-row.phase-separating .stem-deck-state {
+  color: var(--shift);
+}
+.stem-deck-row.phase-cached .stem-deck-state,
+.stem-deck-row.phase-downloading .stem-deck-state,
+.stem-deck-row.phase-ready .stem-deck-state,
+.stem-deck-row.phase-promoted .stem-deck-state {
+  color: #6ee7a8;
+}
+.stem-deck-row.phase-failed .stem-deck-state {
+  color: #ff7a7a;
+}
+.stem-deck-row.phase-unavailable .stem-deck-state {
+  color: #ffcf6e;
 }
 .stem-deck-reanalyze {
   flex: 0 0 auto;
@@ -1919,9 +1923,14 @@ body.no-glow .stem-btn.on {
 .stem-device {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-top: 10px;
-  font-size: 12px;
+  gap: 6px;
+  font-size: 11px;
+  min-width: 0;
+}
+/* In the card head it is a quiet status note: no tall pill, the tag shrinks to a small caps word. */
+.settings-section-head > .stem-device .stem-device-tag {
+  padding: 1px 6px;
+  font-size: 9px;
 }
 .stem-device-tag {
   flex: 0 0 auto;
@@ -2823,15 +2832,6 @@ button.room-tog:hover {
 .decks-third {
   position: relative;
 }
-/* Invisible input shield over the control surface only — the waveform lanes stay live so a
-   listener can still choose which deck to watch, zoom and expand. Taps on a control don't land. */
-.stage-lock {
-  position: absolute;
-  inset: 0;
-  z-index: 30;
-  background: transparent;
-  cursor: not-allowed;
-}
 
 /* ── Cue / loop pad layout per breakpoint ────────────────────────────────────
    DESKTOP: the cue + loop pads WIDEN to fill their row (drop the square cap) so
@@ -3411,6 +3411,9 @@ button.room-tog:hover {
   flex: 0 0 auto;
   height: 100%;
   width: auto;
+  /* SQUARE, beside the curve — the original split (operator, 2026-11-29, after a wider box, a
+     ruler in the plot's corner and a full-width lane were each tried: "revert ... keep the section
+     as a square like the original design split with the curve"). */
   aspect-ratio: 1 / 1;
   max-width: 38%;
   min-width: 0;
@@ -3418,7 +3421,7 @@ button.room-tog:hover {
   border-radius: 6px;
   background: color-mix(in srgb, var(--panel) 70%, #000);
   touch-action: none;
-  cursor: crosshair;
+  cursor: default;
 }
 /* --- the device foot: RESET · the universal wet/dry · COPY --------------------------------
    Every device wears the same foot. It replaced a row of three equal full-width bars
@@ -3677,14 +3680,9 @@ body:not(.no-glow) .fx-mix-fill::after {
     --eq-dot: 15px;
     --eq-hit: 30px;
   }
-  /* SHAPE stops hogging the band row — the three cells beside it need the width more than it does. */
-  .eq-shape-btn {
-    min-width: 40px;
-    padding: 0 5px;
-    font-size: 8.5px;
-  }
-  .eq-subrow {
-    gap: 5px;
+  /* On the small phone dot the glyph would be a smudge: the shape is in the readout there. */
+  .eq-node-glyph {
+    display: none;
   }
   /* The delay's chips CANNOT be allowed to clip: FREEZE was running off the right edge of a phone,
      which made a performance control literally unreachable. The row slides instead — same pattern
@@ -3789,3 +3787,464 @@ body:not(.no-glow) .fx-mix-fill::after {
   content: "● ";
   opacity: 0.75;
 }
+
+/* FX SELECT's board cursor (fxBoardMenu.ts) on the SAME menus the mouse opens — the preset menu,
+   its section flyouts, the add picker and its flyouts: the row BEAT ◀▶ is on and FX SELECT would
+   press. Brighter than a hover, so it reads from a step back. */
+.fx-preset-menu .fx-palette-item.board-cursor {
+  background: color-mix(in srgb, var(--accent) 30%, var(--panel));
+  color: #fff;
+}
+/* SHIFT+FX SELECT armed a remove on this tab: a second press inside 2 s takes it out. */
+.fx-tab.remove-armed {
+  color: #ff6b6b;
+  border-color: #ff5d73;
+  background: color-mix(in srgb, #ff5d73 18%, transparent);
+  animation: fx-remove-armed 0.5s steps(2, jump-none) infinite alternate;
+}
+@keyframes fx-remove-armed {
+  to {
+    background: color-mix(in srgb, #ff5d73 40%, transparent);
+  }
+}
+
+/* ★ MENUS AT FINGER SIZE (operator, 2026-11-17: "the tap/click menus on mobile they read too small").
+   The shared menu (ContextMenu.tsx: the track Load menu, the file menu, the playlist menu, the FX preset
+   menus) was sized for a cursor: 11 px rows ~25 px tall and 20 × 18 px ✎ / ✕ verbs. On a touch screen
+   every row is ≥ 44 px (the platform's minimum target), the text 15 px, the verbs 40 px squares. */
+@media (pointer: coarse) {
+  .fx-preset-menu .fx-palette-item {
+    min-height: 44px;
+    padding: 11px 14px;
+    font-size: 15px;
+  }
+  .fx-preset-menu .fx-preset-head {
+    min-height: 40px;
+    font-size: 14px;
+  }
+  .fx-preset-menu .fx-act {
+    width: 40px;
+    height: 40px;
+    font-size: 16px;
+    border-radius: 8px;
+  }
+  .fx-preset-menu .ctx-label {
+    font-size: 12px;
+    padding-top: 6px;
+  }
+  .fx-preset-menu {
+    min-width: min(260px, calc(100vw - 32px));
+  }
+}
+
+/* ★ A MENU THAT TAKES OVER ITS SECTION (ContextMenu cover, on a phone): exactly the deck's box, its rows
+   at finger size, scrolling inside; flyouts stack on it, each with a back arrow in the head. */
+.fx-preset-menu.fx-menu-cover {
+  max-width: none;
+  max-height: none;
+  min-width: 0;
+  overflow-y: auto;
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--line), 0 18px 48px rgba(0, 0, 0, 0.7);
+}
+.fx-preset-menu.fx-menu-cover.fx-menu-fly {
+  margin: 0;
+}
+.fx-menu-cover .fx-preset-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: inherit;
+}
+.fx-menu-back {
+  font-size: 22px;
+  line-height: 1;
+  min-width: 40px;
+  margin-right: 6px;
+}
+
+/* ★ THE MIC CAP, STOOD ON END (operator, 2026-11-17: the mic button "overflows and is not black, it's a gray
+   that stands out, and creates a gap"). Its level fill ran across 85 % of the cap's WIDTH, a grey block
+   once the cap stood upright; it now rises from the bottom (BoardIo, vertical) and is a quiet tint. The
+   caps are dark like the track and sit flush against it, one continuous bar from mic to record. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .xrow.vertical {
+    gap: 0 !important;
+  }
+  .xrow.vertical .dev-btn {
+    background: color-mix(in srgb, var(--bg) 80%, var(--surface));
+    overflow: hidden;
+  }
+  .xrow.vertical .xtail-l .dev-btn:first-child {
+    border-radius: 6px 6px 0 0 !important;
+  }
+  .xrow.vertical .xtail-r .dev-btn:last-child {
+    border-radius: 0 0 6px 6px !important;
+  }
+  .xrow.vertical .dev-set {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    background: color-mix(in srgb, var(--text) 18%, transparent);
+  }
+  .xrow.vertical .dev-btn.dev-mic.live .dev-set {
+    background: color-mix(in srgb, var(--text) 40%, transparent);
+  }
+  .xrow.vertical > .xfader-bar.vertical > .xbar-track {
+    border-radius: 0;
+  }
+}
+
+/* The tails keep `min-width: max-content` (base.css) so a horizontal cap never clips its glyph; stood on
+   end that floor made the mic cap 52 px wide in a 40 px column, sticking out past the track (operator,
+   2026-11-17: "mic button, height bug"). In the column the tails and their caps are exactly the column. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .xrow.vertical > .xtail {
+    min-width: 0;
+    width: 100% !important;
+    align-self: stretch;
+  }
+  .xrow.vertical .xtail-in {
+    width: 100%;
+  }
+  .xrow.vertical .dev-btn {
+    width: 100%;
+    min-width: 0;
+    height: 40px;
+    flex: 0 0 40px;
+  }
+}
+
+/* The row carries `width: 100%` from base.css, which beat the column's `right: 0` inset: 52 px wide from
+   12 px in, so it hung 12 px past the column and the mic cap stuck out (measured). Width from the inset. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .board-bar.vertical > .xrow.vertical {
+    width: auto;
+  }
+}
+
+/* ★ THE MIC LEVEL IS A LINE, NOT A FILL (operator, 2026-11-17: "fix background color of that element" and
+   "this weird gap on desktop and mobile portrait"). The level you set was a translucent block across
+   85 % of the cap: it greyed the cap's background, and the unfilled 15 % at its end read as a dark gap
+   between the mic and the crossfader. It is a 3 px bar along the cap's bottom edge now (up its left
+   edge when the strip stands on end), so the cap is the same dark as its neighbours, edge to edge. */
+.dev-set {
+  top: auto;
+  bottom: 0;
+  height: 3px;
+  background: color-mix(in srgb, var(--text) 45%, transparent);
+}
+.dev-btn.dev-mic.live .dev-set {
+  background: color-mix(in srgb, var(--text) 80%, transparent);
+}
+@media (max-height: 560px) and (pointer: coarse) {
+  .xrow.vertical .dev-set {
+    top: auto;
+    bottom: 0;
+    left: 0;
+    right: auto;
+    width: 3px !important;
+    background: color-mix(in srgb, var(--text) 45%, transparent);
+  }
+  .xrow.vertical .dev-btn.dev-mic.live .dev-set {
+    background: color-mix(in srgb, var(--text) 80%, transparent);
+  }
+}
+
+/* The device caps' drawn icons (BoardIo DevIcon): a block of exactly the icon's size, centred by the cap's
+   own flex centring, no line box under it to push it off centre. */
+.dev-mark:has(> .dev-icon) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+}
+.dev-icon {
+  display: block;
+}
+
+/* ★ A COVERING MENU'S FOOT (ContextMenu, cover on a phone). The list scrolls; the foot stays: ‹ back (in a
+   flyout), Default on the left half, the verbs (swap / save / rename / delete) sharing the other half in
+   equal parts. A menu with verbs and no Default gives them the whole width. */
+.fx-preset-menu.fx-menu-cover {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.fx-preset-menu.fx-menu-cover > .fx-menu-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.fx-preset-menu.fx-menu-cover > .fx-menu-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.fx-menu-foot > .fx-menu-chin {
+  flex: 1 1 50%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.fx-menu-foot > .fx-menu-chin > * {
+  flex: 1 1 auto;
+}
+.fx-menu-foot > .fx-menu-acts {
+  flex: 1 1 50%;
+  min-width: 0;
+  display: flex;
+  gap: 6px;
+}
+.fx-menu-foot > .fx-menu-acts > .fx-act {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 44px;
+  font-size: 18px;
+}
+.fx-menu-foot > .fx-menu-back {
+  flex: 0 0 48px;
+  min-height: 44px;
+  margin: 0;
+  font-size: 24px;
+}
+/* ★ THE SECTION COUNTS READ AT A GLANCE (operator, 2026-11-17: "make these count indicators larger and more
+   prominent inside the row"): on touch they are a real chip, the size of the name beside them. */
+@media (pointer: coarse) {
+  .fx-section-n {
+    min-width: 26px;
+    font-size: 13px;
+    padding: 3px 6px;
+    border-radius: 6px;
+    color: var(--text);
+    background: color-mix(in srgb, var(--text) 16%, transparent);
+  }
+}
+
+/* (operator, 2026-11-17) Stood on end, the mic's level line up the cap's left edge read as a stray
+   rectangle beside the square: removed there (the level still shows on the number while you drag it). */
+@media (max-height: 560px) and (pointer: coarse) {
+  .xrow.vertical .dev-set {
+    display: none;
+  }
+  /* (the air is inside the track now: Crossfader VERT_INSET, not between the track and the caps) */
+  .xrow.vertical {
+    gap: 0 !important;
+  }
+}
+/* The mic icon's mass is its filled capsule at the top, so a box-centred icon READS high (operator: "mic is
+   off center vertically on portrait and desktop"). Nudged down by its optical weight. */
+.dev-mic .dev-icon {
+  transform: translateY(1px);
+}
+
+/* Default in the foot is a BUTTON, not a row (operator, 2026-11-17: "make default look more like a button"):
+   outlined, filled, centred, the verbs' height. */
+.fx-menu-foot > .fx-menu-chin > :is(button, .fx-palette-item) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel-2, #15171c));
+  color: var(--text);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.fx-menu-foot > .fx-menu-chin > :is(button, .fx-palette-item):hover {
+  background: color-mix(in srgb, var(--accent) 22%, var(--panel-2, #15171c));
+}
+/* "Stems loading" stays centred in its row when the sideways row rules stretch the stem row's items. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .stage .decks-row .bank-main > .stems-row.stems-pending {
+    align-items: center;
+    justify-content: center;
+  }
+}
+
+/* ★ THE DESK POPOVER IN DESK PROPORTIONS (operator, 2026-11-17: "it came out really disproportionate, footer
+   needs to be shorter, text needs to be larger, menu smaller"). The foot's 44 px targets are a finger's;
+   with a cursor they are 30 px, and the rows read at 14 px. */
+@media (pointer: fine) {
+  .fx-preset-menu.fx-menu-cover .fx-palette-item,
+  .fx-preset-menu.fx-menu-cover .fx-section-name {
+    font-size: 14px;
+  }
+  .fx-preset-menu.fx-menu-cover .fx-palette-item {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+  .fx-preset-menu.fx-menu-cover .fx-section-n {
+    min-width: 20px;
+    font-size: 11px;
+    padding: 2px 5px;
+    border-radius: 4px;
+    color: var(--text);
+    background: color-mix(in srgb, var(--text) 14%, transparent);
+  }
+  .fx-preset-menu.fx-menu-cover > .fx-menu-foot {
+    gap: 4px;
+    padding-top: 5px;
+  }
+  .fx-menu-foot > .fx-menu-back {
+    flex-basis: 32px;
+    min-height: 30px;
+    font-size: 18px;
+  }
+  .fx-menu-foot > .fx-menu-acts > .fx-act {
+    min-height: 30px;
+    font-size: 14px;
+  }
+  .fx-menu-foot > .fx-menu-acts {
+    gap: 4px;
+  }
+  .fx-menu-foot > .fx-menu-chin > :is(button, .fx-palette-item) {
+    min-height: 30px;
+    font-size: 13px;
+    padding: 0 8px;
+  }
+}
+
+/* The destructive verb in the foot: a red outlined button, not a red row in the list. */
+.fx-menu-foot > .fx-menu-chin > .fx-foot-danger {
+  border-color: color-mix(in srgb, #ff5470 55%, var(--line));
+  background: color-mix(in srgb, #ff5470 12%, var(--panel-2, #15171c));
+  color: #ff8095;
+}
+.fx-menu-foot > .fx-menu-chin > .fx-foot-danger:hover {
+  background: color-mix(in srgb, #ff5470 24%, var(--panel-2, #15171c));
+  color: #fff;
+}
+
+/* "Move to section ›" — a row that opens the section picker page (FxStrip row menu). */
+.fx-palette-item.fx-move-to {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* ★ THE LIBRARY'S MENUS ON A PHONE: A CARD FROM THE BOTTOM (ContextMenu `sheet`), drawn like the share
+   session sheet: full width, rounded top, a grab handle, sliding up over a dimmed page. */
+.fx-preset-menu.fx-menu-sheet {
+  left: 0 !important;
+  right: 0;
+  top: auto !important;
+  bottom: 0;
+  width: auto;
+  max-width: none;
+  max-height: 70dvh;
+  padding: 0 10px max(14px, env(safe-area-inset-bottom));
+  border-radius: 18px 18px 0 0;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  border-bottom: none;
+  background: var(--panel-2, #15171c);
+  box-shadow: 0 -18px 50px rgba(0, 0, 0, 0.55);
+  overflow-y: auto;
+  animation: sheet-up 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: transform 0.18s ease-out, bottom 0.18s ease-out;
+  z-index: 6101;
+}
+.fx-menu-backdrop.fx-sheet-scrim {
+  /* The card is portalled to <body> (ContextMenu), so these are the page's tiers: over the library's
+     layer and over the filter sheet (6000) it may be opened beside. */
+  z-index: 6100;
+  background: rgba(0, 0, 0, 0.45);
+  animation: sheet-fade 0.18s ease-out;
+}
+.fx-sheet-grab {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  margin: 0 -10px;
+  padding: 10px 0 8px;
+  background: inherit;
+  cursor: grab;
+  touch-action: none;
+}
+.fx-sheet-handle {
+  width: 42px;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 30%, transparent);
+}
+.fx-menu-sheet .fx-palette-item {
+  min-height: 48px;
+  font-size: 16px;
+}
+
+/* ★ THE NODE SAYS WHAT IT IS (operator, 2026-11-29: "the inside of the node shows a glyph to represent
+   the type"). The band's response in miniature, drawn over the dot (both sit in the node's one grid
+   cell); dark on the filled hover dot so it stays legible. */
+.eq-node::before,
+.eq-node-glyph {
+  grid-area: 1 / 1;
+}
+.eq-node-glyph {
+  width: calc(var(--eq-dot, 22px) - 8px);
+  height: calc(var(--eq-dot, 22px) - 8px);
+  fill: none;
+  stroke: color-mix(in srgb, var(--node) 70%, #fff 30%);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.eq-node:hover .eq-node-glyph,
+.eq-node:active .eq-node-glyph {
+  stroke: #05070a;
+}
+/* ★ WIDTH HANDLES (operator, 2026-11-29: "a clever way to handle q without needing the floaty menu"):
+   the selected bell / notch's band edges, on the curve — two slim grips that slide sideways. The span
+   between them IS the width. The hit target is wider than the grip, for a thumb. */
+.eq-width {
+  position: absolute;
+  width: var(--eq-hit, 26px);
+  height: var(--eq-hit, 26px);
+  margin: 0;
+  padding: 0;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: none;
+  cursor: ew-resize;
+  touch-action: none;
+  z-index: 2;
+}
+.eq-width::before {
+  content: "";
+  width: 5px;
+  height: 14px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--node) 80%, #fff 20%);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--node) 70%, transparent);
+  opacity: 0.75;
+  transition: opacity 0.1s, height 0.1s;
+}
+.eq-width:hover::before,
+.eq-width:active::before {
+  opacity: 1;
+  height: 18px;
+}
+/* Keyboard focus selects the node (EqCurve onFocus), so the selected ring is the focus ring. */
+.eq-node:focus-visible {
+  outline: none;
+}
+
+/* The COMP time section is the SAME square beside the curve on a phone as on a desktop (operator,
+   2026-11-30: "i dont lke this split on mobile, just keep it the same layout as desktop split
+   vertically like this"). Below 768 px it used to drop under the curve as a full-width strip. */

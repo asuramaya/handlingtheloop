@@ -1,6 +1,7 @@
 // Analysis layer (the crowdsourced BPM/key/grid dataset) + acoustic identity (the
 // global AcoustID/ISRC cache).
 import { type D1Database, now } from "./core";
+import { onceFor } from "./once";
 
 export interface TrackAnalysisRow {
   video_id: string;
@@ -225,14 +226,72 @@ export interface ExportAnalysisRow extends TrackAnalysisRow {
    *  the export never has to publish "absent" or "null" as a third, undocumented state of a field
    *  whose whole job is to be trusted. Metron caught the `?? null` that would have allowed one. */
   version: number;
+  /** The third-party answer kept BESIDE the row (migration 0039), whoever won the main fields. */
+  ref_bpm?: number | null;
+  ref_key?: string | null;
+  ref_source?: string | null;
+}
+
+/** ★ KEEP BOTH, MEASURED WINS (operator, 2026-11-18: "label them, don't drop, possibly keep both but
+ *  which wins?"). The main bpm/key are what the decks use, so a measurement from our own decoded audio
+ *  (version > 0) always owns them: it agrees with the beat grid it came with, and a database's
+ *  answer was measured on some other master of the recording. The third-party answer is no longer
+ *  thrown away when a measurement lands (or ignored when one is already there): it is kept in
+ *  ref_bpm / ref_key with its source, so the export can publish both, labelled, and a disagreement
+ *  between them is visible rather than resolved silently. */
+export async function ensureAnalysisReference(db: D1Database): Promise<void> {
+  if (onceFor(db, "ensureAnalysisReference")) return;
+  for (const col of ["ref_bpm REAL", "ref_key TEXT", "ref_source TEXT", "ref_at INTEGER"]) {
+    try {
+      await db.prepare(`ALTER TABLE track_analysis ADD COLUMN ${col}`).run();
+    } catch {
+      /* exists */
+    }
+  }
+}
+
+/** Record a third-party answer for a video beside whatever row is there. Run after upsertAnalysis
+ *  (which inserts the row when there is none). */
+export async function setAnalysisReference(
+  db: D1Database,
+  videoId: string,
+  r: { bpm: number | null; key: string | null; source: string },
+): Promise<void> {
+  await ensureAnalysisReference(db);
+  await db
+    .prepare("UPDATE track_analysis SET ref_bpm = ?, ref_key = ?, ref_source = ?, ref_at = ? WHERE video_id = ?")
+    .bind(r.bpm, r.key, r.source, now(), videoId)
+    .run();
 }
 
 export async function listAnalysis(db: D1Database, limit = 1000, offset = 0): Promise<ExportAnalysisRow[]> {
+  await ensureAnalysisReference(db);
   const r = await db
-    .prepare("SELECT video_id, bpm, music_key, key_name, beat_offset, duration, version FROM track_analysis ORDER BY updated_at DESC, video_id DESC LIMIT ? OFFSET ?")
+    .prepare("SELECT video_id, bpm, music_key, key_name, beat_offset, duration, version, ref_bpm, ref_key, ref_source FROM track_analysis ORDER BY updated_at DESC, video_id DESC LIMIT ? OFFSET ?")
     .bind(Math.max(1, Math.min(limit, 5000)), Math.max(0, offset))
     .all<ExportAnalysisRow>();
   return r.results ?? [];
+}
+
+/** One exported line: the winning values, where they came from, and the third-party reference. */
+export function exportAnalysisLine(r: ExportAnalysisRow, id: { isrc: string | null; mbid: string | null } | undefined): Record<string, unknown> {
+  const measured = r.version > THIRD_PARTY_ANALYSIS_VERSION;
+  const hasRef = r.ref_bpm != null || r.ref_key != null;
+  return {
+    video_id: r.video_id,
+    bpm: r.bpm,
+    key: r.music_key,
+    key_name: r.key_name,
+    beat_offset: r.beat_offset,
+    duration: r.duration,
+    version: r.version,
+    // Where bpm/key came from: our detector on decoded audio, or a public database's answer.
+    source: measured ? "measured" : "reference",
+    // The public database's answer, kept beside a measurement rather than overwritten by it.
+    reference: hasRef ? { bpm: r.ref_bpm ?? null, key: r.ref_key ?? null, source: r.ref_source ?? null } : null,
+    isrc: id?.isrc ?? null,
+    mbid: id?.mbid ?? null,
+  };
 }
 
 /** How many rows carry the SHAPE of the old third-party lane but not its label.

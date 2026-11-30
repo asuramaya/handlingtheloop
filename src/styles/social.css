@@ -3054,3 +3054,1546 @@ span.profile-handle:hover {
   font-size: 19px;
   line-height: 1;
 }
+
+/* ================= SESSION: fixed top · tabbed body · fixed foot (operator, 2026-11-11) ========
+   "An eye sore… hard to understand at first glance… make a footer/header section for static
+   elements and make room/chat 2 different tabs." The panel is three bands now: the TOP never
+   scrolls (title + status, the one action, anyone waiting, the tabs), the BODY is the chosen tab
+   and the only scroller, and the FOOT is this device (its switches and Leave). */
+.panel.social-screen {
+  gap: 0;
+  padding-bottom: 0;
+}
+.session-top {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.session-top > .settings-head {
+  justify-content: flex-start;
+  gap: 10px;
+  margin-bottom: 0;
+}
+.session-top > .settings-head .room-eye {
+  margin-left: auto;
+}
+/* The one-word status beside the title: what this session IS, readable before anything else. */
+.session-status {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.session-status.accent {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.session-status.live {
+  color: #fff;
+  border-color: #c8506a;
+  background: #c8506a;
+}
+/* A one-line explanation with its action at the end (idle / knocking), in place of a whole card. */
+.session-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.session-line .info-wrap {
+  margin-left: 4px;
+}
+.hero-golive.small {
+  align-self: auto;
+  flex: none;
+  padding: 7px 14px;
+  font-size: 12.5px;
+}
+.room-hero {
+  margin-bottom: 0;
+  padding: 10px 12px;
+}
+.room-hero .hero-row .hero-listeners {
+  margin-left: auto;
+}
+.hero-gate {
+  font-size: 12px;
+}
+/* WAITING ON YOU, compact rows in the fixed top. */
+.session-waiting {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.session-wait-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.session-wait-who {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.social-screen .hw-btn.small.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #08111a;
+  font-weight: 800;
+}
+.session-tabs {
+  margin: 2px 0 0;
+}
+.settings-tab .tab-count {
+  margin-left: 6px;
+  color: var(--muted);
+  font-weight: 600;
+}
+/* BODY */
+.session-body {
+  padding-top: 12px;
+  padding-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.session-invite {
+  margin-top: 2px;
+}
+/* The Chat tab: the log takes the height and scrolls itself; the composer sits on the floor. */
+.session-body.chat {
+  overflow: hidden;
+}
+.chat-panel.fill {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+.chat-panel.fill .chat-log {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+.chat-panel.fill .chat-head:not(:has(button, .chat-mode-badge)) {
+  display: none;
+}
+.chat-panel.fill .chat-head {
+  font-size: 11px;
+}
+.chat-head-label {
+  color: var(--muted);
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+.chat-panel.fill .chat-input {
+  padding: 9px 12px;
+}
+.chat-panel.fill .chat-send {
+  padding: 9px 16px;
+}
+.session-body.chat > .req-list {
+  flex: 0 1 auto;
+  max-height: 38%;
+  overflow-y: auto;
+}
+.session-empty {
+  margin: auto 0;
+  text-align: center;
+}
+.session-error {
+  flex: 0 0 auto;
+  margin: 0 0 8px;
+}
+/* Roster rows: chips instead of an emoji sentence. */
+.social-card-role {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.room-chip {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+.room-chip.on {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.room-chip.clock.on {
+  border-color: color-mix(in srgb, #6bdc9e 45%, var(--line));
+  background: color-mix(in srgb, #6bdc9e 12%, transparent);
+}
+.room-chip.stage.on {
+  border-color: #c8506a;
+  background: color-mix(in srgb, #c8506a 16%, transparent);
+}
+/* FOOT: this device. */
+.session-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 -18px;
+  padding: 10px 18px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--panel-2);
+}
+.session-foot-who {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.session-foot-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.room-tog.labeled {
+  width: auto;
+  height: 30px;
+  padding: 0 10px;
+  display: inline-flex;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+/* The names eye: a real button in the title row (it was a 13 px glyph at 60 % that read as
+   nothing at all on the dark panel). */
+.session-top > .settings-head .room-eye {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 14px;
+  opacity: 0.85;
+}
+.session-top > .settings-head .room-eye:hover,
+.session-top > .settings-head .room-eye.on {
+  opacity: 1;
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+}
+
+/* Session v2 (operator, 2026-11-11): controls live on each device's row, the footer is Invite +
+   Leave, and the invite is a card that rises from the footer. No left-edge accent on the rows. */
+.session-foot {
+  position: relative;
+}
+.session-foot .hw-btn.small.on {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.session-invite-card {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(100% + 8px);
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: var(--panel-2);
+  box-shadow: 0 -12px 34px rgba(0, 0, 0, 0.5);
+  animation: panel-in 0.14s ease-out;
+}
+.session-invite-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.session-invite-x {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.session-invite-x:hover {
+  color: var(--text);
+}
+.session-invite-body {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.session-invite-body.making {
+  justify-content: center;
+  padding: 18px 0;
+}
+.session-invite-body .room-invite-qr {
+  flex: none;
+}
+.session-invite-side {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.session-invite-side .room-invite-link {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+.session-invite-acts {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+@media (max-width: 480px) {
+  .session-invite-body {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .session-invite-body .room-invite-qr {
+    align-self: center;
+  }
+}
+.session-sub-head {
+  margin: 4px 0 2px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+/* Invite card v3 (operator, 2026-11-11: "a bit of an eyesore… the wide version looks atrocious"):
+   a compact card anchored over the Invite button at every width, QR on top, and the link field
+   carrying its own copy (and, on phones, share) glyph. No title, no separate Copy button. */
+.session-invite-card {
+  left: 12px;
+  right: auto;
+  width: min(252px, calc(100% - 24px));
+  align-items: center;
+  gap: 12px;
+  padding: 16px 14px 14px;
+}
+.session-invite-card .session-invite-x {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 24px;
+  height: 24px;
+  font-size: 11px;
+}
+.session-invite-card .room-invite-qr {
+  margin-top: 6px;
+}
+.session-invite-field {
+  width: 100%;
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  overflow: hidden;
+}
+.session-invite-url {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 8px 10px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font: 11.5px/1.2 ui-monospace, monospace;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.session-invite-url:hover {
+  color: var(--text);
+}
+.session-invite-glyph {
+  flex: none;
+  width: 34px;
+  border: none;
+  border-left: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+  cursor: pointer;
+}
+.session-invite-glyph:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+.session-invite-glyph.done {
+  color: #6bdc9e;
+}
+.session-invite-making {
+  padding: 22px 0 8px;
+}
+
+/* Device rows v3: one pill per fact (decks, sound), a button where you may change it. Wide, the
+   pills sit at the right; narrow, they drop under the name. */
+.social-roster {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.social-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+}
+.social-card-ico {
+  font-size: 22px;
+  align-self: center;
+}
+.social-card-top {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.social-card-name {
+  font-size: 14px;
+}
+.social-card-meta {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.room-badge {
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.room-badge.clock {
+  color: #ffd27a;
+  background: color-mix(in srgb, #ffc04d 14%, transparent);
+  border: 1px solid color-mix(in srgb, #ffc04d 38%, transparent);
+}
+.room-badge.stage {
+  color: #ffb3c1;
+  background: color-mix(in srgb, #c8506a 18%, transparent);
+  border: 1px solid #c8506a;
+}
+.social-card-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.peer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.peer-pill > span[aria-hidden] {
+  filter: grayscale(1) opacity(0.55);
+  font-size: 13px;
+}
+.peer-pill.on {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.peer-pill.on > span[aria-hidden] {
+  filter: none;
+}
+button.peer-pill {
+  cursor: pointer;
+}
+button.peer-pill:hover {
+  border-color: color-mix(in srgb, var(--accent) 70%, var(--line));
+  color: var(--text);
+}
+/* A plain pill (a fact you cannot change from here): no frame, so it never reads as a button. */
+.peer-pill.static {
+  border-color: transparent;
+  background: transparent;
+  padding: 0 4px;
+}
+.peer-pill.static.on {
+  background: transparent;
+  border-color: transparent;
+}
+.peer-pill.kick {
+  width: 30px;
+  padding: 0;
+  justify-content: center;
+  color: #e0617a;
+}
+.peer-pill.kick:hover {
+  border-color: #e0617a;
+  color: #fff;
+  background: color-mix(in srgb, #e0617a 30%, transparent);
+}
+/* NARROW: the pills stay to the RIGHT of the name as one column, Sound over Decks (operator,
+   2026-11-11: wrapping them under the tags made every row too tall). */
+@container (max-width: 460px) {
+  .social-card {
+    column-gap: 10px;
+    padding: 10px 12px;
+  }
+  .social-card-pills {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+  /* Sound (the 2nd pill) above Decks; Floor / remove after them. */
+  .social-card-pills > :nth-child(2) {
+    order: -1;
+  }
+  .social-card-pills .peer-pill {
+    height: 26px;
+    padding: 0 10px;
+    font-size: 11.5px;
+  }
+  .social-card-pills .peer-pill.static {
+    padding: 0 4px;
+  }
+  .social-card-pills .peer-pill.kick {
+    width: auto;
+    align-self: flex-end;
+    padding: 0 8px;
+  }
+}
+
+/* Status label at the top right (it took the names eye's place; the eye moved to the footer). */
+.session-top > .settings-head .session-status {
+  margin-left: auto;
+}
+.session-foot-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.session-names {
+  color: var(--muted);
+}
+/* Chat tab: the mode controls sit under the composer, quiet and unlabelled. */
+.chat-panel.fill > .chat-head {
+  justify-content: flex-start;
+  margin-top: -2px;
+}
+.chat-panel.fill > .chat-head .chat-slow-sel {
+  flex-wrap: wrap;
+}
+
+/* Session settings (a view of the panel, opened by the footer's gear). */
+.session-gear {
+  width: 34px;
+  padding-left: 0;
+  padding-right: 0;
+  font-size: 15px;
+}
+.session-gear.on {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.session-settings-head {
+  padding: 2px 0 8px;
+  border-bottom: 1px solid var(--line);
+}
+.session-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* ── v6 (operator, 2026-11-11) ─────────────────────────────────────────────────────────────── */
+/* The gear sits in the middle of the title row, between "Session" and the status label. */
+.session-top > .settings-head .session-gear {
+  margin-left: auto;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+  cursor: pointer;
+}
+.session-top > .settings-head .session-gear:hover,
+.session-top > .settings-head .session-gear.on {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+/* Relationship colour: the tag by the name and a tinted disc behind the device icon. */
+.social-card {
+  --rel: #8fb8ff;
+}
+.social-card.rel-you {
+  --rel: #5fd4ff;
+}
+.social-card.rel-host {
+  --rel: #6bdc9e;
+}
+.social-card.rel-friend {
+  --rel: #ff7ab6;
+}
+.social-card.rel-crowd {
+  --rel: #ffae5c;
+}
+.social-card .social-card-ico {
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  font-size: 19px;
+  background: color-mix(in srgb, var(--rel) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rel) 45%, transparent);
+}
+.rel-tag {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--rel);
+  background: color-mix(in srgb, var(--rel) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--rel) 40%, transparent);
+}
+/* Remove sits in its own slim column at the row's edge: never a third stacked pill. */
+.social-card.has-kick {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+}
+.social-card-kick {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid transparent;
+  background: transparent;
+  color: color-mix(in srgb, #e0617a 75%, var(--muted));
+  font-size: 11px;
+  cursor: pointer;
+  align-self: center;
+}
+.social-card-kick:hover {
+  color: #fff;
+  border-color: #e0617a;
+  background: color-mix(in srgb, #e0617a 30%, transparent);
+}
+
+/* Empty chat: a centred, friendly prompt. */
+.chat-panel.fill .chat-log:has(.chat-empty) {
+  justify-content: center;
+}
+.chat-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+  padding: 24px 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.chat-empty b {
+  color: var(--text);
+  font-size: 14px;
+}
+.chat-empty-bubble {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 48px;
+  margin-bottom: 6px;
+  border-radius: 18px 18px 18px 6px;
+  background: color-mix(in srgb, var(--accent) 16%, var(--panel-2));
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  font-size: 22px;
+}
+
+/* Invite: a bottom sheet over the panel. Slides up, drag the handle down (or tap the scrim). */
+.session-sheet-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 19;
+  background: rgba(0, 0, 0, 0.45);
+  animation: sheet-fade 0.18s ease-out;
+}
+.session-invite-card {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: auto;
+  z-index: 20;
+  gap: 14px;
+  padding: 4px 22px 24px;
+  border-radius: 18px 18px 0 0;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  border-bottom: none;
+  background: var(--panel-2);
+  box-shadow: 0 -18px 50px rgba(0, 0, 0, 0.55);
+  align-items: center;
+  animation: sheet-up 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: transform 0.18s ease-out;
+}
+.session-sheet-grab {
+  align-self: stretch;
+  display: grid;
+  place-items: center;
+  padding: 10px 0 6px;
+  cursor: grab;
+  touch-action: none;
+}
+.session-sheet-handle {
+  width: 42px;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 30%, transparent);
+}
+.session-invite-card .room-invite-qr {
+  margin-top: 0;
+}
+.session-invite-card .session-invite-field {
+  max-width: 360px;
+}
+.session-invite-card .session-invite-url {
+  padding: 11px 12px;
+  font-size: 12.5px;
+}
+.session-invite-card .session-invite-glyph {
+  width: 44px;
+  font-size: 17px;
+}
+@keyframes sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+@keyframes sheet-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* ── v7 (operator, 2026-11-11) ── */
+/* Settings is a narrow third tab on the Room / Chat strip. */
+.session-tabs .session-tab-gear {
+  flex: 0 0 52px;
+  font-size: 15px;
+}
+/* A guest's row unfolds to show the host's actions (no inline ✕). The name area is the toggle,
+   marked by a small chevron that turns when open. */
+.social-card.can-open .social-card-main {
+  cursor: pointer;
+}
+.social-card.can-open .social-card-name::after {
+  content: "▾";
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 10px;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+.social-card.can-open.open .social-card-name::after {
+  transform: rotate(180deg);
+}
+.social-card-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 10px;
+  margin-top: 2px;
+  border-top: 1px solid var(--line);
+  animation: panel-in 0.14s ease-out;
+}
+
+/* ── v8 (operator, 2026-11-11) ───────────────────────────────────────────────────────────────── */
+/* No halo behind the device icon; the ROW carries the relationship colour (fill + border),
+   stronger when it is opened. */
+.social-card .social-card-ico {
+  width: auto;
+  height: auto;
+  background: none;
+  box-shadow: none;
+  font-size: 20px;
+}
+.social-card,
+.social-card.self {
+  background: color-mix(in srgb, var(--rel) 7%, var(--panel-2));
+  border: 1px solid color-mix(in srgb, var(--rel) 32%, var(--line));
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.social-card.open {
+  background: color-mix(in srgb, var(--rel) 15%, var(--panel-2));
+  border-color: color-mix(in srgb, var(--rel) 70%, var(--line));
+}
+.social-card.can-open .social-card-name::after {
+  content: none;
+}
+/* Sections: this device first, then you / host / friends / guests / crowd under small labels. */
+.social-roster-group {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.social-roster-group + .social-roster-group {
+  margin-top: 6px;
+}
+.social-roster-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.social-roster-sep {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.social-roster-sep::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+/* WIDE (default): pills and the remove ✕ inline; the narrow glance and drop-down are hidden. */
+.social-card-glance,
+.social-card-drop {
+  display: none;
+}
+.social-card.has-kick {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+}
+.social-card.can-open .social-card-main {
+  cursor: default;
+}
+/* NARROW: a glance of the state while folded; tap the row for Sound / Decks / Remove. */
+@container (max-width: 460px) {
+  .social-card,
+  .social-card.has-kick {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .social-card .social-card-pills,
+  .social-card .social-card-kick {
+    display: none;
+  }
+  .social-card-glance {
+    display: flex;
+    gap: 8px;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .social-card-glance > span {
+    filter: grayscale(1) opacity(0.35);
+  }
+  .social-card-glance > span.on {
+    filter: none;
+  }
+  .social-card.can-open .social-card-main {
+    cursor: pointer;
+  }
+  .social-card-drop {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-top: 10px;
+    border-top: 1px solid color-mix(in srgb, var(--rel) 30%, var(--line));
+    animation: panel-in 0.14s ease-out;
+  }
+  .social-card-drop .peer-pill.kick {
+    width: auto;
+    margin-left: auto;
+    padding: 0 12px;
+  }
+}
+/* Empty chat: just the wave, no bubble. */
+.chat-empty-wave {
+  font-size: 34px;
+  line-height: 1;
+  margin-bottom: 8px;
+}
+
+/* The relationship colour must beat the older `.social-card.in` / `.self` accents. */
+.social-roster .social-card,
+.social-roster .social-card.in,
+.social-roster .social-card.self {
+  background: color-mix(in srgb, var(--rel) 7%, var(--panel-2));
+  border-color: color-mix(in srgb, var(--rel) 32%, var(--line));
+}
+.social-roster .social-card.open {
+  background: color-mix(in srgb, var(--rel) 15%, var(--panel-2));
+  border-color: color-mix(in srgb, var(--rel) 70%, var(--line));
+}
+
+/* ── v9 (operator, 2026-11-11): one click for options on every width ── */
+.social-roster .social-card,
+.social-roster .social-card.has-kick {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.social-roster .social-card .social-card-pills,
+.social-roster .social-card .social-card-kick,
+.social-roster .social-card .social-card-glance {
+  display: none;
+}
+.social-roster .social-card.can-open .social-card-main {
+  cursor: pointer;
+}
+.social-roster .social-card.can-open:not(.open):hover {
+  border-color: color-mix(in srgb, var(--rel) 55%, var(--line));
+}
+.social-roster .social-card-drop {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--rel) 30%, var(--line));
+  animation: panel-in 0.14s ease-out;
+}
+.social-card-drop-main {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.social-roster .social-card-drop .peer-pill.kick {
+  width: auto;
+  margin-left: auto;
+  padding: 0 12px;
+  border-color: color-mix(in srgb, #e0617a 45%, var(--line));
+}
+
+/* v10 (operator, 2026-11-11): name, tags and the meta line side by side on one line (wrapping
+   only when the row is too narrow), and the meta text brighter. */
+.social-roster .social-card-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 2px;
+}
+.social-roster .social-card-meta {
+  margin-top: 0;
+  font-size: 12px;
+  color: color-mix(in srgb, var(--text) 72%, transparent);
+}
+
+/* v11 (operator, 2026-11-11): you green, guest yellow, friend purple (host takes the blue so it
+   never reads as you); the timekeeper badge is green; the invite QR copies the link on click. */
+.social-card {
+  --rel: #ffd25a;
+}
+.social-card.rel-you {
+  --rel: #6bdc9e;
+}
+.social-card.rel-host {
+  --rel: #5fd4ff;
+}
+.social-card.rel-friend {
+  --rel: #b48cff;
+}
+.social-card.rel-crowd {
+  --rel: #ffae5c;
+}
+.room-badge.clock {
+  color: #6bdc9e;
+  background: color-mix(in srgb, #6bdc9e 14%, transparent);
+  border: 1px solid color-mix(in srgb, #6bdc9e 40%, transparent);
+}
+.session-qr-copy {
+  position: relative;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: copy;
+  border-radius: 9px;
+}
+.session-qr-copy:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.session-qr-copy:active .room-invite-qr {
+  transform: scale(0.98);
+}
+.session-qr-copied {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: color-mix(in srgb, #000 55%, transparent);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  animation: panel-in 0.14s ease-out;
+}
+
+/* ================= PEOPLE: the Session panel's shape (operator, 2026-11-11) =====================
+   Fixed top (title, your avatar, one tab strip Live | People | Activity | ⚙), the body as the
+   only scroller, a contextual foot. Every list is the Session roster's row (PersonCardRow). */
+.panel.people-screen {
+  gap: 0;
+  padding-bottom: 0;
+  overflow: hidden;
+  position: relative;
+}
+.people-screen .session-top > .settings-head {
+  justify-content: space-between;
+  min-height: 34px;
+}
+.people-screen .hw-btn.small.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #08111a;
+  font-weight: 800;
+}
+.people-screen .hw-btn.small.live {
+  background: #c8506a;
+  border-color: #c8506a;
+  color: #fff;
+  font-weight: 800;
+}
+.people-me {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  border: 2px solid color-mix(in srgb, #6bdc9e 55%, var(--line));
+  background: color-mix(in srgb, #6bdc9e 16%, var(--panel-2));
+  color: var(--text);
+  font-weight: 800;
+  font-size: 14px;
+  cursor: pointer;
+}
+.people-me img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.people-me.on,
+.people-me:hover {
+  border-color: #6bdc9e;
+}
+.people-body {
+  padding-top: 12px;
+  padding-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.people-body > .discover-section,
+.people-body .discover-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+}
+.people-body .discover-filter {
+  margin: 0;
+}
+.people-body .discover-query {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 13px;
+}
+.people-body .discover-more {
+  align-self: center;
+}
+.social-roster-sep.needs {
+  color: var(--accent);
+}
+
+/* The row's avatar takes the device icon's disc. */
+.person-card .person-card-ava {
+  position: relative;
+  overflow: visible;
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--text);
+}
+.person-card .person-card-ava img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+.person-card .presence-dot {
+  border-color: var(--panel-2);
+}
+.social-card.rel-following {
+  --rel: #5fd4ff;
+}
+.social-card.rel-follower {
+  --rel: #ffae5c;
+}
+.social-card.rel-other {
+  --rel: #8a93a3;
+}
+.social-roster .social-card-drop-side {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.social-roster .social-card-drop .peer-pill {
+  width: auto;
+  padding: 0 12px;
+}
+.person-card.unread .social-card-name::after {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+}
+.room-badge.why {
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+.room-badge.why.fresh {
+  color: #ffd25a;
+  border-color: color-mix(in srgb, #ffd25a 40%, transparent);
+}
+
+/* Empty states: a centred glyph, a headline, a line, and at most one action. */
+.people-empty {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 40px 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+.people-empty > b {
+  color: var(--text);
+  font-size: 15px;
+}
+.people-empty-glyph {
+  font-size: 34px;
+  line-height: 1;
+  margin-bottom: 6px;
+}
+.people-empty .hw-btn {
+  margin-top: 10px;
+}
+
+/* The ⚙ tab: Session settings' cards; the danger card is tinted. */
+.people-screen .session-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.people-danger {
+  border-color: color-mix(in srgb, #e0617a 40%, var(--line));
+}
+.people-screen .profile-conns {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* People rows, second pass: a disc behind the avatar letter, bright actions in the open strip,
+   and the Activity roll-up as a card. */
+.person-card .person-card-ava {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--rel) 18%, var(--panel-2));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rel) 45%, transparent);
+}
+.person-card .presence-dot {
+  bottom: -1px;
+  right: -1px;
+}
+.social-roster .person-card .social-card-drop .peer-pill:not(.static) {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--rel) 40%, var(--line));
+  background: color-mix(in srgb, var(--rel) 10%, transparent);
+  cursor: pointer;
+}
+.social-roster .person-card .social-card-drop .peer-pill.on:not(.static) {
+  border-color: var(--rel);
+  background: color-mix(in srgb, var(--rel) 26%, transparent);
+}
+.social-roster .person-card .social-card-drop .peer-pill:not(.static):hover {
+  border-color: var(--rel);
+}
+.social-roster > .notif-rollup {
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--panel-2);
+  padding: 0;
+}
+.social-roster > .notif-rollup > .notif-rollup-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 12px;
+  background: none;
+  border: 0;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.social-roster > .notif-rollup > .notif-rollup-head .notif-text {
+  flex: 1 1 auto;
+}
+.social-roster > .notif-rollup > .notif-list.nested {
+  list-style: none;
+  margin: 0;
+  padding: 0 8px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* People rows, third pass (operator, 2026-11-12): the row opens the person; its one or two quick
+   actions are small pills at the right edge instead of a folded-out strip. */
+.social-roster .social-card.person-card {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.person-card-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.person-card-acts .peer-pill {
+  width: auto;
+  height: 28px;
+  padding: 0 11px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.person-card-acts .peer-pill:not(.static) {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--rel) 40%, var(--line));
+  background: color-mix(in srgb, var(--rel) 10%, transparent);
+  cursor: pointer;
+}
+.person-card-acts .peer-pill.on:not(.static) {
+  border-color: var(--rel);
+  background: color-mix(in srgb, var(--rel) 26%, transparent);
+}
+.person-card-acts .peer-pill:not(.static):hover {
+  border-color: var(--rel);
+}
+.social-roster .person-card.can-open:hover {
+  border-color: color-mix(in srgb, var(--rel) 55%, var(--line));
+}
+
+/* Busiest / Newest: a real switch. */
+.seg-group.discover-sort {
+  gap: 0;
+  align-self: stretch;
+}
+.seg-group.discover-sort > .hw-btn.small {
+  height: auto;
+  min-height: 32px;
+  padding: 0 12px;
+}
+.people-body .discover-filter {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+/* A profile's counts are tabs over its section (Top songs | Followers | Following). */
+.profile-count-btn.on {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-underline-offset: 4px;
+}
+.profile-section-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.profile-section-tabs .link-btn {
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+
+/* ================= PROFILE: one compact hero, one tab row (operator, 2026-11-12) =================
+   The hero is a card in the relationship colour: avatar, name + tag, @handle · since, bio, and on
+   the right whatever acts on the person (Listen / Knock, Follow, Block). It wraps the right column
+   under the text when narrow. Under it, Songs | Sets | Followers | Following, each with its count. */
+.pp-hero {
+  --rel: #8a93a3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 14px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--rel) 40%, var(--line));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--rel) 9%, var(--panel-2));
+}
+.pp-hero.rel-you {
+  --rel: #6bdc9e;
+}
+.pp-hero.rel-friend {
+  --rel: #b48cff;
+}
+.pp-hero.rel-following {
+  --rel: #5fd4ff;
+}
+.pp-hero.rel-follower {
+  --rel: #ffae5c;
+}
+.pp-hero .pp-avatar {
+  width: 60px;
+  height: 60px;
+  border: 2px solid color-mix(in srgb, var(--rel) 60%, var(--line));
+  font-size: 22px;
+}
+.pp-hero .pp-avatar.fallback {
+  background: color-mix(in srgb, var(--rel) 20%, var(--panel-2));
+}
+.pp-id {
+  flex: 1 1 180px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pp-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--text);
+}
+.pp-name .rel-tag {
+  color: var(--rel);
+}
+.pp-sub {
+  font-size: 12.5px;
+  color: color-mix(in srgb, var(--text) 62%, transparent);
+}
+.pp-bio {
+  margin-top: 3px;
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.4;
+}
+.pp-aside {
+  flex: 0 1 auto;
+  margin-left: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+.pp-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.pp-aside .listen-live-btn,
+.pp-aside .jam-knock-btn,
+.pp-aside .profile-live-badge {
+  width: auto;
+  margin: 0;
+  padding: 8px 14px;
+  font-size: 13px;
+}
+.pp-aside .follow-btn,
+.pp-aside .block-btn {
+  margin: 0;
+}
+.pp-tabs {
+  margin-top: 4px;
+}
+.profile-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Songs: the row language, with a rank and the cover. Plays only when they differ. */
+.pp-songs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.social-roster .social-card.song-card {
+  display: grid;
+  grid-template-columns: 22px 42px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px 7px 8px;
+}
+.song-card .social-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.song-card .social-card-name,
+.song-card .social-card-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.song-card.can-open .social-card-main {
+  cursor: pointer;
+}
+.song-card.can-open:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.pp-rank {
+  text-align: right;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.pp-thumb {
+  width: 42px;
+  height: 42px;
+  border-radius: 6px;
+  object-fit: cover;
+  background: var(--panel);
+}
+.pp-plays {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.pp-plays.top {
+  color: var(--accent);
+}
+
+/* Song rows are neutral (no relationship) and read left to right. */
+.social-roster .social-card.song-card {
+  --rel: #8a93a3;
+  border-color: var(--line);
+  background: var(--panel-2);
+}
+.song-card .social-card-main {
+  align-items: flex-start;
+  text-align: left;
+}
+
+.song-card .social-card-name,
+.song-card .social-card-meta {
+  display: block;
+  max-width: 100%;
+}
+
+/* The profile's hero + tabs stick to the top of the dock's scroller; only the list scrolls. The
+   negative top cancels the body's 12px top padding so nothing peeks out above it, and the solid
+   panel background keeps the rows sliding under it from showing through. */
+.pp-head {
+  position: sticky;
+  top: -12px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: -12px;
+  padding-top: 12px;
+  padding-bottom: 4px;
+  background: var(--panel);
+}
+.pp-head .pp-tabs {
+  margin-top: 0;
+}

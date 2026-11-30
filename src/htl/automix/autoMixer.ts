@@ -349,6 +349,9 @@ export class AutoMixer {
   // A double drop planned while armed (the incoming is already decoded on the idle deck): the
   // videoId it was planned for, and the cue points — taken at preload only if still the next track.
   private dd: { videoId: string; mixOut: number; mixIn: number } | null = null;
+  /** The exit tickArmed chose for the next track at its planned length: `key` = "<videoId>:<requested
+   *  bars>", `bars` = the length after fitting it to the track's sections. Preload keeps that exit. */
+  private exitPlan: { key: string; bars: number } | null = null;
   private ddChecked = "";
   private ddDropped = false;
   private incPending = false; // unmatched pair: the incoming starts at the cut, not at mix start
@@ -365,6 +368,13 @@ export class AutoMixer {
   // trim we set last track" from "the user reached over and moved it", so AUTO tunes a channel
   // exactly once per track and never fights a hand on the knob. Cleared on disable.
   private trimSet = new Map<DeckId, number>();
+  // The level this AUTO run stages every track to. The track already playing when AUTO is pressed
+  // sets it (its loudness × its trim), so pressing AUTO never moves what you are hearing; the
+  // fixed GAIN_REF_RMS is only the fallback when nothing is playing (operator, 2026-11-25: "when i
+  // press auto the trim gets cut and the volume goes down" — a loud master playing at −11 dB RMS
+  // was cut to the −17 dB reference on the spot).
+  private gainRef = GAIN_REF_RMS;
+  private gainRefFrom: DeckId | null = null; // the deck that will set gainRef once it has decoded
   // ── control state ──
   private ticking = false; // tick() is NOT re-entrant: the 150 ms interval never overlaps a slow tick
   private held = false; // Hold toggle — see AutoMixStatus.held
@@ -372,6 +382,7 @@ export class AutoMixer {
   private kickoffPlay = false; // set by enable(): the AUTO press may start a loaded, stopped deck ONCE
   private landUntil = 0; // ms (deps.now) — the post-settle landing; 0 = none
   private stemHold = false; // cueing is holding at the mix point for stems (status only)
+  private stemWaitDone = false; // the stem wait for this cue has ended: never hold again, start on the bar
   private planResolved = false;
   // THE IDLE DECK'S TRACK — may AUTO overwrite it? Holds, per deck, the videoId AUTO is free to
   // replace: a track AUTO loaded itself, or one that has already been the live track. Anything
@@ -408,7 +419,9 @@ export class AutoMixer {
     // never force-starts a deck again; it waits (waitReason "press-play").
     this.kickoffPlay = !this.liveId;
     this.phase = this.liveId ? "armed" : "idle";
-    if (this.liveId) this.stageGain(this.liveId); // level the deck we're inheriting
+    this.gainRef = GAIN_REF_RMS;
+    this.gainRefFrom = this.liveId;
+    if (this.liveId) this.stageGain(this.liveId); // adopt the deck we're inheriting as the level
     this.emit(true);
   }
 
@@ -530,6 +543,7 @@ export class AutoMixer {
     // start onto the same deck while the first was still landing.
     this.forced = false;
     this.stemHold = false;
+    this.stemWaitDone = false;
     this.planResolved = false;
     this.mixStarted = false;
     this.mixElapsed = 0;
@@ -583,9 +597,19 @@ export class AutoMixer {
       this.trimSet.delete(id); // a hand on the knob outranks us, permanently
       return;
     }
-    if (owned == null && Math.abs(d.trim - 1) > 1e-3) return; // pre-existing manual trim
     const loud = d.loudness;
-    const t = gainTrim(loud);
+    if (this.gainRefFrom != null && this.gainRefFrom !== this.liveId) this.gainRefFrom = null; // it left before decoding: fall back
+    if (this.gainRefFrom != null) {
+      // The inherited deck has not set the level yet. Until it does, stage nothing: a track
+      // levelled to the fallback would sit at the wrong level once the real one is known.
+      if (id !== this.gainRefFrom || !(loud > 0)) return;
+      this.gainRef = loud * d.trim; // what is audible now, manual trim included
+      this.gainRefFrom = null;
+      event("automix.gainRef", { deck: id, rms: Math.round(this.gainRef * 1000) / 1000 });
+      return; // it IS the reference: nothing to correct and nothing to own
+    }
+    if (owned == null && Math.abs(d.trim - 1) > 1e-3) return; // pre-existing manual trim
+    const t = gainTrim(loud, this.gainRef);
     if (owned == null && t === 1) return; // nothing to correct and nothing to own
     d.setTrim(t);
     this.trimSet.set(id, t);
@@ -639,7 +663,7 @@ export class AutoMixer {
       mixProgress: mixing ? this.mixProgress() : null,
       liveDuration: live && live.duration > 0 ? live.duration : null,
       nextOnDeck: this.nextOnDeck(),
-      planLabel: this.plan ? transitionLabel(this.plan) : null,
+      planLabel: this.plan ? transitionLabel(this.planResolved ? this.plan : this.previewResolved() ?? this.plan) : null,
       planResolved: this.planResolved,
       manual: this.phase === "manual",
       forced: this.forced,
@@ -658,7 +682,7 @@ export class AutoMixer {
     if (this.phase !== "armed" && this.phase !== "preload" && this.phase !== "cueing") return null;
     const live = this.deps.engine.deck(this.liveId);
     // Track seconds ÷ tempo = seconds you will actually wait (at +8 % a 60 s gap is 55.6 s).
-    return Math.max(0, (this.mixOutTime - live.position()) / (live.rate > 0 ? live.rate : 1));
+    return Math.max(0, (this.exitPoint(live) - live.position()) / (live.rate > 0 ? live.rate : 1));
   }
 
   // The next track, once it is actually sitting on the idle deck.
@@ -783,10 +807,37 @@ export class AutoMixer {
 
   // Shorten the planned blend to what the track has left after `exitAt` (same rule Mix now always
   // used): a 24-bar blend that starts 10 bars before the end runs the outgoing into silence.
+  /** The transition for this pair, before it is fitted to the track: the planner's choice, cut to 4
+   *  bars when the tempos cannot lock, raised to 32 when both will have stems, banded by tempo. One
+   *  function, so the exit chosen while armed and the plan made at preload ask for the same length. */
+  private planFor(live: Deck, inc: Deck, idle: DeckId, next: TrackMeta): TransitionPlan {
+    let plan = pickTransition(deckDescriptor(live, this.deps.queue.getCurrent()), deckDescriptor(inc, next));
+    const bpm = live.effectiveBpm ?? live.beatgrid?.bpm ?? 0;
+    if (!tempoLockable(bpm, inc.beatgrid?.bpm)) {
+      // Too far apart to beat-match: a 4-bar gesture with one cut (see faderX / cutPoint).
+      plan = { ...plan, bars: 4, bassSwapBar: 0 };
+    }
+    // A PAIR THAT WILL GET STEMS gets the room a mashup needs (mashup.ts): four phrases, so 32
+    // bars, or 16 where the track cannot give that much (the section fitting shortens it).
+    // The incoming's stems may still be separating; pending counts, since the mix waits for them.
+    if (tempoLockable(bpm, inc.beatgrid?.bpm) && live.hasStems && (inc.hasStems || !!this.deps.stemsPending?.(idle)) && plan.bars < 32) {
+      plan = { ...plan, bars: 32, bassSwapBar: phraseSwapBar(32) };
+    }
+    const banded = bandBars(bpm, plan.bars);
+    if (banded !== plan.bars) plan = { ...plan, bars: banded, bassSwapBar: plan.bassSwapBar ? phraseSwapBar(banded) : 0 };
+    return plan;
+  }
+
   private fitBlendToRoom(live: Deck, exitAt: number): void {
     if (!this.plan) return;
     const bpm = live.effectiveBpm ?? live.beatgrid?.bpm ?? 0;
-    const room = (live.duration || 0) - END_GUARD - exitAt;
+    // Room to the MUSICAL end, not the file's (2026-11-24, from the transition map): measured against
+    // the file, a blend fitted into a dead tail held the fader at the halfway point over silence and
+    // then cut. lastSound is trusted where it lands in the back half, as everywhere else here.
+    const grid = live.beatgrid;
+    const dur = live.duration || 0;
+    const musicalEnd = grid?.lastSound && grid.lastSound > dur * 0.5 ? grid.lastSound : dur - END_GUARD;
+    const room = musicalEnd - exitAt;
     if (room > 0 && this.barsSeconds > room && bpm > 0) {
       const bars = phraseBars(Math.max(2, room / barsToSeconds(1, bpm)));
       if (bars < this.plan.bars) {
@@ -927,6 +978,10 @@ export class AutoMixer {
         if (!this.landed(next.videoId, this.deps.deckTrack(target)?.videoId === next.videoId)) return; // didn't land → drop + try a different track
       }
       this.claimable[target] = next.videoId;
+      // ★ A CUE ON THIS DECK IS NOT A MIX ANY MORE (2026-11-24, from the transition map). The outgoing
+      // ran out while the next track sat cued — its bass killed, its tempo locked for a blend that will
+      // not happen — and it played the whole song like that. Undo the cue before it is heard.
+      if (this.cuedIdle === target) this.abandonCue();
       this.stageGain(target); // level it BEFORE it is audible
       this.deps.engine.deck(target).play();
       const sign = target === "A" ? -1 : 1;
@@ -1063,9 +1118,40 @@ export class AutoMixer {
     // warm throws away. Fire-and-forget every armed tick — warmStems latches on its own (one
     // speculative job at a time, skipped entirely if the deck path already claimed the track).
     this.warmAhead();
-    if (this.mixOutTime == null) {
-      this.barsSeconds = barsToSeconds(12, live.effectiveBpm ?? live.beatgrid?.bpm ?? 0);
-      this.mixOutTime = this.computeMixOut(live, this.barsSeconds, live.position() + CUE_LEAD_S);
+    // ★ PLAN THE LENGTH, THEN THE EXIT (2026-11-24, from the transition map: "the best pairs get the
+    // shortest mixes"). The exit used to be chosen for a fixed 12 bars and the real plan made only at
+    // preload, a lead before that exit; a 32-bar plan then no longer fit ahead of the playhead and fell
+    // back to ~8 bars. Once the next track sits on the idle deck (ensurePreload, early in the track),
+    // its plan is known: the exit is chosen for THAT length, and preload keeps it (see exitPlan).
+    {
+      const bpmNow = live.effectiveBpm ?? live.beatgrid?.bpm ?? 0;
+      const idle = other(this.liveId!);
+      const pre = this.preloadedId === idle ? this.preloadedTrack : null;
+      const inc = this.deps.engine.deck(idle);
+      const want = pre?.videoId && inc.beatgrid ? this.planFor(live, inc, idle, pre).bars : 12;
+      const key = `${pre?.videoId ?? ""}:${want}`;
+      const ddOwns = !!this.dd && this.dd.videoId === pre?.videoId;
+      // A plan that changes late never moves an exit that is already due: inside the lead (the blend
+      // plus the cue lead) preload is about to fire, or has, and re-planning would push it 8 s out.
+      const due = this.mixOutTime != null && this.mixOutTime - live.position() <= this.barsSeconds + CUE_LEAD_S + 8;
+      const free = !this.forced && !ddOwns && !live.loop?.active && !due;
+      if (this.mixOutTime == null || (free && this.exitPlan?.key !== key)) {
+        const notBefore = live.position() + CUE_LEAD_S;
+        let bars = want;
+        this.barsSeconds = barsToSeconds(bars, bpmNow);
+        let exit = this.computeMixOut(live, this.barsSeconds, notBefore);
+        const sec = this.sectionsOf(live);
+        if (sec && pre?.videoId) {
+          const fitted = blendBarsFor(sec, exit, bpmNow, bars);
+          if (fitted !== bars) {
+            bars = fitted;
+            this.barsSeconds = barsToSeconds(bars, bpmNow);
+            exit = this.computeMixOut(live, this.barsSeconds, notBefore);
+          }
+        }
+        this.mixOutTime = exit;
+        this.exitPlan = pre?.videoId ? { key, bars } : null;
+      }
     }
     this.maybePlanDoubleDrop(live);
     // ★ CLEAR THE GPU BEFORE THE MIX, NOT AT IT. The quiet window only stops NEW separations; one
@@ -1083,7 +1169,9 @@ export class AutoMixer {
     }
     if (this.held) return; // Hold: keep the mix point on screen, never start toward it
     const lead = this.barsSeconds + 8;
-    if (live.position() >= (this.mixOutTime ?? Infinity) - lead) this.phase = "preload";
+    // From the REAL exit: a loop short of the planned one never lets the playhead get within `lead`
+    // of it (operator, 2026-11-10: still "3 2 1" forever — the earlier fix only covered cueing).
+    if (live.position() >= this.exitPoint(live) - lead) this.phase = "preload";
   }
 
   // THE DOUBLE DROP IS DECIDED WHILE WE WAIT. It moves the mix point EARLIER (eight bars before the
@@ -1216,22 +1304,9 @@ export class AutoMixer {
       this.nextTrack = next;
       const live = this.deps.engine.deck(this.liveId);
       const inc = this.deps.engine.deck(idle);
-      this.plan = pickTransition(deckDescriptor(live, this.deps.queue.getCurrent()), deckDescriptor(inc, next));
+      this.plan = this.planFor(live, inc, idle, next);
       const bpm = live.effectiveBpm ?? live.beatgrid?.bpm ?? 0;
-      if (!tempoLockable(bpm, inc.beatgrid?.bpm)) {
-        // Too far apart to beat-match: a 4-bar gesture with one cut (see faderX / cutPoint).
-        this.plan = { ...this.plan, bars: 4, bassSwapBar: 0 };
-      }
-      // A PAIR THAT WILL GET STEMS gets the room a mashup needs (mashup.ts): four phrases, so 32
-      // bars, or 16 where the track cannot give that much (the section fitting below shortens it).
-      // The incoming's stems may still be separating; pending counts, since the mix waits for them.
-      if (tempoLockable(bpm, inc.beatgrid?.bpm) && live.hasStems && (inc.hasStems || !!this.deps.stemsPending?.(idle)) && this.plan.bars < 32) {
-        this.plan = { ...this.plan, bars: 32, bassSwapBar: phraseSwapBar(32) };
-      }
-      {
-        const banded = bandBars(bpm, this.plan.bars);
-        if (banded !== this.plan.bars) this.plan = { ...this.plan, bars: banded, bassSwapBar: this.plan.bassSwapBar ? phraseSwapBar(banded) : 0 };
-      }
+      const requestedBars = this.plan.bars;
       // FIT THE BLEND TO THE SECTION. The planner asks for a length based on how compatible the
       // pair is; the track decides whether it has that much to give. A 24-bar blend that starts
       // 12 bars before the outro ends straddles the seam and sounds like a mistake, so the
@@ -1265,16 +1340,26 @@ export class AutoMixer {
         this.mixOutTime = live.position();
       } else {
         const here = live.position() + 0.5; // the load may have taken a while: never an exit behind us
-        if (liveSections) {
-          const provisional = this.computeMixOut(live, this.barsSeconds, here);
-          const fitted = blendBarsFor(liveSections, provisional, bpm, this.plan.bars);
-          if (fitted !== this.plan.bars) {
-            this.plan = { ...this.plan, bars: fitted, bassSwapBar: this.plan.bassSwapBar ? phraseSwapBar(fitted) : 0 };
-            this.barsSeconds = barsToSeconds(fitted, bpm);
+        const planned = this.exitPlan;
+        if (planned && planned.key === `${next.videoId}:${requestedBars}` && this.mixOutTime != null && this.mixOutTime >= here) {
+          // ★ THE EXIT WAS ALREADY CHOSEN FOR THIS LENGTH (tickArmed, planned once the next track was
+          // preloaded). Re-choosing it from here, a lead before it, is what squeezed a 32-bar plan into
+          // 8: from this close, a 32-bar exit no longer fits ahead of the playhead.
+          if (planned.bars !== this.plan.bars) this.plan = { ...this.plan, bars: planned.bars, bassSwapBar: this.plan.bassSwapBar ? phraseSwapBar(planned.bars) : 0 };
+          this.barsSeconds = barsToSeconds(this.plan.bars, bpm);
+          this.fitBlendToRoom(live, this.mixOutTime);
+        } else {
+          if (liveSections) {
+            const provisional = this.computeMixOut(live, this.barsSeconds, here);
+            const fitted = blendBarsFor(liveSections, provisional, bpm, this.plan.bars);
+            if (fitted !== this.plan.bars) {
+              this.plan = { ...this.plan, bars: fitted, bassSwapBar: this.plan.bassSwapBar ? phraseSwapBar(fitted) : 0 };
+              this.barsSeconds = barsToSeconds(fitted, bpm);
+            }
           }
+          this.mixOutTime = this.computeMixOut(live, this.barsSeconds, here);
+          this.fitBlendToRoom(live, this.mixOutTime);
         }
-        this.mixOutTime = this.computeMixOut(live, this.barsSeconds, here);
-        this.fitBlendToRoom(live, this.mixOutTime);
       }
       const mixIn = this.computeMixIn(inc, this.barsSeconds);
       inc.seek(mixIn);
@@ -1333,15 +1418,73 @@ export class AutoMixer {
     // A hand on the outgoing platter (or a pause) holds the mix: starting the incoming under a
     // scratch is not a transition. It goes the moment the deck is playing again.
     if (!live.playing) return;
+    const exitAt = this.exitPoint(live);
+    const pos = live.position();
     if (this.mixOutTime != null) {
-      const until = (this.mixOutTime - live.position()) / Math.max(0.25, live.rate || 1);
+      const until = (exitAt - pos) / Math.max(0.25, live.rate || 1);
       if (until <= FINE_AHEAD_S && until > -0.5) this.startFine();
     }
-    if (live.position() >= (this.mixOutTime ?? Infinity) - 0.004) {
+    // A wrap of a loop whose end IS the exit (exitAt above): the playhead jumped back from just
+    // short of it, which is the exit passing between two ticks.
+    const prev = this.lastCuePos;
+    this.lastCuePos = pos;
+    // From the loop's second half to its first: a wrap, not a hand seek within the loop.
+    const L = live.loop;
+    const mid = L ? (L.start + L.end) / 2 : 0;
+    // ★ THE SAME LOOP ON BOTH SAMPLES (operator, 2026-11-14: "a textbook race condition"). Closing a
+    // loop by hand (OUT) jumps the playhead back to IN, which from here looked exactly like the loop
+    // coming round at the exit: the mix started at once, seconds early, its mix point moved to
+    // wherever IN was, and the deck went on looping under a transition counting bars it would never
+    // reach. Measured in the app: OUT pressed at 252.3 s in a loop from 250.3 s, the mix started at
+    // 250.6 s against a planned exit of 254.4 s. A wrap is only a wrap when the loop that wrapped was
+    // already there, unchanged, on the previous sample.
+    const loopKey = L?.active ? `${L.start.toFixed(3)}:${L.end.toFixed(3)}` : null;
+    const prevLoop = this.lastCueLoop;
+    this.lastCueLoop = loopKey;
+    // "The exit is this loop's end" — NOT "the exit differs from mixOutTime": the plan can land its
+    // mix point exactly on the loop's end (a bar line), and then the loop still wraps before it.
+    const loopExit = !!L?.active && Math.abs(exitAt - L.end) < 0.005;
+    const wrappedAtExit = loopExit && prev != null && prevLoop === loopKey && prev >= mid && pos < mid;
+    if (pos >= exitAt - (loopExit ? 0.03 : 0.004) || wrappedAtExit) {
+      this.lastCuePos = null;
+      this.lastCueLoop = null;
+      if (loopExit) {
+        // Leaving through the loop's end: the deck plays on out of it (a looping deck has no exit to
+        // mix out of), and the mix point becomes where it left, so every bar line the transition
+        // waits for (barPos counts from mixOutTime) lies ahead of the playhead instead of beyond a
+        // loop it would never leave.
+        try {
+          live.exitLoop();
+        } catch {
+          /* deck reloaded under us */
+        }
+        this.mixOutTime = wrappedAtExit ? live.position() : exitAt;
+      }
       // Reached mix-out: prefer a stem swap. If the incoming deck is still separating its
       // stems, hold a moment (bounded) rather than drop to an EQ blend.
-      this.stemHold = this.shouldHoldForStems(live, idle);
-      if (this.stemHold) return;
+      const holding = !this.stemWaitDone && this.shouldHoldForStems(live, idle);
+      if (holding) {
+        this.stemHold = true;
+        return;
+      }
+      if (this.stemHold) {
+        // ★ THE WAIT ENDED: START ON THE NEXT BAR LINE, NOT HERE (2026-11-24, from the transition map).
+        // The stems landed (or the wait ran out) somewhere inside a bar, and the mix began right there:
+        // every bar-timed move (the bass swap, the cut, the mashup's phrases) counted from the old
+        // exit, seconds behind, so they all fell off the bar. The mix point moves to the next downbeat
+        // and the cue waits for it; the wait does not start again.
+        this.stemHold = false;
+        this.stemWaitDone = true;
+        const grid = live.beatgrid;
+        const at = live.position();
+        if (grid) {
+          const next = nearestDownbeat(grid, at, at + 0.02);
+          if (next > at + 0.02) {
+            this.mixOutTime = next;
+            return;
+          }
+        }
+      }
       try {
         this.startMix();
       } catch (err) {
@@ -1355,6 +1498,23 @@ export class AutoMixer {
       this.holdLoop = this.liveId;
     }
   }
+
+  // ★ WHERE THE OUTGOING ACTUALLY LEAVES (operator, 2026-11-10: a looping outgoing deck "never
+  // transitions … the loop rewinds the countdown … 3. 2. 1. 3. 2. 1"). The trigger waited for the
+  // playhead to reach mixOutTime, and a loop that ends at or before it (the loop-extend's own 4-beat
+  // hold, which closes one bar before the exit and so ends right ON it, or the DJ's loop) wraps the
+  // playhead back first, every pass, forever. While the deck is looping inside a loop that cannot
+  // reach the planned exit, the loop's END is the exit: the mix starts as the loop comes round.
+  private exitPoint(live: Deck): number {
+    const m = this.mixOutTime;
+    if (m == null) return Infinity;
+    const L = live.loop;
+    if (!L?.active || !(L.end > L.start) || L.end > m + 0.004) return m;
+    const pos = live.position();
+    return pos >= L.start - 0.05 && pos <= L.end + 0.05 ? L.end : m;
+  }
+  private lastCuePos: number | null = null; // the cueing tick's last playhead, to see a loop wrap
+  private lastCueLoop: string | null = null; // …and the loop it was in (a wrap needs the SAME loop)
 
   // Within one bar of the planned exit — the point where a loop-extend has to close, since a loop
   // taken later would start mid-phrase.
@@ -1400,6 +1560,22 @@ export class AutoMixer {
     const end = grid?.lastSound && grid.lastSound > live.duration * 0.5 ? grid.lastSound : live.duration;
     if (end && live.position() > end - this.barsSeconds - 1) return false; // protect the tail
     return true;
+  }
+
+  /** ★ THE LABEL NAMES WHAT WILL PLAY (2026-11-24, from the transition map). The plan made at preload
+   *  is the planner's first guess; the gesture is only chosen at startMix, from what the decks can do,
+   *  the last move and the energy step. While cued, the queue showed the guess, so an unlocked pair
+   *  read "Blend" and then played an echo out. This runs the same choice, read-only, so the label is
+   *  the move startMix would pick right now. */
+  private previewResolved(): TransitionPlan | null {
+    if (!this.plan || !this.liveId || this.phase !== "cueing") return null;
+    const idle = other(this.liveId);
+    const caps = this.capabilities(this.liveId, idle);
+    const style =
+      this.plan.style === "doubleDrop" && caps.lock && caps.grid
+        ? "doubleDrop"
+        : resolveStyle({ ...this.plan, style: this.plan.style === "doubleDrop" ? "blend" : this.plan.style }, caps, this.lastStyle, { shape: this.styleShape(idle) });
+    return { ...this.plan, style };
   }
 
   // What the decks can actually do RIGHT NOW. The planner works from track metadata; these are
@@ -1646,8 +1822,12 @@ export class AutoMixer {
       // UPGRADE only BEFORE the bass swap starts. After it the low end is already part-way across
       // on the EQ path and switching would jump it; before it, both paths agree the incoming has no
       // bass yet, so the change is inaudible.
+      // …and only inside the mashup's FIRST phrase (2026-11-24, from the transition map). The stem
+      // arrangement runs in four phrases; joining it in the second or later jumps straight to where
+      // the outgoing's melody has already been taken down — gone in one tick, where on the EQ path it
+      // was still playing. In the first phrase only the incoming's drums are moving, from nothing.
       const swapStart = this.plan.bassSwapBar / Math.max(1, this.plan.bars);
-      if (p >= swapStart) return;
+      if (p >= Math.min(swapStart, 0.25)) return;
       live.setEqLow(0);
       live.setEqHigh(0);
       live.setFilter(0);
@@ -1768,6 +1948,15 @@ export class AutoMixer {
     // …and how the incoming ARRIVES, which is now a separate decision from how the outgoing leaves.
     this.plan.entry = caps.lock ? resolveEntry(style, caps, shape) : "open"; // a cut lands whole
     this.unlocked = !caps.lock;
+    // ★ AN UNLOCKED INCOMING STARTS ON A HIT (2026-11-24, from the transition map). It only starts at
+    // the cut, so the cue chosen for a long blend — its quietest phrase, timed to rise under the
+    // outgoing — opened every echo out, wash out or cut into a lull. Like the tempo bridge, it lands
+    // on its body section, the part the track is built around.
+    if (!caps.lock && style !== "tempoBridge" && inc.beatgrid) {
+      const s = this.sectionsOf(inc);
+      const body = s ? firstBodySection(s) : null;
+      if (body != null && s) inc.seek(nearestDownbeat(inc.beatgrid, s.starts[body]));
+    }
     if (style === "tempoBridge") this.beginBridge(live, inc);
     // The acapella hold, when the harmony actually permits it. keyKnown is the load-bearing half:
     // pickTransition reports keyMatch:true for an UNKNOWN pair too (a neutral guess), and holding
@@ -2242,7 +2431,22 @@ export class AutoMixer {
   private atBar(live: Deck, k: number, p: number): boolean {
     const pos = this.barPos(live, k);
     if (pos == null || !this.plan) return p >= k / Math.max(1, this.plan?.bars ?? 1);
-    return live.position() >= pos - 0.004;
+    return this.mixPlayhead(live) >= pos - 0.004;
+  }
+
+  /** Where the outgoing is in the TRANSITION, in its own track time.
+   *
+   *  ★ A LOOPING OUTGOING NEVER REACHES ITS BAR LINES (operator, 2026-11-14: "the timer reset after a
+   *  transition has begun breaks when it loops"). The bass swap, the cut, the freezes and the drop
+   *  all wait for the playhead to pass a bar line counted from the mix point; a deck looping through
+   *  the mix (the DJ's own loop, or the mashup's 4-bar hold) wraps back before them on every pass,
+   *  so they never came and the blend ran out its clock with half its moves undone. While the deck
+   *  loops, the bars are counted in its elapsed playing time since the mix began (mixElapsed is
+   *  already track time: real time × rate, only while playing), which is the same bar count the
+   *  tempo bridge has always used for its own loop. Unlooped, the playhead stays the reference. */
+  private mixPlayhead(live: Deck): number {
+    if (live.loop?.active && this.mixOutTime != null && this.phase === "mixing") return this.mixOutTime + this.mixElapsed;
+    return live.position();
   }
 
   // THE OUTGOING VOCAL MUST NOT RUN OUT UNDER THE MASHUP. From the swap on, all that is left of
@@ -2281,7 +2485,7 @@ export class AutoMixer {
       return clamp((p - swapStart) / Math.max(0.001, 1 / Math.max(1, this.plan.bars * 4)), 0, 1);
     }
     const beat = beatTimeOffset(g, start + 0.01, 1) - start;
-    return clamp((live.position() - start) / Math.max(0.05, beat), 0, 1);
+    return clamp((this.mixPlayhead(live) - start) / Math.max(0.05, beat), 0, 1);
   }
 
   /** The bar lines this transition does something exact on. */
@@ -2305,7 +2509,7 @@ export class AutoMixer {
   private updateFine(live: Deck): void {
     const rate = Math.max(0.25, live.effectiveRate || live.rate || 1);
     const g = live.beatgrid;
-    const now = live.position();
+    const now = this.mixPlayhead(live);
     let near = false;
     const looped = this.plan?.style === "tempoBridge";
     const barTrack = this.plan ? this.barsSeconds / Math.max(1, this.plan.bars) : 0;
@@ -2701,8 +2905,13 @@ export function entryRamp(
     // ★ THE OPPOSITE. A long swell with the low end arriving late, so the incoming grows into the
     // room instead of turning up in it — for a wind-down, where a clean arrival would sound like
     // the set restarting.
+    // ★ ITS BASS FOLLOWS THE SWAP (2026-11-24, from the transition map). It opened linearly from 45 %
+    // to the end while the outgoing's bass left at the swap bar, mid-blend: from there on the room had
+    // the bass of neither track (the incoming was ~−21 dB at p = .55, −12 dB at .75), so the back half
+    // of every such blend sounded thin. The swell stays; the low end hands over on the swap, exactly
+    // mirroring the outgoing's, so one track owns the bass at every moment.
     case "riseIn":
-      return { filter: lerp(-0.9, 0, p), eqLow: lerp(EQ_KILL, 0, clamp((p - 0.45) / 0.55, 0, 1)) };
+      return { filter: lerp(-0.9, 0, p), eqLow: bassSwapDb(s).in };
     default:
       return { filter: null, eqLow: 0 }; // "open" — just arrive
   }

@@ -150,7 +150,11 @@ export async function identifyTrack(videoId: string, fingerprint: string | null,
 /** The shared community pool: tracks already cached in R2 (loadable instantly, no resolve). */
 export async function fetchCommunity(limit = 60, signal?: AbortSignal): Promise<TrackMeta[]> {
   const { tracks } = await getJson<{ tracks: TrackMeta[] }>(`/api/community?limit=${limit}`, signal);
-  return tracks;
+  // ★ A 200 THAT IS NOT THE ANSWER (an HTML fallback page, an interstitial) parses as {} in getJson,
+  // and `tracks` came back undefined. The Library's refresh after every deck load (useCommunityPool)
+  // mapped it inside a state updater, and a throw there took the whole app down 8 s after a LOAD
+  // (measured, libresumelab against `vite preview`, where /api answers with index.html).
+  return Array.isArray(tracks) ? tracks : [];
 }
 
 // Analysis is deterministic (same BPM/key/grid every time), so contribute each track at most

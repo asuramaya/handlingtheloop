@@ -5,7 +5,7 @@ import { fetchFeaturesByIsrcRows } from "../media/api";
 import { analysisState, lookupAnalysis } from "../media/analysisStatus";
 import { d1EnrichTargets, isrcEnrichTargets, patchPool } from "./poolEnrich";
 import { smartSortChain, songCore } from "./mixability";
-import { type Candidate, isEligible, sameSong, pickBest, radioSeeds, targetEnergy } from "./selector";
+import { type Candidate, isEligible, sameSong, pickBest, preferVersions, radioSeeds, targetEnergy } from "./selector";
 import type { EnergyArc, MixMode, QueueItem, QueueSource, RadioContext } from "./types";
 import { trace } from "../debug/trace";
 
@@ -52,6 +52,10 @@ export interface MixQueue {
   /** Returns true when `t` was waiting in the list (it is taken out of it) — the caller then knows
    *  the set moved ALONG the suggestions rather than away from them, and keeps the rest. */
   setCurrent: (t: TrackMeta | null) => boolean | void;
+  /** Fill the CURRENT track's blank title / artist / cover / duration (same song only). The live
+   *  track is copied off the deck once, when it changes; a deck that learns its name later must
+   *  not leave the NOW card showing the bare id. */
+  fillCurrent?: (t: TrackMeta) => void;
   getCurrent: () => TrackMeta | null;
   advance: () => QueueItem | null;
   peekNext: () => QueueItem | null;
@@ -212,7 +216,9 @@ export function useMixQueue(): MixQueue {
     const patch = (t: TrackMeta): TrackMeta => {
       const a = ana[t.videoId];
       if (!a) return t;
-      return { ...t, bpm: t.bpm ?? a.bpm, key: t.key ?? a.key, energy: t.energy ?? a.energy ?? null };
+      // `||`, not `??`: a key of "" is no key, and it used to survive the patch (the table shows "" as —
+      // too, but the table's row comes from the library, which had the key).
+      return { ...t, bpm: t.bpm || a.bpm, key: t.key || a.key, energy: t.energy ?? a.energy ?? null };
     };
     write((cur) => cur.map(patch));
     setCurrentState((c) => (c ? patch(c) : c));
@@ -288,9 +294,27 @@ export function useMixQueue(): MixQueue {
       write((cur) => (cur.some((x) => sameSong(x, t)) ? cur.filter((x) => !sameSong(x, t)) : cur));
     }
     setCurrentState(t);
+    // ★ THE PLAYING TRACK GETS ITS KEY TOO (operator, 2026-11-24: "some songs have missing key indicator
+    // but it shows up on playlist"). Only QUEUED rows were ever looked up, so a track loaded straight
+    // from the library or a deck kept whatever its snapshot carried, and NOW showed — for a key the
+    // server had all along. The transition preview reads the same object, so it planned without a key.
+    if (t && (!t.bpm || !t.key)) void enrichAnalysis([t.videoId]);
     return queued;
   }, []);
 
+  const fillCurrent = useCallback((t: TrackMeta) => {
+    setCurrentState((c) => {
+      if (!c || c.videoId !== t.videoId) return c;
+      const next = {
+        ...c,
+        title: c.title?.trim() ? c.title : t.title,
+        artist: c.artist?.trim() ? c.artist : t.artist,
+        thumbnail: c.thumbnail || t.thumbnail || null,
+        duration: c.duration || t.duration,
+      };
+      return next.title === c.title && next.artist === c.artist && next.thumbnail === c.thumbnail && next.duration === c.duration ? c : next;
+    });
+  }, []);
   const getCurrent = useCallback((): TrackMeta | null => currentRef.current, []);
   const isFilling = useCallback((): boolean => filling.current, []);
 
@@ -428,8 +452,11 @@ export function useMixQueue(): MixQueue {
         cores: new Set<string>(
           [...items, currentRef.current, ctx.anchor].filter((t): t is TrackMeta => !!t).map((t) => songCore(t.title)),
         ),
+        // …and no song from the queue, the decks or the recent history under ANOTHER upload.
+        songs: [...items, ...(currentRef.current ? [currentRef.current] : []), ...history.current],
       };
-      const eligible = poolRef.current.filter((c) => isEligible(c.track, bans));
+      // One candidate per recording, the uncensored / album-audio version (selector.preferVersions).
+      const eligible = preferVersions(poolRef.current.filter((c) => isEligible(c.track, bans)));
       if (!eligible.length) break;
 
       // Everything that will play between now and the slot being filled, nearest first.
@@ -541,8 +568,8 @@ export function useMixQueue(): MixQueue {
         t.videoId === videoId
           ? {
               ...t,
-              bpm: t.bpm ?? a.bpm ?? null,
-              key: t.key ?? a.key ?? null,
+              bpm: t.bpm || a.bpm || null,
+              key: t.key || a.key || null,
               isrc: t.isrc ?? a.isrc ?? null,
               energy: t.energy ?? a.energy ?? null,
             }
@@ -678,6 +705,7 @@ export function useMixQueue(): MixQueue {
     setAugment,
     loadTracks,
     setCurrent,
+    fillCurrent,
     getCurrent,
     advance,
     peekNext,

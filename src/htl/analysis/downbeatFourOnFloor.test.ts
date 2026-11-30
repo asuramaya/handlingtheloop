@@ -85,6 +85,8 @@ describe("four-on-the-floor grids", () => {
     // The kick's energy is all below ~110 Hz, where an onset envelope is slowest to rise. Its
     // beater click is the only fast transient it has, so what the tracker is really comparing is
     // that click against the hat. The margin is about 2:1 and nothing more.
+    // (v5, 2026-11-18, moved such grids by low-band energy and on real tracks that flipped correct
+    // grids instead: scripts/synclab/earlab. Taken out in v6; this is again a recorded limit.)
     const rows: string[] = ["", "  grid offset from the kicks, in BEATS (0 = on the kicks, 0.46 = the offbeat)", "", "  kick click   hat 0     .05     .10     .20     .30"];
     const table: number[][] = [];
     for (const click of [0, 0.05, 0.1, 0.2, 0.4]) {
@@ -99,8 +101,9 @@ describe("four-on-the-floor grids", () => {
     // flip is the hat's doing and not the click's.
     for (const row of table) expect(Math.abs(row[0])).toBeLessThan(0.1);
     // A clickless kick — a pure sub, which deep house and dub techno really do use — loses to a hat
-    // at 5% of its amplitude, about 26 dB down. That is the case worth knowing.
-    expect(table[0][1]).toBeGreaterThan(0.3);
+    // at 5% of its amplitude, about 26 dB down. v5 "fixed" this by low-band energy and it flipped
+    // correct REAL grids instead (scripts/synclab/earlab), so it is the case worth knowing again.
+    expect(Math.abs(table[0][1])).toBeGreaterThan(0.3);
     // And a kick with a healthy click holds against a hat four times louder than that.
     expect(Math.abs(table[4][3])).toBeLessThan(0.1);
   }, 240_000);

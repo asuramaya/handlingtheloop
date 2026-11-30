@@ -138,3 +138,26 @@ describe("blendBarsFor — a blend that fills its section, not one that straddle
     expect(blendBarsFor(song(), 100, 0, 16)).toBe(16); // no bpm
   });
 });
+
+// 2026-11-24, from the transition map: "the best pairs get the shortest mixes". The blend runs AFTER
+// the exit, so the music after the exit is what limits it — not the section that just ended.
+describe("blendBarsFor — measured forward from the exit", () => {
+  // 120 bpm → 2 s a bar. An 8-bar hook (84–100) and then a 32-bar outro (100–164) before the end.
+  const hookThenOutro = (): Sections => ({
+    starts: [0, 20, 52, 84, 100],
+    labels: ["A", "B", "C", "C", "D"],
+    firstSound: 0,
+    lastSound: 164,
+    duration: 168,
+  });
+  test("a 32-bar request leaving at the end of an 8-bar hook gets the 32-bar outro", () => {
+    expect(blendBarsFor(hookThenOutro(), 100, 120, 32)).toBe(32);
+  });
+  test("prefers the length that ends on a seam", () => {
+    // Leaving at 52 with sections at 84 and 100: 16 bars ends at 84 exactly; 32 at 116, on no seam.
+    expect(blendBarsFor(hookThenOutro(), 52, 120, 32)).toBe(16);
+  });
+  test("never runs past the musical end", () => {
+    expect(blendBarsFor(hookThenOutro(), 150, 120, 32)).toBeLessThanOrEqual(7);
+  });
+});

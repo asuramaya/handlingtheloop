@@ -1,4 +1,26 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { SHEET_QUERY, useMediaQuery } from "../htl/state/usePhone";
+
+// ★ ON A PHONE, A MENU TAKES OVER ITS SECTION (operator, 2026-11-17: the effects selector "breaks on mobile,
+// the flyover and stacked menu doesn't work, it's too big, so instead it makes more sense for it to take
+// over the entire section"). A caller that passes `cover` (a selector for its section: FxStrip passes its
+// deck's bank) gets, on a phone, a menu laid exactly over that section instead of one hung off the cursor,
+// and every flyout from it laid over the same box, one on top of the next, with a back arrow in its head
+// that closes it. Drill-down, not cascade: there is no room beside a phone's menu for a second one.
+// ★ ON A DESK, THE SAME PAGES IN A POPOVER (operator, 2026-11-17: "make desktop effect menu look and feel
+// more like mobile but as a flyover, makes way more sense"). A covering menu on a desk opens at the cursor
+// as one box of fixed size, and every page drilled into from it (a section, an effect's presets) lands in
+// that same box with the same foot: back, Default, the verbs. No second window hung beside the first.
+const DRILL_W = 240;
+const DRILL_H = 380;
+let drillBox: { left: number; top: number; w: number; h: number } | null = null;
+const coverRect = (sel: string | undefined) => {
+  if (!sel) return null;
+  const el = document.querySelector(sel);
+  const r = el?.getBoundingClientRect();
+  return r && r.width > 0 && r.height > 0 ? r : null;
+};
 
 // ONE MENU, for every surface that opens one at a cursor. The FX preset menu, the chain menu, the
 // add-a-device picker and the SAMPLER pad menu are the same widget with different contents: a head
@@ -19,9 +41,20 @@ export interface MenuAct {
   danger?: boolean;
   onClick: () => void;
 }
-export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, children }: { x: number; y: number; head?: React.ReactNode; acts?: MenuAct[]; onClose: () => void; wide?: boolean; innerRef?: React.Ref<HTMLDivElement>; /** Stacking tier. Omit for a menu opened from the page; 3 for one opened from INSIDE another menu or its flyout — those sit at 41 and 43, so a row menu spawned from them has to clear both or it opens underneath what spawned it. */ layer?: 3 | 4; /** ★ THE CHIN — pinned under the scroll, not carried by it. See MENU_CHIN below. */ chin?: React.ReactNode; children: React.ReactNode }) {
+export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, cover, drill: drillOnDesk, sheet, children }: { x: number; y: number; /** On a phone, a card that slides up from the bottom (the library's menus) instead of a popup at the tap. */ sheet?: boolean; /** On a phone, lay the menu over this section (a selector) — see coverRect. */ cover?: string; /** On a desk, open as the fixed drill-down popover (the effect menus); otherwise a desk keeps the plain menu. */ drill?: boolean; head?: React.ReactNode; acts?: MenuAct[]; onClose: () => void; wide?: boolean; innerRef?: React.Ref<HTMLDivElement>; /** Stacking tier. Omit for a menu opened from the page; 3 for one opened from INSIDE another menu or its flyout — those sit at 41 and 43, so a row menu spawned from them has to clear both or it opens underneath what spawned it. */ layer?: 3 | 4; /** ★ THE CHIN — pinned under the scroll, not carried by it. See MENU_CHIN below. */ chin?: React.ReactNode; children: React.ReactNode }) {
   const box = useRef<HTMLDivElement | null>(null);
-  const [pos, setPos] = useState<{ left: number; top: number; flipped: boolean } | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; flipped: boolean; w?: number; h?: number } | null>(null);
+  const phone = useMediaQuery(SHEET_QUERY);
+  // A phone covers the section; a desk drills in a fixed popover only where the caller asks (drill).
+  const covering = !!cover && (phone || !!drillOnDesk);
+  // ★ ON A PHONE THE LIBRARY'S MENUS ARE A BOTTOM CARD (operator, 2026-11-17: the playlist menu and a track's
+  // tap / long-tap menu "should not take up the whole screen, make them move like a flyover card that
+  // appears from the bottom, like the share session / QR code pattern"). Pinned to the bottom edge, full
+  // width, as tall as its rows (to 70 % of the screen, then the rows scroll), with the share sheet's grab
+  // handle: drag it down, tap it, or tap the dimmed page above to close.
+  const sheeting = phone && !!sheet && !covering;
+  const grab = useRef<{ y: number; dy: number } | null>(null);
+  const [dragY, setDragY] = useState(0);
   // ★ FLIP, THEN CLAMP. A menu opens at the cursor, and a cursor near the right edge of a deck
   // column (or near the bottom of the viewport) puts most of the menu somewhere it cannot be
   // read — the COMP bank ran off the screen with half its presets past the edge. So: measure
@@ -58,12 +91,49 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
     };
   }, []);
 
+  // ★ THE BOTTOM CARD ON AN iPHONE (operator, 2026-11-23: "on iphone with filter on i noticed the load
+  // song menu glitches out and does not fully open"). Two things stood between the card and the bottom
+  // of the screen there, neither of which a desktop Chromium shows:
+  //   · the keyboard. A tap on a row does not blur the library's filter field on iOS, so the keyboard
+  //     stayed up and the card, pinned to the bottom of the LAYOUT viewport, slid in underneath it. The
+  //     card now drops focus as it opens, and until the keyboard is gone it sits on top of whatever the
+  //     visual viewport says is hidden (`--sheet-lift`).
+  //   · the library's own layers (`container-type`, its stacking tier). The card is portalled to <body>,
+  //     as the filter panel already is, so `position: fixed` means the screen and nothing else.
+  const [lift, setLift] = useState(0);
+  useEffect(() => {
+    if (!sheeting) return;
+    const a = document.activeElement as HTMLElement | null;
+    if (a && a !== document.body && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) a.blur();
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const fit = () => setLift(Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)));
+    fit();
+    vv.addEventListener("resize", fit);
+    vv.addEventListener("scroll", fit);
+    return () => {
+      vv.removeEventListener("resize", fit);
+      vv.removeEventListener("scroll", fit);
+    };
+  }, [sheeting]);
+
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
-    const r = el.getBoundingClientRect();
+    if (sheeting) return setPos({ left: 0, top: 0, flipped: false });
+    const sec = covering && phone ? coverRect(cover) : null;
+    if (sec) return setPos({ left: sec.left, top: sec.top, flipped: false, w: sec.width, h: sec.height });
+    // On a desk a row's own menu (layer 3/4) is a page of the open box, not a second card at the cursor.
+    if (covering && !phone && layer && drillBox) return setPos({ left: drillBox.left, top: drillBox.top, flipped: false, w: drillBox.w, h: drillBox.h });
     const vw = window.innerWidth, vh = window.innerHeight;
     const M = 6; // never touch the edge
+    const drill = covering && !phone;
+    const measured = el.getBoundingClientRect();
+    // The popover is as tall as its content needs (operator, 2026-11-17: "menu smaller"), capped: the
+    // body's full scroll height plus everything around it, measured the same whether or not it is sized.
+    const body = el.querySelector<HTMLElement>(".fx-menu-body");
+    const natural = body ? el.offsetHeight - body.clientHeight + body.scrollHeight : measured.height;
+    const r = drill ? { width: Math.min(DRILL_W, vw - 2 * M), height: Math.min(DRILL_H, natural, vh - 2 * M) } : measured;
     let left = x;
     const flipped = x + r.width > vw - M;
     if (flipped) left = x - r.width; // flip to the cursor's left
@@ -71,32 +141,67 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
     let top = y;
     if (y + r.height > vh - M) top = y - r.height; // flip above the cursor
     top = Math.max(M, Math.min(top, vh - r.height - M));
+    if (drill) {
+      // A row's own menu (layer 3/4) opens over a page; it must not move the box the pages land in.
+      if (!layer) drillBox = { left, top, w: r.width, h: r.height };
+      return setPos({ left, top, flipped, w: r.width, h: r.height });
+    }
     setPos({ left, top, flipped });
-  }, [x, y, children]);
-  return (
+  }, [x, y, children, covering, cover, phone, sheeting]);
+  const menu = (
     <>
-      <div className={`fx-menu-backdrop ${layer ? `layer-${layer}` : ""}`} onClick={onClose} onContextMenu={(e) => { e.preventDefault(); onClose(); }} />
+      <div className={`fx-menu-backdrop ${layer ? `layer-${layer}` : ""} ${sheeting ? "fx-sheet-scrim" : ""}`} onClick={onClose} onContextMenu={(e) => { e.preventDefault(); onClose(); }} />
       <div
         ref={(n) => {
           box.current = n;
           if (typeof innerRef === "function") innerRef(n);
           else if (innerRef) (innerRef as React.MutableRefObject<HTMLDivElement | null>).current = n;
         }}
-        className={`fx-palette fx-preset-menu ${wide ? "fx-chain-menu" : ""} ${layer ? `layer-${layer}` : ""} ${pos?.flipped ? "flip-left" : ""}`}
+        className={`fx-palette fx-preset-menu ${wide ? "fx-chain-menu" : ""} ${layer ? `layer-${layer}` : ""} ${pos?.flipped ? "flip-left" : ""} ${covering ? "fx-menu-cover" : ""} ${sheeting ? "fx-menu-sheet" : ""}`}
         role="menu"
         // Hidden for the one frame between mount and measurement — an unplaced menu flashing at
         // the cursor before jumping is the same flicker this is meant to remove.
-        style={pos ? { left: pos.left, top: pos.top } : { left: x, top: y, visibility: "hidden" }}
+        style={
+          sheeting
+            ? { transform: dragY ? `translateY(${dragY}px)` : undefined, bottom: lift || undefined }
+            : pos ? { left: pos.left, top: pos.top, ...(pos.w ? { width: pos.w, height: pos.h } : {}) } : { left: x, top: y, visibility: "hidden" }
+        }
       >
+        {sheeting && (
+          <div
+            className="fx-sheet-grab"
+            role="button"
+            aria-label="Close"
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              grab.current = { y: e.clientY, dy: 0 };
+            }}
+            onPointerMove={(e) => {
+              const g = grab.current;
+              if (!g) return;
+              g.dy = Math.max(0, e.clientY - g.y);
+              setDragY(g.dy);
+            }}
+            onPointerUp={() => {
+              const g = grab.current;
+              grab.current = null;
+              setDragY(0);
+              if (!g || g.dy > 60 || g.dy < 6) onClose(); // a real pull down, or a plain tap on the handle
+            }}
+            onPointerCancel={() => { grab.current = null; setDragY(0); }}
+          >
+            <span className="fx-sheet-handle" />
+          </div>
+        )}
         {/* ★ THE HEAD IS THE VERBS, NOT A CAPTION. "EQ PRESETS" over a list of EQ presets you
             opened by right-clicking EQ restates three things you already knew; "CHAIN 2" names the
             chip you just clicked, which is lit. So the title is optional and mostly absent — the
             glyph row is the head. It survives where it carries something you cannot see anywhere
             else (the flyout names the preset it is previewing). */}
-        {(head || (acts && acts.length > 0)) && (
+        {(head || (!covering && acts && acts.length > 0)) && (
         <div className={`fx-preset-head ${head ? "" : "no-title"}`}>
           {head && <span className="fx-preset-title">{head}</span>}
-          {acts && acts.length > 0 && (
+          {!covering && acts && acts.length > 0 && (
             <span className="fx-menu-acts">
               {acts.map((a) => (
                 <button key={a.glyph + a.title} className={`fx-act ${a.danger ? "danger" : ""}`} title={a.title} aria-label={a.title} role="menuitem" onClick={a.onClick}>
@@ -107,11 +212,41 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
           )}
         </div>
         )}
-        {chin == null ? children : <div className="fx-menu-body">{children}</div>}
-        {chin != null && <div className="fx-menu-chin">{chin}</div>}
+        {covering ? (
+          <>
+            <div className="fx-menu-body">{children}</div>
+            {/* ★ THE FOOT HOLDS THE VERBS (operator, 2026-11-17: "move the top row of 4 buttons to the footer
+                and let the default button take half the space on the left, spread the rest equally"). */}
+            {/* ★ THE FOOT IS ON EVERY PAGE, back arrow first (operator, 2026-11-17: "back arrow and footer strip
+                need to be global"): on the first page back closes the menu, on a drilled page it returns. */}
+            {(
+              <div className="fx-menu-foot">
+                <button className="fx-act fx-menu-back" aria-label="Back" title="Back" onClick={onClose}>
+                  ‹
+                </button>
+                {chin != null && <div className="fx-menu-chin">{chin}</div>}
+                {acts && acts.length > 0 && (
+                  <span className="fx-menu-acts">
+                    {acts.map((a) => (
+                      <button key={a.glyph + a.title} className={`fx-act ${a.danger ? "danger" : ""}`} title={a.title} aria-label={a.title} role="menuitem" onClick={a.onClick}>
+                        {a.glyph}
+                      </button>
+                    ))}
+                  </span>
+                )}
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            {chin == null ? children : <div className="fx-menu-body">{children}</div>}
+            {chin != null && <div className="fx-menu-chin">{chin}</div>}
+          </>
+        )}
       </div>
     </>
   );
+  return sheeting ? createPortal(menu, document.body) : menu;
 }
 
 // ★ THE CHIN. A menu that scrolls carries EVERYTHING away, including the one row that is not part
@@ -136,8 +271,14 @@ export function MenuFly({
   inert,
   layer,
   chin,
+  cover,
+  drill: drillOnDesk,
   children,
 }: {
+  /** On a phone, lay this window over the same section as its menu, with a back arrow (onLeave). */
+  cover?: string;
+  /** On a desk, land in the drill popover's box (the effect menus). */
+  drill?: boolean;
   /** The row that opened it, in viewport coordinates. */
   anchor: { left: number; right: number; top: number; dir?: "left" | "right" };
 
@@ -160,7 +301,9 @@ export function MenuFly({
   children: React.ReactNode;
 }) {
   const box = useRef<HTMLDivElement | null>(null);
-  const [pos, setPos] = useState<{ left: number; top: number; leftward: boolean } | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; leftward: boolean; w?: number; h?: number } | null>(null);
+  const phone = useMediaQuery(SHEET_QUERY);
+  const covering = !!cover && (phone || !!drillOnDesk);
   // Same flip-then-clamp as Menu, for the same reason: a deck column is ~450 px and there are two
   // of them, so the side with room is frequently the LEFT one. ★ The PREFERRED side is the one the
   // parent window went (anchor.dir): a cascade that has turned left keeps fanning left, away from
@@ -168,6 +311,10 @@ export function MenuFly({
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
+    const sec = covering && phone ? coverRect(cover) : null;
+    if (sec) return setPos({ left: sec.left, top: sec.top, leftward: false, w: sec.width, h: sec.height });
+    // On a desk, a covering page lands in the box its menu opened (drillBox).
+    if (covering && !phone && drillBox) return setPos({ left: drillBox.left, top: drillBox.top, leftward: false, w: drillBox.w, h: drillBox.h });
     const r = el.getBoundingClientRect();
     const vw = window.innerWidth, vh = window.innerHeight;
     const M = 6, GAP = 4;
@@ -178,28 +325,46 @@ export function MenuFly({
     left = Math.max(M, Math.min(left, vw - r.width - M));
     const top = Math.max(M, Math.min(anchor.top - 6, vh - r.height - M));
     setPos({ left, top, leftward });
-  }, [anchor.left, anchor.right, anchor.top, anchor.dir, children]);
+  }, [anchor.left, anchor.right, anchor.top, anchor.dir, children, covering, cover, phone]);
   return (
     <div
       ref={box}
-      className={`fx-palette fx-preset-menu fx-menu-fly ${layer ? `layer-${layer}` : ""} ${inert ? "inert" : ""} ${pos?.leftward ? "fly-left" : ""}`}
+      className={`fx-palette fx-preset-menu fx-menu-fly ${layer ? `layer-${layer}` : ""} ${inert ? "inert" : ""} ${pos?.leftward ? "fly-left" : ""} ${covering ? "fx-menu-cover" : ""}`}
       role="menu"
       onMouseEnter={onEnter}
-      onMouseLeave={onLeave}
+      onMouseLeave={covering ? undefined : onLeave}
       style={
         // ★ IT SIZES TO ITS OWN CONTENT. It used to carry `minWidth: <the opening menu's measured
         // width>` so the pair "read as one object at two sizes" — but a window of three short chain
         // names forced to the width of a menu of long ones is not one object, it is one object and
         // a gap. `.fx-preset-menu`'s max-width still caps it, so a long name truncates exactly as
         // it did; what changes is that a short list stops paying for a long one.
-        pos ? { left: pos.left, top: pos.top } : { left: anchor.right + 4, top: anchor.top, visibility: "hidden" }
+        pos ? { left: pos.left, top: pos.top, ...(pos.w ? { width: pos.w, height: pos.h } : {}) } : { left: anchor.right + 4, top: anchor.top, visibility: "hidden" }
       }
     >
       <div className="fx-preset-head">
         <span className="fx-preset-title">{head}</span>
       </div>
-      {chin == null ? children : <div className="fx-menu-body">{children}</div>}
-      {chin != null && <div className="fx-menu-chin">{chin}</div>}
+      {covering ? (
+        <>
+          <div className="fx-menu-body">{children}</div>
+          {/* ★ BACK LIVES IN THE FOOT, left of Default, always in reach (operator, 2026-11-17: "make the back
+              return arrow persistent on the footer too, to the left of default"). */}
+          <div className="fx-menu-foot">
+            {onLeave && (
+              <button className="fx-act fx-menu-back" aria-label="Back" title="Back" onClick={onLeave}>
+                ‹
+              </button>
+            )}
+            {chin != null && <div className="fx-menu-chin">{chin}</div>}
+          </div>
+        </>
+      ) : (
+        <>
+          {chin == null ? children : <div className="fx-menu-body">{children}</div>}
+          {chin != null && <div className="fx-menu-chin">{chin}</div>}
+        </>
+      )}
     </div>
   );
 }

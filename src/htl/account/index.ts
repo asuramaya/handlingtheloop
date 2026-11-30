@@ -626,13 +626,23 @@ export interface MatchRow {
   alternatives: Candidate[];
 }
 
+// A ceiling on every sync request: a provider throttling hard (TIDAL's 429 back-off, page after page)
+// used to leave a re-sync "Re-syncing…" indefinitely. Past this it fails, says so, and frees the queue.
+const SYNC_TIMEOUT_MS = 120_000;
 async function postJson<T>(url: string, body: unknown): Promise<T> {
-  const res = await fetch(url, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(SYNC_TIMEOUT_MS),
+    });
+  } catch (e) {
+    if ((e as Error).name === "TimeoutError") throw new Error("timed out");
+    throw e;
+  }
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((j as { error?: string }).error || `HTTP ${res.status}`);
   return j as T;
@@ -651,19 +661,22 @@ export const syncMatch = (dest: Service, tracks: SourceTrack[], startIndex: numb
     (list succeeds, items 403/404); TIDAL rate-limits (429) a big playlist's paged item
     reads, and 403/404s ones you don't own. Shared by SyncPanel + the Library quick-import. */
 export function friendlySyncError(msg: string): string {
+  // One short line each (operator, 2026-11-26: the old paragraphs were "clumsy").
   if (/\[\/playlists\/.*\/items\]/.test(msg) && /\bspotify (403|404)\b/i.test(msg)) {
-    return "Spotify won't let apps read this playlist's tracks — it's one Spotify owns (Discover Weekly, Daily Mix, an editorial mix…) or one that was only shared with you. In the Spotify app, open it and tap ⋯ → Add to your own library (or duplicate it), then import that copy.";
+    return "Spotify won’t share this playlist with apps. Save your own copy in Spotify and sync that.";
   }
-  if (/premium/i.test(msg) || /\bspotify 403\b/i.test(msg)) {
-    return "Spotify is blocking this right now — its API currently needs the app owner to hold an active Premium subscription (a temporary Spotify limitation that can take a few hours to clear). Try again later, or import to YouTube instead.";
-  }
-  if (/\btidal 429\b/i.test(msg)) {
-    return "TIDAL rate-limited this import (it happens on large playlists) — the import backs off and retries, but a very big one can still trip it. Wait a few seconds and try again.";
+  if (/premium/i.test(msg) || /\bspotify 403\b/i.test(msg)) return "Spotify is refusing requests right now. Try again later.";
+  if (/\btidal 429\b/i.test(msg)) return "TIDAL is rate-limiting. Wait a minute and try again.";
+  if (/userCollections/.test(msg) || /\b401\b|sign in first|not connected|reconnect|invalid_grant/i.test(msg)) {
+    const svc = /tidal/i.test(msg) ? "TIDAL" : /spotify/i.test(msg) ? "Spotify" : /youtube|google/i.test(msg) ? "YouTube" : "";
+    return /sign in first/i.test(msg) ? "You’re signed out. Sign in again." : `${svc ? `${svc} sign-in` : "Sign-in"} expired.`;
   }
   if (/\btidal (403|404)\b/i.test(msg) && /\[\/playlists\//.test(msg)) {
-    return "TIDAL won't let apps read this playlist — it's one you don't own or that isn't shared at the API level. In TIDAL, add it to your own collection (or recreate it), then import that copy.";
+    return "TIDAL won’t share this playlist with apps. Add it to your own collection and sync that.";
   }
-  return msg;
+  if (/timed out/i.test(msg)) return "That took too long. Try again in a moment.";
+  // Anything else: the message without the internal endpoint tail ("[/playlists/…]").
+  return msg.replace(/\s*\[\/[^\]]*\]\s*$/, "");
 }
 
 /** Free-text search of the destination service (manual per-track re-match). */
@@ -684,14 +697,10 @@ export { groupActivity, isActionable, dayKey, dayLabel, ROLLUP_MIN, type Activit
 export { readGraph, writeGraph, clearGraphCache, type GraphPage } from "./peopleCache";
 export {
   INITIAL_PEOPLE_VIEW,
-  PANE_TAB,
+  ME_PAGE,
   paneOf,
   viewForPane,
   type PeopleView,
-  type PeopleTab,
   type PeoplePane,
-  type ExploreFace,
-  type YouFace,
-  type ListenFace,
   type GraphMode,
 } from "./peopleView";

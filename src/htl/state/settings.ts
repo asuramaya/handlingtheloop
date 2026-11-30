@@ -41,6 +41,9 @@ export interface Settings {
   jogWeight: number; // Settings ▸ Platter "Mass": 0 = featherweight/snappy … 1 = heavy flywheel; drag derives from it (platterDrag)
   jogSensitivity: number; // hardware jog SHIFT-SEARCH speed only (0.25..4); scratching is always 1:1 with the platter
   jogBendStrength: number; // MIDI jog pitch-bend push scale (0.25..2, 1 = default)
+  /** Grid lock's quantized jumps (hot cue, CUE, play): "jump" = at once, in phase (rekordbox's
+   *  "jump before reaching the next beat"); "wait" = on the next grid-size boundary. */
+  quantizeMode: "jump" | "wait";
   vinylBrakeTime: number; // 0..1 — Pause's motor spin-down; 0 = instant (there is no separate on/off any more)
   vinylStartTime: number; // 0..1 — Play's motor spin-up; 0 = instant
   backSpinLength: number; // 0..1 — spinback length + strength (Short … Long)
@@ -49,6 +52,9 @@ export interface Settings {
   stemModel: string; // stem-separation backend id (see @htl/stems STEM_MODELS); "off" = Single (plain mix, no stems)
   streamSource: string; // playback source id (see @htl/media STREAM_SOURCES) — credential tier + catalog
   keyHints: boolean; // show the per-button keyboard-shortcut letters (desktop only)
+  /** Grid corrections by hand, per track (videoId → the edit on its analysed grid; audio/gridShift.ts).
+   *  In the synced blob so a correction follows the account; one small record per corrected track. */
+  gridEdits: Record<string, { ms: number; halves: number; bar: number; at: number }>;
   keyBindings: KeyBindings; // the LIVE working keymap overlay (id → primary/secondary code); {} = defaults
   keyProfiles: KeyProfile[]; // saved, shareable keyboard profiles (synced to account, same as midiMaps)
   activeKeyProfileId: string | null; // which saved profile keyBindings was loaded from (null = ad-hoc / default)
@@ -144,12 +150,17 @@ export interface Settings {
   bandFromDeck: boolean; // derive the three band colours as SHADES of the deck's own accent instead of three independent hues
   stemsFollowDeck: boolean; // stem LANES take shades of the deck's accent too, so a whole deck reads as one colour
   waveformDebrick: boolean; // re-expand local contrast on brick-walled (limited) masters so the waveform shows contour
-  markerThickness: number; // px width of the cue/loop/hot-cue + phrase marker bars on the waveform (1–6)
+  markerThickness: number; // px width of the cue/loop/hot-cue + phrase marker bars on the waveform (1–12)
+  playheadWidth: number; // px width of the waveform playhead (1–8)
+  gridWeight: number; // beat grid weight multiplier (0.5–3): line widths, and opacity above 1
+  markerOutline: boolean; // dark edge around markers + playhead so they read over a bright waveform
+  overviewMarkerScale: number; // song overview rail markers: tick, letter, label box and tap target (1–2.5)
+  lanesMeet: boolean; // deck B's header below its waveform (A's caption above its own) so the two waveforms touch
   uiContrast: number; // UI "ink" depth: 0 = soft/grey panel fills, 1 = inky (deep fills + brighter text)
   inheritRoomColor: boolean; // contextual: while in a shared session, take on the HOST's accent (the room "vibe")
   deckArtAccent: boolean; // theme each deck's accent to the LOADED track's album-art palette (opt-in art feature)
   lyricsAuto: boolean; // fetch lyrics automatically (LRCLIB words, timed against the vocal stem when one exists); pooled + shared
-  lyricsModel: string; // lyrics engine: "lrclib" (database words + vocal-stem times) or "youtube" (captions)
+  lyricsModel: "lrclib"; // the lyrics engine: LRCLIB words + vocal-stem times. The only one since 2026-11-19 (YouTube captions removed)
   libraryDock: DockMode; // desktop only: where the Library floats — left/right edge, centered, or a bottom sheet. Mobile always renders full-screen regardless.
   settingsDock: DockMode; // desktop only: where the Settings panel floats. Mobile always renders full-screen regardless.
   peopleDock: DockMode; // desktop only: where the People panel floats. Mobile always renders full-screen regardless.
@@ -303,6 +314,7 @@ export const DEFAULT_SETTINGS: Settings = {
   jogWeight: 0.4,
   jogSensitivity: 1,
   jogBendStrength: 1,
+  quantizeMode: "jump",
   vinylBrakeTime: 0, // instant, as the old default (motor toggle off) was
   vinylStartTime: 0,
   backSpinLength: 0.5,
@@ -311,6 +323,7 @@ export const DEFAULT_SETTINGS: Settings = {
   stemModel: "off", // "Single" (plain mix, no stems) until the user picks a neural engine; DSP split was dropped
   streamSource: "yt-anonymous", // == DEFAULT_SOURCE in @htl/media; hardcoded to keep settings dep-free
   keyHints: true, // per-button key letters on by default (CSS hides them on mobile)
+  gridEdits: {},
   keyBindings: {}, // empty → every action uses its default key (see @htl keybinds)
   keyProfiles: [], // no saved keyboard profiles yet
   activeKeyProfileId: null,
@@ -351,10 +364,15 @@ export const DEFAULT_SETTINGS: Settings = {
   // content the de-brick remap normalises every section to a uniform height band, which reads AS a
   // brick wall — so it's opt-in, for genuinely limited masters that flat-top into a solid block.
   markerThickness: 2, // default marker-bar width (px) — matches the old hard-coded cue/loop bar
+  playheadWidth: 2, // the old hard-coded playhead
+  gridWeight: 1,
+  markerOutline: true, // on: marks over a full-height single-track waveform were hard to see
+  overviewMarkerScale: 1,
+  lanesMeet: true, // the operator's experiment (2026-11-10): on, so it can be seen; off in Settings ▸ Colours ▸ Markers
   uiContrast: DEFAULT_CONTRAST, // inky-but-readable fills by default (deeper than a flat grey)
   inheritRoomColor: true, // catch the host's vibe in a shared session by default
   deckArtAccent: true, // themes the deck accent to the track's artwork; toggle off for a fixed accent
-  lyricsAuto: true, // LRCLIB lyrics primary over YouTube captions
+  lyricsAuto: true, // LRCLIB lyrics, on by default
   // DEFAULT = the lyrics database. It costs nothing — no model, no GPU, no download — and it is
   // simply better than YouTube's captions, so there is no longer any reason for the good path to be
   // opt-in. (A neural vocal stem upgrades these from line-level to word-level; it is not required.)
@@ -456,6 +474,10 @@ export function migrateSettings<T extends Partial<Settings>>(raw: T): T {
   }
   delete s.vinylSpeed;
   delete s.jogDrag;
+  // ONE lyrics engine. "youtube" (captions) was removed (operator, 2026-11-19: "clear them out and
+  // take out youtube lyrics"), and Whisper's "base"/"small"/"turbo" before it. Whatever a stored or
+  // synced blob says, it reads as LRCLIB — here, so the settings-sync merge gets it too.
+  if ("lyricsModel" in s && (s as { lyricsModel?: unknown }).lyricsModel !== "lrclib") s.lyricsModel = "lrclib";
   return s;
 }
 
@@ -465,12 +487,9 @@ export function loadSettings(): Settings {
   // "htdemucs" via getStemModel's legacy map — persist the mapped id so the raw string
   // never resurfaces in debug UIs. Anything else that isn't in the registry (umx*,
   // the fp16 experiment, dead ids) reads as Single.
+  if (s.quantizeMode !== "jump" && s.quantizeMode !== "wait") s.quantizeMode = "jump";
   s.stemModel = getStemModel(s.stemModel).id; // unknown ids fall back to "off" (Single)
-  // Whisper is retired — a pre-removal install can still have "base"/"small"/"turbo" sitting in
-  // local storage. The engine only understands two values now; anything else reads as garbage in
-  // the debug panel (and would silently mean "not youtube" everywhere else), so coerce it back to
-  // the default rather than let a years-old stored string outlive the feature it named.
-  if (s.lyricsModel !== "lrclib" && s.lyricsModel !== "youtube") s.lyricsModel = "lrclib";
+  s.lyricsModel = "lrclib"; // the only engine (see migrateSettings); also covers a missing key
   return s;
 }
 

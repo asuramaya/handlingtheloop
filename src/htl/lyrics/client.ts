@@ -1,9 +1,8 @@
-import { fetchCaptions } from "@htl/media";
 import { identifyTrack } from "@htl/media";
 import { getLyricsLocal, putLyricsLocal, deleteLyricsLocal } from "@htl/persistence";
 import type { Deck } from "@htl/audio";
-import type { LyricsDiag, LyricsLine, LyricsSource, LyricsTranscript } from "./types";
-import { fetchLrcLib, lrcToLines } from "./lrclib";
+import { isLyricsSource, type LyricsDiag, type LyricsLine, type LyricsSource, type LyricsTranscript } from "./types";
+import { fetchLrcLib, lrcToLines, readRow, type LrcResult } from "./lrclib";
 import { planLyrics } from "./convergence";
 import type { LrcReport } from "./lrcAlign";
 
@@ -77,6 +76,9 @@ const LYRICS_VER = 11;
 // on sight. "Something beats nothing" stops being true the moment the something is made up.
 const FIRST_TRUSTWORTHY_VER = 6;
 
+// The provenances the pool may hold: LRCLIB's words, timed by its line clock or by a vocal stem.
+const POOL_MODELS: readonly string[] = ["aligned", "estimated", "lrclib"];
+
 // ---- community pool (D1) — graceful: any failure is a miss, we fall through ----------
 async function poolGet(videoId: string): Promise<LyricsTranscript | null> {
   try {
@@ -88,6 +90,8 @@ async function poolGet(videoId: string): Promise<LyricsTranscript | null> {
     // adopt it, don't let it beat "nothing". (The server drops these too; this is the client half,
     // because an old deployed worker is exactly the thing you cannot patch retroactively.)
     if (t && (t.ver ?? 1) < FIRST_TRUSTWORTHY_VER) return null;
+    // Same for any provenance that is not LRCLIB words (2026-11-19: no YouTube lyrics, anywhere).
+    if (t && !POOL_MODELS.includes(t.model)) return null;
     return t;
   } catch {
     return null;
@@ -174,7 +178,8 @@ function alignOnWorker(
 // miss, which is the worst kind of wrong answer because it sends you looking in the wrong place.
 // A budget must bound ONE thing that can hang, not a sequence of things that are merely slow.
 // The outer ceiling: a HANG guard for the whole lookup, not a race against a slow service.
-// Each request inside fetchLrcLib carries its own 15 s budget (see lrclib.ts).
+// Each LRCLIB request carries its own budget (lrclibQuery.ts); the server's lookup is capped at
+// 30 s, and the browser fallback after a missing route gets what is left.
 const NET_TIMEOUT_MS = 45000;
 async function bounded<T>(fn: (signal: AbortSignal) => Promise<T>, fallback: T, onFail?: () => void): Promise<T> {
   const ctrl = new AbortController();
@@ -196,14 +201,14 @@ const mem = new Map<string, LyricsLine[]>();
 // no LRCLIB line clock (alignPlain's "estimated" — the weakest, no-anchors case) displayed its
 // debug source as the STRONGEST possible one. Real bug, found on "Coax & Botany".
 const memSource = new Map<string, LyricsSource>();
-const SOURCES: readonly LyricsSource[] = ["lrclib", "aligned", "estimated", "pool", "youtube"];
-const asSource = (s: string | undefined): LyricsSource => (SOURCES as readonly string[]).includes(s ?? "") ? (s as LyricsSource) : "pool";
 const inflight = new Map<string, Promise<LyricsLine[] | null>>();
 const gen = new Map<string, number>();
 const genOf = (v: string) => gen.get(v) ?? 0;
 
-export function cacheRemoteLyrics(videoId: string, lines: LyricsLine[], source: LyricsSource): void {
-  if (!videoId || !lines?.length) return;
+/** Keep lyrics a session host streamed. Refuses any source that is not LRCLIB words: an older host
+ *  can still be running the YouTube-captions engine, and those are not lyrics here any more. */
+export function cacheRemoteLyrics(videoId: string, lines: LyricsLine[], source: string): void {
+  if (!videoId || !lines?.length || !isLyricsSource(source)) return;
   mem.set(videoId, lines);
   memSource.set(videoId, source);
   void putLyricsLocal(videoId, { lines, model: source, ver: LYRICS_VER });
@@ -233,7 +238,16 @@ async function cachedLocal(videoId: string): Promise<{ lines: LyricsLine[]; ver:
     void deleteLyricsLocal(videoId).catch(() => {});
     return null;
   }
-  return { lines, ver, source: asSource(rec?.model) };
+  // ★ AND THE SAME FOR YOUTUBE CAPTIONS (operator, 2026-11-19: "clear them out and take out youtube
+  // lyrics"). A device that used the captions engine, or took captions from a session host, has
+  // "youtube" records in IndexedDB at the current version. Any record whose provenance is not one of
+  // ours is deleted on sight, the same self-cleaning as above, and the track resolves from LRCLIB.
+  const model = rec?.model;
+  if (!isLyricsSource(model)) {
+    void deleteLyricsLocal(videoId).catch(() => {});
+    return null;
+  }
+  return { lines, ver, source: model };
 }
 
 // ---- the vocal stem ------------------------------------------------------------------
@@ -243,35 +257,55 @@ const VOCALS_TIMEOUT_MS = 240000;
 // stand on their own), so this is short: take what we have and move on.
 const VOCALS_NO_STEMS_MS = 8000;
 
-interface Waiter {
+export interface Waiter {
   deck: Deck;
   stale: () => boolean;
-  stemsEnabled: boolean;
+  /** Is a vocal stem actually ON ITS WAY for this deck right now (downloading or separating)? */
+  stemsComing: () => boolean;
 }
 const waiters = new Map<string, Set<Waiter>>();
+/** Test seam: register a waiter for a track (resolveLyrics does this itself). */
+export function addVocalsWaiter(videoId: string, w: Waiter): () => void {
+  const set = waiters.get(videoId) ?? new Set<Waiter>();
+  set.add(w);
+  waiters.set(videoId, set);
+  return () => set.delete(w);
+}
 
 /** Poll until some live waiter's deck holds a NEURAL vocal stem FOR THIS TRACK. Asks the DECK for
  *  the PCM (vocalPcm) — never `stemChannel`, which reads a float32 buffer the deck frees on purpose
  *  (that bug meant Whisper waited out a four-minute timeout on a deleted buffer, every single time). */
-function waitForNeuralVocals(videoId: string, onStatus?: (m: string | null) => void): Promise<Float32Array | null> {
+export function waitForNeuralVocals(videoId: string, onStatus?: (m: string | null) => void): Promise<Float32Array | null> {
+  // ★ WAIT ON THE STEM, NOT ON THE SETTING (operator, 2026-11-19, on a phone: "no lyrics waiting for
+  // stems but there were no stems"). This waited whenever the stem SETTING was on. A phone never
+  // separates (it only downloads a set a desktop already shared), so with the setting on and no
+  // shared set it announced "waiting for the vocal stem…" and sat out the full four-minute timeout
+  // for a stem that was never coming. Now it asks the deck's stem work itself, every tick: it waits
+  // while a stem is actually downloading or separating, and gives up a few seconds after nothing is.
   return new Promise((resolve) => {
     const t0 = Date.now();
+    let lastComing = t0;
     let announced = false;
     const tick = async () => {
       const live = [...(waiters.get(videoId) ?? [])].filter((w) => !w.stale());
-      if (!live.length) return resolve(null);
+      if (!live.length) return done(null);
       for (const w of live) {
         const pcm = await w.deck.vocalPcm(videoId).catch(() => null);
-        if (pcm && pcm.length > 16000) return resolve(pcm);
+        if (pcm && pcm.length > 16000) return done(pcm);
       }
-      const separating = live.some((w) => w.stemsEnabled);
-      if (!announced && separating) {
-        announced = true;
-        onStatus?.("lyrics — waiting for the vocal stem…");
+      const now = Date.now();
+      const coming = live.some((w) => w.stemsComing());
+      if (coming) lastComing = now;
+      if (coming !== announced) {
+        announced = coming;
+        onStatus?.(coming ? "lyrics — waiting for the vocal stem…" : null);
       }
-      const limit = separating ? VOCALS_TIMEOUT_MS : VOCALS_NO_STEMS_MS;
-      if (Date.now() - t0 > limit) return resolve(null);
+      if (now - t0 > VOCALS_TIMEOUT_MS || (!coming && now - lastComing > VOCALS_NO_STEMS_MS)) return done(null);
       setTimeout(() => void tick(), 1200);
+    };
+    const done = (v: Float32Array | null) => {
+      if (announced) onStatus?.(null);
+      resolve(v);
     };
     void tick();
   });
@@ -293,6 +327,62 @@ async function canonicalName(videoId: string, fallbackTitle?: string): Promise<{
   return m ? { artist: m[1].trim(), title: m[2].trim() } : null;
 }
 
+// ---- the WORDS: the server's LRCLIB answer, else LRCLIB direct ---------------------------------
+// ★ ONE LOOKUP PER TRACK, EVER (operator, 2026-11-19: yes to a server-side lookup). Every device
+// used to ask LRCLIB itself, 4-9 s a time, for the same track. The worker now asks once per video
+// and keeps the answer for every device (GET /api/lyrics/lookup; server/lyricsLookup.ts), including
+// plain-only words, so a later device with a vocal stem can time them. The browser asks LRCLIB
+// directly only when that route is not there (an older server, plain `vite` dev): any non-200.
+export interface WordsLookup {
+  result: LrcResult | null; // null = a real miss (or nothing to ask with)
+  via: "server" | "browser";
+  /** Names the server used — it can know them when this device could not (identity cache, title). */
+  artist?: string | null;
+  title?: string | null;
+}
+interface ServerAnswer {
+  status?: string;
+  synced?: string | null;
+  plain?: string | null;
+  artist?: string | null;
+  title?: string | null;
+}
+
+/** Look the words up. Throws when the lookup FAILED (a timeout is not a miss). */
+export async function lookupWords(
+  videoId: string,
+  name: { artist: string; title: string } | null,
+  duration: number,
+  force: boolean,
+  signal?: AbortSignal,
+): Promise<WordsLookup> {
+  const p = new URLSearchParams({ v: videoId });
+  if (name) {
+    p.set("artist", name.artist);
+    p.set("title", name.title);
+  }
+  if (duration > 0) p.set("duration", String(Math.round(duration)));
+  if (force) p.set("force", "1");
+  let a: ServerAnswer | null = null;
+  try {
+    const r = await fetch(`/api/lyrics/lookup?${p}`, { signal });
+    if (r.ok) a = (await r.json()) as ServerAnswer;
+  } catch {
+    if (signal?.aborted) throw new Error("lyrics lookup aborted");
+    a = null; // unreachable or not JSON → the route isn't there; ask LRCLIB ourselves
+  }
+  if (a && typeof a.status === "string") {
+    if (a.status === "failed") throw new Error("server lrclib lookup failed");
+    const result =
+      a.status === "synced" || a.status === "plain" || a.status === "instrumental"
+        ? readRow({ syncedLyrics: a.synced ?? null, plainLyrics: a.plain ?? null, instrumental: a.status === "instrumental" })
+        : null; // miss / unnamed
+    return { result, via: "server", artist: a.artist ?? null, title: a.title ?? null };
+  }
+  if (!name) return { result: null, via: "browser" };
+  return { result: await fetchLrcLib({ ...name, duration }, signal), via: "browser" };
+}
+
 export interface ResolveOpts {
   videoId: string;
   deck: Deck;
@@ -303,14 +393,61 @@ export interface ResolveOpts {
    *  It reads as a harmless default and it is not — LRCLIB's exact /get is duration-matched, so a
    *  zero here SKIPS the fast, precise lookup and falls through to the slow fuzzy search. */
   duration?: number;
-  engine?: "lrclib" | "youtube";
   force?: boolean;
   enabled: boolean; // settings.lyricsAuto
   stemsEnabled?: boolean;
+  /** Is a vocal stem on its way for this deck right now (its stem work downloading or separating)?
+   *  Re-read every tick of the wait. Absent → falls back to `stemsEnabled` (the setting). */
+  stemsComing?: () => boolean;
+  /** Can this device separate a track itself? (False on a phone: it only downloads shared sets.)
+   *  Decides what an untimed result tells the user to do. */
+  canSeparate?: boolean;
   sampleRate: number;
   stale: () => boolean;
   onCues: (lines: LyricsLine[], source: LyricsSource) => void;
   onStatus?: (msg: string | null) => void;
+}
+
+const upgrading = new Set<string>();
+
+/** A line-timed copy (LRCLIB's clock) → word-timed, from the lines already held, once a vocal stem
+ *  for this track is on this deck. Single-flight per track; gives up within seconds when no stem is
+ *  coming (waitForNeuralVocals), so it costs nothing on a phone with no shared set. */
+async function upgradeLineTimed(o: ResolveOpts, lines: LyricsLine[]): Promise<void> {
+  if (upgrading.has(o.videoId) || !lines.length) return;
+  upgrading.add(o.videoId);
+  const fallbackComing = o.stemsEnabled !== false;
+  const off = addVocalsWaiter(o.videoId, { deck: o.deck, stale: o.stale, stemsComing: o.stemsComing ?? (() => fallbackComing) });
+  try {
+    const vocals = await waitForNeuralVocals(o.videoId, o.onStatus);
+    if (!vocals || o.stale()) return;
+    o.onStatus?.("lyrics — aligning to the vocal…");
+    const duration = o.duration || o.deck.duration || 0;
+    const aligned = await alignOnWorker(vocals, o.sampleRate, { lines }, duration, (_p, pct) => o.onStatus?.(`lyrics — aligning ${pct}%`));
+    o.onStatus?.(null);
+    if (!aligned.lines.length || o.stale()) return;
+    mem.set(o.videoId, aligned.lines);
+    memSource.set(o.videoId, "aligned");
+    void putLyricsLocal(o.videoId, { lines: aligned.lines, model: "aligned", ver: LYRICS_VER });
+    void poolPut({
+      v: 1,
+      videoId: o.videoId,
+      model: "aligned",
+      lang: "und",
+      source: "aligned",
+      conf: aligned.report.confidence,
+      ver: LYRICS_VER,
+      lines: aligned.lines,
+      createdAt: Date.now(),
+    });
+    o.onCues(aligned.lines, "aligned");
+  } catch (err) {
+    console.warn("[htl] lyric upgrade failed:", err);
+    o.onStatus?.(null);
+  } finally {
+    off();
+    upgrading.delete(o.videoId);
+  }
 }
 
 /**
@@ -318,23 +455,13 @@ export interface ResolveOpts {
  *   0) the best transcript already on hand — local cache, else the community pool (version-gated).
  *   1) LRCLIB: the words, and a line clock. SHOWN IMMEDIATELY — this alone is a working feature.
  *   2) the vocal stem, if this device has one: fix the whole-track offset and place every WORD.
- *   3) YouTube captions, if LRCLIB has never heard of the track.
+ * A track LRCLIB has never heard of shows no lyrics. YouTube captions are not a fallback any more
+ * (operator, 2026-11-19: "clear them out and take out youtube lyrics").
+ *
+ * Resolves once everything this call started has settled, including a line-timed copy's upgrade to
+ * word timing (which gives up within seconds when no vocal stem is coming).
  */
 export async function resolveLyrics(o: ResolveOpts): Promise<void> {
-  if (o.engine === "youtube") {
-    if (o.force) await clearLyricsCache(o.videoId);
-    const cues = await fetchCaptions(o.videoId);
-    if (o.stale()) return;
-    if (cues.length) {
-      o.onCues(cues, "youtube");
-      o.onStatus?.(null);
-    } else {
-      o.onStatus?.("No YouTube captions");
-      setTimeout(() => !o.stale() && o.onStatus?.(null), 4000);
-    }
-    return;
-  }
-
   if (o.force) await clearLyricsCache(o.videoId);
 
   // 0) Already have it?
@@ -369,12 +496,22 @@ export async function resolveLyrics(o: ResolveOpts): Promise<void> {
   if (best) {
     o.onCues(best.lines, best.source);
     o.onStatus?.(null);
-    if (!plan.decode) return;
+    if (!plan.decode) {
+      // ★ A LINE-TIMED COPY IS NOT THE END (2026-11-19). LRCLIB's line clock is stored at the current
+      // format version, so the version rule above says "nothing to do" — and a track first played
+      // before any vocal stem existed stayed line-timed forever, on every device. When the best copy
+      // on hand is line-timed and a vocal stem turns up for this deck, place its words on that stem
+      // from the lines already held: no second LRCLIB lookup, and nothing at all if no stem comes.
+      const lineTimed = best.source === "lrclib" || (plan.show === "pool" && pooled?.model === "lrclib");
+      if (lineTimed && o.enabled) await upgradeLineTimed(o, best.lines);
+      return;
+    }
   }
   if (!plan.decode) return; // lyrics off
 
   // Single-flight per track: both decks on the same song do this once.
-  const waiter: Waiter = { deck: o.deck, stale: o.stale, stemsEnabled: o.stemsEnabled !== false };
+  const fallbackComing = o.stemsEnabled !== false;
+  const waiter: Waiter = { deck: o.deck, stale: o.stale, stemsComing: o.stemsComing ?? (() => fallbackComing) };
   const set = waiters.get(o.videoId) ?? new Set<Waiter>();
   set.add(waiter);
   waiters.set(o.videoId, set);
@@ -416,17 +553,26 @@ export async function resolveLyrics(o: ResolveOpts): Promise<void> {
       o.onStatus?.("lyrics — identifying…");
       const name = await canonicalName(o.videoId, o.trackTitle);
       if (o.stale() && !set.size) return finish(null);
-      if (!name) return finish(null); // no name → no lookup possible
-      diag.artist = name.artist;
-      diag.title = name.title;
+      diag.artist = name?.artist ?? null;
+      diag.title = name?.title ?? null;
 
-      // 2) WHAT was sung? (ground truth, not a guess)
+      // 2) WHAT was sung? (ground truth, not a guess.) Asked of the server first, which may know the
+      // track by name even when this device could not name it.
       o.onStatus?.("lyrics — looking up…");
-      const lrc = await bounded(
-        (signal) => fetchLrcLib({ ...name, duration }, signal),
+      const force = !!o.force;
+      const looked = await bounded(
+        (signal) => lookupWords(o.videoId, name, duration, force, signal),
         null,
         () => (diag.lookupFailed = true),
       );
+      if (looked) {
+        diag.via = looked.via;
+        if (!diag.artist && looked.artist && looked.title) {
+          diag.artist = looked.artist;
+          diag.title = looked.title;
+        }
+      }
+      const lrc = looked?.result ?? null;
       if (!lrc) return finish(null);
       diag.matched = true;
       if (lrc.instrumental) {
@@ -444,11 +590,9 @@ export async function resolveLyrics(o: ResolveOpts): Promise<void> {
       const lines = lrc.synced?.length ? lrcToLines(lrc.synced, duration) : [];
       diag.lines = lines.length || (lrc.plain?.length ?? 0);
       if (!lines.length && !lrc.plain?.length) return finish(null);
-      // ★ FROM HERE ON, WE KNOW THE REAL WORDS — SO YOUTUBE IS NEVER THE ANSWER AGAIN. Its caption
-      // track for a German industrial single turned out to be nonsense in FRENCH. Falling back to it
-      // when a lyrics database has already handed us the correct words is not a graceful degradation,
-      // it is replacing truth with garbage. Say what's missing (the timing) instead of lying about
-      // what we have (the words).
+      // From here on we know the real words. (YouTube's caption track for a German industrial single
+      // once turned out to be nonsense in FRENCH; captions are gone as a source altogether now.) Say
+      // what's missing (the timing) instead of lying about what we have (the words).
       diag.matched = true;
 
       // Show them NOW, at LRCLIB's own clock. This is already a working feature: no stem, no model,
@@ -464,9 +608,17 @@ export async function resolveLyrics(o: ResolveOpts): Promise<void> {
         if (!lines.length) {
           // We hold the right words and there is no clock anywhere: LRCLIB never timed them, and
           // there's no vocal stem to measure. Say exactly that, and show nothing — the words are
-          // real and one setting away from being usable. YouTube's captions are NOT the fallback
-          // here (see above): a wrong-language auto-caption is worse than an honest blank.
-          o.onStatus?.("Lyrics found — turn on stem separation to time them");
+          // real and one setting away from being usable; the server keeps them, so whichever device
+          // first has the vocal stem times them for everyone.
+          // What would time them depends on the device: a desktop can separate the track itself; a
+          // phone can't, and gets the timing once a desktop has done it and shared it to the pool.
+          o.onStatus?.(
+            o.canSeparate === false
+              ? "Lyrics found, not timed yet — they sync once someone plays this track on a desktop"
+              : o.stemsEnabled === false
+                ? "Lyrics found — turn on stem separation to time them"
+                : "Lyrics found, not timed — separation didn't produce a vocal stem",
+          );
           return finish([]);
         }
         o.onStatus?.(null);
@@ -474,7 +626,23 @@ export async function resolveLyrics(o: ResolveOpts): Promise<void> {
         mem.set(o.videoId, lines);
         memSource.set(o.videoId, "lrclib");
         void putLyricsLocal(o.videoId, { lines, model: "lrclib", ver: LYRICS_VER });
-        return finish(lines); // line-level. Good enough to sing along to; not pooled (not our best).
+        // ★ POOLED, at the bottom of the ranking (2026-11-19). It used to stay on this device ("not
+        // our best"), so every device and every phone paid LRCLIB's 4-9 s lookup again for the same
+        // line clock, and the pool held only the 81 tracks a desktop had word-aligned out of 1552.
+        // The pool ranks aligned > estimated > lrclib, so a word-timed row still wins the moment one
+        // exists, and a line-timed copy upgrades itself when a stem turns up (upgradeLineTimed).
+        void poolPut({
+          v: 1,
+          videoId: o.videoId,
+          model: "lrclib",
+          lang: "und",
+          source: "lrclib",
+          conf: 0,
+          ver: LYRICS_VER,
+          lines,
+          createdAt: Date.now(),
+        });
+        return finish(lines); // line-level. Good enough to sing along to.
       }
       o.onStatus?.("lyrics — aligning to the vocal…");
       const aligned = await alignOnWorker(
@@ -540,7 +708,7 @@ export async function resolveLyrics(o: ResolveOpts): Promise<void> {
     }
     if (lines && !lines.length) {
       // Either a known instrumental, or the right words with no clock to put them on. Both are
-      // ANSWERS, not failures — and neither is improved by going fishing in YouTube's captions.
+      // ANSWERS, not failures.
       // The status was set by the branch that knows which; leave it up.
       const d = diags.get(o.videoId);
       if (d?.instrumental) {
@@ -553,7 +721,7 @@ export async function resolveLyrics(o: ResolveOpts): Promise<void> {
     console.warn("[htl] lyrics failed:", err);
   }
 
-  // 4) Nothing was shown and the job produced nothing. Before YouTube: the POOL. A force wipes the
+  // 4) Nothing was shown and the job produced nothing. Last: the POOL. A force wipes the
   // local copy and skips both cache reads, so when the re-derive then dies on a transient (an LRCLIB
   // timeout is `lookupFailed`, not a miss — see `bounded`), this resolve is holding NOTHING even
   // though a perfectly good transcript may still be sitting in the pool. That is exactly how a deck
@@ -587,14 +755,8 @@ export async function resolveLyrics(o: ResolveOpts): Promise<void> {
     }
     return;
   }
-  // LRCLIB has genuinely never heard of this track → YouTube's captions, warts and all.
-  const cues = await bounded(() => fetchCaptions(o.videoId), []);
-  if (o.stale()) return;
-  if (cues.length) {
-    o.onCues(cues, "youtube");
-    o.onStatus?.(null);
-  } else {
-    o.onStatus?.("No lyrics found");
-    setTimeout(() => !o.stale() && o.onStatus?.(null), 5000);
-  }
+  // LRCLIB has never heard of this track (or the lookup failed and nothing is pooled). No captions
+  // fallback any more: say so, briefly.
+  o.onStatus?.(diags.get(o.videoId)?.lookupFailed ? "Lyrics lookup failed — try ↻ again later" : "No lyrics found");
+  setTimeout(() => !o.stale() && o.onStatus?.(null), 5000);
 }

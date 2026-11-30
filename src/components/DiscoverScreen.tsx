@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   type FriendPresence,
-  type ListenFace,
   type LiveRoom,
   type RoomSort,
   type SetCard,
@@ -16,8 +15,9 @@ import { LiveRoomRow } from "./social/LiveRoomRow";
 import { SetList } from "./social/SetList";
 import { goToHandle } from "./social/util";
 
-// The ON AIR and SETS faces of the People dock's Explore fold: what there is to listen to right
-// now, and what has been published. It reads the same live-rooms signal the Session entry and a
+// The LIVE tab of the People dock: what there is to listen to right now (friends online, rooms on
+// air) and, below it, what has been published (sets). One list of things to hear: On air and Sets
+// were two pills (operator, 2026-11-11: one tab strip, Live | People | Activity | ⚙). It reads the same live-rooms signal the Session entry and a
 // profile's live badge read; here it is the directory. A row taps through to /@handle (your own)
 // or tunes you in (anyone else). See docs/social-layer.md → "Surface architecture (UI)".
 //
@@ -33,11 +33,22 @@ import { goToHandle } from "./social/util";
 // How many rows a section shows before it offers "show all". Small enough that no single section
 // can own the viewport, big enough to be worth reading without expanding.
 const FRIEND_CAP = 5;
+// ★ THE LAST ANSWER, KEPT ACROSS MOUNTS (operator, 2026-11-12: "flickeryness moving from tab to
+// tab"). This component unmounts on every tab hop, and every return started from null: a
+// "Loading…" line, then the list, then the sets dropping in under it, each one moving the page.
+// The last rooms and sets are shown at once and refreshed behind them.
+const memo: { rooms: Partial<Record<RoomSort, LiveRoom[]>>; sets: SetCard[] | null; setsCursor: string | null; setsCapped: boolean } = {
+  rooms: {},
+  sets: null,
+  setsCursor: null,
+  setsCapped: false,
+};
 const ROOM_CAP = 12;
 
 export function DiscoverScreen({
-  face,
   self,
+  live: selfLive = false,
+  onSelfListed,
   tunedTo,
   friends,
   onListen,
@@ -47,8 +58,12 @@ export function DiscoverScreen({
   view,
   setView,
 }: {
-  face: ListenFace;
   self: string | null;
+  /** Am I live? Going live (or off) re-reads the directory so my own room shows (or leaves). */
+  live?: boolean;
+  /** Reports whether the directory lists MY room: the board's own flag can lag or be absent on
+   *  this device, and the list on screen is the thing the footer must agree with. */
+  onSelfListed?: (listed: boolean) => void;
   tunedTo: string | null;
   friends: FriendPresence[]; // mutual-follows online now (polled by App for the chin dot, passed in)
   onListen: (handle: string) => void;
@@ -60,8 +75,8 @@ export function DiscoverScreen({
   view: { query: string; roomsExpanded: boolean; friendsExpanded: boolean };
   setView: (patch: Partial<{ query: string; roomsExpanded: boolean; friendsExpanded: boolean }>) => void;
 }) {
-  const [rooms, setRooms] = useState<LiveRoom[] | null>(null); // null = first load not back yet
-  const [sets, setSets] = useState<SetCard[]>([]);
+  const [rooms, setRoomsState] = useState<LiveRoom[] | null>(() => memo.rooms.busy ?? null); // null = first load not back yet
+  const [sets, setSetsState] = useState<SetCard[]>(() => memo.sets ?? []);
   // Did the SERVER cap its answer? Distinct from ROOM_CAP below, which is this screen's own
   // display cap over a set it genuinely has all of. Conflating the two is what made "Show all N"
   // a false claim past the server's limit — see the note on the expander.
@@ -73,13 +88,27 @@ export function DiscoverScreen({
   // (operator, 39dc683e): ranking is what you want first; paging is what you want when you have
   // hit the wall.
   const [sort, setSort] = useState<RoomSort>("busy");
+  const setRooms = (v: LiveRoom[] | null | ((p: LiveRoom[] | null) => LiveRoom[] | null)) =>
+    setRoomsState((prev) => {
+      const next = typeof v === "function" ? v(prev) : v;
+      if (next) memo.rooms[sortRef.current] = next;
+      return next;
+    });
+  const setSets = (v: SetCard[] | ((p: SetCard[]) => SetCard[])) =>
+    setSetsState((prev) => {
+      const next = typeof v === "function" ? v(prev) : v;
+      memo.sets = next;
+      return next;
+    });
+  const sortRef = useRef(sort);
+  sortRef.current = sort;
   const [cursor, setCursor] = useState<string | null>(null);
   const [more, setMore] = useState<LiveRoom[]>([]); // pages 2+ under "recent", appended in order
-  const [setsCapped, setSetsCapped] = useState(false);
+  const [setsCapped, setSetsCapped] = useState(memo.setsCapped);
   // Sets page the same way the `recent` rooms do, and for the same reason: `published_at` does not
   // move once a set is published, so walking it is coherent. Unlike the rooms list there is no
   // poll behind this, so nothing ever invalidates the pages already on screen.
-  const [setsCursor, setSetsCursor] = useState<string | null>(null);
+  const [setsCursor, setSetsCursor] = useState<string | null>(memo.setsCursor);
   const [invited, setInvited] = useState<Set<string>>(new Set()); // optimistic "Invited ✓" by handle
   const { query, roomsExpanded, friendsExpanded } = view;
   const setQuery = (q: string) => setView({ query: q });
@@ -97,6 +126,8 @@ export function DiscoverScreen({
         setSets(p.items);
         setSetsCapped(p.truncated);
         setSetsCursor(p.nextCursor ?? null);
+        memo.setsCapped = p.truncated;
+        memo.setsCursor = p.nextCursor ?? null;
       })
       .catch(() => {});
     return () => {
@@ -119,12 +150,15 @@ export function DiscoverScreen({
         })
         .catch(() => alive && setRooms((prev) => prev ?? []));
     load();
+    // The directory hears about a new broadcast a beat after the room opens; ask again shortly.
+    const soon = setTimeout(load, 2500);
     const t = setInterval(load, 30_000);
     return () => {
       alive = false;
+      clearTimeout(soon);
       clearInterval(t);
     };
-  }, [sort]);
+  }, [sort, selfLive]);
 
   // ★ THE FOLLOW-GRAPH FETCH IS GONE. This used to pull the viewer's following list and
   // intersect it with the room list in the browser — and it pulled ONE PAGE, which is 50. Past
@@ -133,9 +167,12 @@ export function DiscoverScreen({
   // nothing to see and nothing to log. `/api/rooms/live` returns `rel` per room now, resolved
   // in the query that was already running. See server/db/rooms.ts.
 
-  // Tapping a room TUNES IN (read-only listen); your own room taps through to its profile.
-  const tap = (handle: string) => (handle === self ? goToHandle(handle) : onListen(handle));
+  const openPerson = onOpenPerson ?? goToHandle;
   const live = useMemo(() => [...(rooms ?? []), ...more], [rooms, more]);
+  const listed = !!self && live.some((r) => r.handle === self);
+  useEffect(() => {
+    onSelfListed?.(listed);
+  }, [listed, onSelfListed]);
 
   // ONE ranked list, re-derived only when the poll lands or the query changes. `now` is folded
   // in at rank time so "just started" ages correctly across a 30 s refresh.
@@ -143,11 +180,10 @@ export function DiscoverScreen({
   const shown = useMemo(() => filterRooms(ranked, query), [ranked, query]);
   const capped = roomsExpanded ? shown : shown.slice(0, ROOM_CAP);
 
-  if (face === "sets") {
-    return sets.length === 0 ? (
-      <p className="discover-empty">No published sets yet.</p>
-    ) : (
+  const setsSection =
+    sets.length === 0 ? null : (
       <div className="discover-section">
+        <div className="social-roster-sep">Sets</div>
         <SetList sets={sets} onPlay={onPlaySet} showHost />
         {/* ★ THE NOTE WAS A DEAD END FOR AS LONG AS THERE WAS NOWHERE TO GO. /api/sets/discover is
             capped server-side, and a list that stops at the cap without saying so reads as the
@@ -175,7 +211,6 @@ export function DiscoverScreen({
         )}
       </div>
     );
-  }
 
   return (
     <>
@@ -188,7 +223,7 @@ export function DiscoverScreen({
         <input
           className="debug-filter discover-query"
           value={query}
-          placeholder="Filter live rooms"
+          placeholder="Search live rooms"
           aria-label="Filter live rooms"
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -197,11 +232,12 @@ export function DiscoverScreen({
         )}
         {/* Beside the filter, not in a menu: both of these narrow the same list, and the sort is
             the one that decides whether you can reach past the cap at all. Two words, no chrome. */}
-        <div className="discover-sort" role="group" aria-label="Sort live rooms">
+        {/* A real two-way switch (operator, 2026-11-12: the underlined words were "flimsy"). */}
+        <div className="seg-group discover-sort" role="group" aria-label="Sort live rooms">
           {(["busy", "recent"] as const).map((s) => (
             <button
               key={s}
-              className={`link-btn discover-sort-opt ${sort === s ? "sel" : ""}`}
+              className={`hw-btn small ${sort === s ? "on" : ""}`}
               aria-pressed={sort === s}
               onClick={() => { if (sort !== s) { setSort(s); setView({ roomsExpanded: false }); } }}
               title={s === "busy" ? "Most listeners first" : "Most recently started first — browse them all"}
@@ -218,10 +254,8 @@ export function DiscoverScreen({
           few friends. A section that cannot overflow cannot bury the next one. */}
       {friends.length > 0 && (
         <div className="discover-section">
-          <div className="social-section-head friends-online-head">
-            ● Friends online <span className="friends-count">· {friends.length}</span>
-          </div>
-          <ul className="friends-online-list">
+          <div className="social-roster-sep">Friends online · {friends.length}</div>
+          <ul className="social-roster person-list">
             {(friendsExpanded ? friends : friends.slice(0, FRIEND_CAP)).map((f) => (
               <FriendRow
                 key={f.handle}
@@ -229,7 +263,7 @@ export function DiscoverScreen({
                 invited={invited.has(f.handle)}
                 onInvite={invite}
                 onJam={onJam}
-                onOpen={onOpenPerson ?? goToHandle}
+                onOpen={openPerson}
               />
             ))}
           </ul>
@@ -249,25 +283,27 @@ export function DiscoverScreen({
           the order inside either. Now every row carries the reason it ranked where it did. */}
       {rooms === null ? (
         <p className="discover-empty">Loading…</p>
+      ) : live.length === 0 ? (
+        friends.length === 0 &&
+        sets.length === 0 && (
+          <div className="people-empty">
+            <span className="people-empty-glyph" aria-hidden="true">📻</span>
+            <b>Nobody is live right now</b>
+            <span>When someone goes live, they show up here.</span>
+          </div>
+        )
       ) : (
         <div className="discover-section">
-          <div className="social-section-head live-now-head">
-            ● Live now
-            {live.length > 0 && (
-              <span className="friends-count">
-                · {query ? `${shown.length} of ${live.length}` : live.length}
-              </span>
-            )}
+          <div className="social-roster-sep">
+            On air · {query ? `${shown.length} of ${live.length}` : live.length}
           </div>
-          {live.length === 0 ? (
-            <p className="discover-empty">Nobody is live right now.</p>
-          ) : shown.length === 0 ? (
+          {shown.length === 0 ? (
             <p className="discover-empty">Nothing matches &ldquo;{query}&rdquo;.</p>
           ) : (
             <>
-              <ul className="live-now-list">
+              <ul className="social-roster person-list">
                 {capped.map(({ room, reason }) => (
-                  <LiveRoomRow key={room.handle} room={room} self={self} tunedTo={tunedTo} onTap={tap} reason={reason} />
+                  <LiveRoomRow key={room.handle} room={room} self={self} tunedTo={tunedTo} onListen={onListen} onOpen={openPerson} reason={reason} />
                 ))}
               </ul>
               {/* ★ "Show all N" WAS A CLAIM THIS SCREEN COULD NOT MAKE. /api/rooms/live is
@@ -314,6 +350,7 @@ export function DiscoverScreen({
           )}
         </div>
       )}
+      {setsSection}
     </>
   );
 }

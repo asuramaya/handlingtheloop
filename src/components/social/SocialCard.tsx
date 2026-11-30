@@ -1,105 +1,186 @@
+import { useState } from "react";
 import type { RoomState } from "@htl/room";
 import { maskName } from "@htl/privacy";
 import { ago, deviceIcon } from "./util";
+import { RELATION_LABEL, relationOf } from "./relation";
 
-// One roster row: who the device is, what it's doing (driving / hearing / on stage / clock),
-// and the self-switches + host moderation that apply to it.
+// One roster row: who the device is, and the two facts that matter about it (does it drive the
+// decks, does it play sound), with the controls that apply to it.
+//
+// ★ THE STATE IS THE CONTROL (operator, 2026-11-11: "these rows need a redesign so the narrow
+// version is not so crammed and the wide version is not so barren"). A row used to show a chip
+// row ("Decks · Muted") AND, on your own row, two icon buttons for the very same two facts, so
+// the narrow panel carried four things for two states and the wide one left a gulf between them.
+// Now each fact is ONE pill with an icon and a word: a button where you may change it (your own
+// row; a guest's decks for the host), a plain pill where you may not. Wide, the pills sit on the
+// right of the row; narrow, they drop under the name (a container query on the roster), so
+// neither width crams or strands them. Timekeeper and "on stage" are badges beside the name, and
+// the device kind and time in the session share one quiet meta line.
 export function SocialCard({
   room,
   p,
   revealed,
   onActivate,
+  friends,
 }: {
   room: RoomState;
   p: RoomState["peers"][number];
   revealed: boolean;
   onActivate?: () => void;
+  /** Lower-cased @handles of my friends (mutual follows), to mark them. */
+  friends: ReadonlySet<string>;
 }) {
   const isSelf = p.id === room.you;
   const isGuest = !p.host;
-  const label = isSelf ? "You" : isGuest || revealed ? p.name : maskName(p.name);
+  const me = room.peers.find((x) => x.id === room.you) ?? null;
+  const rel = relationOf(p, me, room.you, friends);
+  // My own devices all read "You"; the meta line says which device (and "this device").
+  const label = rel === "you" ? "You" : isGuest || revealed ? p.name : maskName(p.name);
 
-  // Role line: what this device is doing right now. A stepped-up listener shows the deck
-  // they hold (🎛️ Deck B) so a b2b is legible at a glance.
-  const driveLabel = p.controlling ? (p.stage && (p.decks === "A" || p.decks === "B") ? `🎛️ Deck ${p.decks}` : "🎛️ driving") : null;
-  const role = !p.joined
-    ? "discovered"
-    : [p.stage ? "● stage" : null, driveLabel, p.listening ? "🔊 hearing" : "🔇 muted", p.anchor ? "clock" : null]
-        .filter(Boolean)
-        .join(" · ");
+  // Who may change what on this row.
+  // ★ MY OTHER DEVICES ARE MINE TO SWITCH (operator, 2026-11-11: "I should be able to control
+  // deck/sound on my devices, right now only from the device itself"). A device on my account is
+  // switched by asking it to press its own switch (room.setDevice → self-set), so its own rules hold.
+  const myOther = rel === "you" && !isSelf;
+  const canSelfDrive = isSelf && (room.host || p.controlling);
+  const canDriveMine = myOther && room.host; // the host's devices may all drive; a guest's need a grant
+  const canModerate = room.host && !isSelf && isGuest; // host over OTHER guests
+  const deckBtn = p.joined && (canSelfDrive || canDriveMine || (canModerate && !p.stage));
+  const soundBtn = p.joined && (isSelf || myOther);
+  // A guest's row unfolds (tap it) to show what the host can do to them, instead of an inline ✕.
+  const [open, setOpen] = useState(false);
 
-  // Self switches (own drive — host/granted only; own sound — always self).
-  const toggleSelfSound = () => {
+  const deckLabel = p.stage && (p.decks === "A" || p.decks === "B") ? `Deck ${p.decks}` : "Decks";
+  const onDecks = () => {
+    if (isSelf) room.setControl(!p.controlling);
+    else if (myOther) room.setDevice(p.id, { control: !p.controlling });
+    else room.grantControl(p.id, !p.controlling);
+  };
+  const onSound = () => {
+    if (myOther) return room.setDevice(p.id, { listen: !p.listening });
     if (!p.listening) onActivate?.();
     room.setListening(!p.listening);
   };
-  const canSelfDrive = isSelf && (room.host || p.controlling);
-  const toggleSelfDrive = () => room.setControl(!p.controlling);
 
-  // Host moderation over OTHER guests: grant/revoke control, and kick.
-  const canModerate = room.host && !isSelf && isGuest;
+  const meta = [p.kind || null, isSelf && rel === "you" && room.peers.some((x) => x.id !== p.id && relationOf(x, me, room.you, friends) === "you") ? "this device" : null, p.joined ? (p.joinedAt > 0 ? ago(p.joinedAt) : null) : "not in the session"].filter(Boolean).join(" · ");
+
+  const deckTitle = myOther
+    ? p.controlling
+      ? "Stop this device driving the decks"
+      : "Let this device drive the decks"
+    : isSelf
+    ? canSelfDrive
+      ? p.controlling
+        ? "Stop driving the decks from this device"
+        : "Drive the decks from this device"
+      : "The host hands you the decks"
+    : canModerate
+      ? p.controlling
+        ? "Take the decks back"
+        : "Hand them the decks"
+      : p.controlling
+        ? "Drives the decks"
+        : "Follows the decks, cannot drive them";
+  const soundTitle = isSelf
+    ? p.listening
+      ? "Mute the mix on this device"
+      : "Hear the mix on this device"
+    : myOther
+      ? p.listening
+        ? "Mute the mix on that device"
+        : "Play the mix on that device"
+      : p.listening
+        ? "Plays the mix out loud"
+        : "Follows silently";
+
+  // The two pills, one definition for both homes (the wide row's right side, the narrow drop-down).
+  const pills = (
+    <>
+      {deckBtn ? (
+        <button className={`peer-pill ${p.controlling ? "on" : ""}`} onClick={onDecks} aria-pressed={p.controlling} title={deckTitle}>
+          <span aria-hidden="true">🎛️</span>
+          {deckLabel}
+        </button>
+      ) : (
+        <span className={`peer-pill static ${p.controlling ? "on" : ""}`} title={deckTitle}>
+          <span aria-hidden="true">🎛️</span>
+          {deckLabel}
+        </span>
+      )}
+      {soundBtn ? (
+        <button className={`peer-pill ${p.listening ? "on" : ""}`} onClick={onSound} aria-pressed={p.listening} title={soundTitle}>
+          <span aria-hidden="true">{p.listening ? "🔊" : "🔇"}</span>
+          {p.listening ? "Sound" : "Muted"}
+        </button>
+      ) : (
+        <span className={`peer-pill static ${p.listening ? "on" : ""}`} title={soundTitle}>
+          <span aria-hidden="true">{p.listening ? "🔊" : "🔇"}</span>
+          {p.listening ? "Sound" : "Muted"}
+        </span>
+      )}
+    </>
+  );
+  // ★ ONE CLICK FOR OPTIONS, EVERYWHERE (operator, 2026-11-11: inline controls crammed the narrow
+  // row, the ✕ sat too close to them on the wide one, and a desktop click lit the row with nothing
+  // to show). A row is just who it is; clicking it opens a strip with Decks and Sound on the left
+  // and the removal on the right, well apart: Remove for a guest (host), Disconnect for another
+  // device of mine (it is told to leave, room.setDevice → self-set leave).
+  const openable = p.joined;
+  const removeLabel = canModerate ? "✕ Remove" : myOther ? "Disconnect" : null;
+  const onRemove = () => (canModerate ? room.kick(p.id) : room.setDevice(p.id, { leave: true }));
+  const toggle = () => openable && setOpen((o) => !o);
 
   return (
-    <li
-      className={`social-card ${p.joined ? "in" : ""} ${isSelf ? "self" : ""} ${isGuest ? "guest" : "host"}`}
-      style={p.color ? { borderLeftColor: p.color, borderLeftWidth: 3 } : undefined}
-    >
-      <span className="social-card-ico" aria-hidden="true" style={p.color ? { color: p.color } : undefined}>
+    <li className={`social-card rel-${rel} ${p.joined ? "in" : ""} ${isSelf ? "self" : ""} ${openable ? "can-open" : ""} ${open ? "open" : ""} `}>
+      <span className="social-card-ico" aria-hidden="true">
         {deviceIcon(p.kind)}
       </span>
-      <div className="social-card-main">
+      <div
+        className="social-card-main"
+        {...(openable
+          ? {
+              role: "button",
+              tabIndex: 0,
+              "aria-expanded": open,
+              onClick: toggle,
+              onKeyDown: (e: React.KeyboardEvent) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  toggle();
+                }
+              },
+            }
+          : {})}
+      >
         <div className="social-card-top">
           <span className="social-card-name">{label}</span>
-          {p.host ? <span className="room-host-tag">host</span> : <span className="room-guest-tag">guest</span>}
-          {p.joined && p.joinedAt > 0 && <span className="social-card-since">{ago(p.joinedAt)}</span>}
+          <span className={`rel-tag ${rel}`}>{RELATION_LABEL[rel]}</span>
+          {p.stage && <span className="room-badge stage">on stage</span>}
+          {p.anchor && (
+            <span className="room-badge clock" title="Everyone's playback follows this device">
+              timekeeper
+            </span>
+          )}
         </div>
-        <div className="social-card-role">{role}</div>
+        {meta && <div className="social-card-meta">{meta}</div>}
       </div>
-      <div className="social-card-acts">
-        {isSelf && p.joined && (
-          <>
-            <button
-              className={`room-tog ${p.controlling ? "on" : ""} ${canSelfDrive ? "" : "locked"}`}
-              onClick={canSelfDrive ? toggleSelfDrive : undefined}
-              disabled={!canSelfDrive}
-              title={canSelfDrive ? (p.controlling ? "Stop driving" : "Drive the decks") : "The host hands you the decks"}
-            >
-              🎛️
-            </button>
-            <button
-              className={`room-tog ${p.listening ? "on" : ""}`}
-              onClick={toggleSelfSound}
-              aria-label={p.listening ? "Mute this device" : "Hear the mix"}
-            >
-              {p.listening ? "🔊" : "🔇"}
-            </button>
-          </>
-        )}
-        {canModerate && (
-          <>
-            {/* A stepped-up listener gets a gentle "send to the floor" (keeps them listening);
-                an invited guest gets the usual grant + kick. */}
-            {p.stage ? (
-              <button className="social-floor" onClick={() => room.denyStage(p.id)}>
-                ⬇ floor
+      {openable && open && (
+        <div className="social-card-drop">
+          <span className="social-card-drop-main">
+            {pills}
+            {canModerate && p.stage && (
+              <button className="peer-pill" onClick={() => room.denyStage(p.id)} title="They keep listening">
+                ⬇ Crowd
               </button>
-            ) : (
-              p.joined && (
-                <button
-                  className={`room-tog ${p.controlling ? "on" : ""}`}
-                  onClick={() => room.grantControl(p.id, !p.controlling)}
-                  title={p.controlling ? "Revoke control" : "Give control"}
-                >
-                  🎛️
-                </button>
-              )
             )}
-            <button className="social-kick" onClick={() => room.kick(p.id)}>
-              ⛔
+          </span>
+          {removeLabel && (
+            <button className="peer-pill kick" onClick={onRemove} title={canModerate ? "Remove from the session" : "Take that device out of the session"}>
+              {removeLabel}
             </button>
-          </>
-        )}
-      </div>
+          )}
+        </div>
+      )}
     </li>
   );
 }

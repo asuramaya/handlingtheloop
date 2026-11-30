@@ -89,6 +89,7 @@ export interface Env extends AccountEnv {
   RL_WRITE?: RateLimiter;
   RL_AUDIO?: RateLimiter;
   RL_ACOUSTID?: RateLimiter; // caps outbound AcoustID lookups (≤3/s) across the account
+  RL_LYRICS?: RateLimiter; // per-IP cap on COLD /api/lyrics/lookup (each one asks LRCLIB); D1 hits are free
   ACOUSTID_API_KEY?: string; // AcoustID application key (`wrangler secret put` / .dev.vars)
   // Allowed Origins for the shared-session WebSocket upgrade (comma-separated).
   // Defaults to the request's own origin when unset.

@@ -1,21 +1,38 @@
 import { separationForces, type SeparatePurpose } from "./App/separatePurpose";
 import { canArmAutoMix } from "./htl/automix/autoMixAuthority";
-import { setBeatlockMax, BEATLOCK_ANY } from "./htl/analysis";
+import { installEdgeSwipeGuard } from "./htl/state/edgeSwipeGuard";
+import { DeckPlayingContext } from "./components/lib/deckPlaying";
+import { setBeatlockMax, BEATLOCK_ANY, beatPhase, commonPhaseError } from "./htl/analysis";
 import { canDriveDeck as canDriveDeckFor, canDriveBoard as canDriveBoardFor } from "./App/drivePermission";
 import type { StemAckState } from "./htl/room/protocol";
 // The requester's stall limit and the host's heartbeat are one invariant with two owners, so both
 // live in protocol.ts — a local copy here could drift from the heartbeat that keeps it alive.
 import { STEM_ACK_STALL_MS } from "./htl/room/protocol";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { DeckLane, type DeckMeta } from "./components/DeckLane";
 import { SongOverview } from "./components/SongOverview";
 import { DeckControls } from "./components/DeckControls";
 import type { FxStripCtl } from "./components/FxStrip";
 import { crossfadeGainsDb } from "./components/Crossfader";
+import { useLandscapePhone } from "./htl/state/usePhone";
 import { BoardBar } from "./components/BoardBar";
 import { useSampler, deckPadBase } from "./components/useSampler";
-import { fxPadArg, fxPadPress, fxPadRelease } from "./components/fxPads";
-import { searchYouTube } from "@htl/media";
+import { fxPadArg, fxPadIsOn, fxPadPress, fxPadRelease, padsForDeck } from "./components/fxPads";
+import { quantizedHotCue, quantizedTogglePlay, transportNow } from "./components/quantizedTransport";
+import { cueDown, cueUp } from "./components/cueButton";
+import { deckAccess } from "./App/deckAccess";
+import { pressLight, pressIntent, showPress } from "./components/hwPress";
+import { DEFAULT_POLICY as FOLLOW_POLICY, focusOf, fxKindOf, fxSlotOf, initialFocus, nextFocus, type Focus } from "./App/listenerFocus";
+import type { FxKind } from "@htl/audio";
+import { crossfadeGains } from "@htl/audio/crossfadeCurve";
+import { UsageMeter, newPlayId, prefetchPlayToken, sendUsage, usageRole, type UsageContext } from "@htl/usage";
+/** A phone guest whose stem build found nothing may try again after this long (ensureGuestStems). */
+const GUEST_STEMS_RETRY_MS = 15000;
+/** How long a listener's own touch on the board holds off following the host. */
+const FOLLOW_PAUSE_MS = 8000;
+import { jogMode } from "./components/jogMode";
+import { markerStyleOf } from "./components/markerStyle";
+import { fetchMeta, searchYouTube } from "@htl/media";
 import { LibraryPanel, type LibraryHandle } from "./components/LibraryPanel";
 import { autoLine } from "./components/automixStatus";
 import { pickLiveDeck } from "./App/liveDeck";
@@ -27,18 +44,24 @@ import { RoomBar } from "./components/RoomBar";
 import { PublicProfileScreen, handleFromPath } from "./components/PublicProfileScreen";
 import { initialDock } from "./App/initialDock";
 import { mayContributeAnalysis, mayReuseGrid } from "./App/gridReuse";
-import { event } from "@htl/debug/trace";
+import { event, formatEvent } from "@htl/debug/trace";
+import { EXIT_LABEL, exitHistory, lastExit } from "@htl/debug/lifecycle";
 import { setPerfAudioProbe } from "@htl/debug/perfCapture";
 import { escapeAction, trackOpenOrder } from "./App/escapeKey";
 import { libraryKeyAction } from "./App/libraryKeys";
+import { noteBrowse, setBrowseHardware } from "./htl/state/browseCue";
+import { setDeckWave } from "./htl/state/deckWaves";
 import { SocialScreen } from "./components/SocialScreen";
 import { PeopleScreen } from "./components/PeopleScreen";
 import { INITIAL_PEOPLE_VIEW, clearGraphCache, viewForPane, type PeopleView, type PeoplePane } from "@htl/account";
 import { useNotifications } from "./components/social/useNotifications";
 import { type FriendPresence, type Me, fetchFriendsOnline, fetchMe, logPlay, trimSet } from "@htl/account";
 import { useRoom, type Intent, type DeckTick, type QueuedTrack, type NowPlaying } from "@htl/room";
+import { deviceId } from "@htl/room/client";
+import type { PadsSnapshot } from "@htl/state/session";
+import { boardFingerprint, decideRepublish, nextRev, touchField, type OwnLoad, type TouchMap } from "@htl/room/snapshotRepair";
 import { ReplayBar } from "./components/ReplayBar";
-import { useMidi, type DeckFeedback } from "@htl/midi";
+import { isVirtualPort, useMidi, type DeckFeedback } from "@htl/midi";
 import { useGamepad } from "@htl/gamepad";
 import {
   AudioEngine,
@@ -99,6 +122,9 @@ import {
   loadSession,
   saveSession,
   getAudio,
+  deleteAudio,
+  setAudioCacheLog,
+  setStemCacheLog,
   putAudio,
   loadStems,
   setSeparationAuthority,
@@ -132,6 +158,8 @@ import {
   seedMicChain,
 } from "@htl";
 import { platterDrag } from "@htl/audio/JogEngine";
+import { loadOutputOffsetMs, onOutputOffsetChange } from "@htl/audio/outputOffset";
+import { beginGridDrag, deckGridEdit, describeGridEdit, dragGrid, editDeckGrid, endGridDrag, GRID_NUDGE_MS, gridDragging, gridEditIdle, isEdited, isGridEditing, loadDeckGridEdit, noteGridEdit, oneHereEdit, resetDeckGrid, setGridEditing, touchGridEditing, undoDeckGrid, type GridAction, type GridEdit } from "@htl/audio/gridShift";
 import { resolveLyrics, getLyricsDiag, formatLyricsDiag, type LyricsSource, type LyricsLine } from "@htl/lyrics";
 import { whenIdle } from "./util/idle";
 import { useStemPipeline, stemSrcLabel, STEM_KEYS } from "./App/useStemPipeline";
@@ -139,19 +167,33 @@ import { useStemPipeline, stemSrcLabel, STEM_KEYS } from "./App/useStemPipeline"
 // SnapshotDeck rather than taking a Deck, so an originating gesture cannot be written against it.
 import { deckSnapshot, applyDeckStems, applyDeckRack, applyDeckControls } from "./App/deckApply";
 import { useSessionSync } from "./App/useSessionSync";
+import { useJoinHealth } from "./App/useJoinHealth";
 import { isStemWork } from "./App/stemWork";
 import { crashPrompts, type CrashPrompt } from "./App/crashPrompt";
 import { CrashGuardPrompt } from "./components/CrashGuardPrompt";
 import { PerfRecChip } from "./components/PerfCaptureControl";
 import { shouldReleaseClaim } from "./App/loadClaim";
-import { deckNamePatch } from "./App/deckNameBackfill";
+import { deckLookPatch, deckNamePatch, deckNeedsLook, type TrackLook } from "./App/deckNameBackfill";
 import { publishedDeckId } from "./App/publishedDeckId";
 import { useStemViewSync } from "./App/useStemViewSync";
 import { useLyricsSync } from "./App/useLyricsSync";
 import { useReplay } from "./App/useReplay";
+import { autoRetryDecks, classifyLoadError, initialRestore, restoreNotices, restoreReducer, type LoadOutcome, type NoticeAction } from "./App/restoreState";
+import { AudioUnlockGate } from "@htl/audio/audioUnlock";
+import { RestoreNotices } from "./components/RestoreNotices";
+// The caches' failures (an IndexedDB open that never answers, a connection the browser closed, a
+// stem set that no longer decodes) go to the flight recorder like everything else.
+setAudioCacheLog(event);
+setStemCacheLog(event);
 import { useMidiRouting } from "./App/useMidiRouting";
 import { SpineContext, useSpine, type Spine } from "./App/spine";
-import { fxBypassIntent } from "@htl/room/fxWire";
+import { fxBypassIntent, fxRackIntent } from "@htl/room/fxWire";
+import { scrubBegin, scrubEnd, scrubIdle, scrubMove, scrubTailDone, SCRUB_TAIL_MS, type ScrubFlag } from "@htl/room/scrubGuard";
+import { isRemoteLoopApply, noteLocalIntent } from "@htl/room/localGestures";
+import { hotCueResultIntent, loopEditIntent } from "@htl/room/loopWire";
+import { isApplyingRemote } from "@htl/room/remoteApply";
+import type { LoopEdit } from "@htl/audio/LoopEngine";
+import { syncStateIntents, keyStateIntents, FollowTempoGate, SYNC_ECHO_TEMPO_EPS, shouldAnnounceAutoRole } from "@htl/room/syncRoles";
 import { registerBoardAction } from "@htl/board/boardActions";
 
 type DeckId = "A" | "B";
@@ -187,6 +229,11 @@ export interface SeparateOpts {
 }
 
 export type SeparationReport = (e: { kind: "progress"; pct: number } | { kind: "failed"; reason: string }) => void;
+
+/** A vocal stem is on its way for a deck: its stem work is downloading or separating right now. */
+export function stemWorkUnderway(st: StemStatus | null | undefined): boolean {
+  return st?.phase === "downloading" || st?.phase === "separating";
+}
 
 export interface StemStatus {
   phase: StemPhase;
@@ -296,6 +343,9 @@ function AppBody() {
   const [remoteAutomix, setRemoteAutomix] = useState<AutoMixMirror | null>(null);
 
   const [meta, setMeta] = useState<Record<DeckId, DeckMeta>>({ A: EMPTY_META, B: EMPTY_META });
+  // The queue's mix lane draws both decks' waveforms (deckWaves.ts): publish each deck's as it changes.
+  useEffect(() => setDeckWave("A", meta.A.videoId ?? null, meta.A.pyramid ?? null), [meta.A.videoId, meta.A.pyramid]);
+  useEffect(() => setDeckWave("B", meta.B.videoId ?? null, meta.B.pyramid ?? null), [meta.B.videoId, meta.B.pyramid]);
   const [, setLoading] = useState<Record<DeckId, boolean>>({ A: false, B: false });
   const [status, setStatus] = useState<Record<DeckId, StemStatus | null>>({ A: null, B: null });
   const [crossfade, setCrossfade] = useState(0);
@@ -334,6 +384,16 @@ function AppBody() {
   useEffect(() => {
     xfaderEnabledRef.current = xfaderEnabled;
   }, [xfaderEnabled]);
+  // ★ A co-DJ's crossfader ENABLE switch lands here too (operator, 2026-11-11: session sync audit) —
+  // only its recentre used to cross. Board-wide, sent once on deck A (see xfaderToggle).
+  useEffect(() => {
+    registerBoardAction("xfader", (deck, _phase, arg) => {
+      if (deck !== engine.deckA) return;
+      const on = arg !== "off";
+      xfaderEnabledRef.current = on;
+      setXfaderEnabled(on);
+    });
+  }, [engine]);
   // Headphone (cue-device) master controls — display state for the buttonoids; the engine
   // holds the truth, these mirror it so the FLX 🎧 MIX knob and the on-screen cells agree.
   const [cueMix, setCueMixSt] = useState(0); // 0 = full CUE (PFL) … 1 = full MST (master)
@@ -346,8 +406,14 @@ function AppBody() {
   // action like focusToggle — it is not a deck's, so it is handled before the deck dispatch below.
   const micToggleRef = useRef<(() => void) | null>(null);
   const [zoom, setZoom] = useState<Record<DeckId, number>>({ A: 8, B: 8 }); // per-deck waveform zoom (real seconds)
-  const setZoomFor = useCallback((id: DeckId, next: number) => {
-    setZoom((z) => ({ ...z, [id]: next }));
+  // ★ ONE ZOOM FOR BOTH LANES (operator, 2026-11-15: "zoom and lining up the zoom levels so the
+  // grids align"). Zoom is real seconds across the lane, so two tempo-matched decks at the SAME zoom
+  // draw their beats at the same spacing and the grids overlay. It was per deck: zooming one lane (a
+  // wheel, a pinch, the keys, the FLX4) left the other at its old scale, and only engaging SYNC copied
+  // one to the other. rekordbox has one zoom for both decks; so does this now, from every surface.
+  // `id` is kept so callers still say where the zoom came from.
+  const setZoomFor = useCallback((_id: DeckId, next: number) => {
+    setZoom({ A: next, B: next });
   }, []);
   // SYNC toggle: engage/flip/release the master-slave lock. On ENGAGE (this deck
   // became the slave) also match its zoom to the master's — with tempos locked and
@@ -362,6 +428,8 @@ function AppBody() {
       // lit button on either deck lets go, and nothing's tempo moves. To swap who leads, press SYNC
       // on the deck that should follow.
       if (engine.syncRole(id) === "master") engine.releaseSync();
+      // A follower a nudge put on tempo-only sync: SYNC re-locks the beat; press again to release.
+      else if (engine.syncRole(id) === "slave" && engine.syncPhaseFree) engine.relockPhase();
       else engine.toggleSync(id);
       if (engine.syncRole(id) === "slave") {
         const other: DeckId = id === "A" ? "B" : "A";
@@ -384,6 +452,12 @@ function AppBody() {
   const [lyricStatus, setLyricStatus] = useState<Record<DeckId, string | null>>({ A: null, B: null });
 
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
+  // Saved hand corrections to grids (gridShift.ts), read by the track loader without a re-render.
+  const gridEditsRef = useRef(settings.gridEdits ?? {});
+  gridEditsRef.current = settings.gridEdits ?? {};
+  // The one grid-edit action (keys, the lane's toolbar, a drag on the waveform, the FLX4 jog), set
+  // each render below once everything it reads is in scope.
+  const gridEditRef = useRef<(id: DeckId, what: GridAction, arg?: number) => void>(() => {});
   // Settings ▸ Debug ▸ Performance capture reads audio health + the engine-shaping settings
   // through these (the recorder is module-level so it keeps running with Settings closed).
   const settingsForPerf = useRef(settings);
@@ -443,9 +517,9 @@ function AppBody() {
   // at 151 rows + scrollTop 1200 becoming 0/0 on a close. Held here, an excursion costs nothing.
   const [peopleView, setPeopleView] = useState<PeopleView>(() => ({
     ...INITIAL_PEOPLE_VIEW,
-    ...viewForPane(initRightDock === "discover" ? "air" : "profile"),
+    ...viewForPane(initRightDock === "discover" ? "live" : "people"),
   }));
-  const peopleTab = peopleView.tab;
+  const peopleTab = peopleView.pane;
   const patchPeopleView = useCallback(
     (patch: Partial<PeopleView> | ((v: PeopleView) => PeopleView)) =>
       setPeopleView((v) => (typeof patch === "function" ? patch(v) : { ...v, ...patch })),
@@ -456,7 +530,7 @@ function AppBody() {
   // Keyboard-help popover — a lightweight, ephemeral overlay (not one of the persisted
   // right-docks above): pops near the chin, closes on click-away or Escape.
   useEffect(() => {
-    const v = settingsOpen ? "settings" : profileOpen ? (peopleTab === "explore" ? "discover" : "profile") : socialOpen ? "social" : "";
+    const v = settingsOpen ? "settings" : profileOpen ? (peopleTab === "settings" ? "profile" : "discover") : socialOpen ? "social" : "";
     try {
       localStorage.setItem("htl:rightDock", v);
     } catch {
@@ -466,6 +540,9 @@ function AppBody() {
   // The public profile (/@handle) shares the right dock — mutually exclusive with the
   // three above. URL-driven (not persisted): the path opens it, popstate follows it.
   const [publicHandle, setPublicHandle] = useState<string | null>(handleFromPath);
+  // A phone's edge swipe neither steals a drag at the screen's edge nor navigates off the board
+  // (edgeSwipeGuard.ts).
+  useEffect(() => installEdgeSwipeGuard(), []);
   useEffect(() => {
     const onPop = () => setPublicHandle(handleFromPath());
     window.addEventListener("popstate", onPop);
@@ -612,8 +689,34 @@ function AppBody() {
   /** Everything a panel's own placement says it evicts. On a phone that is every other panel —
    *  there is one slot. On a desktop it is only the other CENTER panels, and edge docks close
    *  nothing at all. See htl/state/panelPlacement.ts. */
-  const evictFor = (opening: PanelKey) =>
-    panelsToClose(opening, placements).forEach((k) => PANEL_CLOSERS[k]());
+  // ★ A SWAP IS NOT AN OPEN (operator, 2026-11-12: "flickeryness moving ... from panel to panel").
+  // Opening a panel that shares the other's place closes that one at once, and the new one then
+  // faded its dimmed backdrop in from nothing: for a few frames the board flashed through between
+  // two panels. When opening this one closes one that was open, the swap is marked on <html> for
+  // a moment and the open animations are skipped (settings.css `.panel-swap`): one panel simply
+  // replaces the other.
+  const swapTimer = useRef<number | undefined>(undefined);
+  const evictFor = (opening: PanelKey) => {
+    const closing = panelsToClose(opening, placements);
+    if (closing.some((k) => openOrder.current.includes(k))) {
+      const root = document.documentElement;
+      root.classList.add("panel-swap");
+      window.clearTimeout(swapTimer.current);
+      // ★ PIN IT BEFORE LIFTING IT (operator, 2026-11-12: "shows the panel then it disappears then
+      // the animation plays"). Removing the class turned `animation: none` back into the open
+      // animation on a panel already on screen, and the browser runs a newly-applied animation
+      // from its first frame, so the panel blinked out and slid in again 400 ms late. The panels
+      // that opened during the swap keep `animation: none` inline for the rest of their life
+      // (each open mounts fresh elements, so it never leaks into the next open).
+      swapTimer.current = window.setTimeout(() => {
+        document.querySelectorAll<HTMLElement>(".modal-backdrop, .modal-backdrop > .panel").forEach((el) => {
+          el.style.animation = "none";
+        });
+        root.classList.remove("panel-swap");
+      }, 400);
+    }
+    closing.forEach((k) => PANEL_CLOSERS[k]());
+  };
   const toggleLib = () => {
     // Functional update so the keyboard (Alt) and chin button never read a stale libOpen.
     setLibOpen((v) => {
@@ -640,7 +743,7 @@ function AppBody() {
   // Compatibility shim for the callers that used to open/close a standalone Discover dock — a
   // deep-link handler, a room hand-off, an invite accept. Every one of them means "show Discover"
   // or "get out of the way", and both still have an exact meaning here.
-  const setDiscoverOpen = (v: boolean) => (v ? openPeople("air") : setProfileOpen(false));
+  const setDiscoverOpen = (v: boolean) => (v ? openPeople("live") : setProfileOpen(false));
   const toggleProfile = () => {
     if (profileOpen) return setProfileOpen(false);
     // ★ REOPEN WHERE YOU LEFT. This used to hardcode `openPeople("profile")`, so although the tab was
@@ -755,7 +858,7 @@ function AppBody() {
   const stemTouch = useRef<Record<DeckId, Record<string, number>>>({ A: {}, B: {} });
   // The keyboard action table (built inside the keydown effect) is mirrored here so
   // the MIDI engine can fire the exact same button behaviours (see onMidiEvent).
-  const handlersRef = useRef<Record<string, (deck: Deck, id: DeckId, s: boolean) => void>>({});
+  const handlersRef = useRef<Record<string, (deck: Deck, id: DeckId, s: boolean, arg?: number) => void>>({});
   // followRef: this device is a participant → apply inbound control (always from other
   // controllers). lockedRef: a participant NOT allowed to drive (watch-only) → block the
   // local controls. (Audio is separate again: see the mute effect.)
@@ -765,6 +868,10 @@ function AppBody() {
   // controller drives both decks, a stepped-up listener only their one deck. Read through a
   // ref so the input handlers see the live value without re-subscribing.
   const canDriveDeckRef = useRef<(id: DeckId) => boolean>(() => true);
+  // ★ AND THE ONLY WAY AN INPUT PATH GETS A DECK TO CHANGE (deckAccess.ts): `decks.drive(id)` is
+  // null when this device may not drive it, `decks.local(id)` is this device's own feel. The ref
+  // above is read in exactly one place, here (deckAccess.test.ts).
+  const decks = useMemo(() => deckAccess(engine, (id) => canDriveDeckRef.current(id)), [engine]);
   // ★ AND THE BOARD-WIDE ONE, WHICH EXISTED AND NOTHING EVER ASKED. canDriveBoard has said since it
   // was written that the crossfader "needs FULL control — never a stage DJ, never a follower", and
   // its only consumer was a `locked:` prop driving pointer-events. dragCrossfade guarded on
@@ -772,6 +879,49 @@ function AppBody() {
   // passed, moved this device's crossfader, and emitted an intent the server drops (canDriveIntent
   // needs BOTH decks). Silent divergence on the shared board — 71277a23, from the seat one role up.
   const boardLockedRef = useRef(false);
+  // ★ ONE PRESS PATH FOR SYNC AND KEY, every surface (on-screen, keyboard, MIDI) — operator,
+  // 2026-11-11: session sync audit. The press is board-wide (a role spans both decks), so a device
+  // that does not hold BOTH decks may not make it: the server refuses the deck-less `sync` intent
+  // (canDriveIntent), but this engine applied it and the per-deck tempo intent that followed passed,
+  // so the anchor RELEASED its lock. What crosses afterwards is syncRoles' ordered state: the role,
+  // the leader's tempo, the follower's tempo marked `follow`, and the phase-align seek when the
+  // engage moved the follower (without it the anchor kept the unaligned phase and its tick yanked us).
+  const pressSync = useCallback(
+    (id: DeckId) => {
+      if (boardLockedRef.current) return;
+      doSync(id);
+      for (const i of syncStateIntents(engine, engine.takeAlignSeek())) emitRef.current(i);
+      refresh();
+    },
+    [engine, doSync, emitRef, refresh],
+  );
+  // ★ GRID LOCK IS ONE SWITCH FOR THE WHOLE BOARD (operator, 2026-11-15: "the G grid locks are
+  // ignored"). It was per deck and every surface toggled only the deck in focus, so G pressed with A
+  // focused left B unlocked and B's IN / OUT / cues kept landing off the grid. rekordbox offers
+  // quantize for all decks at once and that is what the operator chose. The pressed deck decides the
+  // new state; each deck this device may drive takes it and says so.
+  const toggleGridLock = useCallback(
+    (from: DeckId) => {
+      const on = !engine.deck(from).quantizing;
+      for (const id of ["A", "B"] as const) {
+        const deck = decks.drive(id);
+        if (!deck) continue;
+        deck.setQuantize(on);
+        emitRef.current({ kind: "toggle", deck: id, param: "quantize", value: on });
+      }
+      refresh();
+    },
+    [engine, decks, emitRef, refresh],
+  );
+  const pressKey = useCallback(
+    (id: DeckId) => {
+      if (boardLockedRef.current) return;
+      engine.toggleKey(id);
+      for (const i of keyStateIntents(engine)) emitRef.current(i);
+      refresh();
+    },
+    [engine, emitRef, refresh],
+  );
   // Per-deck "current FX" index — the device selected in each deck's FX strip, mirrored up so
   // the gamepad's bypass-current action (R3) knows which device to flip.
   const fxSelRef = useRef<Record<DeckId, number>>({ A: 0, B: 0 });
@@ -836,7 +986,7 @@ function AppBody() {
   // Jog/scrub streaming: while we're locally scrubbing a deck, ignore the master's
   // inbound ticks for it (so they don't fight the scrub) and coalesce our streamed
   // seeks to one per animation frame.
-  const scrubbing = useRef<Record<DeckId, boolean>>({ A: false, B: false });
+  const scrubbing = useRef<Record<DeckId, ScrubFlag>>({ A: scrubIdle(), B: scrubIdle() }); // watchdogged (htl/room/scrubGuard)
   const jogDelta = useRef<Record<DeckId, number>>({ A: 0, B: 0 });
   const jogRaf = useRef<Record<DeckId, number>>({ A: 0, B: 0 });
   // FLX4 jog mode, latched from the controller's own CC stream: the hardware VINYL
@@ -857,6 +1007,71 @@ function AppBody() {
   // dedupes so we reconcile a given videoId once (live edits after that flow via intents).
   const lastSnapshotRef = useRef<SessionSnapshot | null>(null);
   const reconciledTarget = useRef<Record<DeckId, string | null>>({ A: null, B: null });
+  // ★ Snapshot repair (operator, 2026-11-11: session sync audit) — see htl/room/snapshotRepair.ts.
+  // localTouch: when THIS device last changed each board field (stamped in emit), so a snapshot never
+  // stomps our own in-flight edit. ownLoad: a track we shared that the anchor has not landed yet.
+  // samplerPadsRef: the pad board, bridged from useSampler (assigned far below). publishRev: our
+  // own publish counter while anchor.
+  const localTouch = useRef<TouchMap>({ A: {}, B: {}, board: {} });
+  const ownLoad = useRef<Record<DeckId, OwnLoad | null>>({ A: null, B: null });
+  const samplerPadsRef = useRef<{ snapshot: () => PadsSnapshot; apply: (p: PadsSnapshot | null) => void } | null>(null);
+  const replayActiveRef = useRef(false);
+  // ★ THE USAGE METER (operator, 2026-11-17: "industry standard reporting for usage, improving the
+  // ledger details"). Once a second, each deck is asked whether anyone could HEAR it: playing, above
+  // the noise floor after its channel fader, let through by the crossfader, on a device whose sound
+  // is on (a muted room listener and a deck cued only in the headphones are not plays). The audible
+  // seconds go to the ledger (/api/usage) once a minute and when the page is hidden. Every device
+  // renders its own mix, so every device meters its own: a room of twenty is twenty listeners.
+  const usageRef = useRef<{
+    loaded: Record<DeckId, string | null>;
+    crossfade: number;
+    soundOn: boolean;
+    ctx: UsageContext;
+  } | null>(null);
+  useEffect(() => {
+    const meter = new UsageMeter(newPlayId);
+    let last = performance.now();
+    let lastFlush = last;
+    const tick = () => {
+      const t = performance.now();
+      const dt = (t - last) / 1000;
+      last = t;
+      const u = usageRef.current;
+      if (!u) return;
+      const g = crossfadeGains(u.crossfade);
+      const samples = (["A", "B"] as const).map((id) => {
+        const d = engine.deck(id);
+        const m = d.meterStereo();
+        const through = id === "A" ? g.A : g.B;
+        return {
+          deck: id,
+          videoId: u.loaded[id],
+          audible: u.soundOn && engine.masterVolume > 0 && d.playing && Math.max(m.l, m.r) > -60 && through > 0.03,
+          stems: d.hasStems,
+        };
+      });
+      for (const s of samples) void prefetchPlayToken(s.videoId); // held by the first flush
+      meter.tick(dt, samples, u.ctx);
+      if (t - lastFlush >= 60_000) {
+        lastFlush = t;
+        sendUsage(meter.drain());
+      }
+    };
+    const iv = window.setInterval(tick, 1000);
+    const flushNow = () => sendUsage(meter.drain(), true);
+    const onVis = () => {
+      if (document.visibilityState === "hidden") flushNow();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("pagehide", flushNow);
+    return () => {
+      window.clearInterval(iv);
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("pagehide", flushNow);
+      flushNow();
+    };
+  }, [engine]);
+  const publishRev = useRef(0);
   // P2 (snapshot/restore across a rig visit): `homeAdoptAt` = when applyRoomSnapshot last
   // adopted a real board (so the return-home logic can tell "the rig's live state already
   // restored me" from "I'm solo → replay preVisit"). `preVisitRef` = my own board, captured
@@ -877,6 +1092,12 @@ function AppBody() {
   const resyncAt = useRef<Record<DeckId, number | null>>({ A: null, B: null });
   // Consecutive resync attempts per deck since it last landed the anchor's track → the backoff.
   const resyncTries = useRef<Record<DeckId, number>>({ A: 0, B: 0 });
+  // Marker weights for the deck waveforms and the overview rails (Settings ▸ Colours ▸ Markers).
+  const markerStyle = useMemo(
+    () => markerStyleOf(settings),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [settings.markerThickness, settings.playheadWidth, settings.gridWeight, settings.markerOutline, settings.overviewMarkerScale],
+  );
 
   const cycleTempoRange = useCallback(() => {
     const i = TEMPO_RANGES.indexOf(settings.tempoRange);
@@ -895,8 +1116,8 @@ function AppBody() {
     // is not a gate on what the button DOES. The other deck's owner clamps their own, on their own
     // device, from their own copy of this setting.
     (["A", "B"] as const).forEach((id) => {
-      if (!canDriveDeckRef.current(id)) return;
-      const deck = engine.deck(id);
+      const deck = decks.drive(id);
+      if (!deck) return;
       const clamped = Math.max(-next, Math.min(next, deck.tempo));
       if (clamped !== deck.tempo) {
         deck.setTempo(clamped);
@@ -912,8 +1133,8 @@ function AppBody() {
     setSettings((s) => ({ ...s, pitchRange: next }));
     // Same rule as cycleTempoRange: never clamp a deck this device does not hold.
     (["A", "B"] as const).forEach((id) => {
-      if (!canDriveDeckRef.current(id)) return;
-      const deck = engine.deck(id);
+      const deck = decks.drive(id);
+      if (!deck) return;
       const clamped = Math.max(-next, Math.min(next, deck.pitch));
       if (clamped !== deck.pitch) {
         deck.setPitch(clamped);
@@ -935,7 +1156,7 @@ function AppBody() {
     (id: DeckId) => {
       const self = engine.deck(id);
       const other = engine.deck(id === "A" ? "B" : "A");
-      if (!self.buffer || !other.buffer) return;
+      if (!self.isLoaded || !other.isLoaded) return; // loudness is cached before the mix is released
       const sl = self.loudness;
       const ol = other.loudness;
       if (sl <= 0 || ol <= 0) return;
@@ -1001,18 +1222,17 @@ function AppBody() {
     // selects the shifted variant. Mirrors the on-screen buttons + emits to co-DJs.
     type DeckRef = ReturnType<typeof engine.deck>;
     const TEMPO_NUDGE = 0.5;
+    // Grid edits by key go through the one action every surface uses (gridEditRef, below the hooks).
+    const gridEdit = (_deck: DeckRef, id: DeckId, what: GridAction) => gridEditRef.current(id, what);
     // Beat-loop trigger (index = key order U I O P H J K L). Re-triggering the ACTIVE
     // size exits the loop; a different size resizes it (setBeatLoop keeps the start);
     // otherwise set. One toggle shared by keyboard, MIDI pads, and on-screen buttons.
-    const beatLoop = (deck: DeckRef, id: DeckId, i: number) => {
+    // The session hears the RESULT through deck.onLoopEdit (one absolute broadcast per mutation,
+    // see the loopEdit wiring below), so no loop site here emits its own intent.
+    const beatLoop = (deck: DeckRef, _id: DeckId, i: number) => {
       const beats = LOOP_BEATS[i];
-      if (deck.loop?.active && deck.loop.beats === beats) {
-        deck.exitLoop();
-        emitRef.current({ kind: "loop", deck: id, action: "exit" });
-      } else {
-        deck.setBeatLoop(beats);
-        emitRef.current({ kind: "loop", deck: id, action: "beat", beats });
-      }
+      if (deck.loop?.active && deck.loop.beats === beats) deck.exitLoop();
+      else deck.setBeatLoop(beats);
     };
     // Keyboard/MIDI FX pad (1-8 in fx mode): no key-up, so a hold-FX toggles. Emit the
     // resulting phase over the board bus so it syncs + records like the on-screen pad.
@@ -1035,7 +1255,8 @@ function AppBody() {
       emitRef.current({ kind: "board", deck: id, id: "padMode", arg: m });
     };
     const jogBy = (deck: DeckRef, id: DeckId, s: boolean, beats: number) => {
-      if (deck.adjusting) {
+      const mode = jogMode({ adjusting: !!deck.adjusting, shift: s, loopActive: !!deck.loop?.active }); // shared with the on-screen arrows
+      if (mode === "adjust") {
         // Boundary-adjust mode: arrows step the loop edge; lock follows the grid
         // magnet (snap to beats when on, fine sub-beat nudge when off).
         deck.adjustStep(beats);
@@ -1044,7 +1265,7 @@ function AppBody() {
       // With a live loop, a jog TRAVELS the whole loop (rekordbox beat-jump-with-loop)
       // rather than skipping the playhead — shift forces it too. Otherwise it's a plain
       // beat-jump by the deck's skip (beatJump moves relative, so sub-beat skips advance).
-      if (s || deck.loop?.active) deck.moveLoop(beats);
+      if (mode === "move") deck.moveLoop(beats);
       else {
         deck.beatJump(beats);
         emitRef.current({ kind: "transport", deck: id, action: "seek", position: deck.position() });
@@ -1065,46 +1286,33 @@ function AppBody() {
       if (s) {
         if (deck.loop && !deck.slotIsSet(slot)) {
           deck.saveLoop(slot);
-          emitRef.current({ kind: "hotcue", deck: id, slot, action: "save" });
+          emitRef.current(hotCueResultIntent(id, slot, "save", deck)); // carries the saved region
         } else {
           deck.clearHotCue(slot);
           emitRef.current({ kind: "hotcue", deck: id, slot, action: "clear" });
         }
       } else {
-        deck.hotCue(slot);
-        emitRef.current({ kind: "hotcue", deck: id, slot, action: "press" });
+        quantizedHotCue(deck, id, slot, (i) => emitRef.current(i), refresh); // grid lock = quantized
       }
     };
-    const HANDLERS: Record<string, (deck: DeckRef, id: DeckId, s: boolean) => void> = {
+    const HANDLERS: Record<string, (deck: DeckRef, id: DeckId, s: boolean, arg?: number) => void> = {
       play: (deck, id, s) => {
         if (s) {
           resetChannel(deck); // Shift+Space = reset the channel (tempo/pitch/EQ/filter/level/stems)
           emitDeckRef.current(id);
         } else {
-          deck.togglePlay();
-          emitRef.current({ kind: "transport", deck: id, action: deck.playing ? "play" : "pause" });
+          quantizedTogglePlay(deck, id, (i) => emitRef.current(i), refresh); // grid lock = quantized start
         }
       },
-      cue: (deck, id, s) => {
-        if (s) {
-          deck.seek(0);
-          emitRef.current({ kind: "transport", deck: id, action: "seek", position: 0 });
-        } else if (deck.playing) {
-          deck.jumpToCue();
-          emitRef.current({ kind: "transport", deck: id, action: "seek", position: deck.position() });
-        } else {
-          deck.setCue();
-          emitRef.current({ kind: "cue", deck: id, position: deck.cuePoint });
-        }
-      },
+      // CUE (cueButton.ts, rekordbox / FLX4 rules): the press; the key's and the controller's
+      // release end a hold through cueUp.
+      cue: (deck, id, s) => cueDown(deck, id, (i) => emitRef.current(i), s),
       sync: (deck, id, s) => {
         if (s) {
           deck.setTempo(0);
           emitRef.current({ kind: "control", deck: id, param: "tempo", value: 0 });
         } else {
-          doSync(id);
-          emitDeckRef.current(id);
-          emitRef.current({ kind: "sync", slave: engine.syncSlave }); // mirror the button on peers
+          pressSync(id); // the role + its ordered state (syncStateIntents); board-gated
         }
       },
       keyMatch: (deck, id, s) => {
@@ -1113,9 +1321,7 @@ function AppBody() {
           emitRef.current({ kind: "control", deck: id, param: "pitch", value: 0 });
           return;
         }
-        engine.toggleKey(id);
-        emitRef.current({ kind: "control", deck: id, param: "pitch", value: deck.pitch });
-        emitRef.current({ kind: "key", slave: engine.keySlave }); // mirror the button on peers
+        pressKey(id); // the role + both pitches (keyStateIntents); board-gated
       },
       // Channel CUE (headphone PFL) toggle — pre-listen this deck in the cue device. LOCAL-ONLY
       // (each DJ's headphone is their own → never emitted to a session). 0 ↔ full send.
@@ -1131,6 +1337,7 @@ function AppBody() {
         fxCtlFor(id)?.closeMenu(); // hardware ON/OFF dismisses the preset browse
         if (s) {
           deck.resetFxAt(i);
+          emitRef.current(fxRackIntent(deck, id)); // ★ the reset crosses (audit 2026-11-11): it moved every param
           refresh();
           return;
         }
@@ -1140,21 +1347,38 @@ function AppBody() {
         emitRef.current(fxBypassIntent(deck, id, i, next));
         refresh();
       },
-      // BEAT FX SMART CFX → reset the focused deck's SELECTED effect to its defaults (local).
+      // BEAT FX SMART CFX → reset the focused deck's SELECTED effect to its defaults.
+      // ★ It was local only (operator, 2026-11-11: session sync audit): every param of the device
+      // jumped to its default here and stayed where it was on the far side. The reset is a rack
+      // state, so the rack crosses — the same message an FX preset recall sends.
       fxReset: (deck, id) => {
         const i = fxSelRef.current[id];
         if (!deck.fxDevices[i]) return;
         deck.resetFxAt(i);
+        emitRef.current(fxRackIntent(deck, id));
         refresh();
       },
       // BEAT FX BEAT ◀▶ → move the selection (add candidate in add-mode). SHIFT → reorder the tab.
-      fxSelPrev: (_deck, id, s) => { const c = fxCtlFor(id); s ? c?.moveSel(-1) : c?.navSel(-1); },
-      fxSelNext: (_deck, id, s) => { const c = fxCtlFor(id); s ? c?.moveSel(1) : c?.navSel(1); },
+      // While a menu FX SELECT opened is up, BEAT ◀▶ walk its highlight instead of the tabs, and
+      // SHIFT+◀ backs out (SHIFT+▶ does nothing). Closed, ◀▶ also stop on the ＋ after the last tab.
+      fxSelPrev: (_deck, id, s) => { const c = fxCtlFor(id); if (c?.boardMenu.isOpen()) { if (s) c.boardMenu.back(); else c.boardMenu.move(-1); return; } s ? c?.moveSel(-1) : c?.navSel(-1); },
+      fxSelNext: (_deck, id, s) => { const c = fxCtlFor(id); if (c?.boardMenu.isOpen()) { if (!s) c.boardMenu.move(1); return; } s ? c?.moveSel(1) : c?.navSel(1); },
       // FX SELECT → step the BEAT-FX-selected effect through its presets, popping the same floaty
       // menu a tab right-click opens (with the applied preset highlighted). Plain = FORWARD,
       // SHIFT = BACKWARD. Press-only.
+      // ★ FX SELECT drives the SAME menus the mouse opens (FxStrip / fxBoardMenu.ts; operator,
+      // 2026-11-08: "making the menus the same even the flyovers"). PRESS opens the selected
+      // effect's preset menu (or the add picker on the ＋ stop), then goes in / chooses. SHIFT+PRESS
+      // with nothing open REMOVES the selected effect on a second press; with a menu open it backs
+      // out, so it can never delete from inside a menu.
       fxSelectPress: (_deck, id, s) => {
-        fxCtlFor(id)?.cyclePreset(s ? -1 : 1);
+        const m = fxCtlFor(id)?.boardMenu;
+        if (!m) return;
+        if (s) {
+          if (m.isOpen()) m.back();
+          else m.remove();
+        } else if (m.isOpen()) m.press();
+        else m.open();
       },
       // SMART CFX → flip the HI/MID/LOW/CFX knob column between EQ/filter and stem volumes.
       // Flip eq/stem mode; the SMART CFX lamp follows it on the next feedback push (lit = stems).
@@ -1180,8 +1404,7 @@ function AppBody() {
           deck.skipBeats = nextSkip(deck.skipBeats);
           emitRef.current({ kind: "skip", deck: id, beats: deck.skipBeats });
         } else {
-          deck.setQuantize(!deck.quantizing);
-          emitRef.current({ kind: "toggle", deck: id, param: "quantize", value: deck.quantizing });
+          toggleGridLock(id); // both decks (see toggleGridLock)
         }
       },
       pitchDown: (deck, id, s) => {
@@ -1194,29 +1417,29 @@ function AppBody() {
         else deck.setPitch(deck.pitch + 1);
         emitRef.current({ kind: "control", deck: id, param: s ? "tempo" : "pitch", value: s ? deck.tempo : deck.pitch });
       },
-      loopIn: (deck, id, s) => {
+      loopIn: (deck, _id, s) => {
         // Shift arms fine-adjust; a plain tap while already armed disarms it (so you
         // don't have to re-hold Shift to release the lock).
-        if (s || deck.adjusting === "in") return void deck.toggleAdjust("in");
-        deck.loopIn();
-        emitRef.current({ kind: "loop", deck: id, action: "in" });
+        // (Each loop call below broadcasts its own absolute result via deck.onLoopEdit.)
+        // ★ WHILE LOOPING, IN / OUT PICK THAT EDGE UP FOR THE JOG (the FLX4 under rekordbox;
+        // operator, 2026-11-15). It used to re-set the edge at the playhead, which inside a loop
+        // only ever shortened it from wherever you happened to be. Deck.pressIn/pressOut.
+        // ★ SHIFT MOVES THE EDGE, A PLAIN PRESS PICKS IT UP (operator, 2026-11-17: "in/out now behave the same
+        // as shift in/out; let shift in/out move the beginning / end, while a normal press just flags it
+        // for moving with the jog or arrows"). SHIFT+IN / SHIFT+OUT put that edge AT THE PLAYHEAD (Deck
+        // loopIn / loopOut: inside a loop they move its start / end here, outside one they set in / close
+        // out); the plain press keeps the pick-up for the jog and arrows.
+        if (s) return void deck.loopIn();
+        deck.pressIn();
       },
-      loopOut: (deck, id, s) => {
-        if (s || deck.adjusting === "out") return void deck.toggleAdjust("out");
-        deck.loopOut();
-        emitRef.current({ kind: "loop", deck: id, action: "out" });
+      loopOut: (deck, _id, s) => {
+        if (s) return void deck.loopOut();
+        deck.pressOut();
       },
-      loopExit: (deck, id, s) => {
-        if (s) {
-          deck.clearLoop(); // Shift: wipe the loop outright
-          emitRef.current({ kind: "loop", deck: id, action: "exit" });
-        } else if (deck.loop?.active) {
-          deck.exitLoop();
-          emitRef.current({ kind: "loop", deck: id, action: "exit" });
-        } else {
-          deck.reloop();
-          emitRef.current({ kind: "loop", deck: id, action: "reloop" });
-        }
+      loopExit: (deck, _id, s) => {
+        if (s) deck.clearLoop(); // Shift: wipe the loop outright (receivers wipe it too, not just exit)
+        else if (deck.loop?.active) deck.exitLoop();
+        else deck.reloop();
       },
       beatLoop0: (deck, id) => beatLoop(deck, id, 0),
       beatLoop1: (deck, id) => beatLoop(deck, id, 1),
@@ -1242,28 +1465,48 @@ function AppBody() {
         deck.phraseJump(1);
         emitRef.current({ kind: "transport", deck: id, action: "seek", position: deck.position() });
       },
-      spinback: (deck, _id, s) => {
+      spinback: (deck, id, s) => {
         // SHIFT = a stronger/longer spin (an explicit strength override — spinback() already
         // took one, nothing new to build engine-side). 20 is clearly past the settings knob's
         // normal 4..14 range (lerp(4,14,backSpinLength)), so it reads as a deliberately bigger
         // throw, not just "the Long preset."
-        deck.spinback(s ? 20 : undefined); // back-spin then catch to play (local audio effect)
+        deck.spinback(s ? 20 : undefined); // back-spin then catch to play
+        // ★ And the far side does it too (audit 2026-11-11): it moves the playhead the tick owns.
+        emitRef.current({ kind: "board", deck: id, id: "spinback", ...(s ? { arg: 20 } : {}) });
       },
       // Release-FX Vinyl Brake: decelerate to a stop now, always — independent of the Vinyl
       // Speed toggle and of Play/Pause's own brakeStop (see Deck.releaseBrake's doc comment).
-      releaseBrake: (deck) => {
+      releaseBrake: (deck, id) => {
         deck.releaseBrake();
+        emitRef.current({ kind: "board", deck: id, id: "brake" }); // shared (audit 2026-11-11)
       },
+      // Fix a wrong grid by hand (audio/gridShift.ts), inside GRID EDIT only (operator, 2026-11-19):
+      // \ opens / closes it, X / ⇧X half a beat later / earlier, ; and ' a 5 ms nudge (⇧ = the bar's
+      // 1 back / on), ⇧\ the analysed grid back. Each flashes on the lane and marks the BPM chip; a
+      // synced pair snaps to the moved lines at once instead of being dragged there by the lock.
+      gridShift: (deck, id, s) => gridEdit(deck, id, s ? "half-" : "half+"),
+      gridEarlier: (deck, id, s) => gridEdit(deck, id, s ? "bar-" : "nudge-"),
+      gridLater: (deck, id, s) => gridEdit(deck, id, s ? "bar+" : "nudge+"),
+      gridReset: (deck, id, s) => gridEdit(deck, id, s ? "reset" : "toggle"),
+      // The FLX4 jog in GRID EDIT: `arg` ticks, one millisecond each (useMidiRouting batches them).
+      gridJog: (_deck, id, _s, ticks) => gridEditRef.current(id, "jog", ticks ?? 0),
       slip: () => {
         // SLIP is a setting now (a scrub behaviour); Z toggles it for both decks.
         setSettings((s) => ({ ...s, slip: !s.slip }));
       },
       // FLX SMART CFX → A/B the EQ (the permanent channel-strip device) on BOTH decks at once.
       // More useful than a colour-filter kill: drop/restore the whole EQ curve instantly.
+      // ★ It used to set both decks locally and emit nothing (operator, 2026-11-11: session sync
+      // audit). Each deck now asks whether this device may drive it and says what it did, as any
+      // both-deck action must (bothDeckActionScan.test.ts).
       eqBypass: () => {
         const on = !engine.deck("A").eqBypassed;
-        engine.deck("A").setEqBypass(on);
-        engine.deck("B").setEqBypass(on);
+        for (const d of ["A", "B"] as const) {
+          const deck = decks.drive(d);
+          if (!deck) continue;
+          deck.setEqBypass(on);
+          emitRef.current({ kind: "toggle", deck: d, param: "eqBypass", value: on });
+        }
         refresh();
       },
       // FLX SMART FADER (unshifted) → arm/disarm OUR Smart Fader (crossfader-driven transition).
@@ -1281,11 +1524,16 @@ function AppBody() {
       },
       // SHIFT + SMART FADER → enable/disable the crossfader entirely and recentre it.
       xfaderToggle: () => {
+        if (boardLockedRef.current) return; // a board-wide switch: full control only
         if (smartFader.isArmed) { smartFader.disarm(); setSmartFaderArmed(false); }
-        setXfaderEnabled((e) => !e);
+        const next = !xfaderEnabledRef.current;
+        setXfaderEnabled(next);
         setCrossfade(0);
         engine.setCrossfade(0);
         emitRef.current({ kind: "crossfade", value: 0 }); // sync the recentre to a session
+        // ★ …and the switch itself (audit 2026-11-11): only the recentre crossed, so the far side's
+        // fader stayed live (or dead) while this one was the other. Board-wide → sent once, on A.
+        emitRef.current({ kind: "board", deck: "A", id: "xfader", arg: next ? "on" : "off" });
         midiSendRef.current?.([0x96, 0x01, 0x00]); // force the HW Smart-Fader off immediately
       },
       // Keyboard Smart Fader: ONE shift-aware key — bare = arm/disarm Smart Fader, SHIFT = enable/
@@ -1300,15 +1548,19 @@ function AppBody() {
         if (!on) deck.censorEnd();
         else if (s) deck.setReverse(true);
         else deck.censorBegin();
-        if (!s) emitRef.current({ kind: "board", deck: id, id: "censor", phase: on ? "down" : "up" });
+        // ★ The SUSTAINED reverse (SHIFT) emitted nothing, and a censor released WITH shift emitted
+        // nothing either, leaving the far side running backward (audit 2026-11-11). A release is
+        // always `censor` up (censorEnd stops either); a start says which of the two it was.
+        emitRef.current({ kind: "board", deck: id, id: on && s ? "reverse" : "censor", phase: on ? "down" : "up" });
         refresh();
       },
       // Pad-mode selectors — switch what the 8 pads (keys 1-8) do on the focused deck. Emit
       // over the board bus so the bank switch syncs + records (else replay shows the wrong pads).
       // SHIFT switches to the peer mode (mirrors the on-screen mode row + the FLX shift layer):
       // loop→roll, sampler→global, fx→fx2 (the FX latch layer). CUE has no shift peer (KEY retired).
-      chainPrev: (_deck, id) => fxCtlFor(id)?.stepChain(-1),
-      chainNext: (_deck, id) => fxCtlFor(id)?.stepChain(1),
+      // SHIFT+BEAT ◀ with a menu open = back one window (SHIFT+▶ does nothing there).
+      chainPrev: (_deck, id) => { const c = fxCtlFor(id); if (c?.boardMenu.isOpen()) c.boardMenu.back(); else c?.stepChain(-1); },
+      chainNext: (_deck, id) => { const c = fxCtlFor(id); if (!c?.boardMenu.isOpen()) c?.stepChain(1); },
       padModeCue: (deck, id, s) => padModeKey(deck, id, s ? "cue2" : "cue"), // SHIFT → hot cues 9–16
       padModeLoop: (deck, id, s) => padModeKey(deck, id, s ? "roll" : "loop"),
       padModeSampler: (deck, id, s) => padModeKey(deck, id, s ? "global" : "sampler"),
@@ -1337,12 +1589,21 @@ function AppBody() {
       // (e.g. a menu's range slider, a fader, a panel knob) must keep letting the board keys
       // through, or interacting with one silently kills every shortcut until you click away (the
       // "an open menu hijacks the board" pathology). So bail only for a real typing target.
+      // ★ WHERE THE KEY WAS TYPED, NOT ONLY WHAT HAS FOCUS NOW (operator, 2026-11-24: "in search, enter
+      // presses or loads the song in the library, instead of triggering search"). The search box
+      // commits on Enter and then blurs itself to hand the keyboard back, and its React handler runs
+      // before this window listener: by the time we looked, focus was on <body>, so the same Enter
+      // also fell through to the library's "Enter loads the highlighted track".
+      const isTyping = (n: EventTarget | null): n is HTMLElement => {
+        const h = n as HTMLElement | null;
+        return (
+          !!h &&
+          typeof h.tagName === "string" &&
+          (h.tagName === "TEXTAREA" || h.isContentEditable || (h.tagName === "INPUT" && !NON_TEXT_INPUT_TYPES.has((h as HTMLInputElement).type)))
+        );
+      };
       const el = document.activeElement as HTMLElement | null;
-      const typingTarget =
-        !!el &&
-        (el.tagName === "TEXTAREA" ||
-          el.isContentEditable ||
-          (el.tagName === "INPUT" && !NON_TEXT_INPUT_TYPES.has((el as HTMLInputElement).type)));
+      const typingTarget = isTyping(el) || isTyping(e.target);
       if (typingTarget) {
         // …but give the keyboard a way OUT of a lingering field (e.g. the Library filter box,
         // which keeps focus after you click it and otherwise swallows every board key with no
@@ -1380,11 +1641,14 @@ function AppBody() {
         e.preventDefault();
         const lib = libRef.current;
         if (!lib) return;
-        if (libAct.kind === "browse") lib.browse(libAct.delta);
+        if (libAct.kind === "browse") {
+          noteBrowse();
+          lib.browse(libAct.delta);
+        }
         else if (libAct.kind === "sources") lib.setSourceNav(libAct.on);
         else {
           const target: DeckId = libAct.toOther ? (focused === "A" ? "B" : "A") : focused;
-          if (canDriveDeckRef.current(target)) lib.load(target);
+          if (decks.drive(target)) lib.load(target);
         }
         return;
       }
@@ -1405,12 +1669,20 @@ function AppBody() {
       const id = focused;
       // A stepped-up listener may only key their OWN deck (focus-toggle above still works,
       // so they can still look at the other one). A full controller drives both.
-      if (!canDriveDeckRef.current(id)) return;
-      const deck = engine.deck(id);
+      const deck = decks.drive(id);
+      if (!deck) return;
       // Read Shift off the event too: a fast Shift+key combo can fire before the
       // on-screen latch state commits; `shift` folds that latch in.
       const s = shift || e.shiftKey;
+      // A held CUE key auto-repeats; a repeat must not count as a new press (it would start a preview
+      // the moment Back Cue had stopped on the mark).
+      if (actionId === "cue" && e.repeat) return;
+      // In the flight recorder, so a debug report shows what each key press was taken to mean
+      // (operator, 2026-11-15: arrows "buggy", loop edges that would not line up).
+      event("key", { code: e.code, action: actionId, deck: id, shift: s, repeat: e.repeat, adjusting: deck.adjusting, loop: !!deck.loop?.active });
       HANDLERS[actionId]?.(deck, id, s);
+      // A held key auto-repeats: the button is already down on screen.
+      if (!e.repeat) showPress(id, actionId, true, (i) => emitRef.current(i));
       refresh();
     };
     // The keyboard's release half. Only the FX pads care — everything else on the board is a
@@ -1418,6 +1690,23 @@ function AppBody() {
     // decides whether it was a tap (stay latched) or a hold (let go).
     const onKeyRelease = (e: KeyboardEvent) => {
       const actionId = keyIndex.get(e.code);
+      // Its on-screen button comes back up, on both decks: focus may have moved while it was held.
+      if (actionId) {
+        for (const d of ["A", "B"] as DeckId[]) {
+          pressLight(d, actionId, false);
+          if (decks.drive(d)) emitRef.current(pressIntent(d, actionId, false));
+        }
+      }
+      if (actionId === "cue") {
+        // The CUE key's release ends a hold on the mark (cueButton.ts). Both decks: focus may have
+        // moved while it was held, and a preview left running is a deck that will not stop.
+        for (const d of ["A", "B"] as DeckId[]) {
+          const deck = decks.drive(d);
+          if (deck) cueUp(deck, d, (i) => emitRef.current(i));
+        }
+        refresh();
+        return;
+      }
       if (!actionId?.startsWith("hotcue")) return;
       const i = Number(actionId.slice(6)) - 1;
       if (!(i >= 0 && i < 8)) return;
@@ -1434,7 +1723,7 @@ function AppBody() {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("keyup", onKeyRelease);
     };
-  }, [engine, doSync, shift, focused, matchGain, cycleTempoRange, cyclePitchRange, refresh, libOpen, settings.keyBindings]);
+  }, [engine, doSync, pressSync, pressKey, shift, focused, matchGain, cycleTempoRange, cyclePitchRange, refresh, libOpen, settings.keyBindings]);
 
   useEffect(() => {
     applySettings(settings);
@@ -1451,11 +1740,13 @@ function AppBody() {
     document.documentElement.style.setProperty("--neon-cyan", ACCENT.A);
     document.documentElement.style.setProperty("--neon-pink", ACCENT.B);
     saveSettings(settings);
-    engine.deckA.setJogPhysics(settings.jogWeight, platterDrag(settings.jogWeight));
-    engine.deckB.setJogPhysics(settings.jogWeight, platterDrag(settings.jogWeight));
-    engine.deckA.setBendStrength(settings.jogBendStrength);
-    engine.deckB.setBendStrength(settings.jogBendStrength);
-    for (const d of [engine.deckA, engine.deckB]) {
+    // This device's own feel, set on both decks whoever drives them (decks.local, never gated).
+    for (const id of ["A", "B"] as const) {
+      const d = decks.local(id);
+      d.setJogPhysics(settings.jogWeight, platterDrag(settings.jogWeight));
+      d.setBendStrength(settings.jogBendStrength);
+      d.setBendMax(settings.tempoRange / 100); // the ring bends within the tempo range
+      d.quantizeMode = settings.quantizeMode; // grid lock: jump at once in phase, or wait for the beat
       d.setVinylSpeed(true, settings.vinylBrakeTime, settings.vinylStartTime); // a time of 0 = instant
       d.setBackSpinLength(settings.backSpinLength);
       d.setSlip(settings.slip); // Slip is a scrub behaviour now, driven from Controls (not a per-deck button)
@@ -1487,6 +1778,13 @@ function AppBody() {
     };
     void engine.setSinkId(settings.audioOutputId);
   }, [engine, settings.audioOutputId, setSettings]);
+  // The hand-entered delay of THIS output (Settings ▸ Audio ▸ Output offset), per device, from this
+  // browser's storage; re-read when the output changes or the setting is moved (outputOffset.ts).
+  useEffect(() => {
+    const apply = () => engine.setOutputOffsetMs(loadOutputOffsetMs(settings.audioOutputId));
+    apply();
+    return onOutputOffsetChange(apply);
+  }, [engine, settings.audioOutputId]);
 
   // Route the headphone-cue (PFL) bus to a separate device. "" = no separate cue
   // (single output) — the CUE button stays a plain cue-point button.
@@ -1566,6 +1864,7 @@ function AppBody() {
   useLibrarySync(library);
 
   const loadedIds = new Set([loaded.A, loaded.B].filter((v): v is string => v !== null));
+  const deckPlayingGet = useCallback(() => ({ A: engine.deckA.playing, B: engine.deckB.playing }), [engine]);
 
   // NOTE: no global per-frame re-render here. Each DeckLane self-animates its
   // own waveform + time readout via its own rAF, so playback never re-renders the
@@ -1661,8 +1960,6 @@ function AppBody() {
   // Lyrics settings, read inside the load callback (which isn't re-created per keystroke).
   const lyricsAutoRef = useRef(settings.lyricsAuto);
   lyricsAutoRef.current = settings.lyricsAuto;
-  const lyricsModelRef = useRef(settings.lyricsModel);
-  lyricsModelRef.current = settings.lyricsModel;
   // Idempotency guard so deriveStems can't loop: the last (videoId:model) actually
   // derived per deck. A repeat call with the SAME pairing is a no-op — this is what
   // stops the "DSP ↔ enhance" cycle (whatever re-fires the effect, the work runs once).
@@ -1699,6 +1996,16 @@ function AppBody() {
   // downloaded the real stem AUDIO → the host's mute/duck did nothing and you heard the flat
   // mix. Materialising real stems OVER the mirror (setStems clears remoteStems) makes the
   // host's stem moves audible; an idle follower (no divergence) still stays light.
+  //
+  // ★ ONCE PER TRACK (operator, 2026-11-16: stems turned on/off or ridden by the host "did not
+  // propagate to mobile immediately like there was a lag or a race condition that lost, then it
+  // crashed"). This runs on EVERY stem intent, and a stem knob ride is dozens of them. It cleared the
+  // derive guard each time, so each one started another deriveStems: dozens of full stem downloads
+  // queued on the mobile chain (the lag: the set the guest needed sat behind copies of itself), and
+  // every queued one had already dropped "the current set" before the first landed, so each then
+  // decoded a second ~400 MB set over a resident one — the two-sets state the phone budget exists to
+  // prevent (the crash). One build per deck per track now; a new track is a new key.
+  const guestStemsFor = useRef<Record<DeckId, string>>({ A: "", B: "" });
   const ensureGuestStemsRef = useRef<(id: DeckId) => void>(() => {});
   ensureGuestStemsRef.current = (id: DeckId) => {
     if (!isMobileDevice()) return;
@@ -1707,18 +2014,128 @@ function AppBody() {
     const vid = latest.current.loaded[id];
     if (!vid || !deck.buffer) return;
     if (!STEM_KEYS.some((n) => deck.stemLevel(n) !== 1 || !deck.stemActive(n))) return; // no divergence
+    if (guestStemsFor.current[id] === vid) return; // this track's build is already under way (or done)
+    guestStemsFor.current[id] = vid;
+    event("stems.guestEnsure", { deck: id, vid });
     deriveGuard.current[id] = ""; // allow a fresh derive even for the same (track, model)
-    void deriveStems(id, vid, deck.buffer, () => latest.current.loaded[id] !== vid);
+    void deriveStems(id, vid, deck.buffer, () => latest.current.loaded[id] !== vid).finally(() => {
+      // Came back without stems (none shared yet: the host may still be making them, or it failed):
+      // let a later stem move try again, but not sooner than GUEST_STEMS_RETRY_MS.
+      if (engine.deck(id).ownStems) return;
+      window.setTimeout(() => {
+        if (guestStemsFor.current[id] === vid) guestStemsFor.current[id] = "";
+      }, GUEST_STEMS_RETRY_MS);
+    });
   };
 
   // Latest UI state for snapshotting from intervals / unload without stale closures.
   const latest = useRef({ meta, loaded, crossfade, zoom, tempoRange: settings.tempoRange });
   latest.current = { meta, loaded, crossfade, zoom, tempoRange: settings.tempoRange };
 
+  // ★ GRID EDIT (audio/gridShift.ts; operator, 2026-11-19: corrections "without overwhelming the
+  // interface or making it easy to accidentally break it, while keeping it reversible"). Nothing but
+  // "toggle" works outside GRID EDIT mode: a stray key just says how to get in. Each step is an
+  // undoable edit on top of the analysed grid, flashed on the lane, saved per track to the synced
+  // settings (dropped again when it returns to the analysis), and a synced pair re-locks to it.
+  gridEditRef.current = (id, what, arg = 0) => {
+    const deck = engine.deck(id);
+    if (!deck.beatgrid) return;
+    if (what === "toggle" || what === "done") {
+      const on = what === "toggle" ? !isGridEditing(deck) : false;
+      if (on === isGridEditing(deck)) return;
+      setGridEditing(deck, on);
+      noteGridEdit(deck, on ? "GRID EDIT · drag the lines" : "GRID EDIT · done");
+      event("grid.mode", { deck: id, on });
+      refresh();
+      return;
+    }
+    if (!isGridEditing(deck)) {
+      noteGridEdit(deck, "GRID · tap the BPM to edit the grid");
+      refresh();
+      return;
+    }
+    touchGridEditing(deck);
+    const bump = (e: GridEdit, key: "ms" | "halves" | "bar", by: number): GridEdit => ({ ...e, [key]: Math.round((e[key] + by) * 10) / 10 });
+    let step = "";
+    switch (what) {
+      case "half+": editDeckGrid(deck, (e) => bump(e, "halves", 1)); step = "▶ ½ beat"; break;
+      case "half-": editDeckGrid(deck, (e) => bump(e, "halves", -1)); step = "◀ ½ beat"; break;
+      case "nudge+": editDeckGrid(deck, (e) => bump(e, "ms", GRID_NUDGE_MS)); step = `▶ ${GRID_NUDGE_MS} ms`; break;
+      case "nudge-": editDeckGrid(deck, (e) => bump(e, "ms", -GRID_NUDGE_MS)); step = `◀ ${GRID_NUDGE_MS} ms`; break;
+      case "jog": editDeckGrid(deck, (e) => bump(e, "ms", arg)); step = `${arg > 0 ? "▶" : "◀"} ${Math.abs(arg)} ms`; break;
+      case "bar+": editDeckGrid(deck, (e) => bump(e, "bar", 1)); step = "bar's 1 ▶ a beat"; break;
+      case "bar-": editDeckGrid(deck, (e) => bump(e, "bar", -1)); step = "bar's 1 ◀ a beat"; break;
+      case "oneHere": editDeckGrid(deck, (e, shown) => oneHereEdit(shown, e, deck.position())); step = "1 here"; break;
+      case "undo": step = undoDeckGrid(deck) ? "undo" : "nothing to undo"; break;
+      case "reset": step = resetDeckGrid(deck) ? "back to the analysis" : "already the analysed grid"; break;
+      case "dragStart": beginGridDrag(deck); return;
+      case "drag":
+        dragGrid(deck, arg);
+        noteGridEdit(deck, `GRID ↔ ${describeGridEdit(deckGridEdit(deck), deck.beatgrid?.beatsPerBar ?? 4) || "as analysed"}`);
+        return;
+      case "dragEnd": endGridDrag(deck); step = "dragged"; break;
+    }
+    const bpb = deck.beatgrid?.beatsPerBar ?? 4;
+    const ed = deckGridEdit(deck);
+    const total = describeGridEdit(ed, bpb);
+    noteGridEdit(deck, `GRID ${step} · ${total || "as analysed"}`);
+    event("grid.edit", { deck: id, what, edit: isEdited(ed, bpb) ? ed : null });
+    const vid = latest.current.loaded[id];
+    if (vid) {
+      setSettings((s) => {
+        const m = { ...(s.gridEdits ?? {}) };
+        if (isEdited(ed, bpb)) m[vid] = { ...ed, at: Date.now() };
+        else if (m[vid]) delete m[vid];
+        else return s;
+        return { ...s, gridEdits: m };
+      });
+    }
+    if (engine.synced) {
+      engine.relockPhase();
+      for (const i of syncStateIntents(engine, engine.takeAlignSeek())) emitRef.current(i);
+    }
+    refresh();
+  };
+  // GRID EDIT closes itself after a spell with no change, so it is never left open under a set.
+  useEffect(() => {
+    const t = setInterval(() => {
+      for (const id of ["A", "B"] as const) {
+        const d = engine.deck(id);
+        if (gridEditIdle(d) && !gridDragging(d)) {
+          setGridEditing(d, false);
+          noteGridEdit(d, "GRID EDIT · closed");
+          refresh();
+        }
+      }
+    }, 2000);
+    return () => clearInterval(t);
+  }, [engine, refresh]);
+
   // STEM PIPELINE — deriveStems + its promote/cache helpers live in ./App/useStemPipeline so a
   // stems-agent owns that file instead of contending on App.tsx. The App spine (refs/engine/
   // session) is handed in; deriveStems comes back out and feeds the load + session + mobile paths.
-  const { deriveStems, warmStems } = useStemPipeline({
+  // The boot restore's outcome per deck (App/restoreState.ts) — what the restore notices read.
+  const [restoreState, dispatchRestore] = useReducer(restoreReducer, undefined, initialRestore);
+  const restoreRef = useRef(restoreState);
+  restoreRef.current = restoreState;
+  // Did a restored deck's stems come back? Asked only once no derive is running on that deck (a load's
+  // derive, a stems-lost re-derive and a retry can overlap), and only for a deck the restore landed.
+  const stemPipeRef = useRef<{ running: (id: DeckId) => number; note: (id: DeckId) => string } | null>(null);
+  const settleRestoreStems = useCallback(
+    (id: DeckId) => {
+      const r = restoreRef.current.decks[id];
+      if (r.phase !== "landed" || r.stems !== "pending") return;
+      const pipe = stemPipeRef.current;
+      if (pipe && pipe.running(id) > 0) return; // the last derive to finish asks again
+      if (latest.current.loaded[id] !== r.vid) return;
+      const ok = engine.deck(id).ownStems;
+      const note = pipe?.note(id) ?? "";
+      event("restore.stems", { deck: id, vid: r.vid, ok, ...(note ? { note } : {}) });
+      dispatchRestore({ type: "stems", deck: id, ok, detail: note || undefined });
+    },
+    [engine],
+  );
+  const { deriveStems, warmStems, deriveRunning, stemNote } = useStemPipeline({
     setStatusFor,
     requestStemsFromHost,
     maySeparate,
@@ -1731,7 +2148,9 @@ function AppBody() {
     stemJobs,
     snapFollowRef,
     lastSnapshotRef,
+    onDeriveSettled: (id) => settleRestoreStems(id),
   });
+  stemPipeRef.current = { running: deriveRunning, note: stemNote };
 
   // Periodic session save. The write is a SYNCHRONOUS localStorage.setItem of the
   // serialized snapshot — on the main thread it's a classic frame-jank source, and
@@ -1754,8 +2173,14 @@ function AppBody() {
       tempoRange,
       syncSlave: engine.syncSlave,
       keySlave: engine.keySlave,
+      ...(samplerPadsRef.current ? { pads: samplerPadsRef.current.snapshot() } : {}),
     };
   }, [engine]);
+  // Stamp a board for the ROOM: a growing rev and our device id, so followers order it (snapshotRepair).
+  const stampSnapshot = useCallback((s: SessionSnapshot): SessionSnapshot => {
+    publishRev.current = nextRev(publishRev.current, Date.now());
+    return { ...s, rev: publishRev.current, by: deviceId() };
+  }, []);
 
   const persistPending = useRef(false);
   const lastPersist = useRef<string>("");
@@ -1794,13 +2219,33 @@ function AppBody() {
   // durable IndexedDB cache (survives refresh, offline) → network resolver. A
   // `restore` snapshot re-applies saved deck controls after the buffer loads.
   const loadTrackToDeck = useCallback(
-    async (id: DeckId, track: TrackMeta, restore?: DeckSnapshot) => {
+    async (id: DeckId, track: TrackMeta, restore?: DeckSnapshot, opts?: { boot?: boolean }): Promise<LoadOutcome> => {
       engine.resume();
       loadAbort.current[id]?.abort();
       const ctrl = new AbortController();
       loadAbort.current[id] = ctrl;
       const seq = (loadSeq.current[id] += 1);
+      // Any other load on this deck (a pick, a session, a seed) ends the restore's claim on it, and
+      // with it any restore notice still standing for the deck.
+      if (!opts?.boot) dispatchRestore({ type: "superseded", deck: id });
+      // What this load tells its caller (the boot restore turns it into a notice with a Retry).
+      const STALE: LoadOutcome = { landed: false, why: "stale" };
+      const failOutcome = (e: unknown): LoadOutcome => {
+        const kind = classifyLoadError(e, typeof navigator === "undefined" || navigator.onLine !== false);
+        const detail = String((e as Error)?.message ?? e).slice(0, 160);
+        event("load.fail", { deck: id, vid: track.videoId ?? null, seq, kind, err: detail });
+        return { landed: false, why: "failed", kind, detail };
+      };
       const stale = () => seq !== loadSeq.current[id];
+      // ★ "IS THIS LOAD STUCK?" IS ASKED OF ITS LAST SIGN OF LIFE, NOT ITS START. The tick resync
+      // force-restarts a load in flight for RESYNC_STUCK_MS, and measured from the claim that killed
+      // loads that were merely SLOW: a phone fetching two tracks at once on a thin link crossed 15 s
+      // while still receiving, was restarted from byte zero, and did it again 15 s later (measured
+      // headless at 1 MB/s: the guest never played). Every chunk, the decode and the analysis renew
+      // the claim's clock while this load still owns it.
+      const alive = () => {
+        if (loadingSeq.current[id] === seq) loadingSince.current[id] = performance.now();
+      };
       let landed = false; // set once the track is on the deck → keep the loadingVid claim
       let claimedVid = ""; // the id this load claimed in loadingVid (try-scoped vid isn't visible in finally)
       // ★ EXACTLY ONE `load.end` PER LOAD, AND ONE FOR EVERY LOAD. Both halves were wrong when this
@@ -1854,7 +2299,7 @@ function AppBody() {
             },
             ctrl.signal,
           );
-          if (stale()) return;
+          if (stale()) return STALE;
           vid = playable.videoId;
         }
         // No resolved id → BAIL. Everything downstream (audio/stem/analysis caches, setBuffer)
@@ -1863,7 +2308,7 @@ function AppBody() {
         // last song"). Fail cleanly instead of corrupting the cache under "".
         if (!vid) {
           setStatusFor(id, { phase: "failed", detail: "Couldn't find a playable source for this track." });
-          return;
+          return { landed: false, why: "failed", kind: "no-source", detail: "no playable source" };
         }
         // Claim this deck's in-flight load so a concurrent room snapshot won't double-load it.
         loadingVid.current[id] = vid;
@@ -1873,14 +2318,13 @@ function AppBody() {
         claimedVid = vid;
         // Lyrics: cache/pool → LRCLIB words (shown instantly, line-synced) → upgraded to
         // word-level by aligning to the neural vocal stem (CPU DSP, no GPU, contributed back)
-        // → YouTube captions as the fallback. The resolver polls the deck for neural vocals on
+        // (no YouTube captions fallback since 2026-11-19). The resolver polls the deck for neural vocals on
         // its own, so it's decoupled from the stem pipeline; it cancels via stale() on the next load.
         setCaptionSource((s) => ({ ...s, [id]: null }));
         setLyricStatus((s) => ({ ...s, [id]: null }));
         void resolveLyrics({
           videoId: vid,
           deck: engine.deck(id),
-          engine: lyricsModelRef.current === "youtube" ? "youtube" : "lrclib",
           // The uploader's title — the fallback name when acoustic identity has no match (~1 in 5).
           trackTitle: track.title,
           // ★ FROM THE CATALOG, NOT THE DECK. Lyrics resolve BEFORE the audio is decoded, so
@@ -1891,10 +2335,12 @@ function AppBody() {
           // A neural vocal stem UPGRADES lyrics from line-level to word-level. It is no longer a
           // prerequisite: LRCLIB's own line clock works with no stem, no model and no GPU.
           stemsEnabled: stemModelRef.current !== "off",
+          stemsComing: () => stemWorkUnderway(statusRef.current[id]),
+          canSeparate: !isMobileDevice(),
           sampleRate: engine.ctx.sampleRate,
           stale,
           onCues: (cues, source) => {
-            if (stale()) return;
+            if (stale()) return STALE;
             captionVidRef.current[id] = vid; // these lines belong to THIS track
             setCaptions((c) => ({ ...c, [id]: cues }));
             setCaptionSource((s) => ({ ...s, [id]: source }));
@@ -1917,27 +2363,47 @@ function AppBody() {
         let storedPaletteStr: string | null = null; // stored art palette from the shared dataset (if any)
         if (!cached) {
           let data: ArrayBuffer;
-          const stored = await getAudio(vid);
-          if (stale()) return;
-          if (stored) {
-            data = stored.bytes;
-          } else {
-            data = await fetchYouTubeAudio(
-              vid,
+          const download = async (): Promise<ArrayBuffer> => {
+            const bytes = await fetchYouTubeAudio(
+              vid!,
               (p) => {
                 if (stale()) return;
+                alive();
                 const pct = p.totalBytes != null ? Math.round((p.receivedBytes / p.totalBytes) * 100) : undefined;
                 const label = pct != null ? `${pct}%` : `${Math.round(p.receivedBytes / 1024)}kb`;
                 setStatusFor(id, { phase: "downloading", of: "track", pct, detail: `Downloading… ${label}` });
               },
               ctrl.signal,
             );
-            void putAudio(vid, data.slice(0)); // cache for next refresh
-          }
-          if (stale()) return;
+            void putAudio(vid!, bytes.slice(0)); // cache for next refresh
+            return bytes;
+          };
+          const stored = await getAudio(vid);
+          if (stale()) return STALE;
+          if (stored) event("load.cache-hit", { deck: id, vid, kb: Math.round(stored.bytes.byteLength / 1024) });
+          data = stored ? stored.bytes : await download();
+          if (stale()) return STALE;
+          alive();
           setStatusFor(id, { phase: "downloading", of: "track", detail: "Decoding…" });
-          const buffer = await decodeAudio(engine.ctx, data);
-          if (stale()) return;
+          let buffer: AudioBuffer;
+          try {
+            buffer = await decodeAudio(engine.ctx, data);
+          } catch (e) {
+            // ★ A SAVED TRACK THAT NO LONGER DECODES IS EVICTED AND FETCHED AGAIN. Before, the load
+            // failed with the decoder's message and the bad bytes stayed in IndexedDB, so the next
+            // refresh read them, failed the same way, and so on forever: a deck that could never come
+            // back by refreshing, which is the one remedy a user has. A network copy that fails to
+            // decode is a real failure and goes to the catch below as before.
+            if (!stored || stale()) throw e;
+            event("load.cache-corrupt", { deck: id, vid, err: String((e as Error)?.message ?? e).slice(0, 120) });
+            await deleteAudio(vid);
+            if (stale()) return STALE;
+            data = await download();
+            if (stale()) return STALE;
+            setStatusFor(id, { phase: "downloading", of: "track", detail: "Decoding…" });
+            buffer = await decodeAudio(engine.ctx, data);
+          }
+          if (stale()) return STALE;
           // Cache-first (Metadata B): reuse a persisted beatgrid from the shared dataset instead of
           // re-running the expensive detector — but ONLY when the stored grid is a shape this build
           // can read (deserializeGrid is epoch-gated), at least as new as what we'd produce, AND
@@ -1952,7 +2418,7 @@ function AppBody() {
           let suppliedGrid: Beatgrid | null = null;
           if (track.videoId) {
             const stored = await fetchAnalysisFull(track.videoId, ctrl.signal);
-            if (stale()) return;
+            if (stale()) return STALE;
             const verdict = mayReuseGrid(stored, buffer.duration, ANALYSIS_VERSION);
             if (verdict.ok) suppliedGrid = deserializeGrid(stored!.grid);
             // The verdict also decides whether we may contribute — see mayContributeAnalysis.
@@ -1980,18 +2446,38 @@ function AppBody() {
             storedPaletteStr = stored?.palette ?? null;
           }
           reusedGrid = suppliedGrid != null;
+          alive();
           const analysis = await analyzeTrackAsync(buffer, suppliedGrid);
-          if (stale()) return;
+          if (stale()) return STALE;
           cached = { buffer, analysis };
           setCachedTrack(vid, cached);
         }
-        if (stale()) return;
+        if (stale()) return STALE;
         engine.deck(id).setBuffer(cached.buffer, cached.analysis.beatgrid);
+        // A correction saved for this track goes back on, over the analysis (gridShift.ts); an edit
+        // mode left open on the previous track closes.
+        setGridEditing(engine.deck(id), false);
+        {
+          const saved = gridEditsRef.current[vid];
+          if (saved && engine.deck(id).beatgrid) loadDeckGridEdit(engine.deck(id), saved);
+        }
         // The resident audio bill, written next to the decode-crash guard's record so an iOS OOM
         // has a measured number before it rather than arithmetic after it.
         engine.reportAudioResident(`deck ${id} load`);
         engine.deck(id).key = cached.analysis.key;
-        if (restore) applyDeckControls(engine.deck(id), restore);
+        if (restore) {
+          applyDeckControls(engine.deck(id), restore);
+          // ★ A BOOT RESTORE IS NOT A SESSION MIRROR. applyDeckControls was written for a snapshot that
+          // came from ANOTHER device, so on a phone it marks the snapshot's stems as the host's remote
+          // stems. Restoring this phone's OWN board, that claimed a remote host that does not exist: the
+          // deck reported stems it did not hold until the derive below replaced them (or, if the derive
+          // came back empty, kept the flag). Its own stems come from its own derive; nothing to mirror.
+          if (opts?.boot && !snapFollowRef.current) {
+            const d = engine.deck(id);
+            if (d.remoteStems && !d.ownStems) d.markRemoteStems(false);
+          }
+          event("load.restore", { deck: id, playing: !!restore.playing, pos: +restore.position.toFixed(2), boot: !!opts?.boot });
+        }
         engine.reassertSync(id); // re-lock if this deck is in a sync pair
         engine.reassertKey(id);
         landed = true; // the track is on the deck — keep the loadingVid claim as the dedupe key
@@ -2025,6 +2511,7 @@ function AppBody() {
         for (const aid of new Set([vid, track.videoId].filter(Boolean) as string[])) {
           if (cached.analysis.bpm != null) library.setBpm(aid, cached.analysis.bpm);
           if (cached.analysis.key) library.setKey(aid, cached.analysis.key.camelot);
+          if (Number.isFinite(cached.analysis.energy)) energyByVid.current.set(aid, cached.analysis.energy);
         }
         // Album-art palette (Phase B) + the analysis contribution, in ONE self-healing post. Read the
         // stored palette; if none yet, extract it from the same-origin /api/art image (canvas-untainted
@@ -2073,12 +2560,13 @@ function AppBody() {
         // on-device separation where supported), then swaps in. There is no instant "DSP split"
         // to light the buttons with — f2004f2 deleted it on 2026-07-01. stale() guards re-loads.
         // Keyed by the resolved id so the R2 stem cache lines up with the stream.
-        void deriveStems(id, vid, cached!.buffer, stale);
+        const stemsDone = deriveStems(id, vid, cached!.buffer, stale);
+        return { landed: true, stems: stemsDone };
       } catch (e) {
         endLoad((e as Error).name === "AbortError" ? "aborted" : stale() ? "superseded" : "failed");
-        if ((e as Error).name === "AbortError" || stale()) return;
+        if ((e as Error).name === "AbortError" || stale()) return { landed: false, why: (e as Error).name === "AbortError" ? "aborted" : "superseded" };
         setStatusFor(id, { phase: "failed", detail: (e as Error).message ?? String(e) });
-        return;
+        return failOutcome(e);
       } finally {
         if (!stale()) setLoading((l) => ({ ...l, [id]: false }));
         // Release the in-flight claim whenever it never landed AND it's still OURS — the
@@ -2316,17 +2804,49 @@ function AppBody() {
   // Restore the previous session once on startup: mixer + zoom immediately, then
   // re-hydrate each deck's track (IndexedDB-cached → instant) with its controls.
   const didRestore = useRef(false);
+  // What each deck is being restored TO, kept so a Retry (or coming back online) can run it again.
+  const bootDeckRef = useRef<Record<DeckId, { track: TrackMeta; snap: DeckSnapshot } | null>>({ A: null, B: null });
+  // One deck's restore, start to outcome. Every exit dispatches: landed (then its stems are judged
+  // when the last derive settles), failed (a reason and a Retry), or superseded (something else took
+  // the deck — not a failure, so no notice).
+  const restoreDeck = useCallback(
+    async (id: DeckId) => {
+      const b = bootDeckRef.current[id];
+      if (!b || !b.track.videoId) return;
+      dispatchRestore({ type: "start", deck: id, vid: b.track.videoId, title: b.track.title, wantStems: !!b.snap.hasStems });
+      event("restore.start", { deck: id, vid: b.track.videoId, wantStems: !!b.snap.hasStems, attempt: restoreRef.current.decks[id].attempt + 1 });
+      const out = await loadTrackToDeck(id, b.track, b.snap, { boot: true });
+      if (out.landed) {
+        dispatchRestore({ type: "landed", deck: id });
+        event("restore.landed", { deck: id, vid: b.track.videoId });
+        await out.stems.catch(() => {});
+        // Re-read through the ref after the reducer has run (the dispatch above is not yet in it).
+        setTimeout(() => settleRestoreStems(id), 0);
+      } else if (out.why === "failed") {
+        dispatchRestore({ type: "failed", deck: id, kind: out.kind ?? "fetch", detail: out.detail });
+        event("restore.failed", { deck: id, vid: b.track.videoId, kind: out.kind ?? "fetch" });
+      } else {
+        dispatchRestore({ type: "superseded", deck: id });
+        event("restore.superseded", { deck: id, vid: b.track.videoId, why: out.why });
+      }
+    },
+    [loadTrackToDeck, settleRestoreStems],
+  );
   useEffect(() => {
     if (didRestore.current) return;
     didRestore.current = true;
     if (launchingSetRef.current) return; // a /set/ deep link owns the decks → don't flash the old board
     const snap = loadSession();
     if (!snap) return;
+    event("restore.boot", { A: snap.decks.A.videoId ?? null, B: snap.decks.B.videoId ?? null, online: typeof navigator === "undefined" || navigator.onLine !== false, ctx: engine.ctx.state });
     setCrossfade(snap.crossfade);
     engine.setCrossfade(snap.crossfade);
     setZoom(snap.zoom);
     (["A", "B"] as DeckId[]).forEach((id) => {
       const d = snap.decks[id];
+      // The deck's load sequence as the restore left it: if it has moved by the time the worklets
+      // answer, a session or a pick owns the deck now, and its rack must not be stomped by this one.
+      const ownSeq = loadSeq.current[id] + (d.videoId ? 1 : 0); // the restore's own load, below
       // ★ THE CHANNEL COMES BACK EVEN WITH NO TRACK ON IT. This restore only ever ran inside the
       // track load below, behind `if (!d.videoId) return` — so an empty deck restored nothing, and
       // the FX chains a DJ had built were silently gone on every refresh. The rack belongs to the
@@ -2339,7 +2859,13 @@ function AppBody() {
         void engine
           .ensureWorklets()
           .catch(() => {}) // modules failed: apply anyway — degrade + repair is the fallback
-          .then(() => applyDeckRack(engine.deck(id), d));
+          .then(() => {
+            if (loadSeq.current[id] > ownSeq || snapFollowRef.current) {
+              event("restore.rack-skip", { deck: id, why: snapFollowRef.current ? "session" : "newer-load" });
+              return;
+            }
+            applyDeckRack(engine.deck(id), d);
+          });
       if (!d.videoId) return;
       const track: TrackMeta = {
         videoId: d.videoId,
@@ -2350,9 +2876,43 @@ function AppBody() {
         views: null,
         bpm: d.bpm,
       };
-      void loadTrackToDeck(id, track, d);
+      bootDeckRef.current[id] = { track, snap: d };
+      void restoreDeck(id);
     });
-  }, [engine, loadTrackToDeck]);
+  }, [engine, restoreDeck]);
+
+  // A restore that is still loading after RESTORE_STALL_MS of VISIBLE time is called stalled (hidden
+  // time does not count: iOS freezes a backgrounded tab, and that is not the load's fault).
+  const restoreLoading = restoreState.decks.A.phase === "loading" || restoreState.decks.B.phase === "loading";
+  useEffect(() => {
+    if (!restoreLoading) return;
+    const t = window.setInterval(() => dispatchRestore({ type: "tick", dtMs: 1000, visible: document.visibilityState === "visible" }), 1000);
+    return () => window.clearInterval(t);
+  }, [restoreLoading]);
+  useEffect(() => {
+    for (const id of ["A", "B"] as DeckId[]) if (restoreState.decks[id].phase === "stalled") event("restore.stalled", { deck: id, vid: restoreState.decks[id].vid });
+  }, [restoreState.decks.A.phase, restoreState.decks.B.phase]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Offline failures retry by themselves when the connection comes back.
+  useEffect(() => {
+    const onOnline = () => {
+      const ids = autoRetryDecks(restoreRef.current);
+      if (ids.length) event("restore.auto-retry", { decks: ids.join("") });
+      for (const id of ids) void restoreDeck(id);
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [restoreDeck]);
+  const retryRestoreStems = (id: DeckId) => {
+    const r = restoreRef.current.decks[id];
+    const deck = engine.deck(id);
+    const vid = latest.current.loaded[id];
+    event("restore.retry-stems", { deck: id, vid: r.vid });
+    if (!vid || vid !== r.vid || !deck.buffer) return void restoreDeck(id); // nothing to derive from: reload
+    dispatchRestore({ type: "stemsRetry", deck: id });
+    deriveGuard.current[id] = "";
+    stemLoadedKey.current[id] = "";
+    void deriveStems(id, vid, deck.buffer, () => latest.current.loaded[id] !== vid);
+  };
 
   // --- Shared session (rooms) ------------------------------------------------
   // The inbound session-sync engine — applies a host's snapshot / control intents / playhead ticks
@@ -2363,7 +2923,9 @@ function AppBody() {
   const mixQueueRef = useRef<MixQueue | null>(null);
   const autoIsRemoteRef = useRef(false);
   const samplerApplyRef = useRef<((intent: Extract<Intent, { kind: "sample" }>) => void) | null>(null);
+  const remoteIntentRef = useRef<((i: Intent) => void) | null>(null); // the listener's follow (below)
   const { runRoomLoad, applyRoomSnapshot, onRoomIntent, onRoomTick } = useSessionSync({
+    remoteIntentRef,
     setStatusFor,
     nameDeckFromSnapshot,
     loadTrackToDeck,
@@ -2396,6 +2958,10 @@ function AppBody() {
     mixQueueRef,
     autoIsRemoteRef,
     samplerApplyRef,
+    localTouch,
+    ownLoad,
+    replayActiveRef,
+    samplerPadsRef,
   });
 
   // G1c recorded-set replay lives in ./App/useReplay (replayDispatch + useSetReplay + the play/
@@ -2456,8 +3022,8 @@ function AppBody() {
     latest,
     captionVidRef,
     loadSeq,
-    lyricsModelRef,
     stemModelRef,
+    stemsComing: (id) => stemWorkUnderway(statusRef.current[id]),
   });
 
   // What the broadcast directory shows as "now playing": the loaded deck the crossfader
@@ -2475,14 +3041,24 @@ function AppBody() {
       onState: applyRoomSnapshot,
       // The room asks a device what is on its board the moment it takes the anchor slot; answer with
       // the CURRENT one rather than whatever was last published (a fresh page has published nothing).
-      snapshotNow: () => buildSnapshot(),
-      onIntent: onRoomIntent,
+      snapshotNow: () => stampSnapshot(buildSnapshot()),
+      onIntent: (i, _from, at) => onRoomIntent(i, at),
       onAutomix: (s) => setRemoteAutomix(s as AutoMixMirror | null),
       onTick: onRoomTick,
       onStemView: onRoomStemView,
       onLyrics: onRoomLyrics,
       onSettings: onRoomSettings,
       onKicked: (reason) => setKickedNotice(reason || "You left the session."),
+      // Another of my devices turned this one's sound on: wake the audio (a phone may still need a tap).
+      onSelfListen: (on) => {
+        if (on) {
+          try {
+            engine.resume();
+          } catch {
+            /* needs a gesture on this device */
+          }
+        }
+      },
     },
     settings.accentA, // our account accent → synced so the room can take the host's vibe
     nowPlaying,
@@ -2645,7 +3221,16 @@ function AppBody() {
     const stemsLost = (id: DeckId) => (lostVideoId: string | null) => {
       const vid = latest.current.loaded[id];
       const deck = engine.deck(id);
-      if (!lostVideoId || vid !== lostVideoId || !deck.buffer) return;
+      if (!lostVideoId || vid !== lostVideoId) return;
+      if (!deck.buffer) {
+        // Nothing to derive FROM: the mix was released when the stems landed. Silent until reloaded,
+        // so say so rather than return quietly (this used to be part of the guard above).
+        event("stems.lost-no-mix", { deck: id, vid });
+        setStatusFor(id, { phase: "failed", detail: "This deck's stems were lost and its mix was already freed — load the track again." });
+        return;
+      }
+      event("stems.lost-rederive", { deck: id, vid });
+      dispatchRestore({ type: "stemsRetry", deck: id }); // a restored deck's stems are judged again when this settles
       deriveGuard.current[id] = "";
       stemLoadedKey.current[id] = "";
       refresh();
@@ -2653,11 +3238,15 @@ function AppBody() {
     };
     engine.deckA.onStemsLost = stemsLost("A");
     engine.deckB.onStemsLost = stemsLost("B");
-    // Loop fine-adjust / move → broadcast the absolute region (emitRef no-ops unless
-    // controlling). in/out/exit/beat already emit their own loop intents.
-    const loopEdit = (id: DeckId) => () => {
-      const r = engine.deck(id).loopRegion();
-      if (r) emitRef.current({ kind: "loopBounds", deck: id, start: r.start, end: r.end, active: r.active });
+    // ★ EVERY LOCAL LOOP MUTATION → ONE ABSOLUTE BROADCAST (operator, 2026-11-11: session sync audit).
+    // The deck fires this after in/out/beat/exit/reloop/roll/clear/move/adjust/recall, from any surface
+    // (keyboard, MIDI, on-screen, automix), and the intent carries the RESULT (loopWire.loopEditIntent),
+    // so no call site emits its own loop intent any more. Silent while applying a peer's intent or a
+    // tick's loop heal (isApplyingRemote): re-broadcasting those is the echo that made a sender adopt
+    // its receiver's recomputed region. emitRef no-ops unless controlling.
+    const loopEdit = (id: DeckId) => (edit: LoopEdit) => {
+      if (isApplyingRemote() || isRemoteLoopApply()) return; // a peer's intent or the tick's loop heal
+      emitRef.current(loopEditIntent(id, edit, engine.deck(id).loopState()));
     };
     engine.deckA.onLoopEdit = loopEdit("A");
     engine.deckB.onLoopEdit = loopEdit("B");
@@ -2683,6 +3272,11 @@ function AppBody() {
       if (intent.kind === "stem" || intent.kind === "stemGain") {
         stemTouch.current[intent.deck][intent.stem] = performance.now();
       }
+      // …and when WE last moved a deck's transport or loop, so the tick follower holds off for a
+      // moment instead of undoing it with a tick that predates it (htl/room/localGestures).
+      noteLocalIntent(intent);
+      // …and every other board field, for the snapshot repair's touch grace (snapshotRepair.ts).
+      touchField(localTouch.current, intent, performance.now());
       if (room.controlling) room.sendIntent(intent);
     },
     [room.controlling, room.sendIntent],
@@ -2723,6 +3317,53 @@ function AppBody() {
   );
   emitRef.current = emit;
   emitDeckRef.current = emitDeckControls;
+  // ★ ROLE CHANGES NOBODY PRESSED, SAID BY THE ANCHOR (operator, 2026-11-11: session sync audit).
+  // The automatic master hand-off, a re-align after a load, a release by a tempo move, and the
+  // follower's continuous re-match all changed roles/tempo on the anchor with no intent, so guests'
+  // MASTER label and tempo readout went stale. The ANCHOR speaks for them; a guest speaks only for a
+  // release its own hand caused (syncRoles.shouldAnnounceAutoRole says why). The continuous follow is
+  // anchor-only and rate-limited (FollowTempoGate: beyond 0.02 %, at most 4/s, trailing value kept).
+  useEffect(() => {
+    const isAnchor = () => !!roomRef.current?.isAnchor;
+    const gate = new FollowTempoGate((deck, value) => emitRef.current({ kind: "control", deck, param: "tempo", value, follow: true }), {
+      minMs: 250,
+      eps: SYNC_ECHO_TEMPO_EPS,
+      now: () => performance.now(),
+      schedule: (fn, ms) => setTimeout(fn, ms),
+      cancel: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+    });
+    engine.onRolesAuto = (what, cause) => {
+      // Redraw whether or not this side announces it: a reassert outside a session changed the
+      // follower's pitch too, and returned before the refresh (the KEY readout stayed stale).
+      if (!shouldAnnounceAutoRole({ isAnchor: isAnchor(), cause })) {
+        refresh();
+        return;
+      }
+      const out = what === "sync" ? syncStateIntents(engine, engine.takeAlignSeek()) : keyStateIntents(engine);
+      if (what === "sync" && engine.syncSlave == null) gate.reset();
+      for (const i of out) emitRef.current(i);
+      refresh();
+    };
+    engine.onFollowTempo = (id, pct) => {
+      if (isAnchor()) gate.note(id, pct);
+    };
+    // Every key shift redraws the KEY readouts, coalesced to one refresh a frame.
+    let pitchFrame = 0;
+    engine.onPitchShown = () => {
+      if (pitchFrame) return;
+      pitchFrame = requestAnimationFrame(() => {
+        pitchFrame = 0;
+        refresh();
+      });
+    };
+    return () => {
+      engine.onRolesAuto = undefined;
+      engine.onFollowTempo = undefined;
+      engine.onPitchShown = undefined;
+      if (pitchFrame) cancelAnimationFrame(pitchFrame);
+      gate.reset();
+    };
+  }, [engine, emitRef, roomRef, refresh]);
   // Apply inbound control whenever we're a participant — intents are always from
   // OTHER controllers (the DO never echoes our own), so it never fights us.
   followRef.current = room.enabled || replay.active; // G1c: replay drives the same handlers
@@ -2732,6 +3373,27 @@ function AppBody() {
   // songs; gating on !controlling left it driving a blank board (deck songs never synced).
   // Re-stomping a controller's live edits is prevented by the per-videoId reconcile dedupe.
   snapFollowRef.current = (room.enabled && !room.isAnchor) || replay.active;
+  replayActiveRef.current = replay.active; // a replay's snapshots are exempt from rev ordering
+  // The usage meter's view of this render (read by its 1 s tick below, never a dependency).
+  usageRef.current = {
+    loaded,
+    crossfade,
+    soundOn: !room.enabled || room.listening || replay.active,
+    ctx: {
+      role: usageRole({
+        replaying: replay.active,
+        inRoom: room.enabled,
+        host: room.host,
+        controlling: room.controlling,
+        publicListener: !!room.listeningTo,
+      }),
+      room: replay.active
+        ? null
+        : (room.listeningTo ?? room.jammingWith ?? (room.enabled ? (me?.user?.handle ?? null) : null)),
+      setId: replay.setId,
+      source: "youtube",
+    },
+  };
   // Locked out of driving (a watch-only listener, OR replay is driving the decks) → block the
   // keys + show the overlay. During replay the user must not fight the recipe.
   lockedRef.current = (room.enabled && !room.controlling) || replay.active;
@@ -2748,6 +3410,77 @@ function AppBody() {
   const seat = { enabled: room.enabled, controlling: room.controlling, myDeck: room.myDeck };
   const canDriveDeck = (id: DeckId) => canDriveDeckFor(seat, id);
   const deckLocked = (id: DeckId) => !canDriveDeckFor(seat, id, replay.active);
+
+  // ★ A LISTENER FOLLOWS THE HOST'S ATTENTION (operator, 2026-11-16: "in listener mode follow the
+  // attention of the host so it automatically shows when a deck is focused or the effects are being
+  // used … control mode is different because the point is that both ends can use different elements
+  // simultaneously"). Only a LISTENER follows; a co-DJ keeps their own view. What the host touches
+  // arrives as intents; App/listenerFocus.ts turns them into the deck to show and whether its FX page
+  // is open, with hysteresis so a host working both decks does not thrash the screen (measured in
+  // scripts/followlab: 2 screen changes in a 21 s transition, against 12 for following every touch).
+  // The listener can still look around: any touch on the board pauses following for FOLLOW_PAUSE_MS,
+  // and the FOLLOW chip turns it off and on.
+  const listening = room.enabled && !room.controlling;
+  const [followHost, setFollowHost] = useState(true);
+  const [follow, setFollow] = useState<{ deck: DeckId; fx: boolean; kind?: FxKind; slot?: number; n: number } | null>(null);
+  const followState = useRef(initialFocus());
+  const followPausedUntil = useRef(0);
+  const followLastFxAt = useRef(0);
+  const followKind = useRef<FxKind | undefined>(undefined);
+  const followSlot = useRef<number | undefined>(undefined);
+  const followLive = listening && followHost;
+  const showFollow = useCallback((f: Focus, kind?: FxKind, slot?: number) => {
+    followKind.current = kind;
+    followSlot.current = slot;
+    setFocused(f.deck);
+    setFollow((p) => ({ deck: f.deck, fx: f.fx, kind, slot, n: (p?.n ?? 0) + 1 }));
+  }, []);
+  remoteIntentRef.current = (i: Intent) => {
+    if (!followLive) return;
+    const now = performance.now();
+    const before = followState.current.current;
+    const next = nextFocus(followState.current, i, now);
+    followState.current = next;
+    const ev = focusOf(i);
+    if (ev?.fx) followLastFxAt.current = now;
+    const cur = next.current;
+    if (!cur || now < followPausedUntil.current) return;
+    // the effect the host is working, so the listener sees THAT panel, not just "the FX page"
+    // (an fxParam names a slot in the host's rack; a host's view or an EQ detail knob names the kind)
+    const kind = i.kind === "fxParam" ? engine.deck(i.deck).fxDeviceAt(i.slot)?.kind : (fxKindOf(i) as FxKind | undefined);
+    // …and which device exactly when it says: the host's arrows or chain change can land on another
+    // device of the same kind, in another chain (operator, 2026-11-16).
+    const slot = i.kind === "fxParam" ? i.slot : fxSlotOf(i);
+    const changed = !before || before.deck !== cur.deck || before.fx !== cur.fx;
+    const moved = (kind && kind !== followKind.current) || (slot != null && slot !== followSlot.current);
+    if (changed || moved) {
+      const keep = cur.fx && !kind;
+      showFollow(cur, kind ?? (keep ? followKind.current : undefined), slot ?? (keep ? followSlot.current : undefined));
+    }
+  };
+  // The FX layer closes on a lag after the host's last FX touch (listenerFocus fxHoldMs), and no
+  // intent arrives to say so: a slow tick closes it.
+  useEffect(() => {
+    if (!followLive) return;
+    const t = window.setInterval(() => {
+      const cur = followState.current.current;
+      if (!cur?.fx || performance.now() - followLastFxAt.current < FOLLOW_POLICY.fxHoldMs) return;
+      followState.current = { ...followState.current, current: { ...cur, fx: false } };
+      if (performance.now() >= followPausedUntil.current) showFollow({ ...cur, fx: false });
+    }, 400);
+    return () => window.clearInterval(t);
+  }, [followLive, showFollow]);
+  // Turning FOLLOW back on catches up at once with wherever the host is.
+  useEffect(() => {
+    if (!followLive) return;
+    followPausedUntil.current = 0;
+    const cur = followState.current.current;
+    if (cur) showFollow(cur, followKind.current, followSlot.current);
+  }, [followLive, showFollow]);
+  /** A listener's own touch on the board: look around without the follow pulling them back. */
+  const pauseFollow = () => {
+    if (followLive) followPausedUntil.current = performance.now() + FOLLOW_PAUSE_MS;
+  };
   // A whole-board move (the crossfader) needs FULL control — locked for a stage DJ, any follower,
   // and during replay.
   const boardLocked = !canDriveBoardFor(seat, replay.active);
@@ -2765,13 +3498,16 @@ function AppBody() {
   // animation frame. Tick-follow for the deck is suppressed until just after release.
   const onJogStart = useCallback(
     (id: DeckId) => {
-      scrubbing.current[id] = true;
-      emit({ kind: "jog", deck: id, phase: "start" });
+      scrubBegin(scrubbing.current[id], performance.now(), true);
+      // ★ The sender's slip rides the grab (operator, 2026-11-11: session sync audit): the far side's
+      // release used its OWN slip setting, so one device slip-snapped and the other coasted.
+      emit({ kind: "jog", deck: id, phase: "start", slip: engine.deck(id).slipping });
     },
-    [emit],
+    [emit, engine],
   );
   const emitJog = useCallback(
     (id: DeckId, delta: number) => {
+      scrubMove(scrubbing.current[id], performance.now(), true);
       jogDelta.current[id] += delta;
       if (jogRaf.current[id]) return;
       jogRaf.current[id] = requestAnimationFrame(() => {
@@ -2785,8 +3521,40 @@ function AppBody() {
   );
   const onJogEnd = useCallback(
     (id: DeckId) => {
-      emit({ kind: "jog", deck: id, phase: "end" });
-      setTimeout(() => (scrubbing.current[id] = false), 250);
+      // The last frame's motion first: moves go out once a frame, and an `end` sent ahead of them
+      // released the far platter short of where this one let go (the late move is then ignored).
+      if (jogRaf.current[id]) {
+        cancelAnimationFrame(jogRaf.current[id]);
+        jogRaf.current[id] = 0;
+        const d = jogDelta.current[id];
+        jogDelta.current[id] = 0;
+        if (d !== 0) emit({ kind: "jog", deck: id, phase: "move", delta: d });
+      }
+      // With the speed this platter was released at, so the far one releases the same way.
+      const vel = engine.deck(id).releaseVel();
+      emit({ kind: "jog", deck: id, phase: "end", ...(vel != null ? { vel } : {}) });
+      const f = scrubbing.current[id];
+      const token = scrubEnd(f); // cancel-safe: a newer scrub's start/move voids this tail
+      setTimeout(() => scrubTailDone(f, token), SCRUB_TAIL_MS);
+    },
+    [emit, engine],
+  );
+  // ★ A BEND CROSSES (operator, 2026-11-11: session sync audit). The lane drag / Shift-wheel and the
+  // MIDI ring/platter bend nudged only this device; on a guest that is a no-op (its rate is the
+  // anchor's), so a guest could not beat-match at all, and an anchor's bend reached guests only as
+  // the tick dragged them. Summed per frame like the jog stream; a board `bend` (boardActions.ts).
+  const bendDelta = useRef<Record<DeckId, number>>({ A: 0, B: 0 });
+  const bendRaf = useRef<Record<DeckId, number>>({ A: 0, B: 0 });
+  const emitBend = useCallback(
+    (id: DeckId, delta: number) => {
+      bendDelta.current[id] += delta;
+      if (bendRaf.current[id]) return;
+      bendRaf.current[id] = requestAnimationFrame(() => {
+        bendRaf.current[id] = 0;
+        const d = bendDelta.current[id];
+        bendDelta.current[id] = 0;
+        if (d !== 0) emit({ kind: "board", deck: id, id: "bend", arg: d });
+      });
     },
     [emit],
   );
@@ -2804,10 +3572,14 @@ function AppBody() {
   // The sampler is lifted to App now (shared by the global strip AND each deck's SAMPLER
   // pad-mode): 12 global pads + 8 region pads per deck.
   const sampler = useSampler(engine, loaded, me, emit);
+  const samplerRef = useRef(sampler); // the board's pad lamps read it from a polled push
+  samplerRef.current = sampler;
   // A co-DJ's `sample` intent reaches applyIntent (defined far above) through this ref.
   useEffect(() => {
     samplerApplyRef.current = sampler.applyRemote;
   }, [sampler.applyRemote]);
+  // The pad board rides the snapshot (built into buildSnapshot, applied by useSessionSync).
+  samplerPadsRef.current = { snapshot: sampler.snapshotPads, apply: sampler.applyPadsSnapshot };
   // Bridge to the sampler's trigger/release (set by BoardBar) so MIDI-learned + 1-8
   // keyboard pads fire the sampler without threading the api through the keymap effect.
   const samplerCtl = useRef<{ trigger: (i: number) => void; release: (i: number) => void } | null>(null);
@@ -2828,6 +3600,7 @@ function AppBody() {
     onJogStart,
     onJogEnd,
     emitJog,
+    emitBend,
     canDriveDeckRef,
     boardLockedRef,
     eqStemModeRef,
@@ -2859,6 +3632,11 @@ function AppBody() {
     onEvent: onMidiEvent,
     onLearnChange: (next) => setSettings((s) => ({ ...s, midiBindings: next })),
   });
+  // The library's browse cursor shows while a REAL controller is connected (browseCue.ts). Linux Chrome
+  // lists "Midi Through Port-0" with nothing plugged in, and the engine falls back to it as the device.
+  const midiHardware =
+    settings.midiEnabled && midi.status.state === "connected" && !!midi.status.device && !isVirtualPort(midi.status.device);
+  useEffect(() => setBrowseHardware(midiHardware), [midiHardware]);
 
   // 🎮 An Xbox/standard gamepad as a control surface — emits the SAME MidiEvents as the MIDI
   // layer into onMidiEvent (so it inherits focus / shift / room-sync / jog). Live whenever a
@@ -2887,7 +3665,39 @@ function AppBody() {
           loopIn: !!d.loop?.active || d.adjusting === "in",
           loopOut: !!d.loop?.active || d.adjusting === "out",
           cuePfl: d.cueLevel > 0, // channel headphone PFL active
-          hotcues: Array.from({ length: 8 }, (_, i) => d.hotCues[cueBankBase(d.padMode) + i] != null), // the live bank's pads
+          // ★ One pad-light rule for every bank (MidiEngine.drawPads): lit = there is something on
+          // the pad, blinking = sounding now, dark = nothing there. Lit: a set hot cue (CUE / CUE2), a
+          // loaded slot (SAMPLER = this deck's LOCAL bank, GLOBAL), a slot with an effect (FX), every
+          // move while the deck plays (FX2: a move on a stopped deck does nothing), the loop size
+          // that is looping (LOOP / ROLL).
+          ...(() => {
+            const lit: boolean[] = [];
+            const blink: boolean[] = [];
+            const loaded = d.duration > 0;
+            const fx = d.padMode === "fx" || d.padMode === "fx2" ? padsForDeck(d) : null;
+            const pads = samplerRef.current?.pads;
+            for (let i = 0; i < 8; i++) {
+              if (d.padMode === "cue" || d.padMode === "cue2") {
+                lit.push(d.hotCues[cueBankBase(d.padMode) + i] != null);
+                blink.push(false);
+              } else if (d.padMode === "sampler" || d.padMode === "global") {
+                const k = d.padMode === "sampler" ? deckPadBase(id) + i : i;
+                lit.push((pads?.[k]?.kind ?? "empty") !== "empty");
+                blink.push(engine.sampler.isPlaying(k));
+              } else if (fx) {
+                const pad = fx[i];
+                lit.push(!!pad && (d.padMode === "fx" || (loaded && d.playing)));
+                blink.push(!!pad && fxPadIsOn(d, pad));
+              } else {
+                // LOOP / ROLL (operator, 2026-11-10: "it should stay lit if looped or light up when
+                // pressed in roll mode"): only the size that is looping is lit; a roll lasts as long
+                // as the press, so in ROLL that is exactly the held pad.
+                lit.push(!!d.loop?.active && d.loop.beats === LOOP_BEATS[i]);
+                blink.push(false);
+              }
+            }
+            return { hotcues: lit, padBlink: blink };
+          })(),
           // The shifted peer modes light their BASE button's lamp (roll→loop, global→sampler, …).
           padMode:
             d.padMode === "roll" ? "loop"
@@ -2895,6 +3705,7 @@ function AppBody() {
             : d.padMode === "fx2" ? "fx"
             : d.padMode === "cue2" ? "cue"
             : d.padMode,
+          padModeAlt: d.padMode === "roll" || d.padMode === "global" || d.padMode === "fx2" || d.padMode === "cue2",
         };
         midi.setFeedback(id, fb);
       });
@@ -2966,16 +3777,21 @@ function AppBody() {
       // A watch-only passenger (joined but not driving) MIRRORS the session — it must
       // not load locally. Doing so both diverges its deck from the session AND poisons
       // roomLoadTarget so the snapshot can never restore the correct track (the "Deck B
-      // stuck on a different track" desync). The library lives outside the stage-lock
-      // overlay, so this is the one place that input still reaches us — gate it here.
+      // stuck on a different track" desync). The library lives outside the locked deck banks,
+      // so nothing in CSS stops this input — gate it here.
       if (room.enabled && !room.controlling) return;
       if (track.videoId) {
         roomLoadTarget.current[id] = track.videoId; // so the master's echo snapshot doesn't reload it
+        // ★ AND SO THE ANCHOR'S TICK DOESN'T EITHER (operator, 2026-11-11: session sync audit): until
+        // the anchor lands this track its ticks and board still name the old one, which the resync
+        // read as a divergence and "repaired" by reloading the OLD track over our pick. A follower
+        // holds its own pick for up to 30 s (decideOwnLoad). The anchor itself has nothing to hold.
+        ownLoad.current[id] = room.enabled && !room.isAnchor ? { vid: track.videoId, at: performance.now() } : null;
         emit({ kind: "load", deck: id, videoId: track.videoId, name: track.title, artist: track.artist });
       }
       void loadTrackToDeck(id, track);
     },
-    [emit, loadTrackToDeck, room.enabled, room.controlling],
+    [emit, loadTrackToDeck, room.enabled, room.controlling, room.isAnchor],
   );
 
   // ---- Auto-mix (auto-DJ) ------------------------------------------------------
@@ -3072,6 +3888,11 @@ function AppBody() {
 
   // The TrackMeta currently on a deck (so the mixer can adopt a manually-started
   // deck and seed radio from it), enriched with analyzed key/bpm from the library.
+  // ★ THE MIXER SEES EACH DECK'S ENERGY (2026-11-24, from the transition map). deckTrack carried BPM
+  // and key but never `energy`, so the arc's lift/drop read as unknown on every pair: the double drop
+  // (which needs both energies) could never plan, and every blend in the default arc took the
+  // riseIn entry. The analysis computes it on every load (trackEnergy); it is kept here per video.
+  const energyByVid = useRef(new Map<string, number>());
   const deckTrack = useCallback(
     (id: DeckId): TrackMeta | null => {
       const m = meta[id];
@@ -3088,10 +3909,45 @@ function AppBody() {
         key: lib?.key ?? null,
         isrc: lib?.isrc ?? null, // carries TIDAL radio seeding when known
         provider: lib?.provider,
+        energy: energyByVid.current.get(m.videoId) ?? lib?.energy ?? null,
       };
     },
     [meta, library.collection],
   );
+
+  // ★ A DECK THAT KNOWS ONLY ITS ID LOOKS ITSELF UP (operator, 2026-11-12: names not loaded or
+  // half loaded at startup, the id leaking into the NOW card). See App/deckNameBackfill.ts →
+  // deckLookPatch: the library row first, then /api/meta once per track; blanks only.
+  const lookedUp = useRef<Record<DeckId, string>>({ A: "", B: "" });
+  useEffect(() => {
+    (["A", "B"] as DeckId[]).forEach((id) => {
+      const m = meta[id];
+      const vid = m.videoId;
+      if (!vid || !deckNeedsLook(m)) return;
+      const apply = (found: TrackLook) =>
+        setMeta((cur) => {
+          const p = deckLookPatch(cur[id], found);
+          return p ? { ...cur, [id]: { ...cur[id], ...p } } : cur;
+        });
+      const lib = library.collection.find((t) => t.videoId === vid);
+      if (lib) apply(lib);
+      if (lookedUp.current[id] === vid || !/^[\w-]{11}$/.test(vid)) return;
+      lookedUp.current[id] = vid;
+      void fetchMeta(vid)
+        .then((t) => apply({ ...t, videoId: vid, thumbnail: t.thumbnail || `/api/art/${vid}` }))
+        .catch(() => apply({ videoId: vid, thumbnail: `/api/art/${vid}` }));
+    });
+  }, [meta, library.collection]);
+  // …and the NOW card, which copied the deck once when the live track changed, takes the name as
+  // soon as the deck has it.
+  const fillCurrent = mixQueue.fillCurrent;
+  useEffect(() => {
+    if (!fillCurrent) return;
+    for (const id of ["A", "B"] as DeckId[]) {
+      const t = deckTrack(id);
+      if (t) fillCurrent(t);
+    }
+  }, [deckTrack, fillCurrent]);
 
   // MOBILE: bring one deck to the desired stem mode. → Stems (want): the deck is mix-only so
   // its float32 buffer is still resident — derive in place (position + playback preserved, no
@@ -3421,9 +4277,26 @@ function AppBody() {
     .map((p) => p.id)
     .sort()
     .join(",");
+  // Every board publish goes through here: stamped (rev + our id) and remembered, so the repair loop
+  // below knows what the room last heard from us.
+  const pubState = useRef<{ fp: string; at: number; changedAt: number | null; lastFp: string; lastChangeAt: number | null }>({
+    fp: "",
+    at: 0,
+    changedAt: null,
+    lastFp: "",
+    lastChangeAt: null,
+  });
+  const publishBoard = useCallback(() => {
+    const snap = buildSnapshot();
+    const ps = pubState.current;
+    ps.fp = boardFingerprint(snap as unknown as { decks: Record<string, unknown> } & Record<string, unknown>);
+    ps.at = performance.now();
+    ps.changedAt = null;
+    room.publishState(stampSnapshot(snap));
+  }, [buildSnapshot, stampSnapshot, room.publishState]);
   useEffect(() => {
     if (room.isAnchor && room.status === "online") {
-      room.publishState(buildSnapshot());
+      publishBoard();
       // Re-publish stem envelopes too (covers session start / a track load / a peer
       // joining) so a remote's 4-lane display fills in alongside the board snapshot.
       sendHostStemView("A");
@@ -3442,7 +4315,7 @@ function AppBody() {
   // FX-pad throws would replay into an empty rack). The capture is already running by now.
   useEffect(() => {
     if (room.roomPublic && room.isAnchor && room.status === "online") {
-      room.publishState(buildSnapshot());
+      publishBoard();
       sendHostStemView("A");
       sendHostStemView("B");
     }
@@ -3457,12 +4330,55 @@ function AppBody() {
   useEffect(() => {
     if (!room.isAnchor || room.status !== "online") return;
     if (autoStatus.phase === "mixing" || autoStatus.phase === "armed") {
-      room.publishState(buildSnapshot());
+      publishBoard();
       sendHostStemView("A");
       sendHostStemView("B");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoStatus.phase, autoStatus.liveDeck, room.isAnchor, room.status]);
+
+  // ★ THE BOARD REPAIRS ITSELF (operator, 2026-11-11: session sync audit). The publishes above are
+  // event-driven only, and the follower used to apply a deck's state once per track, so anything that
+  // was not an intent — every auto-DJ EQ kill, filter sweep, tempo reset, loop roll — and any intent
+  // lost in a reconnect blip never reached a guest. Now the anchor watches its own board (a
+  // fingerprint without the playheads, every 250 ms) and republishes after any change — trailing
+  // debounce, with a ceiling so a continuous sweep still goes out — plus a slow heartbeat while peers
+  // are joined. Followers apply each newer one idempotently (useSessionSync / reconcileDeck), so a
+  // republish that changes nothing changes nothing. Held while a deck is mid-load: that board still
+  // names the OLD track (publishedDeckId), which a follower that already landed the new one would
+  // read as "load the old one". Cost: a ~5–10 KB message per change burst and per 8 s heartbeat; the
+  // room persists at most one per 10 s (server/room.ts PERSIST_MIN_MS) and the board stays far under
+  // its 128 KiB value cap.
+  const peersJoined = joinedSig.length > 0;
+  useEffect(() => {
+    if (!room.isAnchor || room.status !== "online") return;
+    const iv = setInterval(() => {
+      const now = performance.now();
+      const ps = pubState.current;
+      const fp = boardFingerprint(buildSnapshot() as unknown as { decks: Record<string, unknown> } & Record<string, unknown>);
+      if (fp !== ps.lastFp) {
+        ps.lastFp = fp;
+        ps.lastChangeAt = now;
+        if (fp !== ps.fp && ps.changedAt == null) ps.changedAt = now;
+      }
+      if (fp === ps.fp) ps.changedAt = null;
+      const loadingA = loadingNow.current.A ? now - (loadingSince.current.A || now) : null;
+      const loadingB = loadingNow.current.B ? now - (loadingSince.current.B || now) : null;
+      const loadingForMs = loadingA == null ? loadingB : loadingB == null ? loadingA : Math.max(loadingA, loadingB);
+      const go = decideRepublish({
+        fp,
+        publishedFp: ps.fp,
+        changedAt: ps.changedAt,
+        lastChangeAt: ps.lastChangeAt,
+        lastPublishAt: ps.at,
+        peersJoined,
+        loadingForMs,
+        now,
+      });
+      if (go === "publish") publishBoard();
+    }, 250);
+    return () => clearInterval(iv);
+  }, [room.isAnchor, room.status, peersJoined, buildSnapshot, publishBoard]);
 
   // The MOMENT we join an existing session (and we're not the clock), pull the current
   // set so decks/waveforms/transport snap into place immediately. followRef is already
@@ -3470,6 +4386,67 @@ function AppBody() {
   useEffect(() => {
     if (room.enabled && !room.isAnchor && room.status === "online") room.requestState();
   }, [room.enabled, room.isAnchor, room.status, room.requestState]);
+
+  // ★ A READ-ONLY SYNC PROBE, like window.__htlRing: each deck's AUDIBLE position (playhead minus
+  // output + buffer latency) against the wall clock, so two devices on one machine (or a host and a
+  // guest compared by a test harness) can measure how far apart they actually sound. Nothing is
+  // sent anywhere and nothing can be changed through it.
+  useEffect(() => {
+    const w = window as unknown as { __htlProbe?: () => unknown };
+    w.__htlProbe = () => {
+      const lat = engine.audibleLatency();
+      const d = (x: Deck, id: DeckId) => ({
+        audible: x.position() - (x.playing ? lat * x.effectiveRate : 0),
+        playing: x.playing,
+        rate: x.effectiveRate,
+        trim: x.followTrim,
+        // board state for the two-device checks (session sync audit): what each side holds
+        vid: latest.current.loaded[id] || null,
+        loop: x.loop ? { ...x.loop } : null,
+        cue: x.cuePoint,
+        hot: x.hotCues.slice(0, 8),
+        sync: engine.syncRole(id),
+        tempo: x.tempo,
+        dur: x.duration,
+        // memory state: is the float32 mix still held, and are stems loaded (the sync fix, 2026-11-15)
+        mix: !!x.buffer,
+        stems: x.hasStems,
+        // where the audible playhead sits in its beat [0,1), and whether a nudge put SYNC on tempo-only
+        beat: x.beatgrid ? beatPhase(x.beatgrid, x.position() - (x.playing ? lat * x.effectiveRate : 0)) : null,
+        phaseFree: x.syncPhaseFree,
+        skip: x.skipBeats, // grid size (beats)
+        adjusting: x.adjusting,
+        grid: x.quantizing,
+      });
+      return {
+        wall: performance.timeOrigin + performance.now(),
+        latencyMs: Math.round(lat * 1000),
+        rttMs: room.clockRtt(),
+        anchor: room.isAnchor,
+        status: room.status,
+        focused,
+        A: d(engine.deckA, "A"),
+        B: d(engine.deckB, "B"),
+        zoom: { ...latest.current.zoom }, // each lane's window, real seconds (one zoom since 2026-11-15)
+        // B's beat against A's, in beats, folded for a half/double-time pair (what SYNC's lock reads)
+        phaseErr: (() => {
+          const a = engine.deckA, b = engine.deckB;
+          if (!a.beatgrid || !b.beatgrid) return null;
+          const fold = (b.effectiveRate * b.beatgrid.bpm) / (a.effectiveRate * a.beatgrid.bpm);
+          const at = (x: Deck) => beatPhase(x.beatgrid!, x.position() - (x.playing ? lat * x.effectiveRate : 0));
+          return commonPhaseError(at(b), at(a), fold);
+        })(),
+        // AUTO's own view: what the Mix-in chip is drawn from (the loop-timer race, 2026-11-14).
+        auto: (() => {
+          const st = mixerRef.current?.getStatus();
+          return st ? { phase: st.phase, live: st.liveDeck, countdown: st.countdownSec, mixOut: st.mixOutTime, progress: st.mixProgress } : null;
+        })(),
+      };
+    };
+    return () => {
+      delete w.__htlProbe;
+    };
+  }, [engine, room.clockRtt, room.isAnchor, room.status, focused]);
 
   // The anchor streams its real playhead (~12 Hz) so every participant's waveforms +
   // own audio stream stay locked to one reference clock (even with shared control).
@@ -3485,7 +4462,18 @@ function AppBody() {
       lastStemKey.current[id] = key;
       // Stamp the loaded videoId every tick (cheap) so a follower can detect a diverged deck and
       // refuse to drive the wrong track — the "shared board, wrong song" guard. See decideTickResync.
-      const tick: DeckTick = { pos: deck.position(), playing: deck.playing, rate: deck.effectiveRate, vid: latest.current.loaded[id] };
+      // ★ TIMED: `pos` is what this device is HEARING (playhead minus output + buffer latency), and
+      // `at` is the room-clock moment it was true, so a follower can compute where we are audibly
+      // NOW (sessionFollow.decideTimedFollow). No `at` until our clock has synced.
+      const at = room.serverNow();
+      const rate = deck.effectiveRate;
+      const pos = deck.playing ? deck.position() - engine.audibleLatency() * rate : deck.position();
+      const tick: DeckTick = { pos, playing: deck.playing, rate, vid: latest.current.loaded[id] };
+      if (at != null) tick.at = Math.round(at);
+      // ★ The active loop region (null = none), so a follower folds our position into it and heals a
+      // lost loop intent (operator, 2026-11-11: session sync audit; sessionFollow.decideLoopHeal).
+      const lr = deck.loopRegion();
+      tick.loop = lr && lr.active ? { s: lr.start, e: lr.end } : null;
       if (include) tick.stems = { g, m };
       return tick;
     };
@@ -3500,7 +4488,7 @@ function AppBody() {
       room.sendTick({ A: buildTick(engine.deckA, "A"), B: buildTick(engine.deckB, "B") });
     }, 250);
     return () => clearInterval(iv);
-  }, [engine, room.isAnchor, room.status, room.sendTick]);
+  }, [engine, room.isAnchor, room.status, room.sendTick, room.serverNow]);
 
   // Only a non-anchor co-DJ mirrors the anchor's clock for drawing. When this device
   // is solo, or it IS the anchor (its own real playhead is the reference), drop the
@@ -3549,7 +4537,12 @@ function AppBody() {
     wasEnabledRef.current = room.enabled;
     // Only a genuine leave drops `enabled` while still ONLINE; a reconnect blip drops the
     // status too (and self-heals on the next tick) so we skip it.
-    if (was && !room.enabled && room.status === "online") {
+    // ★ AND A RECONNECT IS NOT A LEAVE (operator, 2026-11-11: session sync audit). A new socket is
+    // online before the room has processed its join, so for a moment the roster says not-joined
+    // while online, and this paused BOTH decks: a host whose link blinked stopped the whole set
+    // (measured). The user's own intent decides: only an explicit leave clears it.
+    if (was && !room.enabled && room.status === "online" && !room.wantsJoined()) {
+      event("room.leave", { pausedA: engine.deckA.playing, pausedB: engine.deckB.playing });
       engine.deckA.pause();
       engine.deckB.pause();
       // Clear all the session load guards so a later re-join can't mis-dedupe its first
@@ -3557,10 +4550,31 @@ function AppBody() {
       roomLoadTarget.current = { A: null, B: null };
       reconciledTarget.current = { A: null, B: null };
       pendingRoomLoad.current = { A: null, B: null };
-      lastSnapshotRef.current = null;
+      lastSnapshotRef.current = null; // also forgets the snapshot ordering (useSessionSync)
+      ownLoad.current = { A: null, B: null };
+      samplerPadsRef.current?.apply(null); // back to our own global pads
       refresh();
     }
   }, [room.enabled, room.status, engine, refresh]);
+
+  // Join health (operator, 2026-11-18): a follower that joined and, 20 s later, still has no
+  // snapshot / the wrong track / a stopped or drifting deck sends one kind='join-health' report.
+  // Read-only over state this file already holds (htl/debug/joinHealth.ts).
+  useJoinHealth(room.enabled && !room.isAnchor && !replay.active, (joinedAt) => ({
+    snapshot: lastSnapshotRef.current,
+    local: {
+      A: { loaded: loaded.A, playing: engine.deckA.playing },
+      B: { loaded: loaded.B, playing: engine.deckB.playing },
+    },
+    ticksSinceJoin: lastTickAt.current.A > joinedAt || lastTickAt.current.B > joinedAt,
+    audible: !deferDecodeRef.current,
+    facts: {
+      role: room.controlling ? "controller" : room.listening ? "listener" : "passenger",
+      room: room.listeningTo ? `@${room.listeningTo}` : room.jammingWith ? `jam @${room.jammingWith}` : room.isGuest ? "invite" : "own rig",
+      status: String(room.status),
+      peers: String(room.peers.length),
+    },
+  }));
 
   // Cue (PFL) is a per-device LOCAL monitor — NOT part of the shared board — so it must be
   // zeroed on every context transition: attaching to / leaving a VISITED rig (home↔rig), or
@@ -3634,14 +4648,24 @@ function AppBody() {
     didSeed.current = true;
     const snap = loadSession();
     if (snap?.decks.A.videoId || snap?.decks.B.videoId || library.collection.length > 0) return;
+    // ★ NOT FOR A VISITOR. A first-run anonymous device is exactly who opens an invite link, and the
+    // seed raced the session for the same decks: the room's load aborted seed A, the seed (awaiting
+    // A) then loaded B and aborted the ROOM's load of B, the tick resync reloaded it from scratch
+    // (measured: the host's deck reached the guest ~4.5 s later, after two wasted downloads); and
+    // had the room's track already been playing, the seed's setBuffer would have stopped it, the
+    // resync swapped it back and the tick restarted it — a play, a stop and a jump on join. A
+    // device that arrived to visit (invite, listen link) is about to be given the host's board.
+    const visiting = () => roomRef.current?.attachment.to === "rig" || !!roomRef.current?.enabled || new URLSearchParams(location.search).has("join");
+    if (visiting()) return;
     fetchCommunity(120)
       .then(async (tracks) => {
         if (tracks.length === 0) return;
         const pick = [...tracks].sort(() => Math.random() - 0.5).slice(0, 2);
         // Serialize the two loads — running both decodes concurrently can race on the
-        // shared fetch/decode pipeline and drop one deck.
-        if (pick[0]) await loadTrackToDeck("A", pick[0]);
-        if (pick[1]) await loadTrackToDeck("B", pick[1]);
+        // shared fetch/decode pipeline and drop one deck. Re-checked before each one: a session
+        // joined meanwhile owns the decks now.
+        if (pick[0] && !visiting()) await loadTrackToDeck("A", pick[0]);
+        if (pick[1] && !visiting()) await loadTrackToDeck("B", pick[1]);
       })
       .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3658,24 +4682,100 @@ function AppBody() {
   // on EVERY gesture (idempotent: the primer + bg-bridge self-guard) and only detach once
   // the output is confirmed `running`. One tap is enough for sound; cleanup just waits for
   // the resume to land. Covers solo + session + broadcast-listen uniformly.
+  //
+  // ★ NOW A GATE THAT RE-ARMS (htl/audio/audioUnlock.ts). The listener used to arm once at mount and
+  // detach at the first "running" — so a context running with the PLAYBACK node still missing lost
+  // its retry, and one that later dropped out of running (iOS "interrupted", a bfcache restore) had no
+  // gesture listener left. The gate stays armed until the context runs AND both decks' playback nodes
+  // are attached, and re-arms whenever either stops being true.
+  const unlockGateRef = useRef<AudioUnlockGate | null>(null);
   useEffect(() => {
-    if (engine.running) return;
-    const evs = ["pointerdown", "touchend", "keydown"] as const;
-    const detach = () => evs.forEach((e) => window.removeEventListener(e, unlock));
-    const unlock = () => {
-      engine.unlock();
-      // Re-attach any worklet that lost the init race at construction (iOS "scrub works,
-      // Play silent"): now the context is running, so the stretch node attaches reliably and
-      // reloads the current track's PCM. Idempotent — only re-creates missing nodes.
-      void engine.ensureWorklets();
-      // iOS: bridge output through a media element so playback survives lock / app-switch
-      // / Bluetooth / CarPlay handoffs (see AudioEngine). Idempotent + self-reverting.
-      if (isIOSDevice()) engine.enableBackgroundAudio();
-      if (engine.running) detach(); // confirmed flowing → stop retrying
+    const gate = new AudioUnlockGate(
+      {
+        get ctxState() {
+          return engine.ctx.state as string;
+        },
+        get playbackReady() {
+          return engine.playbackReady;
+        },
+        unlock: () => engine.unlock(),
+        // Re-attach any worklet that lost the init race at construction (iOS "scrub works, Play
+        // silent"); idempotent — only re-creates missing nodes, which reload the deck's PCM.
+        ensureWorklets: () => engine.ensureWorklets(),
+        // iOS: bridge output through a media element so playback survives lock / app-switch /
+        // Bluetooth / CarPlay handoffs (see AudioEngine). Idempotent + self-reverting.
+        onGesture: () => {
+          if (isIOSDevice()) engine.enableBackgroundAudio();
+        },
+      },
+      window,
+      event,
+    );
+    unlockGateRef.current = gate;
+    const onState = () => gate.evaluate("ctx-state");
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) event("page.bfcache-restore", { ctx: engine.ctx.state, playback: engine.playbackReady });
+      gate.evaluate(e.persisted ? "bfcache" : "pageshow");
     };
-    evs.forEach((e) => window.addEventListener(e, unlock));
-    return detach;
+    const onVis = () => {
+      if (document.visibilityState === "visible") gate.evaluate("visible");
+    };
+    engine.ctx.addEventListener("statechange", onState);
+    window.addEventListener("pageshow", onShow);
+    document.addEventListener("visibilitychange", onVis);
+    engine.onWorkletsChanged = () => gate.evaluate("worklets");
+    gate.evaluate("mount");
+    return () => {
+      engine.ctx.removeEventListener("statechange", onState);
+      window.removeEventListener("pageshow", onShow);
+      document.removeEventListener("visibilitychange", onVis);
+      engine.onWorkletsChanged = undefined;
+      gate.dispose();
+      unlockGateRef.current = null;
+    };
   }, [engine]);
+
+  // What the restore notices need to know about the audio path, polled once a second (cheap reads)
+  // and stored only when it changes, so it costs no renders while nothing is wrong.
+  const [audioHealth, setAudioHealth] = useState({ ctxState: "running", playbackReady: true, anyPlaying: false, anyLoaded: false });
+  useEffect(() => {
+    const read = () => {
+      const next = {
+        ctxState: engine.ctx.state as string,
+        playbackReady: engine.playbackReady,
+        anyPlaying: engine.deckA.playing || engine.deckB.playing,
+        anyLoaded: engine.deckA.isLoaded || engine.deckB.isLoaded,
+      };
+      setAudioHealth((h) =>
+        h.ctxState === next.ctxState && h.playbackReady === next.playbackReady && h.anyPlaying === next.anyPlaying && h.anyLoaded === next.anyLoaded ? h : next,
+      );
+    };
+    read();
+    const t = window.setInterval(read, 1000);
+    engine.ctx.addEventListener("statechange", read);
+    return () => {
+      window.clearInterval(t);
+      engine.ctx.removeEventListener("statechange", read);
+    };
+  }, [engine]);
+  const restoreNoticeList = restoreNotices(restoreState, audioHealth);
+  const onRestoreAction = (a: NoticeAction) => {
+    if (a.kind === "unlock") {
+      event("restore.unlock-tap", { ctx: engine.ctx.state, playback: engine.playbackReady });
+      if (unlockGateRef.current) unlockGateRef.current.onGesture();
+      else {
+        engine.unlock();
+        void engine.ensureWorklets();
+      }
+      return;
+    }
+    if (a.kind === "retry-load") {
+      event("restore.retry", { deck: a.deck });
+      void restoreDeck(a.deck);
+      return;
+    }
+    retryRestoreStems(a.deck);
+  };
 
   // Keep the sound alive across handoffs. (1) RESUME the output whenever we return to
   // the foreground or the audio route changes — iOS pauses the context / keep-alive
@@ -3720,8 +4820,21 @@ function AppBody() {
       try {
         // Two decks → one CarPlay transport: pause stops the mix, play resumes any
         // loaded deck (deck.play()/pause() are no-ops on an empty/already-matching deck).
-        ms.setActionHandler("play", wrap(() => { engine.deckA.play(); engine.deckB.play(); }));
-        ms.setActionHandler("pause", wrap(() => { engine.deckA.pause(); engine.deckB.pause(); }));
+        // ★ A LOCK-SCREEN PRESS IS AN INPUT LIKE ANY OTHER. It used to play or pause both decks
+        // locally, ungated and unannounced: a listener's headphone pause desynced their own decks
+        // from the room, and a host's left every guest playing. Now it drives only the decks this
+        // device may drive, and says what it did.
+        const transport = (go: "play" | "pause") => {
+          for (const id of ["A", "B"] as const) {
+            const deck = decks.drive(id);
+            if (!deck || !deck.duration || deck.playing === (go === "play")) continue; // empty, or already there
+            if (go === "play") deck.play();
+            else deck.pause();
+            emitRef.current(transportNow(deck, id));
+          }
+        };
+        ms.setActionHandler("play", wrap(() => transport("play")));
+        ms.setActionHandler("pause", wrap(() => transport("pause")));
         ms.playbackState = engine.deckA.playing || engine.deckB.playing ? "playing" : "paused";
       } catch {
         /* setActionHandler unsupported — ignore */
@@ -3856,7 +4969,7 @@ function AppBody() {
                 // No decode on this device — say what IS showing and where it came from, so
                 // "nothing is happening" and "it came from the pool" are never confused.
                 ["state", lyricStatus[id] ? `⟳ ${lyricStatus[id]}` : cues.length ? "idle (lyrics loaded)" : "idle (no lyrics)"],
-                ["engine", lyricsModelRef.current === "youtube" ? "YouTube captions" : "LRCLIB"],
+                ["engine", "LRCLIB (via the server lookup)"],
                 ["source", captionSource[id] ?? "—"],
                 ["lines / word-timed", `${cues.length} / ${hasWords ? "yes" : "no"}`],
                 ["stems", settings.stemModel === "off" ? "OFF — no vocal stem to time words against" : settings.stemModel],
@@ -3864,6 +4977,20 @@ function AppBody() {
               ],
         };
       }),
+      {
+        // How the previous sessions ended: a refresh, a close, a background kill, or a CRASH while
+        // on screen, with the crashed session's last events (htl/debug/lifecycle.ts).
+        title: "Lifecycle",
+        rows: (() => {
+          const v = lastExit();
+          const rows: [string, string][] = [["last session", v ? `${EXIT_LABEL[v.kind]}${v.at ? ` · ${new Date(v.at).toLocaleString()} · ran ${v.uptimeS}s` : ""}` : "—"]];
+          exitHistory().forEach((h, i) => {
+            rows.push([`exit ${i + 1}`, `${EXIT_LABEL[h.kind]}${h.at ? ` · ${new Date(h.at).toLocaleString()} · ran ${h.uptimeS}s` : ""}`]);
+            if (h.kind === "crash" && h.tail.length) rows.push([`  before crash ${i + 1}`, h.tail.map(formatEvent).join("\n")]);
+          });
+          return rows;
+        })(),
+      },
       {
         title: "Device",
         rows: [
@@ -3901,6 +5028,64 @@ function AppBody() {
       deckRows("B"),
     ];
   };
+
+
+  // The A/B crossfader's props, shared by the top strip's bar and, on a phone held sideways, the
+  // vertical one between the waveforms and the controls (operator, 2026-11-17).
+  const landscapePhone = useLandscapePhone();
+  const xfaderProps = {
+    deckA: engine.deckA,
+    deckB: engine.deckB,
+    accentA: ACCENT.A,
+    accentB: ACCENT.B,
+    crossfade,
+    onCrossfade: dragCrossfade,
+    // ONLY the session lock. The DJ's own disable is `enabled`, which dims the bar but
+    // leaves it live — because the right-click that turns it back on is on the bar.
+    locked: boardLocked,
+    smart: smartFaderArmed,
+    enabled: xfaderEnabled,
+    canControl: !boardLocked,
+    onToggleSmart: () => handlersRef.current.smartFaderToggle?.(engine.deckA, "A", false),
+    onToggleEnabled: () => handlersRef.current.xfaderToggle?.(engine.deckA, "A", false),
+  };
+  const boardBar = (vertical: boolean) => (
+          <BoardBar
+            master={{
+              value: masterVol,
+              canControl: !boardLocked,
+              onChange: (v: number) => { engine.setMasterVolume(v); setMasterVolSt(v); },
+            }}
+            sampler={sampler}
+            ctlRef={samplerCtl}
+            micSetRef={micVolSetRef}
+            micToggleRef={micToggleRef}
+            hasMic={engine.canMic && settings.audioInputId !== MIC_NONE}
+            // ★ THE MIC CHAIN APPEARS ON DEMAND, exactly as AUTO's does (operator, 0708130a): the
+            // first time the mic is pointed INTO a deck's rack, that deck is offered a MIC chain.
+            // "master" is the PA talkover and touches no rack, so it seeds nothing. Sticky, so
+            // deleting the chain declines the offer for good. The policy lives here because
+            // `micFxSeeded` is settings; the seeding itself is seedMicChain, beside the rack.
+            onMicRoute={(dest) => {
+              if (dest === "master") return;
+              if (!seedMicChain(engine.deck(dest), settings.micFxSeeded)) return;
+              setSettings((cur) => ({ ...cur, micFxSeeded: true }));
+              refresh(); // the strip reads the rack directly — nothing else tells it a chain arrived
+            }}
+            phones={
+              !!settings.audioCueOutputId && engine.canCueDevice
+                ? {
+                    mix: cueMix,
+                    level: cueLevel,
+                    onMix: (v) => { engine.setCueMix(v); setCueMixSt(v); },
+                    onLevel: (v) => { engine.setCueLevel(v); setCueLevelSt(v); },
+                  }
+                : null
+            }
+            xfader={{ ...xfaderProps, vertical }}
+            vertical={vertical}
+          />
+  );
 
   return (
     <div className="app">
@@ -3988,7 +5173,7 @@ function AppBody() {
           width with the board (push it, don't overlay). On mobile a column with the
           docks as centered modals. */}
       <div className="workspace">
-      <main className="stage">
+      <main className="stage" onPointerDownCapture={listening ? pauseFollow : undefined}>
         <div className="lanes-flank">
         {/* The "gestalt of the song" rail — rekordbox's overview strip, rotated vertical, one
             per deck, spanning the FULL height of the stacked pair (not just its own deck's
@@ -4002,6 +5187,7 @@ function AppBody() {
           background={surfaceColor(settings.bgColor, settings.uiContrast)}
           selectorColor={settings.selectorColor}
           markerColor={settings.markerColor}
+          markerStyle={markerStyle}
           loopColor={settings.loopColor}
           freqColors={settings.freqColors}
           freqLow={settings.freqLowColor || FREQ_LOW_DEFAULT}
@@ -4044,6 +5230,8 @@ function AppBody() {
               debrick={settings.waveformDebrick}
               glow={settings.glow}
               markerThickness={settings.markerThickness}
+              markerStyle={markerStyle}
+              lanesMeet={settings.lanesMeet ?? true}
               stemColors={{ drums: settings.stemDrumsColor, bass: settings.stemBassColor, vocals: settings.stemVocalsColor, other: settings.stemOtherColor }}
               meta={meta[id]}
               status={terseStem(status[id])}
@@ -4065,13 +5253,15 @@ function AppBody() {
               onJog={(delta) => emitJog(id, delta)}
               onJogEnd={() => onJogEnd(id)}
               onSeek={(pos) => emitSeekTo(id, pos)}
+              onBend={(d) => emitBend(id, d)}
               // DeckLane already called censorBegin/End by the time this fires, so
               // deck.reversing reflects the NEW state — mirrors the keyboard censor
-              // handler's own board-event shape. releaseBrake has no session-sync from
-              // the keyboard either (spinback doesn't get one currently), so the touch
-              // gesture matches that as-is rather than inventing new sync for just one path.
+              // handler's own board-event shape. ★ The brake crosses now too, as the keyboard's
+              // does (operator, 2026-11-11: session sync audit) — it moves the playhead the tick owns.
+              onReleaseBrake={() => emitRef.current({ kind: "board", deck: id, id: "brake" })}
               onCensorToggle={() => emitRef.current({ kind: "board", deck: id, id: "censor", phase: engine.deck(id).reversing ? "down" : "up" })}
-              onReprocessLyrics={(eng) => reprocessLyrics(id, eng)}
+              onReprocessLyrics={() => reprocessLyrics(id)}
+              onGridEdit={deckLocked(id) ? undefined : (what, arg) => gridEditRef.current(id, what, arg)}
             />
           ))}
         </div>
@@ -4082,6 +5272,7 @@ function AppBody() {
           background={surfaceColor(settings.bgColor, settings.uiContrast)}
           selectorColor={settings.selectorColor}
           markerColor={settings.markerColor}
+          markerStyle={markerStyle}
           loopColor={settings.loopColor}
           freqColors={settings.freqColors}
           freqLow={settings.freqLowColor || FREQ_LOW_DEFAULT}
@@ -4103,67 +5294,35 @@ function AppBody() {
 
         {/* Middle third: the A↔B crossfader across the top, then the two decks'
             button banks side by side beneath it. */}
-        <div className="decks-third">
-        {/* Locked out (joined but not driving): the controls stay fully visible, we just swallow
-            pointer input over THEM. It used to cover the whole stage, which also swallowed the
-            two gestures that only LOOK: switching which deck is on screen, and zoom/expand. On a
-            phone the unfocused deck is display:none, so a listener was pinned to deck A with no
-            way to watch the host work the other one. Ruling 7ba93a22 separates the listener's
-            stream from the driver's by design — see everything, drive nothing — and looking is
-            the "see" half. The lanes police themselves: every driving gesture in DeckLane
-            early-returns on `locked`. */}
-        {room.enabled && !room.controlling && (
-          <div className="stage-lock" aria-hidden="true" />
+        {/* ★ A LISTENER IS A CO-DJ WITH NO HANDS (operator, 2026-11-14: "the listener model is not
+            different from the copilot, they should be able to see all the changes live just no
+            control ability"). There used to be an invisible shield over this whole third, which
+            also swallowed every gesture that only LOOKS — on a phone the FX page opens only from a
+            tab tap, so a listener could never see the host's effects. The shield is gone. What
+            replaces it is narrower and opt-in: a locked deck's bank stays pointer-events:none, and
+            only the controls that change what THIS device is looking at (the chain chips, the FX
+            tabs, the page ✕) take input back (setup.css, `.bank.locked`). Anything new added to
+            a bank is inert to a listener by default. The board bar (mic, master, sampler, phones,
+            crossfader) has no look-only control, so for a listener it is inert whole. Behind both,
+            every mutating handler still refuses on `locked` itself. */}
+        {/* ★ SIDEWAYS, THE CROSSFADER STANDS BETWEEN THE HALVES (operator, 2026-11-17: "on mobile
+            horizontal, possibly we can place the mix a/b slider in the middle between the viewport and
+            the controls"). A on top, B below, as the lanes beside it; the top strip's bar hides there. */}
+        {landscapePhone && (
+          <div className="xfader-col">{boardBar(true)}</div>
         )}
-          <BoardBar
-            master={{
-              value: masterVol,
-              canControl: !boardLocked,
-              onChange: (v: number) => { engine.setMasterVolume(v); setMasterVolSt(v); },
-            }}
-            sampler={sampler}
-            ctlRef={samplerCtl}
-            micSetRef={micVolSetRef}
-            micToggleRef={micToggleRef}
-            hasMic={engine.canMic && settings.audioInputId !== MIC_NONE}
-            // ★ THE MIC CHAIN APPEARS ON DEMAND, exactly as AUTO's does (operator, 0708130a): the
-            // first time the mic is pointed INTO a deck's rack, that deck is offered a MIC chain.
-            // "master" is the PA talkover and touches no rack, so it seeds nothing. Sticky, so
-            // deleting the chain declines the offer for good. The policy lives here because
-            // `micFxSeeded` is settings; the seeding itself is seedMicChain, beside the rack.
-            onMicRoute={(dest) => {
-              if (dest === "master") return;
-              if (!seedMicChain(engine.deck(dest), settings.micFxSeeded)) return;
-              setSettings((cur) => ({ ...cur, micFxSeeded: true }));
-              refresh(); // the strip reads the rack directly — nothing else tells it a chain arrived
-            }}
-            phones={
-              !!settings.audioCueOutputId && engine.canCueDevice
-                ? {
-                    mix: cueMix,
-                    level: cueLevel,
-                    onMix: (v) => { engine.setCueMix(v); setCueMixSt(v); },
-                    onLevel: (v) => { engine.setCueLevel(v); setCueLevelSt(v); },
-                  }
-                : null
-            }
-            xfader={{
-              deckA: engine.deckA,
-              deckB: engine.deckB,
-              accentA: ACCENT.A,
-              accentB: ACCENT.B,
-              crossfade,
-              onCrossfade: dragCrossfade,
-              // ONLY the session lock. The DJ's own disable is `enabled`, which dims the bar but
-              // leaves it live — because the right-click that turns it back on is on the bar.
-              locked: boardLocked,
-              smart: smartFaderArmed,
-              enabled: xfaderEnabled,
-              canControl: !boardLocked,
-              onToggleSmart: () => handlersRef.current.smartFaderToggle?.(engine.deckA, "A", false),
-              onToggleEnabled: () => handlersRef.current.xfaderToggle?.(engine.deckA, "A", false),
-            }}
-          />
+        <div className={`decks-third ${room.enabled && !room.controlling ? "listening" : ""}`}>
+          {listening && (
+            <button
+              className={`follow-chip ${followHost ? "on" : ""}`}
+              onPointerDownCapture={(e) => e.stopPropagation()} // the chip itself is not "looking around"
+              onClick={() => setFollowHost((v) => !v)}
+              title={followHost ? "Following the host: your view goes where they are working. Touching the board pauses it for a few seconds. Tap to stop following." : "Not following: your view stays where you put it. Tap to follow the host."}
+            >
+              {followHost ? "● FOLLOWING HOST" : "○ FOLLOW HOST"}
+            </button>
+          )}
+          {!landscapePhone && boardBar(false)}
           <div className="decks-row">
           <DeckControls
             id="A"
@@ -4187,8 +5346,11 @@ function AppBody() {
             onCycleTempoRange={cycleTempoRange}
             onCyclePitchRange={cyclePitchRange}
             onToggleShift={() => setShiftLatched((v) => !v)}
-            onSync={() => { doSync("A"); emit({ kind: "sync", slave: engine.syncSlave }); refresh(); }}
-            onKey={() => { engine.toggleKey("A"); emit({ kind: "key", slave: engine.keySlave }); refresh(); }}
+            onSync={() => pressSync("A")}
+            onKey={() => pressKey("A")}
+            onGridLock={() => toggleGridLock("A")}
+            follow={follow?.deck === "A" ? follow : null}
+            roleLocked={boardLocked}
             cueFader={!!settings.audioCueOutputId && engine.canCueDevice}
             locked={deckLocked("A")}
             emitControls={emitDeckControls}
@@ -4218,8 +5380,11 @@ function AppBody() {
             onCycleTempoRange={cycleTempoRange}
             onCyclePitchRange={cyclePitchRange}
             onToggleShift={() => setShiftLatched((v) => !v)}
-            onSync={() => { doSync("B"); emit({ kind: "sync", slave: engine.syncSlave }); refresh(); }}
-            onKey={() => { engine.toggleKey("B"); emit({ kind: "key", slave: engine.keySlave }); refresh(); }}
+            onSync={() => pressSync("B")}
+            onKey={() => pressKey("B")}
+            onGridLock={() => toggleGridLock("B")}
+            follow={follow?.deck === "B" ? follow : null}
+            roleLocked={boardLocked}
             cueFader={!!settings.audioCueOutputId && engine.canCueDevice}
             locked={deckLocked("B")}
             emitControls={emitDeckControls}
@@ -4233,6 +5398,9 @@ function AppBody() {
         {/* Bottom third dissolved — EQ moved into each deck bank's foot. */}
       </main>
 
+      {/* The track lists poll which decks are RUNNING (lib/deckPlaying.ts): App does not re-render
+          on transport, so a prop would go stale the moment AUTO or the board starts a deck. */}
+      <DeckPlayingContext.Provider value={deckPlayingGet}>
       <LibraryPanel
         ref={libRef}
         library={library}
@@ -4260,6 +5428,7 @@ function AppBody() {
           onHold: autoHold,
         }}
       />
+      </DeckPlayingContext.Provider>
 
       {/* Settings + Profile + Session share the RIGHT dock (the slot the old Search
           panel left) — one open at a time. On desktop the dock shares the workspace row
@@ -4320,6 +5489,7 @@ function AppBody() {
           dockMode={placements.people}
           panelOrder={settings.panelOrder}
           self={room.user?.handle ?? null}
+          user={room.user}
           tunedTo={room.listeningTo}
           friends={friendsOnline}
           notifications={notifications}
@@ -4338,6 +5508,27 @@ function AppBody() {
           live={room.roomPublic}
           listeners={room.listenerCount}
           onGoToSession={toggleSocial}
+          songActions={{
+            onLoad: (d, t) => loadAndShare(d, t),
+            onQueue: queueEdit.add,
+            onQueueNext: queueEdit.addNext,
+            playlists: library.playlists.map((p) => ({ id: p.id, name: p.name })),
+            onAddToPlaylist: library.addToPlaylist,
+            onAddToCollection: library.addTrack,
+            inCollection: (id) => library.collection.some((t) => t.videoId === id),
+          }}
+          onGoLive={() => {
+            engine.unlock(); // a user gesture: prime audio, as Session's own Start does
+            if (!room.joined) {
+              room.join();
+              room.setControl(true);
+              room.setListening(true);
+            }
+            room.goPublic(true);
+            // …and take you to the session you just opened (operator, 2026-11-12). Opened, never
+            // toggled: a toggle would close it if it were already showing.
+            if (!socialOpen) toggleSocial();
+          }}
         />
       )}
       <ReplayBar
@@ -4389,6 +5580,7 @@ function AppBody() {
       )}
 
       <CrashGuardPrompt prompts={crashAsks} onAnswer={answerCrash} />
+      <RestoreNotices notices={restoreNoticeList} onAction={onRestoreAction} onDismiss={(id) => dispatchRestore({ type: "dismiss", deck: id })} />
       <PerfRecChip />
     </div>
   );

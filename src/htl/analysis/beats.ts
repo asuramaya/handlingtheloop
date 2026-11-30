@@ -109,7 +109,7 @@ function buildChromaBinMap(fftSize: number, sr: number): Int8Array {
  *  second FFT pass, just one more accumulation per bin using a precomputed bin→pitch-class map. */
 function onsetEnvelope(
   buffer: AudioLike,
-): { env: Float32Array; lowEnv: Float32Array; loudEnv: Float32Array; chroma: Float32Array; envRate: number } | null {
+): { env: Float32Array; lowEnv: Float32Array; hiEnv: Float32Array; loudEnv: Float32Array; chroma: Float32Array; envRate: number; sig: Float32Array; sr: number } | null {
   const { sig, sr } = decimateMono(buffer);
   const n = sig.length;
   if (n < FFT_SIZE * 4) return null;
@@ -131,6 +131,8 @@ function onsetEnvelope(
   if (frames < 8) return null;
   const flux = new Float32Array(frames);
   const lowEnv = new Float32Array(frames);
+  const hiEnv = new Float32Array(frames); // flux above ~2 kHz: the click of a kick, a hat, a clap
+  const hiCut = Math.max(2, Math.min(bins - 1, Math.round((2000 * FFT_SIZE) / sr)));
   const loudEnv = new Float32Array(frames); // broadband loudness → phrase structure
   const chroma = new Float32Array(frames * CHROMA_BINS); // per-frame pitch-class energy → structure
 
@@ -143,6 +145,7 @@ function onsetEnvelope(
     fft.transform(re, im);
     let sum = 0;
     let lowSum = 0;
+    let hiSum = 0;
     let loud = 0;
     const chromaBase = f * CHROMA_BINS;
     for (let k = 1; k < bins; k++) {
@@ -159,11 +162,13 @@ function onsetEnvelope(
       if (d > 0) {
         sum += d; // half-wave rectify: only energy INCREASES are onsets
         if (k <= lowCut) lowSum += d;
+        else if (k >= hiCut) hiSum += d;
       }
       prevMag[k] = mag;
     }
     flux[f] = sum;
     lowEnv[f] = lowSum;
+    hiEnv[f] = hiSum;
     loudEnv[f] = loud;
   }
 
@@ -192,7 +197,49 @@ function onsetEnvelope(
   const std = Math.sqrt(varSum / frames) || 1;
   for (let f = 0; f < frames; f++) env[f] /= std;
 
-  return { env, lowEnv, loudEnv, chroma, envRate };
+  return { env, lowEnv, hiEnv, loudEnv, chroma, envRate, sig, sr };
+}
+
+/** Low-band onset strength at a frame: the largest of the frame and its neighbours. */
+function lowAt(lowEnv: Float32Array, f: number): number {
+  let s = 0;
+  for (let d = -1; d <= 1; d++) {
+    const j = f + d;
+    if (j >= 0 && j < lowEnv.length && lowEnv[j] > s) s = lowEnv[j];
+  }
+  return s;
+}
+
+/** How much more low-band onset the OFF-beats carry than the beats, as a ratio. */
+export function offbeatKickRatio(lowEnv: Float32Array, beatFrames: number[]): number {
+  const m = beatFrames.length;
+  if (m < 8) return 0;
+  let on = 0;
+  let off = 0;
+  for (let i = 0; i + 1 < m; i++) {
+    on += lowAt(lowEnv, beatFrames[i]);
+    off += lowAt(lowEnv, Math.round((beatFrames[i] + beatFrames[i + 1]) / 2));
+  }
+  return on > 0 ? off / on : off > 0 ? Infinity : 0;
+}
+
+/** The last ratio onTheKick saw (diagnostics: scripts/synclab/earlab reads it per track). */
+export let lastOffbeatKickRatio = 0;
+
+/** ★ NO HALF-BEAT "CORRECTION" (operator, 2026-11-18, twice: first "the grid problems are obvious",
+ *  then, after v5 shipped one, "sync is misaligned, from the start they are off"). The tracker scores
+ *  full-band flux, so in principle an off-beat open hat can win the beat from a kick, and v5 moved the
+ *  whole grid half a beat whenever the half-way points carried 1.25x the low-band (sub-150 Hz) onset
+ *  of the beats. On real material that band holds bass notes and sidechain-pumped sub as well as
+ *  kicks. scripts/synclab/earlab measured the ratio on eleven real tracks and their resampled twins:
+ *  0.3-1.7 on correct grids, and 3.17 on Stardust sped down 4 %, whose grid was ON the kicks (the
+ *  twin agrees with the original to 0.5 ms once unflipped; checked on the waveform): French house's
+ *  off-beat bass outweighs its kick down there. At 1.25 it flipped Stardust itself; at 3 its twin;
+ *  it fixed no real track. The low band cannot tell a kick from a bass note, so the grid is left as
+ *  tracked and the ratio is kept for diagnostics only (a grid on hats over a kick-less beat reads ~100). */
+function onTheKick(lowEnv: Float32Array, beatFrames: number[]): number[] {
+  lastOffbeatKickRatio = offbeatKickRatio(lowEnv, beatFrames);
+  return beatFrames;
 }
 
 /** Estimate the 4/4 downbeat phase: the beat offset (0..beatsPerBar-1) whose beats
@@ -332,36 +379,61 @@ function detectStructure(
 function estimateTempo(env: Float32Array, envRate: number): number | null {
   const frames = env.length;
   const minLag = Math.max(2, Math.floor((60 * envRate) / 180));
-  const maxLag = Math.min(frames - 1, Math.ceil((60 * envRate) / 60));
+  const maxLag = Math.min(frames - 2, Math.ceil((60 * envRate) / 60));
   if (maxLag <= minLag) return null;
-
-  let bestLag = -1;
-  let bestScore = -Infinity;
-  const scores = new Float32Array(maxLag + 2);
-  for (let lag = minLag; lag <= maxLag; lag++) {
-    let s = 0;
-    for (let f = lag; f < frames; f++) s += env[f] * env[f - lag];
-    s /= frames - lag; // average correlation — fair across lags (no short-lag bias)
-    const bpmL = (60 * envRate) / lag;
-    // gentle log-normal prior centred on ~125 BPM tames half/double octave errors
-    s *= Math.exp(-0.5 * Math.pow(Math.log2(bpmL / 125) / 0.7, 2));
-    scores[lag] = s;
-    if (s > bestScore) {
-      bestScore = s;
-      bestLag = lag;
+  // ★ THE PEAK FALLS BETWEEN LAGS (operator, 2026-11-18: "from the start they are off"). Onset peaks
+  // are a frame or two wide, so their autocorrelation peak is too, and it was read only at whole-frame
+  // lags (21.3 ms). A tempo whose period lands half-way between two frames (131 BPM: 21.46 frames)
+  // lost most of its peak to that sampling, and a 3/2-long lag that happened to sit on a whole frame
+  // won: three real tracks sped up 4 % (Galantis, Summit, Orbital at ~131 BPM) read as ~88. So the
+  // envelope is smoothed a little for this estimate only (sigma 1.5 frames, which widens the peak past
+  // the sampling) and the score is read at quarter-frame lags.
+  const sm = new Float32Array(frames);
+  {
+    const sig = 1.5;
+    const r = 5;
+    const k: number[] = [];
+    let ks = 0;
+    for (let d = -r; d <= r; d++) {
+      const v = Math.exp(-0.5 * (d / sig) ** 2);
+      k.push(v);
+      ks += v;
+    }
+    for (let f = 0; f < frames; f++) {
+      let a = 0;
+      for (let d = -r; d <= r; d++) {
+        const g = f + d;
+        if (g >= 0 && g < frames) a += env[g] * k[d + r];
+      }
+      sm[f] = a / ks;
     }
   }
-  if (bestLag <= 0) return null;
-
-  // Parabolic interpolation of the peak → fractional lag → sub-BPM precision.
-  let lag = bestLag;
-  if (bestLag > minLag && bestLag < maxLag) {
-    const sm1 = scores[bestLag - 1];
-    const s0 = scores[bestLag];
-    const sp1 = scores[bestLag + 1];
-    const denom = sm1 - 2 * s0 + sp1;
-    if (denom !== 0) lag = bestLag + Math.max(-0.5, Math.min(0.5, (0.5 * (sm1 - sp1)) / denom));
+  const acf = new Float32Array(maxLag + 2);
+  for (let lag = minLag - 1; lag <= maxLag + 1; lag++) {
+    if (lag < 1) continue;
+    let s = 0;
+    for (let f = lag; f < frames; f++) s += sm[f] * sm[f - lag];
+    acf[lag] = s / (frames - lag); // average correlation — fair across lags (no short-lag bias)
   }
+  // cubic (Catmull-Rom) read between whole lags
+  const at = (x: number) => {
+    const i = Math.floor(x);
+    const t = x - i;
+    const p0 = acf[Math.max(minLag - 1, i - 1)], p1 = acf[i], p2 = acf[Math.min(maxLag + 1, i + 1)], p3 = acf[Math.min(maxLag + 1, i + 2)];
+    return p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
+  };
+  let lag = -1;
+  let bestScore = -Infinity;
+  for (let x = minLag; x <= maxLag; x += 0.25) {
+    const bpmL = (60 * envRate) / x;
+    // gentle log-normal prior centred on ~125 BPM tames half/double octave errors
+    const s = at(x) * Math.exp(-0.5 * Math.pow(Math.log2(bpmL / 125) / 0.7, 2));
+    if (s > bestScore) {
+      bestScore = s;
+      lag = x;
+    }
+  }
+  if (lag <= 0) return null;
 
   let bpm = (60 * envRate) / lag;
   while (bpm < 85) bpm *= 2;
@@ -497,15 +569,34 @@ export function detectBeats(buffer: AudioLike): Beatgrid | null {
   const bpm0 = estimateTempo(onset.env, onset.envRate);
   if (!bpm0) return null;
 
-  const frameBeats = trackBeats(onset.env, onset.envRate, bpm0);
+  let frameBeats = onTheKick(onset.lowEnv, trackBeats(onset.env, onset.envRate, bpm0));
   if (frameBeats.length < 2) {
     // DP failed (very short / percussive-sparse) — fall back to a uniform grid at
     // the estimated tempo, phased to the global onset comb.
     return uniformFallback(onset.env, onset.envRate, bpm0);
   }
 
-  const beats = new Float32Array(frameBeats.length);
-  for (let i = 0; i < frameBeats.length; i++) beats[i] = frameBeats[i] / onset.envRate;
+  let beats: Float32Array = new Float32Array(frameBeats.length);
+  for (let i = 0; i < frameBeats.length; i++) beats[i] = frameTime(frameBeats[i], onset.envRate);
+  regularizeBeats(beats);
+  // A track made at one tempo gets ONE comb: the tracker's wanderings cannot move it (constantFit).
+  const fit = constantFit(beats);
+  lastConstantFit = fit;
+  if (fit.constant) {
+    // Which half of the beat is the beat: the tracker's majority, unless the half-way points carry
+    // several times the low band (the kick's body) with the high band (its click) not falling away —
+    // see KICK_SIDE_FLIP_LOW.
+    const sides = combSides(fit, beats[0], beats[beats.length - 1], onset.lowEnv, onset.hiEnv, onset.envRate);
+    fit.lowRatio = sides.low;
+    fit.hiRatio = sides.hi;
+    if (sides.low >= KICK_SIDE_FLIP_LOW && sides.hi >= KICK_SIDE_FLIP_HI) {
+      fit.phase += fit.period / 2;
+      fit.flipped = true;
+    }
+    beats = combBeats(fit, beats[0], beats[beats.length - 1]);
+    const lead = FFT_SIZE / (2 * HOP);
+    frameBeats = Array.from(beats, (t) => Math.round(t * onset.envRate - lead));
+  }
 
   const { firstBeat, interval } = fitConstantGrid(beats);
   const safeInterval = interval > 0.05 && interval < 2 ? interval : 60 / bpm0;
@@ -526,6 +617,8 @@ export function detectBeats(buffer: AudioLike): Beatgrid | null {
     phraseBars: structure?.phraseBars,
     firstSound: bounds?.firstSound,
     lastSound: bounds?.lastSound,
+    gridKind: fit.constant ? "constant" : "dynamic",
+    ...(fit.flipped ? { gridMoved: true } : {}),
   };
 }
 
@@ -572,5 +665,246 @@ function uniformFallback(env: Float32Array, envRate: number, bpm: number): Beatg
       bestPhase = phase;
     }
   }
-  return { bpm: Math.round(bpm * 100) / 100, firstBeat: bestPhase / envRate, interval: 60 / bpm };
+  return { bpm: Math.round(bpm * 100) / 100, firstBeat: frameTime(bestPhase, envRate), interval: 60 / bpm };
+}
+
+// ★ WHERE A BEAT IS, TO THE MILLISECOND (operator, 2026-11-18: "sync has problems with phasing and
+// alignment, i notice it more now that the ui changed and the grid problems are obvious").
+//
+// Two measured faults in turning a tracked frame into a time, both visible on the new grid:
+//   1. A frame was stamped with the time its analysis window STARTS. Spectral flux peaks when an
+//      onset reaches the window's CENTRE (flux = w(x) − w(x + HOP) is −cos(2πx/N) for a Hann window
+//      at 50 % hop, largest at x = N/2), so every beat line sat FFT_SIZE/2 early: measured against
+//      click tracks with known beat times, −23 to −24 ms at every tempo (beatPositionResolution).
+//   2. A beat could only fall on the 21.3 ms frame lattice (HOP 512 at the decimated 24 kHz), so a
+//      steady 128.00 BPM track alternated 469.3 / 448.0 ms intervals (scripts/synclab/real-grids.json)
+//      and every line wobbled up to ±11 ms off its transient. On two different tracks those errors are
+//      independent, which is the floor the SYNC loop could never get under (0.019 beats RMS from
+//      quantisation alone, beatPositionResolution / gridJitterEstimate).
+// So: stamp the window's centre, then find the actual attack within ±2 hops of it on a 0.67 ms energy
+// envelope of the same decimated signal (the steepest rise in log energy, floored so a quiet lead-in
+// cannot win). The search never leaves ±2 hops (43 ms), so it cannot jump to a neighbouring 16th.
+
+/** The time a flux frame stands for: the CENTRE of its analysis window (see above). */
+function frameTime(frame: number, envRate: number): number {
+  return (frame + FFT_SIZE / (2 * HOP)) / envRate;
+}
+
+export interface ConstantFit {
+  constant: boolean;
+  period: number; // s
+  phase: number; // s: a comb line (t = phase + k·period)
+  /** fraction of tracked beats within 0.08 beat of the comb, and of the comb moved half a beat */
+  on: number;
+  off: number;
+  /** second-harmonic coherence of the tracked beats at `period` (1 = a perfect comb or half-comb) */
+  r2: number;
+  /** RMS (ms) of the beats on the comb or its half, about it */
+  rmsMs?: number;
+  /** onset strength at the comb's half-way points over at its lines: low band, high band */
+  lowRatio?: number;
+  hiRatio?: number;
+  /** the comb was moved half a beat off the tracker's majority onto the kick */
+  flipped?: boolean;
+}
+
+/** ★ WHICH HALF OF THE BEAT IS THE BEAT — and a miss is better than a wrong move (operator, 2026-11-18;
+ *  v5's automatic half-beat flip moved correct grids and was half of what they heard go wrong). A
+ *  constant comb has one phase decision for the whole track, taken from the tracker's majority. On
+ *  Stardust the majority is wrong: it spent 57 % of the track on the off-beat open hat, and the comb sat
+ *  between the kicks at 100 s and 300 s (checked on the waveform: the kick's low boom and its click
+ *  both half a beat from the lines). Onset strength at the comb's half-way points over at its lines,
+ *  low band (sub-150 Hz) / high band (>2 kHz), measured on all 60 tracks of the community pool
+ *  (scripts/synclab/earlab --grids --community; 34 gridded constant):
+ *    Stardust 5.27 / 0.95 — the only track it moves; checked on the waveform after the move: the
+ *      lines on the kicks at 100 s; its twins at x1.034 / x0.96 land on the same half to 0.6 / 3.5 ms
+ *    next highest low band: "BY DESIGN" (Kasane Teto) 2.64 / 0.65 — not moved (the waveform is
+ *      ambiguous: kick and clap alternate every half beat); then Summit 1.36, Cleo Sol 1.26, Tyler
+ *      1.25, JPEGMAFIA 1.25; the rest ≤1.18
+ *  A bass line or sidechained sub on the off-beat lifts the low band a little, a hat lifts only the
+ *  high band; a whole kick on the off-beat lifts the low band several times while its click keeps
+ *  the high band up. The thresholds sit well clear of every unmoved track (low ≥4, not the 2.5 first
+ *  tried, which "BY DESIGN" crossed on the low band alone). A miss is fixed with X; the BPM chip
+ *  marks every automatic move (½) so it can be checked. */
+export const KICK_SIDE_FLIP_LOW = 4;
+export const KICK_SIDE_FLIP_HI = 0.8;
+
+function combSides(fit: ConstantFit, from: number, to: number, low: Float32Array, hi: Float32Array, envRate: number): { low: number; hi: number } {
+  const lead = FFT_SIZE / (2 * HOP);
+  const at = (e: Float32Array, t: number) => {
+    const c = Math.round(t * envRate - lead);
+    let v = 0;
+    for (let d = -1; d <= 1; d++) if (c + d >= 0 && c + d < e.length && e[c + d] > v) v = e[c + d];
+    return v;
+  };
+  let lOn = 0, lOff = 0, hOn = 0, hOff = 0;
+  const k0 = Math.ceil((from - fit.phase) / fit.period);
+  const k1 = Math.floor((to - fit.phase) / fit.period);
+  for (let k = k0; k < k1; k++) {
+    const t = fit.phase + k * fit.period;
+    lOn += at(low, t);
+    hOn += at(hi, t);
+    lOff += at(low, t + fit.period / 2);
+    hOff += at(hi, t + fit.period / 2);
+  }
+  return { low: lOn > 0 ? lOff / lOn : 0, hi: hOn > 0 ? hOff / hOn : 0 };
+}
+/** The last fit detectBeats made (diagnostics: scripts/synclab/earlab reads it per track). */
+export let lastConstantFit: ConstantFit | null = null;
+
+/** Thresholds, measured on eleven real tracks (scripts/synclab/earlab): the seven sequenced ones read
+ *  on+off 87-100 % with r2 0.79-0.99; the live and DJ-mix ones 53-77 % / 0.19-0.66. */
+export const CONSTANT_MIN_ONOFF = 0.85;
+export const CONSTANT_MIN_R2 = 0.75;
+/** …and the beats that agree with it do so to within this RMS: the sequenced tracks read 4-12 ms
+ *  (the tracker's own residual after regularizeBeats); a 3 % rubato on a 16-beat cycle reads ~25 ms
+ *  and must keep its dynamic grid (detectorNoiseFloor's rubato control). */
+export const CONSTANT_MAX_RMS_MS = 15;
+
+/** ★ ONE TEMPO, ONE COMB (operator, 2026-11-18: synced decks "fall out of alignment while in a
+ *  sync/master relationship"). Music made in a DAW or on a drum machine runs at one exact tempo, and
+ *  rekordbox/Serato grid it with one BPM and one phase. The tracker instead follows whatever onsets are
+ *  strongest bar by bar, and on real tracks it wanders: measured with scripts/synclab/earlab, Stardust's
+ *  tracked beats sit on the off-beat from ~20 s to ~119 s and on the kicks after ~127 s (checked on the
+ *  waveform), while the AUDIO's own pulse (a period fit to the onset envelope of the whole track) holds
+ *  one phase within ±0.05 beat throughout at 124.22 BPM. SYNC locks to the beat list and feeds its
+ *  local spacing forward as tempo, so a wander on either deck pulled the pair apart (232 ms with the
+ *  grids reading 0).
+ *
+ *  The fit: the period that makes the tracked beats most coherent at the SECOND harmonic
+ *  (exp(4πi·t/P): a section on the off-beat is half a beat out and still agrees, so the wanderings do
+ *  not bend the period), refined by least squares over the beats on the comb or on its half; the
+ *  phase is the cluster most beats sit in (the tracker is on the kick for most of a track; the
+ *  minority is the excursion). Constant when ≥85 % of beats sit within 0.08 beat of the comb or its
+ *  half, r2 ≥ 0.75 and those beats sit within 15 ms RMS of it. Live drums, tempo ramps, rubato and DJ
+ *  mixes do not pass and keep the dynamic grid. */
+export function constantFit(beats: ArrayLike<number>): ConstantFit {
+  const n = beats.length;
+  const none: ConstantFit = { constant: false, period: 0, phase: 0, on: 0, off: 0, r2: 0, rmsMs: Infinity };
+  if (n < 32) return none;
+  const ibi: number[] = [];
+  for (let i = 1; i < n; i++) ibi.push(beats[i] - beats[i - 1]);
+  ibi.sort((a, b) => a - b);
+  const iv0 = ibi[ibi.length >> 1];
+  if (!(iv0 > 0)) return none;
+  const r2At = (P: number) => {
+    let re = 0, im = 0;
+    for (let i = 0; i < n; i++) {
+      const a = (4 * Math.PI * beats[i]) / P;
+      re += Math.cos(a);
+      im += Math.sin(a);
+    }
+    return Math.hypot(re, im) / n;
+  };
+  let P = iv0, best = -1;
+  for (let k = -400; k <= 400; k++) {
+    const p = iv0 * (1 + k * 2.5e-5); // ±1 %, 0.0025 % steps
+    const r = r2At(p);
+    if (r > best) { best = r; P = p; }
+  }
+  for (let k = -50; k <= 50; k++) {
+    const p = P * (1 + k * 5e-7);
+    const r = r2At(p);
+    if (r > best) { best = r; P = p; }
+  }
+  // the dominant phase cluster (40 bins, circularly smoothed)
+  const ph = (t: number, period: number, at = 0) => ((((t - at) / period) % 1) + 1) % 1;
+  const hist = new Array(40).fill(0);
+  for (let i = 0; i < n; i++) hist[Math.min(39, Math.floor(ph(beats[i], P) * 40))]++;
+  let mode = 0, mv = -1;
+  for (let b = 0; b < 40; b++) {
+    let v = 0;
+    for (let d = -2; d <= 2; d++) v += hist[(b + d + 40) % 40];
+    if (v > mv) { mv = v; mode = b; }
+  }
+  let phase = ((mode + 0.5) / 40) * P;
+  // least squares over the beats on the comb (the off-beat ones moved back by half a beat)
+  for (let it = 0; it < 2; it++) {
+    let sx = 0, sy = 0, sxx = 0, sxy = 0, m = 0;
+    for (let i = 0; i < n; i++) {
+      let d = ph(beats[i], P, phase);
+      if (d > 0.5) d -= 1;
+      let t = beats[i];
+      if (Math.abs(d) < 0.08) { /* on */ } else if (Math.abs(Math.abs(d) - 0.5) < 0.08) t -= Math.sign(d) * 0.5 * P;
+      else continue;
+      const k = Math.round((t - phase) / P);
+      sx += k; sy += t; sxx += k * k; sxy += k * t; m++;
+    }
+    const den = m * sxx - sx * sx;
+    if (m < 16 || den === 0) break;
+    P = (m * sxy - sx * sy) / den;
+    phase = (sy - P * sx) / m;
+  }
+  let on = 0, off = 0, ss = 0;
+  for (let i = 0; i < n; i++) {
+    let d = ph(beats[i], P, phase);
+    if (d > 0.5) d -= 1;
+    if (Math.abs(d) < 0.08) { on++; ss += d * d; }
+    else if (Math.abs(Math.abs(d) - 0.5) < 0.08) { off++; const e = Math.abs(d) - 0.5; ss += e * e; }
+  }
+  const rmsMs = on + off > 0 ? Math.sqrt(ss / (on + off)) * P * 1000 : Infinity;
+  // the majority cluster is the beat; if the off-beat cluster is larger, the comb moves half a beat
+  if (off > on) {
+    phase += P / 2;
+    [on, off] = [off, on];
+  }
+  const fit: ConstantFit = { constant: false, period: P, phase, on: on / n, off: off / n, r2: best, rmsMs };
+  fit.constant = fit.on + fit.off >= CONSTANT_MIN_ONOFF && fit.r2 >= CONSTANT_MIN_R2 && rmsMs <= CONSTANT_MAX_RMS_MS && P > 0.2 && P < 1.6;
+  return fit;
+}
+
+/** The comb's lines from `from` to `to` (s), inclusive of the nearest line before `from`. */
+export function combBeats(fit: ConstantFit, from: number, to: number): Float32Array {
+  const k0 = Math.floor((from - fit.phase) / fit.period);
+  const k1 = Math.ceil((to - fit.phase) / fit.period);
+  const out = new Float32Array(Math.max(0, k1 - k0 + 1));
+  for (let k = k0; k <= k1; k++) out[k - k0] = fit.phase + k * fit.period;
+  return out;
+}
+
+/** Half-width, in beats, of the local fit regularizeBeats draws each beat from. */
+export const REGULARIZE_HALF = 6;
+
+/** ★ A BEAT IS WHERE ITS NEIGHBOURS SAY, NOT WHERE ITS OWN FRAME FELL (operator, 2026-11-18: "they do
+ *  not stay synced"). The tracker places each beat on the 21.3 ms frame lattice and picks among
+ *  nearby onset peaks, so a tracked beat list carries 5-10 ms of per-beat jitter (second-difference
+ *  sigma on eleven real tracks) that the music does not have: on sequenced tracks a constant comb fits
+ *  the audio to under 1 ms RMS over 8-second windows. SYNC locks to these beats and feeds their local
+ *  spacing forward as tempo, so that jitter became phase error and rate wobble on the follower.
+ *  v5 tried to refine each beat to its own attack instead; on real material that grabbed whatever
+ *  transient was nearest (hats, snares, bass) and TRIPLED the jitter (white sigma 7 ms -> 25 ms).
+ *  So each beat is replaced by a robust local straight-line fit through its neighbours (±HALF beats:
+ *  outliers beyond 3 MADs, floor 8 ms, are dropped and the line refitted). A steady beat comes out
+ *  steady to about a millisecond; a gradual tempo drift (a live drummer, a DJ edit) is a line over
+ *  six seconds and is followed; nothing is moved by more than a fraction of a beat. In place. */
+export function regularizeBeats(beats: Float32Array, half = REGULARIZE_HALF): void {
+  const n = beats.length;
+  if (n < 2 * half + 1) return;
+  const src = Float64Array.from(beats);
+  const fit = (lo: number, hi: number, use: (k: number) => boolean) => {
+    let sx = 0, sy = 0, sxx = 0, sxy = 0, m = 0;
+    for (let k = lo; k <= hi; k++) {
+      if (!use(k)) continue;
+      sx += k; sy += src[k]; sxx += k * k; sxy += k * src[k]; m++;
+    }
+    const den = m * sxx - sx * sx;
+    if (m < 3 || den === 0) return null;
+    const b = (m * sxy - sx * sy) / den;
+    return { a: (sy - b * sx) / m, b };
+  };
+  for (let i = 0; i < n; i++) {
+    const lo = Math.max(0, Math.min(i - half, n - 1 - 2 * half));
+    const hi = Math.min(n - 1, lo + 2 * half);
+    const f0 = fit(lo, hi, () => true);
+    if (!f0) continue;
+    const res: number[] = [];
+    for (let k = lo; k <= hi; k++) res.push(Math.abs(src[k] - (f0.a + f0.b * k)));
+    const sorted = [...res].sort((x, y) => x - y);
+    const mad = sorted[sorted.length >> 1];
+    const cut = Math.max(0.008, 3 * mad);
+    const f1 = fit(lo, hi, (k) => res[k - lo] <= cut) ?? f0;
+    const v = f1.a + f1.b * i;
+    // never move a beat by more than a quarter of the local beat: a fit that wants to is wrong
+    if (Math.abs(v - src[i]) < 0.25 * Math.abs(f1.b)) beats[i] = v;
+  }
 }

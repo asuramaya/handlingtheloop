@@ -85,7 +85,11 @@ class FakeDeck {
     this.keylockPinnedOff = on;
     if (on) this.keylock = false;
   }
-  setEqLow(): void {}
+  // The low EQ IS recorded: a cue kills it, and a cue that is abandoned must give it back.
+  eqLowDb = 0;
+  setEqLow(db: number): void {
+    this.eqLowDb = db;
+  }
   setEqHigh(): void {}
   setFilter(): void {}
   // Stem gains ARE recorded — the stem race asserts that a degrade actually hands them back.
@@ -93,7 +97,9 @@ class FakeDeck {
   setStemGain(name: string, v: number): void {
     this.stemGains[name] = v;
   }
-  resetEq(): void {}
+  resetEq(): void {
+    this.eqLowDb = 0;
+  }
   stemResets = 0;
   resetStems(): void {
     this.stemResets++;
@@ -109,11 +115,14 @@ class FakeDeck {
 
   // ── loops ──
   loopBeats = 0;
+  /** A real loop region (the rig wraps the playhead inside it while autoAdvance runs). */
+  loop: { active: boolean; start: number; end: number } | null = null;
   setBeatLoop(b: number): void {
     this.loopBeats = b;
   }
   exitLoop(): void {
     this.loopBeats = 0;
+    this.loop = null;
   }
   spinbacks = 0;
   spinback(): void {
@@ -398,7 +407,12 @@ class Rig {
     if (this.autoAdvance) {
       for (const id of ["A", "B"] as DeckId[]) {
         const d = this.engine.deck(id);
-        if (d.playing) d.setPos(d.position() + dtMs / 1000);
+        if (d.playing) {
+          let p = d.position() + dtMs / 1000;
+          const L = d.loop;
+          if (L?.active && p >= L.end) p = L.start + ((p - L.start) % (L.end - L.start));
+          d.setPos(p);
+        }
       }
     }
     await this.mixer.tick();
@@ -575,6 +589,170 @@ describe("AutoMixer machine — full transition path", () => {
     expect(r.engine.B.playing).toBe(true);
     expect(r.deckTracks.B).toBe(t2);
     expect(r.engine.A.playing).toBe(false); // outgoing paused at settle
+  });
+
+  // ★ operator, 2026-11-10: a looping outgoing deck "never transitions … 3. 2. 1. 3. 2. 1". A loop
+  // that ends at or before the planned exit wraps the playhead back before it ever gets there.
+  test("an outgoing deck looping SHORT of the mix point still transitions (at the loop's end)", async () => {
+    const r = new Rig();
+    const t2 = mkTrack("t2");
+    r.setup("t1", { duration: 60, bpm: 120, hasStems: false });
+    r.setup("t2", { duration: 60, bpm: 120, hasStems: false });
+    r.loadAndPlay("A", mkTrack("t1"));
+    r.queue.upcoming = [t2];
+    r.mixer.enable();
+    // Let it plan and cue, then catch A in a 2 s loop that ends just short of the exit.
+    let mixOut: number | null = null;
+    for (let i = 0; i < 40 && mixOut == null; i++) {
+      await r.tick();
+      mixOut = r.mixer.getStatus().mixOutTime;
+    }
+    expect(mixOut).not.toBeNull();
+    const end = (mixOut as number) - 0.05;
+    r.engine.A.loop = { active: true, start: end - 2, end };
+    r.setPos("A", end - 1.5);
+    r.autoAdvance = true;
+    const counts: number[] = [];
+    let mixed = false;
+    for (let i = 0; i < 200 && !mixed; i++) {
+      await r.tick(100);
+      const c = r.mixer.getStatus().countdownSec;
+      if (r.phase === "cueing" && c != null) counts.push(c);
+      if (r.phaseHist.includes("mixing")) mixed = true;
+    }
+    expect(mixed).toBe(true);
+    // and the countdown pointed at the loop's end, so it never read more than the loop's 2 s
+    expect(Math.max(...counts)).toBeLessThanOrEqual(2.1);
+  });
+
+  // ★ operator, 2026-11-10, still "3 2 1" forever: the loop sat FAR before the mix point, so the
+  // playhead never got within the armed phase's lead of it and the mix never even started cueing.
+  test("a loop FAR before the mix point (beyond the armed lead) still transitions, and the deck leaves the loop", async () => {
+    const r = new Rig();
+    const t2 = mkTrack("t2");
+    r.setup("t1", { duration: 120, bpm: 120, hasStems: false });
+    r.setup("t2", { duration: 60, bpm: 120, hasStems: false });
+    r.loadAndPlay("A", mkTrack("t1"));
+    r.queue.upcoming = [t2];
+    r.mixer.enable();
+    let mixOut: number | null = null;
+    for (let i = 0; i < 40 && mixOut == null; i++) {
+      await r.tick();
+      mixOut = r.mixer.getStatus().mixOutTime;
+    }
+    expect(mixOut).not.toBeNull();
+    const end = (mixOut as number) - 40; // far outside any lead
+    r.engine.A.loop = { active: true, start: end - 2, end };
+    r.setPos("A", end - 1.5);
+    r.autoAdvance = true;
+    let mixed = false;
+    for (let i = 0; i < 400 && !mixed; i++) {
+      await r.tick(100);
+      if (r.phaseHist.includes("mixing")) mixed = true;
+    }
+    expect(mixed).toBe(true);
+    expect(r.engine.A.loop).toBeNull(); // it left the loop to mix out
+  });
+
+  // ★ operator, 2026-11-14: "the timer reset after a transition has begun breaks when it loops".
+  // Every bar of a transition (bass swap, cut, freeze, the end) waited for the outgoing PLAYHEAD to
+  // reach a bar line counted from the mix point. A deck looping during the mix (the DJ's loop, or
+  // the mashup's own 4-bar hold) wraps back before those bar lines forever, so the moments never
+  // came. They are counted in the outgoing's own elapsed track time while it loops.
+  const runMix = async (setupLoop: (r: Rig, mixOut: number) => void, loopDuringMix = false) => {
+    const r = new Rig();
+    const t2 = mkTrack("t2");
+    r.setup("t1", { duration: 120, bpm: 120, hasStems: false });
+    r.setup("t2", { duration: 120, bpm: 120, hasStems: false });
+    r.loadAndPlay("A", mkTrack("t1"));
+    r.queue.upcoming = [t2];
+    r.mixer.enable();
+    let mixOut: number | null = null;
+    for (let i = 0; i < 40 && mixOut == null; i++) {
+      await r.tick();
+      mixOut = r.mixer.getStatus().mixOutTime;
+    }
+    expect(mixOut).not.toBeNull();
+    r.autoAdvance = true;
+    if (!loopDuringMix) setupLoop(r, mixOut as number);
+    else r.setPos("A", (mixOut as number) - 1.5);
+    const mixCounts: number[] = [];
+    let looped = false;
+    let settled = false;
+    for (let i = 0; i < 1200 && !settled; i++) {
+      await r.tick(100);
+      if (loopDuringMix && !looped && r.phase === "mixing") {
+        setupLoop(r, mixOut as number);
+        looped = true;
+      }
+      const c = r.mixer.getStatus().countdownSec;
+      if (r.phase === "mixing" && c != null) mixCounts.push(c);
+      if (r.phaseHist.includes("mixing") && r.live === "B" && r.phase !== "mixing") settled = true;
+    }
+    return { r, mixCounts, settled };
+  };
+
+
+  // ★ operator, 2026-11-14 ("a textbook race condition"): closing a loop by hand (OUT jumps the
+  // playhead back to IN) read as the loop wrapping at the exit, and the mix started seconds early.
+  test("closing a loop by hand (OUT jumps back to IN) does not start the mix; the loop's real wrap does", async () => {
+    const r = new Rig();
+    const t2 = mkTrack("t2");
+    r.setup("t1", { duration: 120, bpm: 120, hasStems: false });
+    r.setup("t2", { duration: 120, bpm: 120, hasStems: false });
+    r.loadAndPlay("A", mkTrack("t1"));
+    r.queue.upcoming = [t2];
+    r.mixer.enable();
+    let m: number | null = null;
+    for (let i = 0; i < 40 && m == null; i++) {
+      await r.tick();
+      m = r.mixer.getStatus().mixOutTime;
+    }
+    const M = m as number;
+    r.autoAdvance = true;
+    // play toward the exit (the plan settles its exact mix point while cueing), stopping inside
+    // the last 1.5 s before it — the second half of the loop-to-be
+    r.setPos("A", M - 8);
+    let cur = M;
+    for (let i = 0; i < 80; i++) {
+      await r.tick(100);
+      cur = r.mixer.getStatus().mixOutTime ?? cur;
+      if (r.phase === "cueing" && r.engine.A.position() >= cur - 1.5) break;
+    }
+    expect(r.phaseHist).not.toContain("mixing");
+    // OUT: the loop [cur-4, cur] closes and the playhead jumps back to its IN
+    r.engine.A.loop = { active: true, start: cur - 4, end: cur };
+    r.setPos("A", cur - 4);
+    await r.tick(100);
+    await r.tick(100);
+    expect(r.phaseHist).not.toContain("mixing"); // the jump was the hand, not the exit
+    // the loop comes round for real: now it mixes
+    let mixed = false;
+    for (let i = 0; i < 80 && !mixed; i++) {
+      await r.tick(100);
+      mixed = r.phaseHist.includes("mixing");
+    }
+    expect(mixed).toBe(true);
+  });
+
+  test("a loop STRADDLING the mix point: the mix starts and runs to the end while the outgoing loops", async () => {
+    const { r, mixCounts, settled } = await runMix((r, m) => {
+      r.engine.A.loop = { active: true, start: m - 1, end: m + 1 }; // 2 s loop across the exit
+      r.setPos("A", m - 0.8);
+    });
+    expect(r.phaseHist).toContain("mixing");
+    expect(settled).toBe(true);
+    // the blend's countdown only ever goes down
+    for (let i = 1; i < mixCounts.length; i++) expect(mixCounts[i]).toBeLessThanOrEqual(mixCounts[i - 1] + 1e-6);
+  });
+
+  test("a loop taken DURING the mix does not stall the transition or rewind its countdown", async () => {
+    const { mixCounts, settled } = await runMix((r) => {
+      const p = r.engine.A.position();
+      r.engine.A.loop = { active: true, start: p, end: p + 1 }; // a 2-beat loop right now
+    }, true);
+    expect(settled).toBe(true);
+    for (let i = 1; i < mixCounts.length; i++) expect(mixCounts[i]).toBeLessThanOrEqual(mixCounts[i - 1] + 1e-6);
   });
 
   test("the glide holds commandedRamp through the fade, then clears it (no rubato-FF fight → no mid-fade tempo jumps)", async () => {
@@ -847,6 +1025,29 @@ describe("AutoMixer machine — nothing is left behind", () => {
     expect(r.engine.A.loopBeats).toBe(0);
     expect(r.engine.A.trim).toBe(1); // …and handed them back at unity
     expect(r.engine.B.trim).toBe(1);
+  });
+
+  // Pressing AUTO must not change what you are hearing (operator, 2026-11-25: "when i press auto the
+  // trim gets cut and the volume goes down"). The playing track sets the level; the next one is
+  // brought to IT, not to a fixed reference quieter than most masters.
+  test("pressing AUTO leaves the playing track's level alone and levels the next to it", async () => {
+    const r = new Rig();
+    r.setup("t1", { duration: 60, bpm: 120, hasStems: false });
+    r.setup("t2", { duration: 60, bpm: 120, hasStems: false });
+    r.loadAndPlay("A", mkTrack("t1"));
+    r.engine.A.loudness = 0.28; // a loud modern master, 6 dB over the old fixed reference
+    r.queue.upcoming = [mkTrack("t2")];
+    r.autoAdvance = true;
+    r.engine.B.loudness = 0.14; // the next one 6 dB quieter than what is playing
+    r.mixer.enable();
+    let bTrim = 1;
+    for (let i = 0; i < 600; i++) {
+      await r.tick(500);
+      expect(r.engine.A.trim).toBe(1); // never cut on the press, nor while it plays out
+      if (r.engine.B.trim !== 1) bTrim = r.engine.B.trim;
+      if (r.phase === "mixing") break;
+    }
+    expect(20 * Math.log10(bTrim)).toBeCloseTo(6, 1); // brought UP to the playing track
   });
 
   // The other half of the gain-staging contract: a hand on the knob outranks AUTO permanently.
@@ -1603,6 +1804,7 @@ describe("AutoMixer machine — the jog under AUTO", () => {
     const r = rig();
     r.setPos("A", 100);
     await r.tick();
+    await r.tick(); // the next track is preloaded by now: its plan has set the exit (plan first, 2026-11-24)
     const before = r.mixer.getStatus().countdownSec!;
     r.setPos("A", 40);
     await r.tick();
@@ -1872,5 +2074,147 @@ describe("AutoMixer machine — a transition that throws still lands", () => {
     expect(r.engine.A.playing).toBe(false);
     expect(r.mixer.getStatus().liveDeck).toBe("B");
     expect(["armed", "preload", "cueing"]).toContain(r.phase);
+  });
+});
+
+describe("AutoMixer machine — plan the length, then the exit (2026-11-24)", () => {
+  test("a well-matched pair leaving after an 8-bar hook keeps a long blend over the outro", async () => {
+    // 120 bpm → 2 s a bar. A's last hook "C" runs 116–132 (8 bars), then a long outro to the end.
+    // Before: the exit was planned for 12 bars and the blend capped by the hook BEHIND the exit → 8.
+    const r = new Rig();
+    r.setup("t1", { duration: 260, bpm: 120, hasStems: false, phrases: [0, 20, 52, 84, 116, 132], labels: ["I", "V", "C", "V", "C", "O"] });
+    r.setup("t2", { duration: 260, bpm: 120, hasStems: false, phrases: [0, 20, 52, 84], labels: ["I", "V", "C", "V"] });
+    r.loadAndPlay("A", { ...mkTrack("t1"), key: "8A" });
+    r.queue.upcoming = [{ ...mkTrack("t2"), key: "8A" }];
+    r.setPos("A", 30);
+    r.autoAdvance = true;
+    r.mixer.enable();
+    for (let i = 0; i < 1200 && r.phase !== "mixing"; i++) await r.tick(250);
+    expect(r.phase).toBe("mixing");
+    const st = r.mixer.getStatus();
+    expect(st.mixOutTime!).toBeCloseTo(132, 0); // leaves on the last hook's end
+    expect(st.plan!.bars).toBeGreaterThanOrEqual(16);
+  });
+});
+
+describe("AutoMixer machine — the outgoing ends while the next track is cued (2026-11-24)", () => {
+  test("the cued track plays with its bass back and no cue lock, not cut for the whole song", async () => {
+    const r = new Rig();
+    await driveTo(r, "cueing");
+    const inc = r.engine.deck(r.live === "A" ? "B" : "A");
+    expect(inc.eqLowDb).toBeLessThan(-10); // the cue holds the incoming's bass down
+    // The outgoing runs out before its exit (a short track, a seek near the end): it stops.
+    r.autoAdvance = false;
+    const live = r.engine.deck(r.live!);
+    live.setPos(live.duration);
+    r.pause(r.live!);
+    for (let i = 0; i < 6; i++) await r.tick(500);
+    expect(inc.playing).toBe(true);
+    expect(inc.eqLowDb).toBe(0);
+  });
+});
+
+describe("AutoMixer machine — a blend never runs into the dead tail (2026-11-24)", () => {
+  test("Mix now near the end fits the blend before the music stops, not the file", async () => {
+    const r = new Rig();
+    // 200 s files whose music ends at 190 s (mkGrid: lastSound = 95 %). 120 bpm → 2 s a bar.
+    r.setup("t1", { duration: 200, bpm: 120, hasStems: false });
+    r.setup("t2", { duration: 200, bpm: 120, hasStems: false });
+    r.loadAndPlay("A", mkTrack("t1"));
+    r.queue.upcoming = [mkTrack("t2")];
+    r.autoAdvance = true;
+    r.mixer.enable();
+    r.setPos("A", 176);
+    await r.tick();
+    r.mixer.mixNow();
+    for (let i = 0; i < 40 && r.phase !== "mixing"; i++) await r.tick(150);
+    expect(r.phase).toBe("mixing");
+    const st = r.mixer.getStatus();
+    expect(st.mixOutTime! + st.plan!.bars * 2).toBeLessThanOrEqual(190 + 0.01);
+  });
+});
+
+describe("AutoMixer machine — the label while cued names the move that plays (2026-11-24)", () => {
+  test("an unlocked pair does not read as a blend and then play something else", async () => {
+    const r = new Rig();
+    r.setup("t1", { duration: 120, bpm: 120, hasStems: false });
+    r.setup("t2", { duration: 120, bpm: 170, hasStems: false });
+    r.loadAndPlay("A", mkTrack("t1"));
+    r.queue.upcoming = [mkTrack("t2")];
+    r.autoAdvance = true;
+    r.mixer.enable();
+    for (let i = 0; i < 600 && r.phase !== "cueing"; i++) await r.tick(500);
+    expect(r.phase).toBe("cueing");
+    const cued = r.mixer.getStatus().planLabel;
+    for (let i = 0; i < 600 && r.phase !== "mixing"; i++) await r.tick(150);
+    expect(r.phase).toBe("mixing");
+    expect(r.mixer.getStatus().planLabel).toBe(cued);
+  });
+});
+
+describe("AutoMixer machine — after a stem wait the mix starts on a bar line (2026-11-24)", () => {
+  test("the wait runs out mid-bar: the mix point moves to the next downbeat, and the mix starts there", async () => {
+    const r = new Rig();
+    // 120 bpm, first beat at 0 → a bar every 2 s, downbeats on even seconds.
+    r.setup("t1", { duration: 200, bpm: 120, hasStems: true });
+    r.setup("t2", { duration: 200, bpm: 120, hasStems: false });
+    r.loadAndPlay("A", mkTrack("t1"));
+    r.queue.upcoming = [mkTrack("t2")];
+    r.stemsPending.add("B"); // B's stems are separating and never arrive
+    r.autoAdvance = true;
+    r.mixer.enable();
+    r.setPos("A", 120);
+    for (let i = 0; i < 2000 && r.phase !== "mixing"; i++) await r.tick(130); // 130 ms ticks: never bar-aligned
+    expect(r.phase).toBe("mixing");
+    const at = r.mixer.getStatus().mixOutTime!;
+    expect(Math.abs(at / 2 - Math.round(at / 2))).toBeLessThan(0.01); // on a downbeat
+    expect(r.engine.A.position() - at).toBeLessThan(0.3); // and the mix began there, not seconds later
+  });
+});
+
+describe("AutoMixer machine — an unlocked incoming starts on its body section (2026-11-24)", () => {
+  test("a pair too far apart to lock lands the incoming on the part it is built around, not a lull", async () => {
+    const r = new Rig();
+    r.setup("t1", { duration: 120, bpm: 120, hasStems: false });
+    // B at 170 bpm (no lock with 120): intro 0–20, its body "V" from 20 s (it comes back at 84).
+    r.setup("t2", { duration: 200, bpm: 170, hasStems: false, phrases: [0, 20, 52, 84], labels: ["I", "V", "C", "V"] });
+    r.loadAndPlay("A", mkTrack("t1"));
+    r.queue.upcoming = [mkTrack("t2")];
+    r.autoAdvance = true;
+    r.mixer.enable();
+    for (let i = 0; i < 2000 && r.phase !== "mixing"; i++) await r.tick(150);
+    expect(r.phase).toBe("mixing");
+    const bar = 240 / 170;
+    expect(Math.abs(r.engine.B.position() - 20)).toBeLessThan(bar); // on (the downbeat at) its body
+  });
+});
+
+describe("AutoMixer machine — a stem upgrade only joins the mashup's first phrase (2026-11-24)", () => {
+  test("stems landing after the first phrase, still before the bass swap, do not upgrade", async () => {
+    const r = new Rig();
+    r.setup("t1", { duration: 60, bpm: 120, hasStems: true });
+    r.setup("t2", { duration: 60, bpm: 120, hasStems: false });
+    r.loadAndPlay("A", mkTrack("t1"));
+    r.queue.upcoming = [mkTrack("t2")];
+    r.autoAdvance = true;
+    r.mixer.enable();
+    let landedAt: number | null = null;
+    let sawStemswap = false;
+    for (let i = 0; i < 600; i++) {
+      await r.tick(500);
+      if (r.phase === "mixing") {
+        const st = r.mixer.getStatus();
+        const progress = st.mixProgress ?? 0; // the mixer's own p, the quantity the guard reads
+        const swapStart = (st.plan?.bassSwapBar ?? 0) / Math.max(1, st.plan?.bars ?? 1);
+        if (landedAt == null && progress > 0.3 && progress < swapStart) {
+          landedAt = progress;
+          r.engine.B.hasStems = true; // separation lands in the second phrase
+        }
+        if (landedAt != null && st.plan?.style === "stemswap") sawStemswap = true;
+      }
+      if (r.live === "B" && r.phase === "armed") break;
+    }
+    expect(landedAt).not.toBeNull(); // the scenario actually happened
+    expect(sawStemswap).toBe(false);
   });
 });

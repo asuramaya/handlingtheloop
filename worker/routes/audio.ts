@@ -1,6 +1,6 @@
 // Audio + media routes: the cold-load resolver/cache, the cold-load diagnostic, single-track
-// metadata, captions, and the community-pooled lyrics. Split verbatim out of the old index.ts
-// switch — same behaviour, just grouped. Returns null when the path isn't one of these.
+// metadata, and the community-pooled lyrics plus the server's LRCLIB lookup. Split out of the old
+// index.ts switch. Returns null when the path isn't one of these.
 import {
   type Env,
   type ExecutionContext,
@@ -11,13 +11,15 @@ import {
   readAuth,
   sessionUser,
 } from "../shared";
-import { audioChunks, diagnoseAudio, diagnoseRelay, fetchCaptions, fetchMeta, makeRelayFetch, resolveAudio, type Fetcher } from "../../server/youtube";
-import { upsertCommunityTrack, getCachedCaptions, putCachedCaptions, getLyrics, putLyrics } from "../../server/db";
+import { audioChunks, diagnoseAudio, diagnoseRelay, fetchMeta, makeRelayFetch, resolveAudio, type Fetcher } from "../../server/youtube";
+import { upsertCommunityTrack, getLyrics, putLyrics, isTakenDown } from "../../server/db";
+import { handleLyricsLookup } from "../../server/lyricsLookup";
 import { allow, clientIp, cleanText, clampNum, sniffImage } from "../../server/security";
 
 // Where a pooled transcript's WORDS came from. "aligned"/"estimated"/"lrclib" = a real lyrics
 // database + our own timing. The Whisper ids are gone: they produced INVENTED words, and rows
-// carrying them are refused on read (see getLyrics) rather than ranked.
+// carrying them are refused on read (see getLyrics) rather than ranked. Anything not on this list
+// is refused on write too: YouTube captions are not lyrics here (operator, 2026-11-19).
 const LYRIC_SOURCES = ["aligned", "estimated", "lrclib"];
 
 // Fetch a video's thumbnail from YouTube's CDN, best resolution first. hqdefault always exists;
@@ -124,6 +126,12 @@ export async function handleAudioRoutes(url: URL, req: Request, env: Env, ctx: E
             ...NO_CACHE,
           },
         });
+      }
+
+      // Stay-down: a video (or a recording it is known to carry) that was taken down is not fetched
+      // and cached again on the next play. 451 = Unavailable For Legal Reasons.
+      if (env.DB && (await isTakenDown(env.DB, v))) {
+        return json(451, { error: "removed after a rights complaint" });
       }
 
       // Cold cache → we're about to fetch from YouTube and write to R2. Rate-limit
@@ -250,28 +258,17 @@ export async function handleAudioRoutes(url: URL, req: Request, env: Env, ctx: E
       if (!isVideoId(v)) return json(400, { error: "missing or invalid ?v=" });
       return json(200, await fetchMeta(v, readAuth(req)));
     }
-    case "/api/captions": {
-      const v = url.searchParams.get("v");
-      if (!isVideoId(v)) return json(400, { error: "missing or invalid ?v=" });
-      // Durable cross-isolate cache: one lucky upstream pull serves every later
-      // request. Writes are deferred so they never delay the response.
-      const store = env.DB
-        ? {
-            get: (id: string) => getCachedCaptions(env.DB!, id),
-            put: (id: string, cues: { start: number; end: number; text: string }[]) =>
-              ctx.waitUntil(putCachedCaptions(env.DB!, id, cues).catch(() => {})),
-          }
-        : undefined;
-      try {
-        return json(200, { cues: await fetchCaptions(v, readAuth(req), store) });
-      } catch {
-        return json(200, { cues: [] }); // captions are optional — never fail the load
-      }
-    }
+    // /api/captions is gone (operator, 2026-11-19: "clear them out and take out youtube lyrics"). The
+    // D1 `captions` table stays as schema; scripts/lyrics/clear-youtube-captions.mjs empties it.
+    case "/api/lyrics/lookup":
+      // The server's LRCLIB answer for this video, asked once ever across every device
+      // (server/lyricsLookup.ts).
+      return handleLyricsLookup(url, req, env);
     case "/api/lyrics": {
-      // Community-pooled Whisper transcripts — the PRIMARY lyrics source. GET serves the
-      // best transcript on file (instant, works on phones); POST is a desktop GPU
-      // contributing what it decoded so the next device gets it free. Best-effort, no
+      // The community lyrics pool: LRCLIB words, timed by LRCLIB's line clock ("lrclib") or by a
+      // vocal stem ("aligned"/"estimated"). GET serves the best transcript on file (instant, works on
+      // phones) and reads ONLY the `lyrics` table, filtered to those three models, so it can never
+      // hand out a YouTube caption. POST is a device contributing what it derived. Best-effort, no
       // auth — same posture as /api/analysis (facts about the recording, not the bytes).
       const v = url.searchParams.get("v");
       if (req.method === "GET") {
@@ -295,7 +292,11 @@ export async function handleAudioRoutes(url: URL, req: Request, env: Env, ctx: E
         // every row the new pipeline posted ("aligned") landed in the pool stamped "base", i.e. as a
         // Whisper hallucination. A field that quietly rewrites what it's told is worse than no field:
         // it doesn't lose the provenance, it INVERTS it.
-        const model = LYRIC_SOURCES.includes(b.model ?? "") ? (b.model as string) : "aligned";
+        // And no default either (2026-11-19): an unknown model used to be filed as "aligned", the
+        // pool's STRONGEST provenance, so a caption-derived or garbage post would have outranked a
+        // real line clock. An unknown provenance is refused.
+        if (!LYRIC_SOURCES.includes(b.model ?? "")) return json(400, { error: "unknown lyrics model" });
+        const model = b.model as string;
         // Transcript-format version (client LYRICS_VER). Bounded so a poster can't claim an absurd
         // version to make their row permanently un-overwritable by the don't-downgrade guard.
         const ver = Math.max(1, Math.min(100, Math.floor(Number(b.ver) || 1)));

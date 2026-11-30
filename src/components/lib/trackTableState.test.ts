@@ -68,4 +68,13 @@ describe("trackTableState", () => {
     expect(localStorage.length).toBe(0);
     expect(loadTableState(undefined)).toEqual({});
   });
+
+  it("the cursor's row index is kept as its track's fallback, and a bad one is dropped alone", () => {
+    saveTableState("collection", { ...full, cursorKey: "yt:abc", cursorIdx: 41 });
+    expect(loadTableState("collection")).toMatchObject({ cursorKey: "yt:abc", cursorIdx: 41, scrollTop: 1200 });
+    localStorage.setItem("htl:tt:collection", JSON.stringify({ ...full, cursorKey: "yt:abc", cursorIdx: -3 }));
+    expect(loadTableState("collection")).toMatchObject({ cursorKey: "yt:abc", cursorIdx: undefined, scrollTop: 1200 });
+    localStorage.setItem("htl:tt:collection", JSON.stringify({ ...full, cursorIdx: 2.5 }));
+    expect(loadTableState("collection").cursorIdx).toBeUndefined();
+  });
 });

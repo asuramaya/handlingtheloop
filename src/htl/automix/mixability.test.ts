@@ -486,3 +486,20 @@ describe("phrase-shaped plans", () => {
     expect(bandBars(null, 32)).toBe(32);
   });
 });
+
+// 2026-11-24, from the transition map: same tempo, keys three or more steps apart scored ~.63 and got
+// sixteen bars of clashing harmony.
+describe("pickTransition — a known key clash at the same tempo", () => {
+  test("is a filter move, not a long blend", () => {
+    const a = track({ videoId: "a", bpm: 124, key: "8A" });
+    const clash = track({ videoId: "b", bpm: 124, key: "2A" });
+    const p = pickTransition(a, clash);
+    expect(p.style).toBe("filter");
+    expect(p.bars).toBe(8);
+    expect(p.keyMatch).toBe(false);
+  });
+  test("a neighbouring key at the same tempo still blends long", () => {
+    const a = track({ videoId: "a", bpm: 124, key: "8A" });
+    expect(pickTransition(a, track({ videoId: "b", bpm: 124, key: "9A" })).style).toBe("blend");
+  });
+});

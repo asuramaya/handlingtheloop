@@ -1,41 +1,14 @@
-// Lyrics + caption caches. Persisted so a single lucky upstream pull / GPU decode
-// serves every later request (any isolate/deck/user).
+// The community lyrics pool. Persisted so one device's derivation serves every later request
+// (any isolate/deck/user).
+//
+// ★ NO CAPTIONS (operator, 2026-11-19: "clear them out and take out youtube lyrics"). The YouTube
+// caption cache (migrations/0007_captions.sql) has no reader or writer any more; the table stays as
+// schema and scripts/lyrics/clear-youtube-captions.mjs empties it. Nothing here touches it.
 import { type D1Database, now } from "./core";
 
-// --- Caption cache -------------------------------------------------------
-// See migrations/0007_captions.sql.
-
-/** Cached caption cues for a video, or null on a miss. */
-export async function getCachedCaptions(
-  db: D1Database,
-  videoId: string,
-): Promise<{ start: number; end: number; text: string }[] | null> {
-  const row = await db.prepare("SELECT cues FROM captions WHERE video_id = ?").bind(videoId).first<{ cues: string }>();
-  if (!row?.cues) return null;
-  try {
-    const cues = JSON.parse(row.cues);
-    return Array.isArray(cues) ? cues : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Persist a successful caption pull. Callers must not store empty arrays. */
-export async function putCachedCaptions(
-  db: D1Database,
-  videoId: string,
-  cues: { start: number; end: number; text: string }[],
-): Promise<void> {
-  await db
-    .prepare("INSERT INTO captions (video_id, cues, updated_at) VALUES (?,?,?) ON CONFLICT(video_id) DO UPDATE SET cues = excluded.cues, updated_at = excluded.updated_at")
-    .bind(videoId, JSON.stringify(cues), now())
-    .run();
-}
-
-// ---- community-pooled lyric transcripts (Whisper-on-vocal-stem; migrations 0009 + 0026) ----
-// The PRIMARY lyrics source: one desktop GPU decodes a track's vocal stem and contributes
-// here, so every later device + repeat play gets accurate, track-timed lyrics for free.
-// The `captions` table above is the fallback.
+// ---- community-pooled lyric transcripts (migrations 0009 + 0026) ----
+// LRCLIB's words, timed by LRCLIB's own line clock or by a device's vocal stem, contributed here so
+// every later device + repeat play gets them for free.
 //
 // ★ CONVERGENCE (the same contract track_analysis has, see analysis.ts): every row carries the
 // transcript-FORMAT version (`ver` = the client's LYRICS_VER) that produced it.
@@ -66,10 +39,14 @@ const FIRST_TRUSTWORTHY_VER = 6;
 // aligned = word-times measured against a real vocal stem · estimated = no line clock existed, so
 // the times are derived without anchors · lrclib = the database's own line clock, un-refined.
 const MODEL_RANK = "CASE model WHEN 'aligned' THEN 3 WHEN 'estimated' THEN 2 WHEN 'lrclib' THEN 1 ELSE 0 END";
+/** The only provenances the pool serves. Anything else (a Whisper id, "youtube", a typo) is never
+ *  returned, whatever its version — the read can only hand out LRCLIB words. */
+export const POOL_MODELS = ["aligned", "estimated", "lrclib"] as const;
 export async function getLyrics(db: D1Database, videoId: string): Promise<LyricsRow | null> {
   const row = await db
     .prepare(
-      `SELECT model, lang, conf, ver, lines FROM lyrics WHERE video_id = ? AND ver >= ${FIRST_TRUSTWORTHY_VER} ORDER BY ver DESC, ${MODEL_RANK} DESC, created_at DESC, model DESC LIMIT 1`,
+      `SELECT model, lang, conf, ver, lines FROM lyrics WHERE video_id = ? AND ver >= ${FIRST_TRUSTWORTHY_VER}
+         AND model IN (${POOL_MODELS.map((m) => `'${m}'`).join(",")}) ORDER BY ver DESC, ${MODEL_RANK} DESC, created_at DESC, model DESC LIMIT 1`,
     )
     .bind(videoId)
     .first<{ model: string; lang: string; conf: number; ver: number; lines: string }>();

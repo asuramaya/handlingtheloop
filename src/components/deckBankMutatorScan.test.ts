@@ -85,7 +85,6 @@ const EXEMPT: { match: string; because: string }[] = [
   // second chance to clean up. The press is the guard; the release is the cleanup.
   { match: "onPointerUp={endRoll}", because: "release half of the roll; the press guards, and skipping the release would strand a roll if control were revoked mid-hold" },
   { match: "onPointerUp={endPadHold}", because: "release half of the hot-cue preview hold; same reason as endRoll" },
-  { match: "onPointerUp={cueEndHold}", because: "release half of the CUE preview hold; cueDown guards, and this must still run to call previewRelease" },
 ];
 
 describe("deck bank mutators are enumerated", () => {
@@ -98,8 +97,9 @@ describe("deck bank mutators are enumerated", () => {
   it("resolves delegated handlers, or it is only scanning the inline ones", () => {
     // The hole that hid cueAction: if `onClick={cueClick}` is not followed to cueClick's body, a
     // whole class of handler is outside the scan while the header claims the file is enumerated.
+    // (2026-11-15: CUE became cueButton.ts's press/release; the on-screen button delegates to it.)
     expect(DEFS.has("cueAction")).toBe(true);
-    expect(chain("{cueClick}").join("\n")).toMatch(/deck\.(setCue|jumpToCue)/);
+    expect(chain("{cueRelease}").join("\n")).toMatch(/cueUp\(deck/);
   });
 
   it("every mutating handler either guards on locked, goes through a guarded wrapper, or is exempt with a reason", () => {

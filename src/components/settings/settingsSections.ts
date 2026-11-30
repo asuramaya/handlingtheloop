@@ -13,12 +13,12 @@ export const SECTION_KEYS: Record<SectionKey, (keyof Settings)[]> = {
     "accentA", "accentB", "bgColor", "textColor", "borderColor", "selectorColor", "loopColor", "markerColor", "shiftColor", "slipMoveColor",
     "stripColor", "stemDrumsColor", "stemBassColor", "stemVocalsColor", "stemOtherColor", "freqLowColor", "freqMidColor",
     "freqHighColor", "glow", "freqColors", "freqVividness", "bandLayers", "bandFromDeck", "stemsFollowDeck", "waveformDebrick",
-    "markerThickness", "uiContrast", "inheritRoomColor", "deckArtAccent",
+    "markerThickness", "playheadWidth", "gridWeight", "markerOutline", "overviewMarkerScale", "lanesMeet", "uiContrast", "inheritRoomColor", "deckArtAccent",
     "libraryDock", "settingsDock", "peopleDock", "sessionDock", "panelOrder", "panelDim",
   ],
   controls: ["wheelSeeks", "keyHints", "keyBindings", "autoPerformance", "beatlockRangePct"],
   turntable: [
-    "jogWeight", "jogSensitivity", "jogBendStrength", "vinylBrakeTime", "vinylStartTime", "backSpinLength", "slip",
+    "jogWeight", "jogSensitivity", "jogBendStrength", "quantizeMode", "vinylBrakeTime", "vinylStartTime", "backSpinLength", "slip",
     "stretchEngine", "stretchQuality", "stretchTransient", "stretchAa", "stretchTThresh", "syncPhaseGain",
   ],
   midi: ["midiEnabled", "midiBindings"],
@@ -34,6 +34,7 @@ export const HIDDEN_KEYS: (keyof Settings)[] = [
   "tempoRange", "pitchRange", "jumpBeats", "streamSource", "keyProfiles", "activeKeyProfileId", "audioProfiles",
   "activeAudioProfileId", "midiMaps", "activeMidiMapId", "colorProfiles", "fxBanks", "activeColorProfileId", "autoFx",
   "micFxSeeded",
+  "gridEdits", // per-track grid corrections, edited on the lane (GRID EDIT), never from a settings page
 ];
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);

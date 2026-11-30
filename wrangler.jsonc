@@ -80,7 +80,11 @@
       { "name": "RL_ACOUSTID", "type": "ratelimit", "namespace_id": "2003", "simple": { "limit": 30, "period": 10 } },
       // people-search per-IP cap. Debounced client → ≤1 req/250ms; 60/min is generous for a human
       // but throttles enumeration/scraping. Read-path limiter, separate from RL_WRITE's budget.
-      { "name": "RL_SEARCH", "type": "ratelimit", "namespace_id": "2004", "simple": { "limit": 60, "period": 60 } }
+      { "name": "RL_SEARCH", "type": "ratelimit", "namespace_id": "2004", "simple": { "limit": 60, "period": 60 } },
+      // cold /api/lyrics/lookup per IP: each one is up to three LRCLIB requests. A person loads a
+      // few tracks a minute; the operator's backfill runs at 1/s (60/min), which this admits.
+      // Answers already in D1 are not counted.
+      { "name": "RL_LYRICS", "type": "ratelimit", "namespace_id": "2005", "simple": { "limit": 90, "period": 60 } }
     ]
   },
   "observability": { "enabled": true }

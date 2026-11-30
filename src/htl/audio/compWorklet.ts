@@ -189,16 +189,24 @@ class Comp extends AudioWorkletProcessor {
       const target = this.computeGr(levelDb); // ≤ 0 dB
 
       // RELEASE is where the character lives.
+      // ★ THE PROGRAM RELEASES SCALE WITH THE RELEASE SETTING (operator, 2026-11-30: "relese is not
+      // even accesible"). They used to ignore it, so in GLUE with AUTO and in OPTO the release
+      // control did nothing. Each is now its old range scaled by release / that mode's default
+      // (GLUE 250 ms, OPTO 600 ms; CompFx's mode templates), so at the default the sound is exactly
+      // what it was, and moving the release moves the whole program range. CompArPad's PROGRAM
+      // band mirrors these factors.
       let rMs = relMs;
       if (mode === 0 && this.auto) {
         // GLUE auto-release: the deeper it's working, the slower it lets go. That lag is the
         // "glue" — the comp stops breathing in time with the music and just holds it together.
-        rMs = 120 + 900 * Math.min(1, Math.abs(this.envDb) / 10);
+        // 0.48× … 4.08× the release (120 … 1020 ms at 250).
+        rMs = relMs * (0.48 + 3.6 * Math.min(1, Math.abs(this.envDb) / 10));
       } else if (mode === 2) {
         // OPTO: two stages. A fast one recovers the first few dB quickly, a slow one drags the
         // rest back over seconds. Program-dependent by construction, never quite the same twice.
+        // 0.1× … 4.1× the release (60 … 2460 ms at 600).
         this.optoSlow += (Math.abs(this.envDb) - this.optoSlow) * 0.00002;
-        rMs = 60 + 2400 * Math.min(1, this.optoSlow / 6);
+        rMs = relMs * (0.1 + 4 * Math.min(1, this.optoSlow / 6));
       } else if (mode === 3) {
         rMs = Math.max(relMs, 50);
       }

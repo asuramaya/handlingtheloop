@@ -1,0 +1,50 @@
+# Early warning for YouTube locking down the only streaming client we use (thread 6c430b35):
+# scripts/ytclient-watch.mjs reads yt-dlp's INNERTUBE_CLIENTS table and exits 1 when the visionos
+# entry gains a PO-token gate or a JS-player requirement, our pinned fields drift, a field becomes
+# unreadable, or the set of eligible clients changes. It went 38 days between hand-run checks;
+# this runs it daily. Scheduled workflows only run from the default branch, so this starts once
+# merged to main. A firing run opens (or comments on) one issue labelled ytclient-watch.
+name: ytclient-watch
+
+on:
+  schedule:
+    - cron: "17 9 * * *" # daily, 09:17 UTC
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: ytclient-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run the watch
+        id: watch
+        run: |
+          set +e
+          node scripts/ytclient-watch.mjs | tee watch.txt
+          echo "code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+      - name: Open or update the issue when it fires
+        if: steps.watch.outputs.code != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          body="$(printf 'ytclient-watch fired on %s (run %s).\n\n```\n%s\n```\n\nSee thread 6c430b35: the response is a design choice (cipher/JS-player path or PO-token provider), not "add a client".' "$(date -u +%FT%TZ)" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" "$(cat watch.txt)")"
+          gh label create ytclient-watch --color B60205 --description "YouTube client lockdown watch" 2>/dev/null || true
+          n="$(gh issue list --label ytclient-watch --state open --json number --jq '.[0].number')"
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --body "$body"
+          else
+            gh issue create --title "ytclient-watch fired: YouTube streaming client changed" --label ytclient-watch --body "$body"
+          fi
+          exit 1

@@ -119,14 +119,44 @@
   opacity: 1;
 }
 
+/* Section headings: sentence case at a readable size, not 10 px capitals with wide tracking (operator,
+   2026-11-26: "this font is too hard to read, a bit teeny and also clumsy"). */
 .lib-section {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin: 12px 6px 2px;
-  font-size: 10px;
-  letter-spacing: 1px;
+  margin: 14px 6px 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
   color: var(--muted);
+}
+/* The refresh ⟳ is a quiet affordance: it shows with the pointer over the section (or keyboard focus);
+   on touch it stays, dim. Reconnect is a real call to action. */
+.lib-section .lib-refresh {
+  font-size: 13px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.lib-section:hover .lib-refresh,
+.lib-section .lib-refresh:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .lib-section .lib-refresh {
+    opacity: 0.6;
+  }
+}
+.lib-section .lib-reconnect {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 10px;
+  color: var(--shift, #fc6);
+  background: color-mix(in srgb, var(--shift, #fc6) 14%, transparent);
+}
+.lib-signin-note {
+  margin-top: 12px;
 }
 /* The section label doubles as a collapse toggle (caret + name), filling the row so the
    whole header is the hit target; the ＋/⟳ action button stays on the right. */
@@ -149,8 +179,8 @@
   color: var(--text);
 }
 .lib-section-caret {
-  font-size: 8px;
-  width: 8px;
+  font-size: 10px;
+  width: 10px;
   flex: none;
 }
 .lib-add {
@@ -238,6 +268,8 @@
   padding: 28px;
   color: var(--muted);
   font-size: 13px;
+  /* the message and its "Search everywhere" button, one centred column (operator, 2026-11-25) */
+  text-align: center;
 }
 .lib-empty.error {
   color: #ff8a99;
@@ -652,8 +684,77 @@
 }
 /* A loaded row reads in its deck's colour (--row-deck, set inline by TrackTable); the old fixed
    green is only the fallback for a row loaded somewhere the table has no colour for. */
+/* ★ ON A DECK, UNMISTAKABLY (operator, 2026-11-08: "make the current playing songs super obvious
+   by highlighting the row"). Every list (Collection, Community, playlists, Search, the Queue)
+   draws it the same way, in the deck's own colour (--row-deck, the Colours setting / art accent):
+     loaded   a tinted row, a thin deck-colour edge, the title in the deck's colour
+     playing  a LIT row: a stronger gradient, a solid 4px edge, a deck-colour outline, a bold
+              glowing title, and the A/B badge pulses
+   STACKING with the other row states (rules further down):
+     browse cursor (FLX wheel) keeps its lime edge + outline ON TOP — that is what LOAD will grab —
+       while the row keeps its deck fill, so both read at once;
+     multi-selection mixes its cyan with the deck tint instead of replacing it. */
 .track-table tbody tr.loaded {
   color: var(--row-deck, #6ee7a8);
+  background: color-mix(in srgb, var(--row-deck, #6ee7a8) 9%, transparent);
+  box-shadow: inset 3px 0 0 0 color-mix(in srgb, var(--row-deck, #6ee7a8) 60%, transparent);
+}
+.track-table tbody tr.loaded:hover {
+  background: color-mix(in srgb, var(--row-deck, #6ee7a8) 14%, var(--panel));
+}
+.track-table tbody tr.loaded .col-title {
+  color: var(--row-deck, #6ee7a8);
+  font-weight: 600;
+}
+.track-table tbody tr.loaded .col-artist {
+  color: color-mix(in srgb, var(--row-deck, #6ee7a8) 45%, var(--muted));
+}
+.track-table tbody tr.loaded.playing {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--row-deck, #6ee7a8) 30%, transparent),
+    color-mix(in srgb, var(--row-deck, #6ee7a8) 11%, transparent) 70%
+  );
+  box-shadow:
+    inset 4px 0 0 0 var(--row-deck, #6ee7a8),
+    inset 0 0 0 1px color-mix(in srgb, var(--row-deck, #6ee7a8) 50%, transparent);
+}
+.track-table tbody tr.loaded.playing .col-title {
+  font-weight: 750;
+  color: color-mix(in srgb, var(--row-deck, #6ee7a8) 55%, #fff);
+}
+body:not(.no-glow) .track-table tbody tr.loaded.playing .col-title {
+  text-shadow: 0 0 10px color-mix(in srgb, var(--row-deck, #6ee7a8) 70%, transparent);
+}
+/* The badges: both decks when the same track sits on A and B; a live (playing) one pulses. */
+.tt-decks {
+  display: inline-flex;
+  gap: 2px;
+  vertical-align: middle;
+}
+.tt-decks .tt-deck {
+  margin-right: 0;
+}
+.tt-decks .tt-deck + .tt-deck {
+  min-width: 1.1em;
+  padding: 0 0.15em;
+}
+.tt-deck.live {
+  box-shadow: 0 0 0 1px color-mix(in srgb, #fff 55%, transparent);
+  animation: tt-deck-live 1.1s ease-in-out infinite alternate;
+}
+@keyframes tt-deck-live {
+  to {
+    filter: brightness(1.3);
+    box-shadow:
+      0 0 0 1px #fff,
+      0 0 9px var(--row-deck, #6ee7a8);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tt-deck.live {
+    animation: none;
+  }
 }
 /* The cache-dot slot ahead of each title: a fixed width, so every title in the column starts at
    the same x whether its row has zero, one or two dots. */
@@ -801,7 +902,7 @@ th.col-thumb {
   background: rgba(0, 229, 255, 0.12);
 }
 .track-table tbody tr.selected.loaded {
-  background: rgba(93, 255, 158, 0.14);
+  background: color-mix(in srgb, var(--row-deck, #6ee7a8) 16%, rgba(0, 229, 255, 0.12));
 }
 .track-table tbody tr {
   user-select: none;
@@ -825,6 +926,27 @@ th.col-thumb {
 .track-table tbody tr.tt-cursor.selected {
   background: rgba(0, 229, 255, 0.16);
 }
+/* Cursor ON a deck's row: the deck keeps the fill and the title colour, the cursor keeps its lime
+   edge and outline — "this is loaded" and "LOAD grabs this" at once. */
+.track-table tbody tr.tt-cursor.loaded {
+  background: color-mix(in srgb, var(--row-deck, #6ee7a8) 16%, color-mix(in srgb, var(--neon-lime) 8%, transparent));
+}
+.track-table tbody tr.tt-cursor.loaded.playing {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--row-deck, #6ee7a8) 30%, transparent),
+    color-mix(in srgb, var(--neon-lime) 10%, transparent) 70%
+  );
+}
+.track-table tbody tr.tt-cursor.loaded,
+.track-table tbody tr.tt-cursor.loaded.playing {
+  box-shadow:
+    inset 4px 0 0 0 var(--neon-lime),
+    inset 0 0 0 1px color-mix(in srgb, var(--neon-lime) 55%, transparent);
+}
+.track-table tbody tr.tt-cursor.loaded .col-title {
+  color: color-mix(in srgb, var(--row-deck, #6ee7a8) 55%, #fff);
+}
 
 /* NARROW docked Library (desktop side panel, ≤520px): the full 8-column table is
    too wide, crushing Title/Artist to nothing ("can't read it"). So shrink the
@@ -836,16 +958,27 @@ th.col-thumb {
 @container (max-width: 440px) {
   .track-table .col-num,
   .track-table .col-thumb,
-  .track-table .col-bpm,
-  .track-table .col-key,
   /* The Queue's fixed-px "Mix" badge column is ADDED on top of the %-based columns, so on
      a phone it pushes the table ~94px past the edge (the right-side cutoff). Drop it in the
      cramped view — the queue order + titles still read; the transition badge is desktop-only. */
   .track-table .col-extra {
     display: none;
   }
+  /* ★ BPM AND KEY STAY (operator, 2026-11-11: "in the limited view I am missing tempo, key"). They
+     take what their text needs (em, so they follow the row-size stepper) and Title keeps the rest. */
   .track-table .col-title {
-    width: 58%;
+    width: auto;
+  }
+  .track-table col.col-bpm {
+    width: 3.2em !important;
+  }
+  .track-table col.col-key {
+    width: 2.7em !important;
+  }
+  .track-table :is(th, td):is(.col-bpm, .col-key) {
+    padding-left: 2px;
+    padding-right: 3px;
+    text-overflow: clip;
   }
   .track-table td.col-title .tt-deck-inline {
     display: inline-grid;
@@ -858,8 +991,8 @@ th.col-thumb {
     padding-right: 8px;
     text-overflow: clip;
   }
-  .track-table .col-artist {
-    width: 30%;
+  .track-table:not(.user-cols) col.col-artist {
+    width: 26% !important;
   }
   /* No column-resize handles in the cramped view: the columns are auto-proportioned
      here and a thin drag target only fights tap-to-sort on touch. */
@@ -897,7 +1030,8 @@ th.col-thumb {
   .track-table col.col-time {
     width: 3.3em !important;
   }
-  .track-table col.col-artist {
+  /* a default only: once the Title|Artist divider has been dragged (.user-cols) the drag wins */
+  .track-table:not(.user-cols) col.col-artist {
     width: 22% !important;
   }
   .track-table col.col-extra {
@@ -918,9 +1052,7 @@ th.col-thumb {
     font-size: 8.5px;
     letter-spacing: 0;
   }
-  .track-table .col-resize {
-    display: none; /* the widths here are the tier's, not the drag model's */
-  }
+  /* Handles stay: the Title|Artist divider overrides the tier's Artist default (.user-cols). */
 }
 
 /* Sidebar playlist as a drag drop-target */
@@ -955,6 +1087,45 @@ th.col-thumb {
   background: var(--line);
   margin: 3px 0;
 }
+/* "Other versions": one upload per row — its name (truncating, full text in the tooltip) and two
+   small A / B load buttons. Capped so a long YouTube title cannot widen the whole menu. */
+.ctx-version {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 340px;
+  padding-left: 10px;
+  font-size: 11px;
+}
+.ctx-version-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+.ctx-version-meta {
+  color: var(--muted);
+}
+.fx-preset-menu .ctx-version-load {
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  text-align: center;
+}
+/* The "+N" after a title that has other uploads folded into it (TrackTable collapseVersions). */
+.tt-versions {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 0.8em;
+  line-height: 1.4;
+  vertical-align: 1px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  cursor: help;
+}
 .ctx-new {
   color: var(--neon-lime) !important;
 }
@@ -980,6 +1151,9 @@ th.col-thumb {
   font-size: 13px;
   color: var(--muted);
   line-height: 1.5;
+  white-space: pre-line; /* a message may list items, one per line (re-sync removals) */
+  max-height: 50vh;
+  overflow-y: auto;
 }
 .dialog-input {
   width: 100%;
@@ -1050,7 +1224,7 @@ td.col-num {
 
 /* ★ THE TOOLBAR IN THE TITLE ROW (lib/toolbarHost.ts): the filter / search field and its chips sit
    between the library's title and Rows −/＋, so there is no separate toolbar row of dead space. */
-.settings-head.lib-head-row { container-type: inline-size; }
+.settings-head.lib-head-row { container-type: inline-size; flex-wrap: wrap; row-gap: 8px; position: relative; } /* wraps only on a phone; relative so the phone field's icon + count can anchor to it */ /* wraps only on a phone, where the field takes its own rows */
 .lib-head-tools {
   flex: 1 1 auto;
   display: flex;
@@ -1223,3 +1397,1333 @@ td.col-num {
 .tt-rows-in .tt-step svg { width: 11px; height: 11px; display: block; }
 .tt-rows-in .tt-step path { stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; fill: none; }
 .lib-head-tools:not(:empty) + .lib-head-rows { display: none; }
+
+/* ★ THE # COLUMN (operator, 2026-11-10: "center the leftmost counter and scale the a/b and numbers
+   so they fit better"). Centred under a centred "#", the number a touch smaller than the row text,
+   and the A/B badge sized to the column: two badges sit side by side and wrap to a stack only when
+   the column is narrower than both. */
+.track-table :is(th, td).col-num {
+  text-align: center;
+  padding-left: 2px;
+  padding-right: 2px;
+  font-size: 0.92em;
+}
+.track-table th.col-num .tt-th-label {
+  justify-content: center;
+}
+.col-num .tt-decks {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+}
+.col-num .tt-deck,
+.col-num .tt-decks .tt-deck + .tt-deck {
+  font-size: 0.72em;
+  min-width: 1.45em;
+  height: 1.45em;
+  padding: 0 0.2em;
+  margin: 0;
+  border-radius: 3px;
+}
+
+/* ★ NARROW LIBRARY: THE SECTIONS ARE A DRAWER (operator, 2026-11-10). Below 640 px of library the
+   sidebar floats OVER the list (~80% wide, a scrim behind it) instead of taking a column beside
+   it; LibraryPanel closes it on a pick, a scrim tap or Escape. A container query on .library, so a
+   narrow desktop dock behaves like a phone and a wide one is untouched. */
+.library {
+  container: lib-body / inline-size;
+}
+.lib-scrim {
+  display: none;
+}
+@container lib-body (max-width: 639px) {
+  .library .lib-sidebar {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 30;
+    /* ★ THE WHOLE LIBRARY, NOT A FOLD (operator, 2026-11-10: "the burger menu would work better if
+       it covered the entire mobile view instead of it being a fold from the left like it is on
+       desktop"). At 80 % the list's BPM/KEY/TIME columns stuck out beside the menu as if they
+       belonged to it. A pick closes it (LibraryPanel), and so does the ☰ in the title row. */
+    width: 100%;
+    box-shadow: none;
+  }
+  .library .lib-scrim {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 29;
+    background: rgba(0, 0, 0, 0.5);
+  }
+  /* the sidebar's splitter has nothing to split while it floats */
+  .library > .dock-resizer {
+    display: none;
+  }
+}
+/* Right-docked library mirrors its sidebar to the outer edge; the drawer follows it there. */
+@container lib-body (max-width: 639px) {
+  .modal-backdrop.dock-right .library .lib-sidebar {
+    left: auto;
+    right: 0;
+    box-shadow: -10px 0 28px rgba(0, 0, 0, 0.55);
+  }
+}
+/* The title-row toggle reads as a menu button when the sections are a drawer, and stops borrowing
+   the sidebar's width (it does not sit beside a column any more). */
+.lib-head-burger {
+  display: none;
+}
+@container (max-width: 639px) {
+  .lib-head-row .lib-head-burger {
+    display: inline;
+    font-size: 15px;
+    margin-right: 2px;
+    color: var(--muted);
+  }
+  .lib-head-row .lib-head-caret {
+    display: none;
+  }
+  .settings-head.lib-head-row.nav-open .lib-head-toggle {
+    flex: 0 1 auto;
+  }
+  .settings-head.lib-head-row.nav-open .lib-head-tools {
+    margin-left: 0;
+  }
+  /* ★ THREE ROWS ON A PHONE (operator, 2026-11-10: the search field squeezed the title to "Se…" and
+     there was no room; "search bar has to be a third row under the filter buttons and the burger
+     menu"). Row 1: ☰, WHERE YOU ARE in full, Rows −/＋ when the view has no field. Row 2: the
+     field's trail (count, Cached / Stemmed, −/＋). Row 3: the search / filter field, full width. */
+  .settings-head.lib-head-row .lib-head-toggle,
+  .settings-head.lib-head-row.nav-open .lib-head-toggle {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .settings-head.lib-head-row .lib-head-tools {
+    flex: 1 0 100%;
+    order: 2;
+    margin: 0;
+  }
+  .lib-head-tools .tt-filter {
+    position: relative;
+    flex-wrap: wrap;
+    height: auto;
+    padding: 0;
+    gap: 8px;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+  }
+  .lib-head-tools .tt-filter-trail {
+    order: -1;
+    flex: 1 0 100%;
+    margin-left: 0;
+    justify-content: flex-end;
+  }
+  .lib-head-tools .tt-filter-trail .tt-filter-count {
+    margin-right: auto;
+  }
+  /* room for the labels again: "Cached" / "Stemmed", not two unexplained dots */
+  .lib-head-tools .tt-chip .tt-chip-label {
+    display: inline;
+  }
+  .lib-head-tools .tt-filter-input {
+    flex: 1 0 100%;
+    height: 38px;
+    box-sizing: border-box;
+    padding: 0 34px 0 34px;
+    border-radius: 9px;
+    border: 1px solid transparent;
+    background: color-mix(in srgb, var(--text) 5%, var(--panel));
+    font-size: 15px; /* 16px-ish: iOS does not zoom into a field this size */
+  }
+  .lib-head-tools .tt-filter-input:focus {
+    border-color: color-mix(in srgb, var(--accent, var(--text)) 45%, transparent);
+  }
+  .lib-head-tools .tt-filter-ico {
+    position: absolute;
+    left: 12px;
+    bottom: 12px;
+    pointer-events: none;
+  }
+  .lib-head-tools .tt-filter-clear {
+    position: absolute;
+    right: 8px;
+    bottom: 10px;
+  }
+}
+/* ★ ONE LINE ON A PHONE (operator, 2026-11-10/11): the menu and where you are, then Cached /
+   Stemmed and −/＋ on the SAME row, nothing moving ("the buttons become a moving target"); the
+   search field is the row under it with the result count INSIDE it at the right end. The field's
+   box and its trail dissolve (display: contents) so their pieces can sit on two rows of the bar;
+   the icon, ✕ and count ride over the input with negative margins (no box to anchor to). */
+@container (max-width: 639px) {
+  .settings-head.lib-head-row .lib-head-toggle,
+  .settings-head.lib-head-row.nav-open .lib-head-toggle {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-right: auto;
+  }
+  .settings-head.lib-head-row .lib-head-tools,
+  .lib-head-tools .tt-filter,
+  .lib-head-tools .tt-filter-trail {
+    display: contents;
+  }
+  .lib-head-tools .tt-cache-chips,
+  .lib-head-tools .tt-rows-in {
+    order: 0;
+    flex: none;
+  }
+  /* The icon and the count are anchored to the bar's bottom edge, which is the field's row: as
+     zero-width flex items they slipped into whichever line had room (the icon ended up on the
+     title row). */
+  .lib-head-tools .tt-filter-ico {
+    position: absolute;
+    left: 22px;
+    bottom: 21px; /* the bar's 9 px padding + (38 px field − 13 px icon) / 2 */
+    z-index: 1;
+    margin: 0;
+  }
+  .lib-head-tools .tt-filter-input {
+    order: 3;
+    flex: 1 0 100%;
+    padding-right: 7.5em; /* room for the count + ✕ */
+  }
+  .lib-head-tools .tt-filter-clear {
+    order: 3;
+    position: relative;
+    right: auto;
+    bottom: auto;
+    z-index: 1;
+    margin: 0 0 0 -30px;
+  }
+  .lib-head-tools .tt-filter-count {
+    position: absolute;
+    right: 46px; /* left of the ✕ */
+    bottom: 19px; /* centred on the 38 px field, 9 px above the bar's bottom */
+    z-index: 1;
+    margin: 0;
+    pointer-events: none;
+  }
+}
+/* ★ MENU OPEN: ONE LAYER (operator, 2026-11-10: "when the hamburger expands it should not show the
+   search bar because that's a second layer element"). With the sections covering the library, the
+   title bar is just ☰ and the name; the filters and field belong to the list underneath. */
+@container (max-width: 639px) {
+  .settings-head.lib-head-row.nav-open .lib-head-tools,
+  .settings-head.lib-head-row.nav-open .lib-head-rows {
+    display: none;
+  }
+}
+/* The ticker box (lib/Ticker.tsx): clips, ellipsis while it fits, glides when it does not. */
+.ticker-box {
+  display: inline-block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  vertical-align: bottom;
+}
+.ticker-inner {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+.ticker-box.ticker .ticker-inner {
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+  animation: lane-ticker var(--ticker-dur, 8s) linear infinite alternate;
+}
+/* ★ ROWS SCROLL ONLY UNDER THE POINTER OR THE CURSOR (operator, 2026-11-11: "across the library only
+   let the name and title scroll if the song is hovered or selected"). A whole list of tickers moving
+   at once is noise; at rest a long name is an ellipsis, the row you are on reads in full. */
+.track-table tbody tr:not(:hover):not(.tt-cursor):not(.selected) .ticker-box.ticker .ticker-inner {
+  animation: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A table cell's content is one row: badges, pips, the ticking text taking what is left, +N. */
+.track-table td .tt-cell {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+}
+.track-table td .tt-cell > .ticker-box {
+  flex: 1 1 auto;
+}
+.track-table td .tt-cell > :not(.ticker-box) {
+  flex: none;
+}
+/* An empty list's way forward ("Search for tracks", "Search everywhere for …"). */
+.lib-empty-action {
+  display: block;
+  margin: 12px auto 0;
+  padding: 8px 16px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent, var(--text)) 40%, transparent);
+  background: color-mix(in srgb, var(--accent, var(--text)) 12%, var(--panel));
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.lib-empty-action:hover {
+  background: color-mix(in srgb, var(--accent, var(--text)) 20%, var(--panel));
+}
+
+/* ★ RESIZE BY TOUCH (operator, 2026-11-10: "resize the columns in mobile like in desktop"). The
+   handles were hidden in the cramped view and 9 px wide; on a touch screen they are a 24 px grab
+   strip (the hairline stays thin) and they stay in every view — the drag owns the gesture
+   (touch-action: none) and the handle swallows its own click, so it never sorts. */
+@media (pointer: coarse) {
+  .track-table .col-resize {
+    width: 24px;
+  }
+}
+@container (max-width: 440px) {
+  .track-table .col-title .col-resize {
+    display: block;
+  }
+}
+
+/* ★ THE COVER STAYS WHEN THE ARTWORK COLUMN GOES (operator, 2026-11-16: "mobile and desktop with
+   hamburger expanded does not show album art, make it do that"). Under 680px of table (the sidebar
+   open on a desktop dock, any phone) the two container tiers above drop .col-thumb so Title keeps
+   its width. The cover moves into the title cell instead: a square the height of the text line, no
+   column of its own, so the title loses ~2em and not a column's worth. */
+.track-table .tt-thumb-inline {
+  display: none;
+}
+@container (max-width: 680px) {
+  .track-table td.col-title .tt-thumb-inline {
+    display: block;
+    flex: none;
+    width: 1.9em;
+    height: 1.9em;
+    margin: -0.25em 0.45em -0.25em 0;
+    object-fit: cover;
+    border-radius: 3px;
+  }
+}
+
+/* The Library's own menus (the sidebar playlist menu) ride one layer above the Library dock, whose
+   z-index moves with the dock order (LibraryPanel, panelZIndex). The layer is a fixed, click-through
+   sheet carrying that z; the menu and its backdrop inside it take clicks as usual. */
+.lib-menu-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+.lib-menu-layer > * {
+  pointer-events: auto;
+}
+
+/* A synced playlist whose service is disconnected (LibraryPanel `orphaned`): the ⚠ that replaces its
+   re-sync arrow reads as a warning, always visible, and the row's name dims a step — a saved copy,
+   not a live mirror. */
+.lib-pl-src.orphan {
+  color: var(--shift, #fc6);
+  opacity: 1;
+}
+.lib-nav:has(.lib-pl-src.orphan) .lib-pl-name {
+  opacity: 0.7;
+}
+
+/* ★ THE ADVANCED FILTER (TrackFilterPanel; operator 2026-11-16 / 2026-11-17: "a perfectly balanced
+   feng shui menu", "the spill into a second line doesn't look good"). Every row is the same four
+   columns — label · control · values · toggle — so labels, sliders, numbers and the ½·2× all sit on
+   their own verticals and nothing wraps. On a touch screen everything grows to finger size. */
+.tt-filters {
+  position: relative;
+  display: inline-flex;
+}
+.tt-filters-btn svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+.tt-filters-n {
+  min-width: 1.4em;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #06080c;
+  font-size: 0.85em;
+  font-weight: 800;
+  text-align: center;
+  line-height: 1.4;
+}
+.tt-filters-panel {
+  --tf-label: 56px;
+  --tf-vals: 104px;
+  --tf-toggle: 40px;
+  --tf-gap: 10px;
+  --tf-font: 12px;
+  --tf-h: 26px;
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 8;
+  width: min(440px, calc(100vw - 24px));
+  padding: 14px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--panel, #101216);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
+  font-size: var(--tf-font);
+  color: var(--text);
+  text-transform: none;
+  letter-spacing: normal;
+}
+.tf-row {
+  display: grid;
+  grid-template-columns: var(--tf-label) minmax(0, 1fr) var(--tf-vals) var(--tf-toggle);
+  align-items: center;
+  column-gap: var(--tf-gap);
+}
+/* MATCH, KEY and POOL span the control, values and toggle columns as one. */
+.tf-row > .tf-match,
+.tf-row > .tf-keys,
+.tf-row > .tf-pool {
+  grid-column: 2 / -1;
+}
+.tf-row-top {
+  align-items: start;
+}
+.tf-row-top > .tf-label {
+  padding-top: 6px;
+}
+.tf-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  color: var(--muted);
+}
+
+/* MATCH — the primaries: one button per deck, in the deck's colour when on. */
+.tf-match {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.tf-deck {
+  --deck: var(--accent);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: calc(var(--tf-h) + 8px);
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--deck) 45%, var(--line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--deck) 8%, var(--panel-2));
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.tf-deck:hover {
+  border-color: var(--deck);
+}
+.tf-deck.on {
+  border-color: var(--deck);
+  background: color-mix(in srgb, var(--deck) 26%, var(--panel-2));
+  box-shadow: 0 0 10px color-mix(in srgb, var(--deck) 35%, transparent);
+}
+.tf-deck-id {
+  display: grid;
+  place-items: center;
+  width: 1.7em;
+  height: 1.7em;
+  border-radius: 5px;
+  background: var(--deck);
+  color: #06080c;
+  font-weight: 800;
+}
+.tf-deck-info {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tf-deck-sep {
+  margin: 0 5px;
+  color: var(--muted);
+}
+
+/* TEMPO / LENGTH — the two-handle slider (RangeSlider). */
+.rs {
+  position: relative;
+  display: block;
+  height: var(--tf-h);
+}
+.rs-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text) 14%, transparent);
+}
+.rs-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--lo);
+  right: calc(100% - var(--hi));
+  border-radius: 2px;
+  background: var(--match, var(--accent));
+}
+.rs-mark {
+  position: absolute;
+  top: -5px;
+  width: 2px;
+  height: 14px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--mark);
+}
+.rs-mark-label {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--mark);
+}
+.rs-in {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  background: none;
+  pointer-events: none; /* only the handles take the pointer, so the two inputs can share the track */
+  -webkit-appearance: none;
+  appearance: none;
+}
+.rs-in::-webkit-slider-runnable-track {
+  background: none;
+  height: 100%;
+}
+.rs-in::-moz-range-track {
+  background: none;
+}
+.rs-in::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  pointer-events: auto;
+  width: 16px;
+  height: 16px;
+  margin-top: calc((var(--tf-h) - 16px) / 2);
+  border-radius: 50%;
+  border: 2px solid var(--match, var(--accent));
+  background: var(--panel, #101216);
+  cursor: grab;
+}
+.rs-in::-moz-range-thumb {
+  pointer-events: auto;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--match, var(--accent));
+  background: var(--panel, #101216);
+  cursor: grab;
+}
+.rs-in:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.tf-vals {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.tf-val {
+  width: 0;
+  flex: 1;
+  height: var(--tf-h);
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.tf-val::placeholder {
+  color: var(--muted);
+  font-weight: 500;
+}
+.tf-val:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.tf-val.bad {
+  border-color: #ff6b6b;
+}
+.tf-dash {
+  color: var(--muted);
+}
+.tf-toggle {
+  height: var(--tf-h);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.92em;
+  font-weight: 700;
+  cursor: pointer;
+}
+.tf-toggle.on {
+  border-color: var(--accent);
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+/* KEY — the Camelot wheel, flat: minor (A) above major (B), one number per column. A deck's own key
+   wears that deck's letter in its colour, top right. */
+.tf-keys {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 3px;
+}
+.tf-key {
+  position: relative;
+  height: var(--tf-h);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.85em;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.tf-key:hover {
+  color: var(--text);
+}
+.tf-key.on {
+  background: color-mix(in srgb, var(--match, var(--accent)) 24%, var(--panel-2));
+  border-color: var(--match, var(--accent));
+  color: var(--text);
+}
+.tf-key-deck {
+  position: absolute;
+  top: -5px;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  color: #06080c;
+  font-size: 7px;
+  font-weight: 900;
+  line-height: 9px;
+  text-align: center;
+}
+
+.tf-pool {
+  display: flex;
+  gap: 8px;
+}
+.tf-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.tf-count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.tf-clear {
+  height: var(--tf-h);
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.tf-clear:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* A FINGER, NOT A CURSOR: on touch every target grows (operator: "work on the scale and size of the
+   filter menu on mobile"). The panel takes nearly the whole width; the grid keeps its verticals. */
+@media (pointer: coarse) {
+  .tt-filters-panel {
+    --tf-label: 52px;
+    --tf-vals: 112px;
+    --tf-toggle: 46px;
+    --tf-font: 14px;
+    --tf-h: 36px;
+    width: calc(100vw - 24px);
+    max-width: 480px;
+    padding: 16px;
+    gap: 16px;
+  }
+  /* The 24 keys need the whole width on a phone (beside their label "10A 11A 12A" ran together): the
+     label goes above, the grid spans the row. */
+  .tf-row-top > .tf-label {
+    grid-column: 1 / -1;
+    padding: 0 0 6px;
+  }
+  .tf-row > .tf-keys {
+    grid-column: 1 / -1;
+    gap: 4px;
+  }
+  .tf-key {
+    font-size: 12px;
+  }
+  .rs-in::-webkit-slider-thumb {
+    width: 26px;
+    height: 26px;
+    margin-top: calc((var(--tf-h) - 26px) / 2);
+  }
+  .rs-in::-moz-range-thumb {
+    width: 24px;
+    height: 24px;
+  }
+  .tf-pool .tt-chip {
+    padding: 8px 12px;
+    font-size: 13px;
+  }
+}
+
+/* ★ THE INLINE COVER IS RESIZABLE (operator, 2026-11-17: "let the art be resizable in this mode too").
+   It takes the artwork column's own width (--tt-thumb-w, set on the table from the same stored value)
+   and keeps the row's height, exactly as the column's image does; the grip on Title's left edge sits at
+   the cover's right edge and drags that width. Both only where the cover is inline (≤ 680 px of table). */
+.track-table .tt-thumb-grip {
+  display: none;
+  right: auto;
+  left: calc(var(--tt-thumb-w, 50px) + 4px);
+}
+@container (max-width: 680px) {
+  .track-table th.col-title .tt-thumb-grip {
+    display: block;
+  }
+  .track-table td.col-title .tt-thumb-inline {
+    width: var(--tt-thumb-w, 50px);
+    max-width: 45%;
+  }
+}
+
+/* RangeSlider: the handle that can still move sits on top when the two overlap. */
+.rs .rs-hi {
+  z-index: 2;
+}
+.rs.rs-lo-top .rs-lo {
+  z-index: 3;
+}
+
+/* ★ THE CAMELOT WHEEL in the filter (CamelotWheel.tsx). Each segment is tinted with its key's hue at a
+   whisper and lit full when picked; a deck's key is ringed in the deck's colour and carries the deck's
+   letter on the rim; the hub says what is picked and clears it. */
+.tf-keys.tf-wheel {
+  display: flex;
+  justify-content: center;
+}
+.cw {
+  display: block;
+  width: 100%;
+  max-width: 270px;
+  height: auto;
+  overflow: visible;
+  user-select: none;
+}
+.cw-seg {
+  cursor: pointer;
+  outline: none;
+}
+/* ★ ONE JOB PER COLOUR (operator, 2026-11-17: the key colours "clash with deck colors sometimes" and
+   the selections were hard to read). The segment is neutral; the KEY's hue is only a strip on its outer
+   edge (.cw-band); PICKED is a light neutral fill with dark text, readable whatever the key; and the
+   DECKS' colours appear only as their ring and letter. */
+.cw-seg path {
+  fill: var(--panel-2);
+  stroke: var(--panel, #101216);
+  stroke-width: 1.5;
+  transition: fill 0.12s;
+}
+.cw-seg path.cw-band {
+  fill: hsl(var(--h) 70% var(--l));
+  stroke: none;
+  opacity: 0.85;
+  pointer-events: none;
+}
+.cw-seg:hover path:not(.cw-band),
+.cw-seg:focus-visible path:not(.cw-band) {
+  fill: color-mix(in srgb, var(--text) 12%, var(--panel-2));
+}
+.cw-seg text {
+  fill: color-mix(in srgb, var(--text) 72%, transparent);
+  font-size: 9px;
+  font-weight: 800;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+.cw-seg.on path:not(.cw-band) {
+  fill: color-mix(in srgb, var(--text) 88%, var(--panel-2));
+}
+.cw-seg.on text {
+  fill: #06080c;
+}
+.cw-seg.deck text {
+  fill: var(--text);
+}
+.cw-seg.deck.on text {
+  fill: #06080c;
+}
+/* A deck's own key: a halo in the deck's colour (the only place a deck colour is on the wheel). */
+.cw-glow {
+  fill: color-mix(in srgb, var(--deck) 14%, transparent);
+  stroke: var(--deck);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  pointer-events: none;
+  filter: drop-shadow(0 0 3px var(--deck)) drop-shadow(0 0 7px color-mix(in srgb, var(--deck) 70%, transparent));
+}
+.cw-hub {
+  cursor: pointer;
+  outline: none;
+}
+.cw-hub circle {
+  fill: var(--panel-2);
+  stroke: var(--line);
+}
+.cw-hub text {
+  fill: var(--muted);
+  font-size: 8.5px;
+  font-weight: 700;
+}
+.cw-hub.on text {
+  fill: var(--text);
+}
+.cw-hub .cw-hub-sub {
+  font-size: 7px;
+  fill: var(--muted);
+}
+.cw-hub:hover circle,
+.cw-hub:focus-visible circle {
+  stroke: var(--accent);
+}
+@media (pointer: coarse) {
+  .cw {
+    max-width: 320px;
+  }
+}
+
+/* Two decks at one tempo: ONE tick, split in both colours, labelled "A·B". */
+.rs-mark.merged {
+  background: linear-gradient(var(--mark) 50%, var(--mark2) 50%);
+}
+.rs-mark.merged .rs-mark-label {
+  color: var(--text);
+}
+
+
+
+/* ★ ON A PHONE THE FILTER IS A SHEET (operator, 2026-11-17: "on mobile this has grown to the point where
+   it makes sense that it takes up the screen temporarily instead of a flyover menu"). Full screen,
+   scrolling inside, with its own head: the title and Done. A desktop keeps the dropdown. */
+.tf-sheet-head {
+  display: none;
+}
+/* Same two arms as usePhone SHEET_QUERY: a narrow touch screen, or any phone on its side. The sheet is
+   portalled to <body> there (TrackFilterPanel), so its z-index is the page's, above the top bar. */
+@media (pointer: coarse) and (max-width: 760px), (max-height: 560px) and (pointer: coarse) {
+  .tt-filters-panel {
+    position: fixed;
+    /* Between the app's chin and the far edge (TrackFilterPanel measures the chin): the global bar
+       stays visible and usable while the filters are open. */
+    inset: var(--sheet-top, 0) 0 var(--sheet-bottom, 0) 0;
+    z-index: 6000;
+    width: auto;
+    max-width: none;
+    border: 0;
+    border-radius: 0;
+    padding: 0 18px 24px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    transform: none !important;
+    box-shadow: none;
+  }
+  .tf-sheet-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 0 -18px;
+    padding: 12px 18px 12px;
+    background: var(--panel, #101216);
+    border-bottom: 1px solid var(--line);
+  }
+  .tf-sheet-title {
+    font-size: 18px;
+    font-weight: 800;
+  }
+  .tf-done {
+    height: 38px;
+    padding: 0 20px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--accent);
+    color: #06080c;
+    font: inherit;
+    font-size: 15px;
+    font-weight: 800;
+    cursor: pointer;
+  }
+  .tt-filters-panel .cw {
+    max-width: 360px;
+  }
+}
+
+/* ★ THE # CELL IS THE BADGE (operator, 2026-11-17: a small B box inside a tinted cell, "fix this").
+   A loaded row's whole # cell lights in its deck's colour with the letter large and dark, the way
+   the key wheel lights a whole segment; two decks split the cell side by side. Playing breathes the
+   whole cell, not a ring around a chip. */
+.track-table td.col-num:has(> .tt-decks) {
+  position: relative;
+  padding: 0;
+}
+.col-num > .tt-decks {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 1px;
+  max-width: none;
+}
+.col-num > .tt-decks .tt-deck,
+.col-num > .tt-decks .tt-deck + .tt-deck {
+  flex: 1 1 0;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  margin: 0;
+  border-radius: 0;
+  font-size: 1.15em;
+  font-weight: 900;
+  letter-spacing: 0;
+  box-shadow: none;
+}
+.col-num > .tt-decks .tt-deck:not(:only-child) {
+  font-size: 0.95em;
+}
+.col-num > .tt-decks .tt-deck.live {
+  box-shadow: none;
+  animation: tt-num-live 1.1s ease-in-out infinite alternate;
+}
+@keyframes tt-num-live {
+  to {
+    filter: brightness(1.25) saturate(1.1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .col-num > .tt-decks .tt-deck.live {
+    animation: none;
+  }
+}
+
+/* ★ THE SHEET'S FOOT IS A FOOTER (operator, 2026-11-17: "let the footer actually be a footer so there
+   is no dead space at the bottom"). Pushed to the bottom of the sheet and pinned there while the rows
+   scroll, as the head is pinned at the top: the count and Clear always in reach, nothing dead below. */
+@media (pointer: coarse) and (max-width: 760px), (max-height: 560px) and (pointer: coarse) {
+  .tt-filters-panel {
+    padding-bottom: 0;
+  }
+  .tt-filters-panel > .tf-foot {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    margin: auto -18px 0;
+    padding: 12px 18px max(12px, env(safe-area-inset-bottom));
+    background: var(--panel, #101216);
+  }
+}
+
+/* ★ SIDEWAYS, THE SHEET IS TWO HALVES (operator, 2026-11-17: "instead of a scroll or a top to bottom
+   layout, which works in portrait, make it half side by side, wheel right, sliders left"). Head across
+   the top, foot across the bottom; MATCH, TEMPO, LENGTH and POOL stacked on the left; the wheel on the
+   right, sized to the height between head and foot so nothing scrolls. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .tt-filters-panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto auto auto auto 1fr auto;
+    column-gap: 24px;
+    row-gap: 14px;
+    padding-left: max(18px, env(safe-area-inset-left));
+    padding-right: max(18px, env(safe-area-inset-right));
+    overflow-y: auto;
+  }
+  .tt-filters-panel > .tf-sheet-head {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    margin-left: calc(-1 * max(18px, env(safe-area-inset-left)));
+    margin-right: calc(-1 * max(18px, env(safe-area-inset-right)));
+    padding-top: 8px;
+    padding-bottom: 8px;
+    padding-left: max(18px, env(safe-area-inset-left));
+    padding-right: max(18px, env(safe-area-inset-right));
+  }
+  .tt-filters-panel > .tf-row:not(.tf-row-top) {
+    grid-column: 1;
+  }
+  .tt-filters-panel > .tf-row-top {
+    grid-column: 2;
+    grid-row: 2 / -2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    min-height: 0;
+  }
+  .tt-filters-panel > .tf-row-top > .tf-label {
+    align-self: flex-start;
+    padding: 0;
+  }
+  .tt-filters-panel > .tf-row-top .cw {
+    /* the height between head (~54) and foot (~50), less the KEY label and gaps */
+    width: min(44vw, calc(100dvh - var(--sheet-top, 0px) - var(--sheet-bottom, 0px) - 150px));
+    max-width: none;
+  }
+  .tt-filters-panel > .tf-foot {
+    grid-column: 1 / -1;
+    grid-row: -2;
+    margin: 0 calc(-1 * max(18px, env(safe-area-inset-right))) 0 calc(-1 * max(18px, env(safe-area-inset-left)));
+    padding-left: max(18px, env(safe-area-inset-left));
+    padding-right: max(18px, env(safe-area-inset-right));
+    padding-top: 8px;
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
+  }
+}
+
+/* ★ KEY AND TIME TAKE ONLY THEIR TEXT ON A NARROW TABLE (operator, 2026-11-17: "key and time on mobile
+   waste precious horizontal space"). The cell-filling chips carried 12 px gutters a side (chips.css,
+   THE CELL IS THE CHIP) and the numeric cells a 12 px right pad, a later rule that out-ranked the
+   narrow tiers' own tighter padding; TIME also kept its 4em inline width there. Under 680 px of
+   table: KEY 2.4em ("10B"), TIME 2.9em ("11:38"), BPM 3.1em ("126.1"), 3 px gutters; Title gets the rest. */
+@container (max-width: 680px) {
+  .track-table col.col-bpm {
+    width: 3.1em !important;
+  }
+  .track-table col.col-key {
+    width: 2.4em !important;
+  }
+  .track-table col.col-time {
+    width: 2.9em !important;
+  }
+  .track-table :is(th, td):is(.col-bpm, .col-key, .col-time) {
+    padding-left: 2px;
+    padding-right: 2px;
+  }
+  /* tbody: one step above chips.css, which loads last */
+  .track-table tbody td:is(.col-bpm, .col-key, .col-time) .mchip {
+    justify-content: center;
+    padding: 0 3px;
+  }
+  .track-table th:is(.col-bpm, .col-key, .col-time) {
+    letter-spacing: 0.02em;
+  }
+}
+
+/* A finger dragged across the wheel paints keys (CamelotWheel); it must not scroll the sheet instead. */
+.cw {
+  touch-action: none;
+}
+
+/* ★ THE SHEET WITHOUT ITS TITLE BAR (operator, 2026-11-17: remove "Filters" and "Done" from the top "to let
+   the wheel be bigger, move Done to where Clear is and place Clear somewhere in the inner screen"). The
+   sheet opens straight onto its rows; Done is in the foot; Clear all sits at the end of the POOL row. */
+@media (pointer: coarse) and (max-width: 760px), (max-height: 560px) and (pointer: coarse) {
+  .tt-filters-panel {
+    padding-top: 16px;
+  }
+  .tf-pool {
+    align-items: center;
+  }
+  .tf-clear-inline {
+    margin-left: auto;
+  }
+}
+@media (max-height: 560px) and (pointer: coarse) {
+  .tt-filters-panel {
+    grid-template-rows: auto auto auto auto 1fr auto;
+    padding-top: 12px;
+  }
+  .tt-filters-panel > .tf-row-top {
+    grid-row: 1 / -2;
+  }
+  .tt-filters-panel > .tf-row-top .cw {
+    /* the height between the sheet's top and its foot (~54), less the KEY label and gaps */
+    width: min(46vw, calc(100dvh - var(--sheet-top, 0px) - var(--sheet-bottom, 0px) - 100px));
+  }
+}
+
+/* The wheel has no label column any more (TrackFilterPanel): it spans the row and centres in it. */
+.tf-row > .tf-keys.tf-wheel {
+  grid-column: 1 / -1;
+  justify-content: center;
+}
+@media (max-height: 560px) and (pointer: coarse) {
+  .tt-filters-panel > .tf-row-top {
+    justify-content: center;
+  }
+  .tt-filters-panel > .tf-row-top .cw {
+    width: min(46vw, calc(100dvh - var(--sheet-top, 0px) - var(--sheet-bottom, 0px) - 84px));
+  }
+}
+
+/* ★ THE # CELL, FULL HEIGHT AND UNDER THE ROW'S MARKS (operator, 2026-11-17: the B marker "needs to be
+   taller to take up the whole row, and it should be drawn behind the green selector, not over it where
+   it clips"). The fill box spanned the row (41 px) but the earlier `.col-num .tt-decks` rule centred its
+   items, so the coloured letter was a 14 px band; it now stretches. And the row's own marks (the 3-4 px
+   left bar and the 1 px cursor outline) are inset box-shadows on the <tr>, which a cell's content always
+   paints over, so the fill stops short of them instead of covering them. */
+.col-num > .tt-decks {
+  align-items: stretch;
+  inset: 1px 0 1px 4px;
+}
+
+/* ★ THE KEY CELL IS ITS COLOUR, NO EDGE (operator, 2026-11-17: "the colored rectangle to the left of the
+   key is not necessary, just fill the background, it will look cleaner without it"). */
+.track-table tbody td.col-key .mchip-key.keyed {
+  box-shadow: none;
+  background: color-mix(in srgb, var(--mc) 20%, transparent);
+}
+
+/* ★ NO EDGE BAR ON A LOADED ROW (operator, 2026-11-17: "remove the rectangle from here too"). The # cell
+   (and, narrow, the cover slot) already carries the deck's colour whole, so the row's 3-4 px deck-colour
+   bar on its left edge repeated it. A playing row keeps its hairline outline; the CURSOR row keeps its
+   lime bar, which is the cursor, not the deck. */
+.track-table tbody tr.loaded:not(.tt-cursor) {
+  box-shadow: none;
+}
+.track-table tbody tr.loaded.playing:not(.tt-cursor) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--row-deck, #6ee7a8) 50%, transparent);
+}
+.track-table tbody tr:not(.tt-cursor) .col-num > .tt-decks {
+  left: 0;
+}
+
+/* ★ NARROW, THE DECK LETTER TAKES THE COVER'S PLACE (operator: "the a/b marker breaks on mobile, possibly
+   draw it in place of the album art"). Where the # column is dropped the badge rode beside the cover as
+   a small box crowding it; now a loaded row's cover slot shows the deck letter instead, the same size,
+   filled in the deck's colour, two decks side by side. Only where the # column is dropped (440 px). */
+@container (max-width: 440px) {
+  .track-table td.col-title .tt-cell:has(> .tt-deck-inline) > .tt-thumb-inline {
+    display: none;
+  }
+  .track-table td.col-title .tt-deck-inline {
+    display: flex;
+    align-items: stretch;
+    gap: 1px;
+    flex: none;
+    width: var(--tt-thumb-w, 50px);
+    max-width: 45%;
+    height: 1.9em;
+    margin: -0.25em 0.45em -0.25em 0;
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .track-table td.col-title .tt-deck-inline .tt-deck {
+    flex: 1 1 0;
+    min-width: 0;
+    height: auto;
+    margin: 0;
+    padding: 0;
+    border-radius: 0;
+    font-size: 1em;
+    font-weight: 900;
+    box-shadow: none;
+  }
+}
+
+/* ★ THE LIBRARY'S SIDE MENU AT FINGER SIZE (operator, 2026-11-17: "scale this up a bit on mobile, it's too
+   small"). 13 px rows with 8 px padding were a mouse's menu; on touch the sources and playlists take
+   16 px text in 46 px rows, the counts and section heads follow, and the section's + gets a real target. */
+@media (pointer: coarse) {
+  .lib-nav {
+    font-size: 16px;
+    min-height: 46px;
+    padding: 10px 12px;
+    gap: 12px;
+  }
+  .lib-nav.small {
+    font-size: 15px;
+    min-height: 44px;
+    padding: 9px 12px;
+  }
+  .lib-nav-ico {
+    font-size: 17px;
+    width: 1.3em;
+    text-align: center;
+  }
+  .lib-count,
+  .lib-pl-src {
+    font-size: 13px;
+  }
+  .lib-section {
+    margin: 18px 8px 4px;
+    font-size: 12px;
+  }
+  .lib-section button {
+    min-width: 36px;
+    min-height: 36px;
+    font-size: 18px;
+  }
+}
+
+/* The vertical crossfader reads the pointer itself (Crossfader, vertical): the turned native range
+   underneath must not also take the touch and step the value. */
+.xfader-bar.vertical .xbar-input {
+  pointer-events: none;
+}
+
+/* ★ THE LIBRARY SIDEBAR RESIZES ON A PHONE ON ITS SIDE (operator, 2026-11-17: "let the hamburger be resizable
+   on mobile horizontal"). The inline splitter is a 5 px strip lit on hover, which a finger can neither see
+   nor hit: here it is a 16 px target with a visible grip in its middle, dragged like the desk's. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .library > .dock-resizer.dock-resizer-inline {
+    position: relative;
+    flex: 0 0 16px;
+    margin: 0 -6px;
+    background: transparent;
+  }
+  .library > .dock-resizer.dock-resizer-inline::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 4px;
+    height: 36px;
+    border-radius: 999px;
+    transform: translate(-50%, -50%);
+    background: color-mix(in srgb, var(--text) 32%, transparent);
+  }
+  .library > .dock-resizer.dock-resizer-inline:active::after {
+    background: var(--accent, #36c2ff);
+  }
+}
+
+/* An import / re-sync status shown under the row it belongs to (LibraryPanel statusUnder). */
+.lib-import-msg.is-inline {
+  margin-top: 0;
+  padding: 2px 10px 6px 34px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  line-height: 1.35;
+}
+.lib-import-msg.is-inline .link-btn {
+  font-size: 11px;
+  padding: 0;
+}
+
+/* A synced playlist's unmatched songs: a small count that opens their review. */
+.lib-pl-miss {
+  margin-left: 6px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 8px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--warn, #e8b04a);
+  background: color-mix(in srgb, var(--warn, #e8b04a) 16%, transparent);
+  cursor: pointer;
+}
+.lib-pl-miss:hover {
+  background: color-mix(in srgb, var(--warn, #e8b04a) 28%, transparent);
+}
+
+/* Every upload (Filters panel): the count of folded uploads in the Filters badge's shape — quiet while
+   off (it is a count, not an active filter), lit when every upload is showing. */
+.tf-pool .tt-chip .tt-filters-n {
+  margin-left: 6px;
+}
+.tf-pool .tt-chip:not(.on) .tt-filters-n {
+  background: var(--line);
+  color: var(--text);
+}
+
+/* Playlist rows: the name and the count; a sync shows only while it runs (LibraryPanel renderPlaylistItem). */
+.lib-pl-syncing {
+  margin-left: 6px;
+  color: var(--accent);
+  font-size: 12px;
+  display: inline-block;
+  animation: lib-spin 1s linear infinite;
+}
+@keyframes lib-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lib-pl-syncing {
+    animation: none;
+  }
+}
+/* A synced copy whose service is gone or expired: the name dims a step (its section head says why). */
+.lib-nav.is-orphan .lib-pl-name {
+  opacity: 0.6;
+}
+
+/* The playlist row menu: labelled rows with a fixed glyph column; Delete in the warning colour. */
+.pl-menu-glyph {
+  display: inline-block;
+  width: 1.4em;
+  text-align: center;
+  margin-right: 6px;
+  opacity: 0.8;
+}
+.fx-palette-item.is-danger {
+  color: var(--danger, #ff6b6b);
+}
+.pl-menu-item {
+  display: flex;
+  align-items: center;
+}
+.pl-menu-title {
+  flex: 1;
+  min-width: 0;
+}
+.pl-menu-note {
+  margin-left: 10px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}

@@ -45,6 +45,9 @@ export async function purgeAccount(db: D1Database, userId: string): Promise<{ r2
   await tryRun(db, "DELETE FROM user_settings WHERE user_id = ?", userId);
   await tryRun(db, "DELETE FROM user_library WHERE user_id = ?", userId);
   await tryRun(db, "DELETE FROM user_track_stats WHERE user_id = ?", userId);
+  // The usage ledger is a royalty meter: its seconds are owed to rights holders whoever heard them,
+  // so the rows stay and only the person goes (0030).
+  await tryRun(db, "UPDATE usage_events SET listener = 'deleted' WHERE listener = ?", userId);
   await tryRun(db, "DELETE FROM user_samples WHERE user_id = ?", userId);
   // Social graph — both directions (the user as actor and as target).
   await tryRun(db, "DELETE FROM follows WHERE follower_id = ? OR followee_id = ?", userId, userId);

@@ -40,7 +40,7 @@ export type FaderTarget =
 // block tells us which pad mode the player is physically in — HTL switches its deck pad mode to match
 // before routing the pad (see the button case in useMidiRouting). Peers (roll/fx2/global) share their
 // base's block, so they're reached by the SHIFT byte, not a distinct bank.
-export type PadBank = "cue" | "fx" | "loop" | "sampler";
+export type PadBank = "cue" | "fx" | "loop" | "sampler" | "cue2" | "fx2" | "roll" | "global"; // base banks, then their SHIFTED peers
 
 export type ControlSpec =
   | { kind: "action"; action: string; padBank?: PadBank } // button → HANDLERS[action]; padBank tags a performance pad with the hardware bank it came from
@@ -84,10 +84,22 @@ export interface MidiFeedbackMap {
   loopOut?: number; // manual loop-OUT button lamp
   cuePfl?: number; // channel CUE (headphone PFL) button lamp
   hotcues?: number[]; // pad data bytes for hot cues 1..8 (lit on the `padStatus`)
+  /** Per pad BANK, the offset added to `hotcues` — a board whose pads send a different note in each
+   *  mode (FLX4: HOT CUE 0x00, PAD FX 0x10, BEAT JUMP 0x20, SAMPLER 0x30) shows that bank's lamps
+   *  only on that bank's notes. Absent = every bank lights the hot-cue notes. */
+  padLampBase?: Partial<Record<"cue" | "loop" | "sampler" | "fx", number>>;
+  /** The same, for the bank's SHIFTED peer (fb.padModeAlt) when the firmware gives it its own notes. */
+  padLampBaseAlt?: Partial<Record<"cue" | "loop" | "sampler" | "fx", number>>;
   // Pad-bank MODE buttons (FLX4: HOT CUE / PAD FX1 / BEAT JUMP / SAMPLER). One note per
   // mode, lit on `noteStatus`; the active mode lights, the rest clear. Lets the board
   // reflect a mode change made anywhere (keyboard / on-screen / gamepad / session sync).
   padModes?: Partial<Record<"cue" | "loop" | "sampler" | "fx", number>>;
+  /** The same buttons' SHIFTED lamp addresses (Pioneer: the note the button sends with SHIFT held).
+   *  While a shifted layer is live the firmware may be showing THIS lamp, so the blink drives both. */
+  padModesAlt?: Partial<Record<"cue" | "loop" | "sampler" | "fx", number>>;
+  /** The blink's LOW value: a dim glow rather than dark (operator: "standby dim lit to bright lit
+   *  not fully off"). Only meaningful on a board whose lamps take a brightness; 0 = off. */
+  padModeDim?: number;
 }
 
 export interface DeviceProfile {
@@ -128,12 +140,12 @@ export type MidiEvent =
   | { type: "fader"; target: FaderTarget; deck?: DeckId; value: number; pickup?: boolean; shift?: boolean } // value 0..1 (invert applied). pickup = apply soft-takeover in App. shift = that deck's SHIFT is held
   | { type: "knob"; target: FaderTarget; deck?: DeckId; delta: number } // relative encoder nudge (signed fraction of full range)
   | { type: "jogTouch"; deck: DeckId; down: boolean }
-  | { type: "jogTurn"; deck: DeckId; delta: number; scratch: boolean } // delta = signed ticks
-  | { type: "jogBend"; deck: DeckId; delta: number } // outer-ring nudge → pitch-bend / paused search
+  | { type: "jogTurn"; deck: DeckId; delta: number; scratch: boolean; ts?: number } // delta = signed ticks; ts = the tick's ARRIVAL time (MIDIMessageEvent.timeStamp, performance.now() clock)
+  | { type: "jogBend"; deck: DeckId; delta: number; ts?: number } // outer-ring nudge → pitch-bend / paused search; ts as jogTurn's
   | { type: "jogSearch"; deck: DeckId; delta: number } // SHIFT + jog → fast seek through the track
   | { type: "browse"; delta: number }
   | { type: "zoom"; deck?: DeckId; delta: number } // encoder → zoom the focused deck's waveform
-  | { type: "load"; deck: DeckId }
+  | { type: "load"; deck: DeckId; shift?: boolean } // shift: SHIFT + LOAD = jump the library to that deck's track
   | { type: "selector" } // browse-encoder press
   | { type: "selectorHold" } // browse-encoder HELD (~0.5 s): close the library
   | { type: "library" }; // toggle the library dock open/closed (gamepad Guide → crate-dig mode)
@@ -147,8 +159,10 @@ export interface DeckFeedback {
   loopIn: boolean; // manual loop in-point set / in-edge armed for adjust
   loopOut: boolean; // manual loop out-point set / out-edge armed for adjust
   cuePfl: boolean; // channel headphone PFL active (deck.cueLevel > 0)
-  hotcues: boolean[]; // length 8, true = slot set
+  hotcues: boolean[]; // length 8: the LIVE bank's pads that can be pressed and do something (lit steady)
+  padBlink?: boolean[]; // length 8: the pads whose thing is sounding / engaged right now (blink)
   padMode: "cue" | "loop" | "sampler" | "fx"; // active pad bank → lights the matching mode button
+  padModeAlt?: boolean; // the bank's SHIFTED peer is live (CUE2 / FX2 / ROLL / GLOBAL) → that button BLINKS
 }
 
 // Live connection status for the settings UI.

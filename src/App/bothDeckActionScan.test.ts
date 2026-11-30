@@ -142,7 +142,7 @@ const mutates = (body: string, drivers: string[], writers: string[], bound: stri
   );
 };
 // It is SAFE if it asks per deck whether we may drive, or if it only reads.
-const ASKS = /canDriveDeckRef\.current\(|canDriveDeck\(/;
+const ASKS = /canDriveDeckRef\.current\(|canDriveDeck\(|decks\.drive\(/; // decks.drive: the accessor (deckAccess.ts)
 
 // Loops that mutate both decks WITHOUT a per-deck gate, each with why it is allowed to.
 // A reason, never a name — and the reason has to survive being read by someone else.
@@ -157,17 +157,10 @@ const ASKS = /canDriveDeckRef\.current\(|canDriveDeck\(/;
 // an exemption SHOULD be re-read. Uniqueness is asserted below, because an anchor matching two
 // loops would exempt one nobody examined.
 const EXEMPT: { anchor: string; why: string }[] = [
-  {
-    anchor: "setVinylSpeed",
-    why:
-      "LOCAL PLAYBACK FEEL, not session state: vinyl speed, backspin length and slip are this " +
-      "DEVICE's preferences, read from settings and applied to both decks. Nothing is emitted, so " +
-      "nothing can diverge from the room — the deck's owner is irrelevant to how heavy MY jog wheel " +
-      "feels. Note the three statements directly above it do the same thing to both decks without a " +
-      "loop at all (engine.deckA.setJogPhysics(…); engine.deckB.setJogPhysics(…)), which no " +
-      "loop-shaped scan can ever see: the loop was always a proxy for 'touches both decks', and the " +
-      "proxy has a hole that syntax cannot close. See the ruling on the seventh turn.",
-  },
+  // (The "setVinylSpeed" exemption is gone, 2026-11-14: this device's own feel now goes through
+  // decks.local(id) in deckAccess.ts, a separately NAMED accessor, so the choice is made at the call
+  // site instead of in this list. The three bare engine.deckA/deckB statements above it, which no
+  // loop scan could see, went with it.)
   {
     anchor: "fxKeyUp(d === \"A\"",
     why:

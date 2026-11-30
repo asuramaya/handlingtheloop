@@ -148,6 +148,15 @@ export class FxRack {
   readonly micIn: GainNode;
   /** Rack output → the deck's trim node. */
   readonly output: GainNode;
+  /** ★ THE CHANNEL FADER LIVES IN THE RACK, after the EQ and BEFORE the effects that ring
+   *  (operator, 2026-11-18: "if i 0 fade a or fade b it would mute the input and leave the tail",
+   *  while trim at 0 mutes the track and the tails). Pulling it cuts what feeds the delay and the
+   *  reverb, and their tails ring out: the classic echo-out, the order a DJM mixer has. Persistent
+   *  (never replaced by a rebuild); Deck.setLevel drives its gain. */
+  readonly fader: GainNode;
+  /** The pre-fader point (post-EQ): the headphone cue is tapped here so a deck can be previewed
+   *  with its fader down. Persistent; only its edge to `fader` is re-wired. */
+  readonly preFader: GainNode;
   // A permanent inner node the chain hangs off, so `input` itself is never disconnected
   // (the deck taps `input` for its pre-rack spectrum analyser, which must survive every
   // rebuild). Only `chainIn` and device outputs are re-wired.
@@ -163,6 +172,8 @@ export class FxRack {
     this.output = ctx.createGain();
     this.inject = ctx.createGain();
     this.micIn = ctx.createGain();
+    this.fader = ctx.createGain();
+    this.preFader = ctx.createGain();
     this.chainIn = ctx.createGain();
     this.input.connect(this.chainIn);
     this.rebuild();
@@ -398,6 +409,17 @@ export class FxRack {
     } catch {
       /* nothing connected yet */
     }
+    // The fader's own edges; preFader keeps its OTHER edge (the deck's cue tap) across rebuilds.
+    try {
+      this.preFader.disconnect(this.fader);
+    } catch {
+      /* nothing connected yet */
+    }
+    try {
+      this.fader.disconnect();
+    } catch {
+      /* nothing connected yet */
+    }
     for (const c of this.chains) for (const d of c.devices) {
       try {
         d.output.disconnect();
@@ -435,13 +457,23 @@ export class FxRack {
       return prev;
     };
     const master = this.master;
+    // The master chain with the channel fader inserted after its EQ (at its head when there is no
+    // EQ): devices before the fader, preFader → fader, devices after it. Effects after the fader
+    // keep ringing when it closes; the cue hears the channel at preFader, before it.
+    const runMaster = (from: AudioNode): AudioNode => {
+      const devs = master.devices;
+      const eqAt = devs.findIndex((d) => d.kind === "eq");
+      runDevices(devs.slice(0, eqAt + 1), from).connect(this.preFader);
+      this.preFader.connect(this.fader);
+      return runDevices(devs.slice(eqAt + 1), this.fader);
+    };
     const stemChains = this.chains.filter((c) => c !== master);
     if (!stemChains.length) {
       // Only the master: the plain serial rack again, just addressed by name.
       this.inject.connect(this.chainIn); // scratch / sampler join the channel here
       // No non-master chains at all, so there is no MIC chain to route into by construction.
       this.micIn.connect(this.chainIn);
-      runDevices(master.devices, this.chainIn).connect(this.output);
+      runMaster(this.chainIn).connect(this.output);
       return;
     }
     // The sum every parallel branch arrives at, and the master's input. The master does not
@@ -492,7 +524,7 @@ export class FxRack {
     // THE MIC lands on its own chain when one exists, and on the sum when it does not — so adding
     // a MIC chain changes where the voice is processed and NOTHING about whether it is heard.
     this.micIn.connect(micHead ?? sum);
-    runDevices(master.devices, sum).connect(this.output);
+    runMaster(sum).connect(this.output);
   }
 
   /** Replace every degraded device with a fresh one, carrying its params and bypass across.
@@ -618,6 +650,8 @@ export interface FxParam {
 // low dialled wet, in the middle of a curve morph that was being ramped politely around it.
 // Shared by BaseFxDevice's own throw lifecycle AND the EQ's separate curve-throw (Deck.eqThrow),
 // which can't inherit BaseFxDevice (fully-wet in-series, not a send) but wants the identical rule.
+/** Below this a dialled mix counts as OFF: a throw lifts it to the device's floor so the pad is heard. */
+export const MIX_SILENT = 0.05;
 export class MixFloorGuard {
   private prev: number | null = null;
   engage(get: () => number, set: (v: number) => void, floor: number | null) {
@@ -985,7 +1019,11 @@ export abstract class BaseFxDevice implements FxDevice {
         this._releaseGen++; // cancel the pending re-bypass — we're sounding again
         this._releasePending = false;
         if (this._bypassed) this.internalSetBypass(false);
-        this._mixGuard.engage(() => this.mixAmount, (v) => this.setMix(v), this.throwMix);
+        // ★ THE PAD PLAYS THE WET YOU SET (operator, 2026-11-09: "the percentage overrides the current
+        // state"). A plain press is a HOLD now, so the floor used to fire on every touch and lift the
+        // mix to throwMix (0.85 on delay/reverb) over the dialled wet. It only rescues a mix that is
+        // effectively OFF now — the case it was for: a pad that lights and is silent.
+        this._mixGuard.engage(() => this.mixAmount, (v) => this.setMix(v), this.mixAmount < MIX_SILENT ? this.throwMix : null);
       }
       this.applyThrowBoost(true);
     } else {

@@ -1,7 +1,7 @@
 import { describe, test, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { THIRD_PARTY_ANALYSIS_VERSION } from "./analysis";
+import { THIRD_PARTY_ANALYSIS_VERSION, exportAnalysisLine } from "./analysis";
 import { analysisReadme } from "../hfReadme";
 import { sourceFiles, stripComments } from "../../src/htl/testing/sourceScan";
 
@@ -70,9 +70,13 @@ describe("the published dataset carries provenance", () => {
   });
 
   test("the exported row carries `version`", () => {
+    // The line is built by exportAnalysisLine now (admin.ts maps every row through it), so assert on
+    // its real output instead of scraping source text.
     const admin = readFileSync(`${root}server/admin.ts`, "utf8");
-    const row = admin.slice(admin.indexOf("JSON.stringify({"), admin.indexOf("}),", admin.indexOf("JSON.stringify({")));
-    expect(row).toMatch(/version:/);
+    expect(admin).toMatch(/JSON\.stringify\(exportAnalysisLine\(/);
+    const line = exportAnalysisLine({ video_id: "x", bpm: 1, music_key: null, key_name: null, beat_offset: null, duration: null, version: 0 }, undefined);
+    expect(line).toHaveProperty("version", 0);
+    expect(line).toHaveProperty("source", "reference");
   });
 
   // ★ THESE READ THE README FROM `analysisReadme` RATHER THAN SCRAPING admin.ts, because it moved:

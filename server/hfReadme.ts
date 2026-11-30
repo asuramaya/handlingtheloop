@@ -22,6 +22,25 @@ export interface AnalysisReadmeFacts {
   /** Non-null counts per published field. `null` = the count did not run, NOT "all rows carry it". */
   /** Field counts AND the row total they were counted beside, from one statement. */
   coverage: { total: number; bpm: number; key: number; beatOffset: number; duration: number } | null;
+  /** Rows published with an ISRC. `undefined`/`null` = not counted, so the section stays silent. */
+  identified?: number | null;
+}
+
+/** ★ THE ROWS NAME THE RECORDING, NOT ONLY THE UPLOAD (operator, 2026-11-17: track ids, not just
+ *  video ids). A video id says where the audio was found; `isrc` / `mbid` say what it IS, so a
+ *  consumer can join this dataset to any catalogue. Only stated with a count beside it. */
+function identifierSection(f: AnalysisReadmeFacts): string {
+  if (f.identified == null || !f.tracks) return "";
+  const pct = Math.round((f.identified / f.tracks) * 1000) / 10;
+  return (
+    `## Recording identifiers
+
+\`isrc\` and \`mbid\` (MusicBrainz recording id) name the recording a ` +
+    `row's video carries. They come from acoustic fingerprinting of the decoded audio ` +
+    `(Chromaprint → AcoustID → MusicBrainz) and are null where the video was never fingerprinted or ` +
+    `matched nothing. ${f.identified} of ${f.tracks} rows (${pct}%) carry an ISRC at export time. ` +
+    `Several videos can carry the same ISRC (re-uploads of one recording).\n\n`
+  );
 }
 
 /** ★ THE HEADLINE PROMISED THREE FEATURES PER ROW AND THE DATA DOES NOT CARRY THEM UNIFORMLY. A
@@ -81,6 +100,12 @@ export function analysisReadme(f: AnalysisReadmeFacts): string {
     `recording identifier and cached. Above \`0\`, a higher number is a later detector. Filter on ` +
     `it if you need one or the other — the two are different kinds of evidence and this dataset ` +
     `carries both.\n\n` +
+    `## \`source\` and \`reference\`\n\n\`source\` says the same thing in words: \`measured\` (our ` +
+    `detector, on decoded audio) or \`reference\` (a public database's answer). When both exist for a ` +
+    `track, the measurement wins \`bpm\`/\`key\` — it agrees with the beat grid it came with — and the ` +
+    `database's answer is kept in \`reference\` (\`{bpm, key, source}\`) instead of being discarded, so ` +
+    `a disagreement between the two (a half-tempo reading, a relative-minor key) is visible. ` +
+    `\`reference\` is \`null\` when no lookup was made.\n\n` +
     `### What \`version\` does NOT tell you\n\nThe third-party lookup lane did not stamp \`0\` ` +
     `until partway through this dataset's life; before that it wrote no version at all and took ` +
     `the column default of \`1\`. ${size} at \`version: 1\` are third-party lookups, not ` +
@@ -88,6 +113,7 @@ export function analysisReadme(f: AnalysisReadmeFacts): string {
     `really is a lookup — but \`1\` is not a guarantee of the opposite. Rows at \`1\` carrying ` +
     `\`bpm\` or \`key\` with \`key_name\`, \`beat_offset\` and \`duration\` all null have the shape ` +
     `of that older lookup lane, and that is the filter the count above uses.\n\n` +
-    coverageTable(f)
+    coverageTable(f) +
+    identifierSection(f)
   );
 }

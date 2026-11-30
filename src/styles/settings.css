@@ -2343,17 +2343,32 @@
 .settings-frame.nav-open > .settings-body {
   margin-left: 0;
 }
+/* ★ THE WHOLE PANEL, NOT A FOLD (operator, 2026-11-11: "the hamburger menu in settings needs the
+   same treatment as library because it cannot fold from the side, there is not enough space").
+   Below 520 px the sections cover the content edge to edge, like the Library's narrow drawer; a
+   pick or the ☰ closes it (SettingsPanel). */
 @container (max-width: 519px) {
   .settings-nav {
     position: absolute;
-    inset: 0 auto 0 0;
-    z-index: 4;
-    width: min(200px, 70%);
+    inset: 0;
+    z-index: 40; /* above the content's own sticky layers (the waveform preview is 5, info pops 20-30) */
+    width: auto;
     margin: 0;
-    padding: 6px;
+    padding: 6px 0;
     background: var(--panel, var(--bg));
-    border-right: 1px solid var(--line);
-    box-shadow: 8px 0 24px rgba(0, 0, 0, 0.45);
+    border-right: none;
+    box-shadow: none;
+  }
+  .settings-nav .settings-nav-item {
+    padding: 12px 14px;
+    font-size: 14px;
+  }
+}
+/* Menu open: one layer. The title bar is just ☰ and the name; the profile picker belongs to the
+   section underneath (the same rule as the Library's title bar). */
+@container settings-panel (max-width: 519px) {
+  .settings-head.nav-open .profilebar {
+    display: none;
   }
 }
 .settings-nav-item {
@@ -2812,4 +2827,152 @@
 }
 .tt-big b {
   font-size: 20px;
+}
+
+/* A tab with many cards groups them under a small title (Debug: Report & inspect · Engine ·
+   Controller), so the stack reads as three parts instead of eleven cards in a row. */
+.settings-group-title {
+  margin: 10px 2px 6px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 1.1px;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--muted) 75%, transparent);
+}
+.settings-group-title:first-child {
+  margin-top: 0;
+}
+/* Two actions in a card head (Event log: Copy · Clear) sit together on the right — only the
+   first is pushed over, or each claims its own auto margin and they drift apart at phone width. */
+.settings-section-head > .link-btn + .link-btn,
+.settings-section-head > .link-btn + button.link-btn:last-child:not(.info-dot) {
+  margin-left: 0;
+}
+/* A compact stat grid for the Debug tab's measurements (jog cadence). */
+.debug-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(82px, 1fr));
+  gap: 6px;
+}
+.debug-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  min-width: 0;
+}
+.debug-stat-k {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.debug-stat-v {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 12px;
+  color: var(--text);
+}
+.debug-stat.hot .debug-stat-v {
+  color: var(--accent, #e66);
+}
+
+/* A panel REPLACING another (App evictFor marks <html> for a moment): no fade, no slide. The
+   backdrop fading in from nothing is what flashed the board between two panels. */
+.panel-swap .modal-backdrop,
+.panel-swap .modal-backdrop > .panel {
+  animation: none !important;
+}
+
+/* Sync tab: Sync all, the push link line, the YouTube quota note (2026-11-26 sync cleanup). */
+.sync-all,
+.sync-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  flex: none;
+}
+.sync-link {
+  margin: 10px 0 0;
+}
+.sync-link a {
+  color: var(--text);
+}
+.sync-quota {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--warn, #e8b04a);
+  background: color-mix(in srgb, var(--warn, #e8b04a) 10%, transparent);
+}
+
+/* Review: Back, the filter chips and bulk actions; a match row with its listen link. */
+.sync-back {
+  flex: none;
+  font-size: 13px;
+}
+.sync-review-head > span {
+  flex: 1;
+  min-width: 0;
+}
+.sync-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin: 0 0 8px;
+  font-size: 12px;
+  flex: none;
+}
+.sync-tools-gap {
+  flex: 1;
+}
+.sync-chip {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.sync-chip.on {
+  border-color: var(--accent);
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.sync-alt-row {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+}
+.sync-alt-row .sync-alt {
+  flex: 1;
+  min-width: 0;
+}
+.sync-alt-open {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 11px;
+}
+.sync-alt-open:hover {
+  color: var(--text);
 }

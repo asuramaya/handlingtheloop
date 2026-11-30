@@ -21,6 +21,9 @@ export interface TrackMeta {
   isrc?: string | null; // universal recording id, used to match across services
   provider?: string; // "youtube" | "spotify" | "tidal" | "htl"
   providerId?: string | null; // the track's id within that provider
+  // YouTube Music's explicit badge, carried from search (server/innertube.ts). Only ever TRUE when
+  // present — no badge is not evidence of a clean cut. Ranks versions (library/songIdentity.ts).
+  explicit?: boolean | null;
 }
 
 // SOFT length backstop: keeps hour-long mixes/livestreams/loops off a deck. Mirrors
@@ -39,11 +42,26 @@ export interface Playlist {
   sourceListId?: string; // YouTube/Spotify playlist id this was imported from (dedup re-imports)
   sourceService?: string; // "youtube" | "spotify" | … — which service section it belongs to
   lastSynced?: number; // epoch ms of the last re-sync from the source provider
+  missing?: number; // source songs with no YouTube match at the last import / re-sync (Spotify / TIDAL)
   // Spotify/TIDAL only: stable SOURCE-track key (isrc / spotifyId / artist|title) → the matched
   // track's `trackKey` (was the raw videoId; migrated with membership, and it must stay in the
   // same id space as trackKeys or re-sync dedup compares across two spaces and never matches). Lets re-sync dedup by SOURCE identity instead of the fuzzy match (which drifts
   // to a different video for the same song across runs and used to accrete duplicates forever), and
-  // prune only tracks whose source row is actually gone — never manual additions. Absent on YouTube
-  // (exact-id) and legacy playlists (they just re-match afresh once).
+  // prune only tracks whose source row is actually gone — never manual additions. YouTube imports
+  // keep one too since 2026-11-26 (each video its own match), so their re-sync spares manual adds;
+  // a playlist without one prunes nothing on its next re-sync and is mapped from then on.
   sourceMatch?: Record<string, string>;
+  /** Where this playlist has been SENT (Sync tab, Library → a service), per service: so sending it
+   *  again adds only what is new, to the same playlist, instead of creating another. */
+  pushedTo?: Partial<Record<PushService, PushTarget>>;
+}
+
+export type PushService = "youtube" | "spotify" | "tidal";
+export interface PushTarget {
+  playlistId: string;
+  url: string;
+  name: string;
+  /** trackKeys already on the service playlist (also the resume point after a quota stop). */
+  sent: string[];
+  at: number;
 }

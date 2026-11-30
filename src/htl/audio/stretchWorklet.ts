@@ -114,6 +114,7 @@ class Stretch extends AudioWorkletProcessor {
     // the target while muted → always lands on the latest, no click, no pile-up.
     this.kSeek = 1 - Math.exp(-1 / (0.0015 * this.sr)); // ~1.5 ms fade-out before reset
     this.seekPending = -1;
+    this.seekFrames = 0; // output frames spent fading toward a pending seek (the seat lands that much further on)
     // Transient preservation (Driedger & Müller, "A Review of TSM", Appl. Sci. 2016;
     // Grofit & Lavner, "Enhanced WSOLA with Management of Transients"): attacks are
     // copied 1:1 with the search suppressed, the stretch deviation repaid afterwards.
@@ -220,10 +221,19 @@ class Stretch extends AudioWorkletProcessor {
       // desktop sends raw Float32Arrays (int16:false → scale 1; RAM is plentiful, and
       // the float .slice is far cheaper than an int16 pack loop on the load path).
       // Indexing returns numbers either way, so the search/mono/flux code is agnostic.
+      // SEAMLESS (a stem set landing under a playing deck — the same audio at the same position):
+      // swap the arrays and keep playing. The queued output, the read/write heads and the clock all
+      // stay; the next grain simply reads the new arrays. Falls back to the full reset below when the
+      // lengths disagree (then it is not the same audio).
+      const swap = !!d.seamless && this.loaded && this.playing && Math.abs(d.length - this.length) < this.sr * 0.05;
       this.gL = d.gL; this.gR = d.gR; this.nG = d.gL.length; this.length = d.length;
       this.pcmScale = d.int16 === false ? 1 : INV16;
       for (let g = 0; g < 4; g++) this.gain_[g] = g < this.nG ? 1 : 0;
       this.loaded = true;
+      if (swap) {
+        globalThis.__htlPcm.set(this.deckId, { gL: this.gL, gR: this.gR, length: this.length, pcmScale: this.pcmScale });
+        return;
+      }
       // A new source invalidates any grains ALREADY synthesised from the OLD PCM that are
       // still queued in the output FIFO — drop them so the previous track can't bleed through
       // before the next start/seek re-seats the read head. (start/seek reset these anyway, but
@@ -236,7 +246,7 @@ class Stretch extends AudioWorkletProcessor {
     } else if (d.type === 'seek') {
       // Declicked re-seat (Deck only sends this while playing): fade out fast, then the
       // process loop resets at silence and fades back in. No immediate reset → no click.
-      this.seekPending = Math.max(0, d.offset || 0); this.ended = false; this.gainTarget = 0;
+      this.seekPending = Math.max(0, d.offset || 0); this.seekFrames = 0; this.ended = false; this.gainTarget = 0;
     } else if (d.type === 'freeze') {
       // ★ FREEZE (operator, 2026-11-07). The engine already builds its output from overlapping
       // grains; frozen, every grain is read from (about) the same instant, so the sound holds as
@@ -289,7 +299,7 @@ class Stretch extends AudioWorkletProcessor {
     this.olaL.fill(0); this.olaR.fill(0); this.clearTaps();
     this.wHead = 0; this.rHead = 0;
     this.debt = 0; this.energyEMA = 0;
-    this.seekPending = -1; // a hard reset (start/clear) cancels any pending declick-seek
+    this.seekPending = -1; this.seekFrames = 0; // a hard reset (start/clear) cancels any pending declick-seek
     // PV transport: drop the synthesis OLA + force a phase RESET on the next frame
     // (carrying stale synthesis phase across a seek smears the attack → click).
     if (this.pvOlaL) { this.pvOlaL.fill(0); this.pvOlaR.fill(0); }
@@ -376,7 +386,13 @@ class Stretch extends AudioWorkletProcessor {
 
     const FS = this.FS, HS = this.HS, OVL = this.OVL, SEARCH = this.SEARCH, win = this.win;
     const offStep = this.offStep, tapStep = this.tapStep;
-    const base = Math.round(this.idealPos);
+    // ★ THE GRAIN'S CENTRE IS THE CLOCK'S (operator, 2026-11-18: "from the start they are off and they
+    // do not stay synced"). A grain read at idealPos is heard centred FS/2 output samples later, which
+    // the clock puts at idealPos + FS/2·(Ha/HS) of source: at any stretch but 1:1 (key lock on) the
+    // audio sat a rate-dependent few ms off the clock — the same fault the phase vocoder had (pvFrame).
+    // Measured with scripts/synclab/earlab on real tracks: a key-locked follower at 0.967 sat 3-4 ms
+    // early on its partner, key lock off 1-2 ms. See workletClock.test.
+    const base = Math.round(this.idealPos + (FS >> 1) * (Ha / HS - 1));
     // Fill the gain-weighted mono scratch ONCE for the whole span the search and the
     // continuation refresh will read: source [base-SEARCH, base-SEARCH+span). Adjacent
     // search offsets overlap by ~OVL, so doing this here instead of per-candidate
@@ -388,7 +404,11 @@ class Stretch extends AudioWorkletProcessor {
     // scratch makes it nearly free. A detected attack is copied verbatim: the search
     // is suppressed (no WSOLA doubling/stutter) and the hop forced to HS (no stretch).
     let flux = 0;
-    for (let i = SEARCH + 1; i < SEARCH + HS; i++) { const dM = M[i] - M[i - 1]; flux += dM * dM; }
+    // The onset is looked for over the WHOLE grain, not only the half it emits now: the second half is
+    // the next grain's overlap, and a grain searched (moved up to ±SEARCH) with an attack in its tail
+    // played that attack early, then the transient grain played it again on the clock — a pre-echo
+    // flam, and an attack that read up to SEARCH early (WSOLA lab: -2.7 ms mean, -5.6 worst at 0.94).
+    for (let i = SEARCH + 1; i < SEARCH + FS; i++) { const dM = M[i] - M[i - 1]; flux += dM * dM; }
     const ema = this.energyEMA;
     const transient = !this.freezeOn && this.transientOn && ema > 1e-7 && flux > this.tThresh * ema && flux > 1e-5;
     this.energyEMA = ema + 0.3 * (flux - ema);
@@ -404,7 +424,8 @@ class Stretch extends AudioWorkletProcessor {
         let dot = 0, en = 0;
         for (let i = 0; i < OVL; i += tapStep) { const c = M[o + i]; dot += c * tgt[i]; en += c * c; }
         const score = dot / Math.sqrt(en + 1e-9);
-        if (score > best) { best = score; bestD = d; }
+        // a tie (digital silence scores 0 everywhere) keeps the grain on the clock, not at -SEARCH
+        if (score > best || (score === best && Math.abs(d) < Math.abs(bestD))) { best = score; bestD = d; }
       }
     }
     const gs = base + bestD;
@@ -591,7 +612,12 @@ class Stretch extends AudioWorkletProcessor {
     if (!this.loopActive && this.idealPos >= this.length) { this.markEnded(); return; }
     if (this.freezeOn) this.idealPos = this.freezeAt + (Math.random() * 2 - 1) * this.freezeSpray;
     const N = this.pvN, Rs = this.Rs, bins = (N >> 1) + 1;
-    const base = Math.round(this.idealPos);
+    // ★ READ THE FRAME WHOSE CENTRE IS THE CLOCK'S (operator, 2026-11-18: sync phasing). A frame read
+    // at idealPos is heard centred N/2 output samples later, which the clock puts at
+    // idealPos + N/2·(Ra/Rs) of source, not idealPos + N/2: at any stretch but 1:1 the audio sat a
+    // rate-dependent few ms off the clock (measured, key lock on, hifi: +2.1 ms at 1.06, -4.4 ms at
+    // 0.92; balanced +1.1 / -2.2), so two synced decks at different rates were off by the difference.
+    const base = Math.round(this.idealPos + (N >> 1) * (Ra / Rs - 1));
     // L: forward STFT → transient decision (HF-weighted magnitude flux vs EMA) → synth
     this.pvSpectrum(0, base);
     let flux = 0; const pm = this.pvPrevMag;
@@ -698,9 +724,16 @@ class Stretch extends AudioWorkletProcessor {
     for (let i = 0; i < frames; i++) {
       // Pending declick-seek: fade out FAST, then reset the playhead at silence and fade
       // back in — a click-free cue/loop jump (no FIFO discontinuity at audible gain).
+      // ★ THE SEAT LANDS WHERE THE CLOCK IS BY THEN (operator, 2026-11-18: "sync has problems with
+      // phasing and alignment"). Deck's clock starts the new position the instant it sends the seek;
+      // the fade-out takes ~6 ms before the reset, and resetting at the bare offset left the audio
+      // that far BEHIND the clock after every playing jump: hot cue, beat jump, the SYNC engage and
+      // re-align seeks. Measured on this worklet: a seek landed 5.85 ms later than a start, every
+      // engine, every rate. The frames spent fading are counted and the seat moves on by them.
       if (this.seekPending >= 0) {
         this.gain += (0 - this.gain) * this.kSeek;
-        if (this.gain < 0.02) { this.reset(this.seekPending); this.playing = true; this.gainTarget = 1; }
+        this.seekFrames++;
+        if (this.gain < 0.02) { this.reset(this.seekPending + (this.seekFrames * this.speed) / this.sr); this.seekFrames = 0; this.playing = true; this.gainTarget = 1; }
       } else {
         this.gain += (this.gainTarget - this.gain) * this.kGain;
       }

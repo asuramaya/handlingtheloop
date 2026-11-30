@@ -1,0 +1,180 @@
+/* ★ ONE CHIP FOR A TRACK'S NUMBERS (MetaChip.tsx; operator, 2026-11-08: "the text and key etc
+   chips need flare and consistency across the interface"). BPM · KEY · TIME in the track rows, the
+   deck header and the queue's Now/Next cards are the same object: tabular digits in a soft pill
+   tinted by --mc. The KEY's --mc is its place on the Camelot wheel (--kh hue, --kl lightness:
+   minor a shade deeper than major), so keys that mix read as neighbouring colours. Loaded last so
+   it wins over the old per-surface colour rules. */
+.mchip {
+  --mc: var(--muted);
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 0.3em;
+  min-width: 2.6em;
+  padding: 0.12em 0.5em;
+  border-radius: 5px;
+  font-size: 0.92em;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  vertical-align: middle;
+  color: color-mix(in srgb, var(--mc) 72%, var(--text));
+  background: color-mix(in srgb, var(--mc) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mc) 24%, transparent);
+}
+.mchip-bpm {
+  --mc: color-mix(in srgb, var(--text) 70%, var(--muted));
+}
+.mchip-key.keyed {
+  --mc: hsl(var(--kh) 85% var(--kl, 64%));
+  color: var(--mc);
+  background: color-mix(in srgb, var(--mc) 15%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mc) 40%, transparent);
+}
+body:not(.no-glow) .mchip-key.keyed {
+  text-shadow: 0 0 6px color-mix(in srgb, var(--mc) 55%, transparent);
+}
+.mchip-time {
+  font-weight: 550;
+  background: color-mix(in srgb, var(--mc) 7%, transparent);
+  box-shadow: none;
+}
+.mchip.empty {
+  opacity: 0.45;
+  background: transparent;
+  box-shadow: none;
+}
+/* The small word after a number ("BPM", the key's name). */
+.mchip-unit {
+  font-size: 0.78em;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  opacity: 0.72;
+}
+
+/* Deck header: the tempo chip carries the deck's accent, as the bare readout did. */
+.lane-bpm.mchip {
+  --mc: var(--accent);
+  color: var(--accent);
+  font-weight: 750;
+}
+.lane-key.mchip {
+  font-size: 11px;
+}
+.lane-key.mchip.gliding {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/* Track rows: the chips sit in fixed-width cells; never let one push past its column. */
+.track-table td.col-bpm .mchip,
+.track-table td.col-key .mchip,
+.track-table td.col-time .mchip {
+  max-width: 100%;
+  font-size: 0.86em;
+}
+/* Queue Now/Next cards: the chip IS the value (dd); its own size, not the dd's big type. */
+.mixq-stat dd .mchip {
+  font-size: 0.85em;
+}
+
+/* ★ THE CELL IS THE CHIP (operator, 2026-11-12: "the glow takes up the entire space of the row box
+   instead of a pill like look"). In the track tables the BPM / KEY / TIME chip fills its cell edge
+   to edge, so a column of keys reads as a band of Camelot colour down the table rather than a
+   stack of pills floating in dark boxes. Absolutely filled rather than sized, so the row's height
+   stays whatever its tallest cell (the cover) makes it and the colour still reaches top and
+   bottom. The other surfaces (deck header, Now/Next cards) keep the pill. */
+.track-table td:is(.col-bpm, .col-key, .col-time) {
+  position: relative;
+}
+.track-table td:is(.col-bpm, .col-key, .col-time) .mchip {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  max-width: none;
+  min-width: 0;
+  padding: 0 12px;
+  border-radius: 0;
+  box-shadow: none;
+  font-size: 0.9em;
+}
+.track-table td.col-key .mchip-key.keyed {
+  background: color-mix(in srgb, var(--mc) 16%, transparent);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--mc) 70%, transparent);
+}
+.track-table td.col-bpm .mchip {
+  background: color-mix(in srgb, var(--mc) 7%, transparent);
+}
+.track-table td.col-time .mchip {
+  background: transparent;
+}
+.track-table td:is(.col-bpm, .col-key, .col-time) .mchip.empty {
+  background: transparent;
+  box-shadow: none;
+}
+
+/* ★ CENTRED, AND CENTRED FOR REAL (operator, 2026-11-14: "the colored and accented rows and pills
+   need work so they are centered at least consistent because the kerning throws it off").
+   Right-aligned numbers of different widths ("89", "103", "12A") never line up into a column, and
+   letter-spaced uppercase labels carry their spacing AFTER the last letter too, so "BPM" sat a
+   hair left of the number under it. The BPM / KEY / TIME columns are centred, head and cells, and
+   every letter-spaced label gets the same amount back on its left so its ink is what centres. */
+.track-table :is(th, td):is(.col-bpm, .col-key, .col-time) {
+  text-align: center;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+.track-table th:is(.col-bpm, .col-key, .col-time) {
+  padding-left: calc(4px + 0.08em);
+}
+.track-table td:is(.col-bpm, .col-key, .col-time) .mchip {
+  justify-content: center;
+  padding: 0 6px;
+}
+/* The key's colour edge is drawn INSIDE the cell, so it does not push the label off centre. */
+.track-table td.col-key .mchip-key.keyed {
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--mc) 70%, transparent);
+}
+
+/* Now / Next cards: every number pill one width, so 89, 103 and 9A sit as equal tiles under their
+   labels, and the labels' trailing letter-space is given back on the left. */
+.mixq-stat dd .mchip {
+  min-width: 3.4em;
+  justify-content: center;
+  letter-spacing: 0;
+}
+.mixq-stat dt {
+  padding-left: 0.12em;
+}
+.mchip {
+  text-align: center;
+}
+
+/* The header tempo while the outer jog ring bends the deck (DeckLane LaneBpm): the sounding BPM, ringed
+   like the key chip's glide so a moving number reads as a bend, not a fader move. */
+.lane-bpm.mchip.gliding {
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: color-mix(in srgb, var(--accent) 70%, #fff);
+}
+
+/* ★ TEMPO AND KEY ARE ONE SIZE (operator, 2026-11-17: "key and tempo indicator pills are off size, tempo is
+   larger while key is smaller and it is noticeable"). The deck header gave BPM 13 px text in a 7.6em
+   pill and KEY 12 px (11 px from chips.css) in a 7.4em one, and em widths at different sizes made the
+   key both narrower and smaller-lettered. Both read at the tempo's size and width now; the narrow
+   header (the container rule below 700 px) keeps them equal at its own size. */
+.lane-read .lane-bpm.mchip,
+.lane-read .lane-key.mchip {
+  font-size: 13px;
+  min-width: 7.6em;
+  justify-content: center;
+}
+@container lane (max-width: 700px) {
+  .lane-read .lane-bpm.mchip,
+  .lane-read .lane-key.mchip {
+    min-width: 4.2em; /* "128.0" and "11B" in one width */
+    font-size: 12px;
+  }
+}

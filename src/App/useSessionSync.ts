@@ -8,23 +8,52 @@ import type { StemAckState } from "../htl/room/protocol";
 // (assigned by the far-below mixer) and passed in. The type-only `../App` import is erased at build
 // (no runtime cycle). See htl-refactor-monoliths.
 import { useCallback, useEffect, useRef } from "react";
-import { padSlots } from "./deckApply";
+import { fxDiffers, reconcileDeck } from "./deckApply";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { applyBoardAction } from "@htl/board/boardActions";
 import { isMobileDevice, type Deck, type TrackMeta, type DeckSnapshot, type SessionSnapshot, type MixQueue } from "@htl";
+import type { PadsSnapshot } from "@htl/state/session";
+import { decideOwnLoad, drainAudible, fieldHeld, queueAudible, snapshotOrder, type OwnLoad, type PendingAudible, type SnapField, type TouchMap } from "@htl/room/snapshotRepair";
 import type { DeckId } from "@htl/audio";
 import type { Intent, TickDecks } from "@htl/room";
-import { decideFollowTick, decideSnapshotDeck, decideStemConverge, decideTickResync, shouldStartOnDecode } from "@htl/room/sessionFollow";
-import { applyIntent as applyIntentTo, type IntentEngine } from "@htl/room/applyIntent";
+import {
+  decideFollowTick,
+  decideLoopHeal,
+  decideTimedFollow,
+  decideSnapshotDeck,
+  decideStemConverge,
+  decideTickResync,
+  followTrimFor,
+  foldIntoLoop,
+  holdsForeignTrack,
+  inFlightAgeMs,
+  inLocalTransportGrace,
+  isAudibleDeckIntent,
+  loopDelta,
+  sameActiveLoop,
+  shouldStartOnDecode,
+  smoothFollowErr,
+  timedFollowError,
+  timedTickAge,
+  type FollowErrState,
+} from "@htl/room/sessionFollow";
+import { checkScrub, scrubBegin, scrubEnd, scrubMove, scrubTailDone, SCRUB_TAIL_MS, type ScrubFlag } from "@htl/room/scrubGuard";
+import { sinceLocalLoopMs, sinceLocalTransportMs, withRemoteLoopApply } from "@htl/room/localGestures";
+import { applyIntent as applyIntentTo, type ApplyOpts, type IntentEngine } from "@htl/room/applyIntent";
+import { PendingDeckState, deckStateKey, pendingTarget } from "@htl/room/pendingDeckState";
 import type { Settings } from "@htl/state";
 import { applyDeckFxSnapshot } from "./deckFxSnapshot";
 import { STEM_KEYS } from "./useStemPipeline";
 import { useSpine } from "./spine";
 import { event } from "@htl/debug/trace";
+import { PRESS_BOARD_ID, pressLight } from "../components/hwPress";
 import type { StemStatus } from "../App";
 import { applyQueueIntent, type QueueTarget } from "../htl/room/queueIntent";
 
 export interface SessionSyncDeps {
+  /** Every LIVE intent from the room, before it is applied: the listener's follow-the-host view
+   *  reads the host's attention from it (App/listenerFocus.ts). */
+  remoteIntentRef?: { current: ((i: Intent) => void) | null };
   setStatusFor: (id: DeckId, st: StemStatus | null) => void;
   // Fill in a deck's name/artist/bpm/duration from the authoritative snapshot when ours are blank.
   // A deck can arrive on a track with no name at all (the tick-resync loads from a videoId), and
@@ -49,8 +78,8 @@ export interface SessionSyncDeps {
   followSeekAt: MutableRefObject<Record<DeckId, number>>;
   resyncAt: MutableRefObject<Record<DeckId, number | null>>; // last divergence-reload attempt per deck; null = never
   resyncTries: MutableRefObject<Record<DeckId, number>>; //    consecutive attempts since this deck last landed
-  loadingSince: MutableRefObject<Record<DeckId, number>>; //   when the current in-flight claim was made
-  scrubbing: MutableRefObject<Record<DeckId, boolean>>;
+  loadingSince: MutableRefObject<Record<DeckId, number>>; //   the in-flight load's last sign of life (claim, chunk, decode, analysis)
+  scrubbing: MutableRefObject<Record<DeckId, ScrubFlag>>; // see htl/room/scrubGuard (watchdog + cancel-safe tail)
   stemTouch: MutableRefObject<Record<DeckId, Record<string, number>>>;
   snapFollowRef: MutableRefObject<boolean>;
   followRef: MutableRefObject<boolean>;
@@ -67,12 +96,23 @@ export interface SessionSyncDeps {
   mixQueueRef: MutableRefObject<MixQueue | null>;
   autoIsRemoteRef: MutableRefObject<boolean>;
   samplerApplyRef: MutableRefObject<((intent: Extract<Intent, { kind: "sample" }>) => void) | null>;
+  // ★ The snapshot-repair bridges (operator, 2026-11-11: session sync audit). OPTIONAL so this hook
+  // still builds against an App that has not wired them; without them the repair runs with no
+  // touch grace, no own-load exemption and no pad sync.
+  /** When THIS device last changed each snapshot field (stamped by App's emit). */
+  localTouch?: MutableRefObject<TouchMap>;
+  /** A track this device shared (loadAndShare) that the anchor has not landed yet. */
+  ownLoad?: MutableRefObject<Record<DeckId, OwnLoad | null>>;
+  /** A recorded set replays its snapshots out of order (seek back) — ordering does not apply. */
+  replayActiveRef?: MutableRefObject<boolean>;
+  /** The sampler's pad-board bridge (assigned once useSampler exists). */
+  samplerPadsRef?: MutableRefObject<{ apply: (p: PadsSnapshot | null) => void } | null>;
 }
 
 export interface SessionSync {
   runRoomLoad: (id: DeckId, videoId: string, track: TrackMeta, restore?: DeckSnapshot) => void;
   applyRoomSnapshot: (snapshot: unknown) => void;
-  onRoomIntent: (intent: Intent) => void;
+  onRoomIntent: (intent: Intent, at?: number) => void;
   onRoomTick: (decks: TickDecks) => void;
 }
 
@@ -85,7 +125,6 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
     loaded,
     setCrossfade,
     setSettings,
-    applyDeckStems,
     latest,
     stemViewWaitTimers,
     roomLoadTarget,
@@ -111,22 +150,41 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
     mixQueueRef,
     autoIsRemoteRef,
     samplerApplyRef,
+    localTouch,
+    ownLoad,
+    replayActiveRef,
+    samplerPadsRef,
+    remoteIntentRef,
   } = deps;
+
+  // May a snapshot overwrite `field` on deck `id` now? (our own recent edit / own shared load → no)
+  const heldFor = (id: DeckId, snapVid: string | null) => {
+    const now = performance.now();
+    const touch = localTouch?.current[id] ?? {};
+    const own = ownLoad?.current[id] ?? null;
+    return (f: SnapField) => fieldHeld({ touchedAt: touch[f], now, own, snapVid });
+  };
 
   // A received snapshot mirrors the master's set: (re)load decks whose track
   // changed (with all controls), and for an already-loaded deck mirror the master's
   // loop / cue / hot-cue STATE (absolute positions, so exact regardless of our own
   // playhead). Crossfade + zoom always track; faders + playhead arrive via intents
   // + ticks, so we don't reset them here.
-  // Mirror a deck's full state from a snapshot — the INITIAL alignment for a pure follower.
-  // Deduped per videoId by the caller, so it runs once per (re)load, NOT on every republished
-  // snapshot. Adopts CONTINUOUS controls too (tempo / pitch / levels / EQ / filter): a guest
+  // Mirror a deck's full state from a snapshot — the initial alignment AND, since the audit of
+  // 2026-11-11, the repair on every newer (rev-ordered) snapshot; an older anchor's unversioned
+  // snapshot still reconciles once per videoId. Adopts CONTINUOUS controls too (tempo / pitch / levels / EQ / filter): a guest
   // must never keep a stale local tempo (e.g. +8%) that desyncs its own playback from the host
   // on join. Safe because applyRoomSnapshot only runs for non-driving followers, which have no
   // live drag of their own to fight; ongoing host changes still cross as intents. Playhead is
   // left to ticks/transport (no seek here — that would skip).
   // Per-deck token for the FX restore deferred until the worklets exist (see reconcileDeckState).
   const fxApplySeq = useRef<Partial<Record<DeckId, number>>>({});
+  // The stamp of the newest snapshot applied (see snapshotOrder); meaningful only while
+  // lastSnapshotRef holds one.
+  const lastApplied = useRef<{ rev: number; by: string } | null>(null);
+  // ANCHOR: audible intents addressed to a track still decoding here (see queueAudible).
+  const pendingAudible = useRef<Record<DeckId, PendingAudible[]>>({ A: [], B: [] });
+  const applyIntentRef = useRef<(intent: Intent) => void>(() => {}); // set once applyIntent exists (below)
   const reconcileDeckState = useCallback(
     (id: DeckId, d: DeckSnapshot) => {
       const deck = engine.deck(id);
@@ -135,38 +193,15 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
       // nameless — the tick-resync loads from a bare videoId — stayed nameless for the whole
       // session while its duration, BPM and key were all correct (thread 47468bb9).
       nameDeckFromSnapshot(id, d);
-      deck.setTempo(d.tempo);
-      deck.setTrim(d.trim);
-      deck.setLevel(d.level);
-      deck.setEqLow(d.eqLow);
-      deck.setEqMid(d.eqMid);
-      deck.setEqHigh(d.eqHigh);
-      if (d.eqLowFreq != null) deck.setEqLowFreq(d.eqLowFreq);
-      if (d.eqMidFreq != null) deck.setEqMidFreq(d.eqMidFreq);
-      if (d.eqHighFreq != null) deck.setEqHighFreq(d.eqHighFreq);
-      if (d.eqMidQ != null) deck.setEqMidQ(d.eqMidQ);
-      if (d.eqLowShape != null) deck.setEqLowShape(d.eqLowShape);
-      if (d.eqMidShape != null) deck.setEqMidShape(d.eqMidShape);
-      if (d.eqHighShape != null) deck.setEqHighShape(d.eqHighShape);
-      if (d.eqLowQ != null) deck.setEqLowQ(d.eqLowQ);
-      if (d.eqHighQ != null) deck.setEqHighQ(d.eqHighQ);
-      deck.setFilter(d.filter ?? 0);
-      if (d.eqHpFreq != null) deck.setEqHpFreq(d.eqHpFreq);
-      if (d.eqHpQ != null) deck.setEqHpQ(d.eqHpQ);
-      if (d.eqLpFreq != null) deck.setEqLpFreq(d.eqLpFreq);
-      if (d.eqLpQ != null) deck.setEqLpQ(d.eqLpQ);
-      if (d.eqMix != null) deck.setEqMix(d.eqMix);
-      if (d.eqOut != null) deck.setEqOut(d.eqOut);
-      deck.setEqBypass(!!d.eqBypass);
-      deck.setPitch(d.pitchSemis ?? 0);
-      // Discrete state — absolute, so exact regardless of our own playhead.
-      deck.cuePoint = d.cuePoint;
-      const slots = deck.hotCues.length;
-      deck.hotCues = padSlots([...d.hotCues], slots);
-      deck.hotLoops = padSlots((d.hotLoops ?? []).map((l) => (l ? { ...l } : null)), slots);
-      deck.loop = d.loop ? { ...d.loop } : null;
-      deck.loopInPoint = d.loopInPoint;
-      applyDeckStems(deck, d);
+      // ★ FIELD BY FIELD, ONLY WHERE IT DIFFERS, NEVER OVER OUR OWN EDIT (operator, 2026-11-11:
+      // session sync audit). This now runs on every NEWER snapshot, not once per videoId, so it is
+      // the repair for any intent lost in a blip and for the auto-DJ's direct deck moves; see
+      // reconcileDeck in App/deckApply.ts for the two rules that make that safe over a live deck.
+      const held = heldFor(id, d.videoId);
+      // Held: the snapshot carries the SYNC/KEY roles AND every deck's tempo/pitch, so a tempo or pitch
+      // written here is the lock's own answer and must not release it (roles slice, audit 2026-11-11).
+      const wrote = engine.withRolesHeld(() => reconcileDeck(deck, d, held));
+      if (wrote.length) event("room.repair", { deck: id, fields: wrote.join(",") });
       // #3 self-heal: the snapshot may have lit this deck's stem cells (markRemoteStems)
       // without the host's 4-lane envelopes yet present. stemControlsReady already gates
       // the cells so they can't drive nothing, but don't leave them silently waiting —
@@ -181,8 +216,6 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
           setStatusFor(id, { phase: "downloading", detail: "Waiting for the host's stems…" });
         }, 7000);
       }
-      if (deck.keylock !== d.keylock) deck.setKeylock(d.keylock);
-      if (deck.quantizing !== d.quantize) deck.setQuantize(d.quantize);
       // The FX RACK (Delay/Reverb/Saturator…) — reconcile it too, so a track loaded via a `load`
       // intent (no restore snapshot) gets its backing effects. Without this the ECHO/VERB/SAT
       // throws fire into an empty rack (silent) on replay AND for a guest who loaded by intent.
@@ -194,6 +227,9 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
       // repair — two warnings and a repair line per boot, and effects that were briefly not there.
       // Wait for the modules when they are not in yet; a per-deck token makes sure a NEWER snapshot
       // applied meanwhile is never overwritten by this older, delayed one.
+      // Idempotent like the rest: an equal rack is not touched at all, and our own FX edit inside the
+      // touch grace is not overwritten.
+      if (held("fx") || !fxDiffers(deck, d)) return;
       const tok = (fxApplySeq.current[id] = (fxApplySeq.current[id] ?? 0) + 1);
       if (engine.fxWorkletsReady) applyDeckFxSnapshot(deck, d);
       else
@@ -213,7 +249,14 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
   // so the next snapshot or intent can retry — otherwise the deck stays stuck on the old
   // track and the session silently drifts out of sync.
   const runRoomLoad = useCallback(
-    (id: DeckId, videoId: string, track: TrackMeta, restore?: DeckSnapshot) => {
+    (id: DeckId, videoId: string, track: TrackMeta, snapRestore?: DeckSnapshot) => {
+      // ★ THE SNAPSHOT'S TRANSPORT IS NOT RESTORED HERE. Its position is as old as the snapshot plus
+      // the whole download and decode, and restoring it (applyDeckControls seeks it and plays) made a
+      // guest joining mid-song PLAY seconds of the wrong part and then jump when the first tick
+      // arrived (measured: started 2.03 s behind, seeked 84 ms later). The deck lands paused at
+      // the snapshot's position; the tick follower starts it at the host's live position, and the
+      // post-decode fallback below still starts it when nothing is ticking.
+      const restore = snapRestore ? { ...snapRestore, playing: false } : undefined;
       roomLoadTarget.current[id] = videoId;
       reconciledTarget.current[id] = null; // re-arm the post-decode discrete-state reconcile
       // Muted passenger → don't build an audio graph (iOS OOM, bug #2). Stash the target;
@@ -223,6 +266,10 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
         return;
       }
       pendingRoomLoad.current[id] = null;
+      // ★ A sign of life for THIS load from the moment it is targeted (operator, 2026-11-11: session
+      // sync audit): until loadTrackToDeck claims, the clock otherwise still held an older load's
+      // stamp and the tick resync could read a brand-new load as stuck. See inFlightAgeMs.
+      loadingSince.current[id] = performance.now();
       void loadTrackToDeck(id, track, restore)
         .catch(() => {})
         .finally(() => {
@@ -252,16 +299,47 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
         event("room.snapshot", { applied: false, why: snap ? "no decks" : "empty" });
         return;
       }
-      lastSnapshotRef.current = snap; // keep for the post-decode reconcile (effect below)
-      setCrossfade(snap.crossfade);
-      engine.setCrossfade(snap.crossfade);
-      if (snap.tempoRange != null) setSettings((s) => (s.tempoRange === snap.tempoRange ? s : { ...s, tempoRange: snap.tempoRange! }));
-      // Mirror the SYNC/KEY button state (display only — tempo/pitch arrive as intents).
-      if (snap.syncSlave !== undefined) engine.mirrorSyncDisplay(snap.syncSlave);
-      if (snap.keySlave !== undefined) engine.mirrorKeyDisplay(snap.keySlave);
+      // ★ NEVER AN OLDER BOARD OVER A NEWER ONE (operator, 2026-11-11: session sync audit). A
+      // reconnect's request-state answers with the room's LAST STORED snapshot, and a cold room's is
+      // the persisted copy from up to 10 s before; both used to re-apply crossfade, tempo range and
+      // the SYNC/KEY display unconditionally. The anchor's rev orders them; a recorded set replays
+      // out of order on purpose and is exempt. (lastSnapshotRef is cleared on leave, which also
+      // forgets the ordering — a new session starts fresh.)
+      const prevStamp = lastSnapshotRef.current ? lastApplied.current : null;
+      const order = replayActiveRef?.current ? "unversioned" : snapshotOrder(snap, prevStamp);
+      if (order === "stale") {
+        event("room.snapshot", { applied: false, why: "stale", rev: snap.rev ?? null, lastRev: prevStamp?.rev ?? null });
+        return;
+      }
+      if (order === "newer") lastApplied.current = { rev: snap.rev!, by: snap.by! };
+      lastSnapshotRef.current = snap; // keep for the post-decode reconcile (effect below) — always the newest
+      // "same" = the very board we already applied (a catch-up echo): only first-time per-deck work.
+      if (order !== "same") {
+        const bt = localTouch?.current.board ?? {};
+        const now = performance.now();
+        const heldB = (f: SnapField) => fieldHeld({ touchedAt: bt[f], now, own: null, snapVid: null });
+        if (!heldB("crossfade")) {
+          setCrossfade(snap.crossfade);
+          engine.setCrossfade(snap.crossfade);
+        }
+        if (snap.tempoRange != null && !heldB("tempoRange")) setSettings((s) => (s.tempoRange === snap.tempoRange ? s : { ...s, tempoRange: snap.tempoRange! }));
+        // ★ The SYNC/KEY roles, taken for REAL (was display-only, which inverted this device's next
+        // press; operator, 2026-11-11: session sync audit). Tempo/pitch land held (reconcileDeck).
+        if (snap.syncSlave !== undefined) engine.applySyncRole(snap.syncSlave);
+        if (snap.keySlave !== undefined) engine.applyKeyRole(snap.keySlave);
+        // The sampler pads (a joiner never got the ones assigned before it arrived).
+        if (snap.pads && !replayActiveRef?.current && !heldB("pads")) samplerPadsRef?.current?.apply(snap.pads);
+      }
       (["A", "B"] as DeckId[]).forEach((id) => {
         const d = snap.decks[id];
         if (!d) return;
+        // ★ OUR OWN SHARED TRACK IS NOT A DIVERGENCE. Until the anchor lands the track this device
+        // shared, its board still names the old one; reading that as "load the old track" reverted
+        // our own pick (see decideOwnLoad). Hold this deck until the anchor catches up.
+        if (decideOwnLoad({ own: ownLoad?.current[id] ?? null, tickVid: d.videoId, loadedId: latest.current.loaded[id], now: performance.now() }) === "hold") {
+          event("room.snapshot", { deck: id, action: "own-load-hold", snapVid: d.videoId ?? null });
+          return;
+        }
         // Load-once / reconcile-once / skip — the pure dedupe decision (see sessionFollow).
         const action = decideSnapshotDeck({
           snapVideoId: d.videoId,
@@ -269,8 +347,9 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
           roomLoadTarget: roomLoadTarget.current[id],
           loadingVid: loadingVid.current[id],
           reconciledTarget: reconciledTarget.current[id],
+          repair: order === "newer",
         });
-        event("room.snapshot", { deck: id, action, snapVid: d.videoId ?? null, loadedVid: latest.current.loaded[id] || null });
+        event("room.snapshot", { deck: id, action, snapVid: d.videoId ?? null, loadedVid: latest.current.loaded[id] || null, rev: snap.rev ?? null });
         if (action === "load" && d.videoId) {
           // New track for this deck → load it ONCE (self-healing dedupe). Both decks load
           // concurrently so neither waits on the other; each is guarded so a failed decode
@@ -290,9 +369,8 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
           };
           runRoomLoad(id, d.videoId, track, d);
         } else if (action === "reconcile") {
-          // Reconcile a loaded track's discrete state ONCE (deduped per videoId) — so a
-          // republished snapshot can't stomp a non-anchor controller's live cue/loop/stem
-          // edits; ongoing changes cross as intents.
+          // Reconcile a loaded track's state: once per videoId for an unversioned snapshot, and again
+          // on every newer one (the repair). Our own live edits are protected by the touch grace.
           reconcileDeckState(id, d);
           reconciledTarget.current[id] = d.videoId;
         }
@@ -326,26 +404,56 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
         // the audible skip on join. Only start from the snapshot when no tick is driving.
         const deck = engine.deck(id);
         if (shouldStartOnDecode({ snapPlaying: d.playing, deckPlaying: deck.playing, sinceLastTickMs: performance.now() - (lastTickAt.current[id] ?? 0) })) {
+          event("room.follow", { deck: id, kind: "decode-start", pos: +d.position.toFixed(2) });
           engine.resume();
-          deck.seek(d.position);
-          deck.play();
+          deck.seek(d.position, { exact: true }); // follow-driven: no SYNC phase snap (Deck.play)
+          deck.play({ exact: true });
           followSeekAt.current[id] = performance.now();
         }
         any = true;
       }
     });
-    if (any) refresh();
+    if (any) {
+      refresh();
+      // ★ AND ASK FOR THE BOARD AS IT IS NOW (operator, 2026-11-11: session sync audit). Intents
+      // that arrived during the decode were applied to the OLD buffer and then wiped by setBuffer's
+      // loops.reset(); the snapshot used above is the newest we hold, but one may be in flight.
+      // A newer answer repairs the deck; the same one is ignored (snapshotOrder "same").
+      roomRef.current?.requestState();
+    }
   }, [engine, loaded, reconcileDeckState, refresh]);
+
+  // ANCHOR: the incoming track landed → apply the audible intents that were waiting for it.
+  useEffect(() => {
+    const now = performance.now();
+    let any = false;
+    (["A", "B"] as DeckId[]).forEach((id) => {
+      if (!pendingAudible.current[id].length) return;
+      const { apply, keep } = drainAudible(pendingAudible.current[id], loaded[id], now);
+      pendingAudible.current[id] = keep;
+      for (const intent of apply) {
+        event("room.intent", { deck: id, kind: intent.kind, action: "action" in intent ? intent.action : null, applied: true, queued: true });
+        applyIntentRef.current(intent);
+        any = true;
+      }
+    });
+    if (any) refresh();
+  }, [loaded, refresh]);
 
   // Apply ONE control intent to the local engine — used for both inbound remote intents and our
   // own actions. Pure local effect, no network. The SWITCH lives in src/htl/room/applyIntent.ts
   // so a test can drive it: while it sat inline here, "does this gesture reach the other device
   // intact?" was a question the suite could not ask. This is the wiring, that is the behaviour.
   const applyIntent = useCallback(
-    (intent: Intent) => {
+    (intent: Intent, opts?: ApplyOpts) => {
       applyIntentTo(intent, engine as unknown as IntentEngine, {
         automix: (action) => autoMixerControlRef.current(action),
         board: (deckId, id, phase, arg) => {
+          // A button press on another screen: light our twin of it (hwPress.ts). Changes nothing.
+          if (id === PRESS_BOARD_ID) {
+            if (typeof arg === "string") pressLight(deckId, arg, phase !== "up");
+            return;
+          }
           applyBoardAction(engine.deck(deckId), id, phase, arg);
         },
         // The authority rule and the four actions live in htl/room/queueIntent.ts — pure, so the
@@ -366,21 +474,44 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
         },
         // The 250 ms tail lives here, with the ref it guards: tick-follow must stay suppressed
         // just past the end of a remote scrub or the next tick yanks the platter back.
+        // ★ Cancel-safe + watchdogged (operator, 2026-11-11: session sync audit): a tail only clears
+        // the scrub it ended, and a scrub whose end is lost expires in onRoomTick. See scrubGuard.
         scrub: (deckId, active) => {
-          if (active) scrubbing.current[deckId] = true;
-          else setTimeout(() => (scrubbing.current[deckId] = false), 250);
+          const f = scrubbing.current[deckId];
+          if (active) scrubBegin(f, performance.now(), false);
+          else {
+            const token = scrubEnd(f);
+            setTimeout(() => scrubTailDone(f, token), SCRUB_TAIL_MS);
+          }
         },
         ensureGuestStems: (deckId) => ensureGuestStemsRef.current(deckId),
         refresh,
-      });
+      }, opts);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [engine, runRoomLoad, refresh],
   );
+  applyIntentRef.current = applyIntent;
 
+  // The videoId the anchor last stamped on each deck's tick (null: none yet / an older anchor).
+  const tickVid = useRef<Record<DeckId, string | null>>({ A: null, B: null });
+  // Loop / cue / hot-cue results held for a track still loading (pendingDeckState.ts).
+  const pendingDeckState = useRef(new PendingDeckState());
+  // ...and applied once that track is on the deck, after the post-decode snapshot reconcile above
+  // (effects run in order), so the newer intents win over the older snapshot.
+  useEffect(() => {
+    let any = false;
+    (["A", "B"] as DeckId[]).forEach((id) => {
+      for (const i of pendingDeckState.current.take(id, loaded[id])) {
+        applyIntent(i, { exact: snapFollowRef.current });
+        any = true;
+      }
+    });
+    if (any) refresh();
+  }, [loaded, applyIntent, refresh]);
   // Inbound control intent from a co-DJ → apply locally + repaint. Never re-emit.
   const onRoomIntent = useCallback(
-    (intent: Intent) => {
+    (intent: Intent, at?: number) => {
       if (!followRef.current) return; // not following → ignore the controller's intents
       // A remote asked the audio host to make stems for a deck — handled specially (the
       // host separates + streams the view back); it's not a local control to apply.
@@ -394,10 +525,49 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
         stemAckRef?.current(intent.deck, intent.state, intent.reason, intent.pct);
         return;
       }
-      applyIntent(intent);
+      // ★ Loop / cue / hot-cue RESULTS for a track this deck does not hold yet are kept for that track
+      // and applied when it lands (pendingDeckState.ts); applied now they would land on the old buffer
+      // and be wiped by the new one's reset (operator, 2026-11-11: session sync audit).
+      if ("deck" in intent && deckStateKey(intent)) {
+        const d = intent.deck;
+        const target = pendingTarget({ loadedId: latest.current.loaded[d], tickVid: tickVid.current[d], roomLoadTarget: roomLoadTarget.current[d] });
+        if (target && pendingDeckState.current.stash(target, intent)) {
+          event("room.intent", { deck: d, kind: intent.kind, applied: false, pendingFor: target });
+          return;
+        }
+      }
+      if ("deck" in intent && isAudibleDeckIntent(intent.kind, "action" in intent ? String(intent.action) : undefined)) {
+        const d = intent.deck;
+        const foreign = holdsForeignTrack({ loadedId: latest.current.loaded[d], tickVid: tickVid.current[d], roomLoadTarget: roomLoadTarget.current[d] });
+        event("room.intent", { deck: d, kind: intent.kind, action: "action" in intent ? intent.action : null, applied: !foreign });
+        // The host's play/seek/hot-cue on a deck still holding another track would sound THAT track;
+        // the tick follower starts the session's track at the live position once it lands.
+        if (foreign) {
+          // ★ BUT THE ANCHOR HAS NO TICK TO FOLLOW (operator, 2026-11-11: session sync audit): a
+          // guest's play / seek / hot-cue press for the track the anchor is still decoding was
+          // dropped here in silence. Queue it for that track; the drain effect applies it on landing.
+          const target = roomLoadTarget.current[d];
+          if (!snapFollowRef.current && target && target !== latest.current.loaded[d]) {
+            pendingAudible.current[d] = queueAudible(pendingAudible.current[d], intent, target, performance.now());
+            event("room.intent", { deck: d, kind: intent.kind, queued: true, vid: target });
+          }
+          return;
+        }
+      }
+      // A peer's jog move is proof its scrub is alive (the watchdog's clock), and starts one whose
+      // start was lost.
+      if (intent.kind === "jog" && intent.phase === "move") scrubMove(scrubbing.current[intent.deck], performance.now(), false);
+      // How long ago the sender did it (room clock), so a landed position is carried across the
+      // transit (applyIntent.carried). Bounded: an outbox flush after a reconnect is old news, and the
+      // tick corrects anything this does not.
+      const sNow = roomRef.current?.serverNow() ?? null;
+      const lateS = at != null && sNow != null ? (sNow - at) / 1000 : 0;
+      remoteIntentRef?.current?.(intent);
+      // A follower lands exactly where the sender did (ApplyOpts.exact); the anchor aligns a guest's press.
+      applyIntent(intent, { late: lateS > 0 && lateS < 1.5 ? lateS : 0, exact: snapFollowRef.current });
       refresh();
     },
-    [applyIntent, refresh],
+    [applyIntent, refresh, remoteIntentRef],
   );
 
   // Inbound master playhead tick (we're a co-DJ): mirror play state + correct drift. A
@@ -407,11 +577,16 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
   // tight threshold would seek every tick (the "skipping / drops" bug). So only correct a
   // LARGE desync while playing; align tightly only when paused (silent → no skip) and do a
   // clean catch-up seek on a play/pause flip.
+  const followErr = useRef<Record<DeckId, FollowErrState | null>>({ A: null, B: null }); // smoothed timed-follow error
   const onRoomTick = useCallback(
     (decks: TickDecks) => {
       if (!followRef.current) return; // not following → our playhead is our own
       let flipped = false;
       const now = performance.now();
+      // ★ THE TRIM IS A PER-TICK OUTPUT (operator, 2026-11-11: session sync audit): only the timed
+      // trim path sets one; every other path through this tick (untimed, hold, diverged, scrub, a
+      // deck missing from the tick) leaves 0, applied after the loop. See sessionFollow.followTrimFor.
+      const trimOut: Partial<Record<DeckId, number>> = {};
       (["A", "B"] as DeckId[]).forEach((id) => {
         const t = decks[id];
         const deck = engine.deck(id);
@@ -423,18 +598,44 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
         // anchor's track (throttled; force-load defeats a stuck load-guard). Also pulls a fresh
         // snapshot so the new track's cue/loop/fx land. See sessionFollow.decideTickResync.
         const vid = t.vid;
+        tickVid.current[id] = vid ?? null;
+        // ★ OUR OWN SHARED LOAD FIRST (operator, 2026-11-11: session sync audit) — a separate early
+        // clause, so decideTickResync's own rules are untouched. See decideOwnLoad.
+        if (ownLoad) {
+          const own = ownLoad.current[id];
+          const ownDec = decideOwnLoad({ own, tickVid: vid, loadedId: latest.current.loaded[id], now });
+          if (ownDec === "confirm" && own) {
+            own.confirmedAt = now;
+            event("room.resync", { deck: id, action: "own-load-confirmed", vid: own.vid });
+          } else if (ownDec === "expire") {
+            ownLoad.current[id] = null;
+            event("room.resync", { deck: id, action: "own-load-expired", vid: own?.vid ?? null });
+          } else if (ownDec === "hold") return; // our pick, not yet the anchor's → don't drive, don't reload
+        }
         const loadingThis = vid != null && (roomLoadTarget.current[id] === vid || loadingVid.current[id] === vid);
         const lastResync = resyncAt.current[id];
         const resync = decideTickResync({
           tickVid: vid,
           loadedId: latest.current.loaded[id],
           // The age of the load itself, not of the last resync — "is THIS load stuck?" is a question
-          // only the load can answer (ruling ab419a94).
-          inFlightForMs: loadingThis ? now - (loadingSince.current[id] || now) : null,
+          // only the load can answer (ruling ab419a94). A load PARKED for a muted passenger is not in
+          // flight at all (inFlightAgeMs: the 4 Hz resync storm).
+          inFlightForMs: inFlightAgeMs({ loadingThis, deferred: vid != null && pendingRoomLoad.current[id]?.videoId === vid, now, since: loadingSince.current[id] }),
           sinceResyncMs: lastResync == null ? null : now - lastResync,
           attempts: resyncTries.current[id],
+          roomLoadTarget: roomLoadTarget.current[id],
         });
         if (resync === "drive") resyncTries.current[id] = 0; // landed on the anchor's track → backoff resets
+        else followErr.current[id] = null; // not driving → the next drive starts its smoothing over
+        if (resync === "empty") {
+          // The anchor's deck is EMPTY: nothing of ours should sound on it, and nothing drives it.
+          if (deck.playing) {
+            event("room.follow", { deck: id, kind: "silence-empty", loadedVid: latest.current.loaded[id] || null });
+            deck.pause();
+            flipped = true;
+          }
+          return;
+        }
         if (resync !== "drive") {
           if (resync === "load" || resync === "force-load") {
             resyncAt.current[id] = now;
@@ -469,42 +670,153 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
             });
             roomRef.current?.requestState(); // pull the authoritative snapshot for the new track's discrete state
           }
+          // …and never let it SOUND either: a track the session is not playing (see holdsForeignTrack).
+          if (deck.playing && holdsForeignTrack({ loadedId: latest.current.loaded[id], tickVid: vid, roomLoadTarget: roomLoadTarget.current[id] })) {
+            event("room.follow", { deck: id, kind: "silence-foreign", loadedVid: latest.current.loaded[id] || null, vid: vid ?? null });
+            deck.pause();
+            flipped = true;
+          }
           return; // diverged → never drive this deck
         }
-        if (!deck.buffer || scrubbing.current[id]) return; // don't fight a local scrub
+        // ★ "Can this deck play?", not "does it still hold the float32 mix". A phone RELEASES the mix
+        // once its stems are in the worklet (releaseMixBuffer), and `!deck.buffer` then switched off
+        // every follow tick for the rest of the track: a stemmed guest stopped starting, stopping and
+        // catching up with the host the moment its stems landed.
+        // The scrub flag expires when its end never came (scrubGuard watchdog); a peer's scrub that
+        // expired also leaves our platter gripped, so let it go.
+        const scrub = checkScrub(scrubbing.current[id], now, deck.grabbing);
+        if (scrub === "expired") {
+          event("room.follow", { deck: id, kind: "scrub-expired" });
+          if (deck.grabbing) deck.scrubEnd();
+        }
+        if (!deck.hasLocalPcm || scrub === "active") {
+          followErr.current[id] = null;
+          return; // still loading, or don't fight a scrub
+        }
+        // ★ LOOP SELF-HEAL from the tick (decideLoopHeal): adopt the host's active loop region when
+        // ours differs, leave a loop the host has left — never within a moment of our own loop gesture.
+        // A REMOTE application: withRemoteLoopApply keeps any loop-edit broadcast hook silent.
+        const heal = decideLoopHeal({ tickLoop: t.loop, local: deck.loopRegion(), sinceLocalLoopMs: sinceLocalLoopMs(id, now) });
+        if (heal.kind !== "none") {
+          event("room.follow", { deck: id, kind: "loop-heal", action: heal.kind });
+          withRemoteLoopApply(() => (heal.kind === "apply" ? deck.applyLoopRegion(heal.s, heal.e, true) : deck.exitLoop()));
+          followErr.current[id] = null;
+          flipped = true;
+        }
+        const tickLoop = t.loop ?? null;
+        const deckInLoop = sameActiveLoop(tickLoop, deck.loopRegion());
+        // Our own play / pause / seek a moment ago: the anchor's tick may predate it, so no
+        // start / stop / seek this tick (sessionFollow.inLocalTransportGrace).
+        const graceHeld = inLocalTransportGrace(sinceLocalTransportMs(id, now), roomRef.current?.clockRtt() ?? null);
         // The drift-correction decision (see sessionFollow) → perform the named side effect.
         // A tick is a STALE snapshot of a moving clock and REAL rewinds arrive as seek INTENTS,
         // so a steady-playing follower is only ever pulled FORWARD (a lead is just latency, or a
         // momentarily-frozen suspended-mobile master clock; seeking BACK to it then replaying it
         // every grace window was the "loops a ~second forever, never catches up" bug).
+        // ★ TIMED FOLLOW: a tick stamped with the room clock (DeckTick.at) and our own clock synced
+        // → the host's AUDIBLE position now, our own latency, an error in both directions, glided
+        // out with a speed trim or seeked when large. Otherwise (older host, clock not synced yet)
+        // the untimed rules below.
+        const sNow = roomRef.current?.serverNow() ?? null;
+        // An age outside the sane window means OUR clock estimate is wrong (a sleep, a new route):
+        // this tick is untimed rather than clamped and trusted (sessionFollow.timedTickAge).
+        const age = timedTickAge(sNow, t.at);
+        if (age != null) {
+          const rate = t.rate && t.rate > 0 ? t.rate : deck.effectiveRate;
+          const masterNow = t.playing ? t.pos + age * rate : t.pos;
+          const lat = engine.audibleLatency() * rate;
+          const timedIn = {
+            masterPlaying: t.playing,
+            deckPlaying: deck.playing,
+            masterNow,
+            deckPos: deck.position(),
+            deckLatency: lat,
+            sinceFollowSeekMs: now - followSeekAt.current[id],
+            loop: tickLoop,
+            deckInLoop,
+          };
+          // The trim acts on the error smoothed over ~1 s (TIMED_ERR_ALPHA): one tick's reading of
+          // the audio clock jitters by a render quantum, and a trim chasing that wobbles the pitch.
+          // A jump-sized error (a wrap, a seek) is never averaged in (smoothFollowErr).
+          const { err: rawErr, target: heardTarget } = timedFollowError(timedIn);
+          followErr.current[id] = smoothFollowErr(followErr.current[id], rawErr, { vid: latest.current.loaded[id], now, deckPlaying: deck.playing });
+          let timed = decideTimedFollow({ ...timedIn, smoothErr: followErr.current[id]?.err });
+          if (graceHeld && timed.kind !== "trim") timed = { kind: "hold" };
+          if (timed.kind !== "trim" && timed.kind !== "hold") {
+            followErr.current[id] = null; // a jump: start over
+            if (timed.kind !== "seek") event("room.follow", { deck: id, kind: timed.kind, errMs: Math.round((deck.position() - timed.target) * 1000) });
+          }
+          // Every follow seek / start is EXACT: the anchor's tick says where this deck is, and a SYNC
+          // phase snap against our other deck (Deck.play) would land it off target, forever.
+          if (timed.kind === "start") {
+            engine.resume(); // iOS starts suspended
+            deck.setFollowTrim(0);
+            deck.seek(timed.target, { exact: true });
+            deck.play({ exact: true });
+            followSeekAt.current[id] = now;
+            flipped = true;
+          } else if (timed.kind === "stop") {
+            deck.pause();
+            deck.setFollowTrim(0);
+            if (Math.abs(loopDelta(deck.position(), timed.target, deckInLoop ? tickLoop : null)) > 0.05) deck.seek(timed.target, { exact: true });
+            followSeekAt.current[id] = now;
+            flipped = true;
+          } else if (timed.kind === "seek") {
+            // The error is read BEFORE the seek: read after it, it was always ~0.
+            event("room.follow.seek", { deck: id, errMs: Math.round(rawErr * 1000), rttMs: roomRef.current?.clockRtt() ?? null });
+            deck.setFollowTrim(0);
+            deck.seek(timed.target, { exact: true });
+            followSeekAt.current[id] = now;
+          } else if (timed.kind === "align") {
+            deck.seek(timed.target, { exact: true });
+          }
+          trimOut[id] = followTrimFor(timed); // the trim itself lands after the loop (trimOut)
+          deck.followTick(t.playing ? heardTarget : t.pos, t.playing, t.rate);
+          convergeStems();
+          return;
+        }
+        followErr.current[id] = null; // untimed: no smoothed error survives into the next timed tick
+        // Untimed, but still loop-aware: the host's position folded into its loop, and ours compared
+        // the short way round when we loop the same region.
+        const masterPos = foldIntoLoop(t.pos, tickLoop);
         const action = decideFollowTick({
           masterPlaying: t.playing,
           deckPlaying: deck.playing,
-          deckPos: deck.position(),
-          masterPos: t.pos,
+          deckPos: deckInLoop ? masterPos + loopDelta(deck.position(), masterPos, tickLoop) : deck.position(),
+          masterPos,
           sinceFollowSeekMs: now - followSeekAt.current[id],
         });
-        if (action.kind === "start") {
+        if (action.kind !== "hold" && !graceHeld) event("room.follow", { deck: id, kind: action.kind, untimed: true, errMs: Math.round((deck.position() - masterPos) * 1000) });
+        if (graceHeld) {
+          // our own transport gesture is in flight: the tick may predate it (inLocalTransportGrace)
+        } else if (action.kind === "start") {
           engine.resume(); // iOS starts suspended
-          if (action.seek) deck.seek(t.pos); // catch up cleanly BEFORE the source starts
-          deck.play();
+          if (action.seek) deck.seek(masterPos, { exact: true }); // catch up cleanly BEFORE the source starts
+          deck.play({ exact: true });
           followSeekAt.current[id] = now;
           flipped = true;
         } else if (action.kind === "stop") {
           deck.pause();
-          if (action.seek) deck.seek(t.pos); // land on the master's paused position
+          if (action.seek) deck.seek(masterPos, { exact: true }); // land on the master's paused position
           followSeekAt.current[id] = now;
           flipped = true;
         } else if (action.kind === "catchup") {
-          deck.seek(t.pos); // genuinely behind past the grace window → pull forward, reset grace
+          deck.seek(masterPos, { exact: true }); // genuinely behind past the grace window → pull forward, reset grace
           followSeekAt.current[id] = now;
         } else if (action.kind === "align") {
-          deck.seek(t.pos); // both paused → tight align is silent, no skip
+          deck.seek(masterPos, { exact: true }); // both paused → tight align is silent, no skip
         }
+        convergeStems();
+        // Feed the follower visual clock + the anchor's effective RATE: the waveform glides at
+        // the display rate off a wall-clock extrapolation of this tick, and a listener's own
+        // audio re-speeds to the host's rate so it stops drifting (the host's jog-bend /
+        // sync-trim never cross as intents). See Deck.visualPosition / followTick.
+        deck.followTick(masterPos, t.playing, t.rate);
         // Reliable stem-state convergence: apply the anchor's authoritative per-stem mute/
         // gain when present, but SKIP a stem we ourselves touched in the last 400 ms so our
         // own in-flight change isn't briefly stomped by a slightly-stale echo. Idempotent —
         // only repaint when a value actually moved.
+        function convergeStems() {
         if (t.stems) {
           const touched = stemTouch.current[id];
           STEM_KEYS.forEach((n, i) => {
@@ -532,12 +844,9 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
           // diverged (idle session stays mix-only → the OOM fix).
           ensureGuestStemsRef.current(id);
         }
-        // Feed the follower visual clock + the anchor's effective RATE: the waveform glides at
-        // the display rate off a wall-clock extrapolation of this tick, and a listener's own
-        // audio re-speeds to the host's rate so it stops drifting (the host's jog-bend /
-        // sync-trim never cross as intents). See Deck.visualPosition / followTick.
-        deck.followTick(t.pos, t.playing, t.rate);
+        }
       });
+      (["A", "B"] as DeckId[]).forEach((id) => engine.deck(id).setFollowTrim(trimOut[id] ?? 0));
       if (flipped) refresh();
     },
     [engine, refresh, runRoomLoad],

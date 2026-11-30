@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { LoopEngine, type LoopHost, HOT_CUE_COUNT } from "./LoopEngine";
+import { LoopEngine, type LoopEdit, type LoopHost, HOT_CUE_COUNT } from "./LoopEngine";
 import type { Beatgrid } from "../analysis/analyze";
 
 // LoopEngine owns all the loop/cue/hot-cue STATE + editing logic and reaches the deck only through
@@ -11,7 +11,7 @@ const GRID: Beatgrid = { bpm: 120, firstBeat: 0, interval: 0.5, beatsPerBar: 4 }
 
 function harness(over: Partial<{ pos: number; grid: Beatgrid | null; quant: boolean; play: boolean; load: boolean; dur: number; raw: number }> = {}) {
   const s = { pos: 0, grid: null as Beatgrid | null, quant: false, play: false, load: true, dur: 100, raw: 0, ...over };
-  const calls = { seek: [] as number[], postLoop: [] as { active: boolean; start: number; end: number }[], reanchor: 0, rebase: 0, loopEdit: 0 };
+  const calls = { seek: [] as number[], postLoop: [] as { active: boolean; start: number; end: number }[], reanchor: 0, rebase: 0, loopEdit: 0, edits: [] as LoopEdit[] };
   const host: LoopHost = {
     position: () => s.pos,
     seek: (t) => {
@@ -27,7 +27,10 @@ function harness(over: Partial<{ pos: number; grid: Beatgrid | null; quant: bool
     playing: () => s.play,
     loaded: () => s.load,
     quantize: () => s.quant,
-    onLoopEdit: () => void calls.loopEdit++,
+    onLoopEdit: (e) => {
+      calls.loopEdit++;
+      calls.edits.push(e);
+    },
   };
   return { le: new LoopEngine(host), s, calls };
 }
@@ -141,6 +144,98 @@ describe("manual FLX4 loop (IN / OUT)", () => {
     s.pos = 16;
     le.loopOut(); // nudge the out-point back
     expect(le.loop!.end).toBe(16);
+  });
+});
+
+describe("IN / OUT with grid lock, as performed (operator, 2026-11-15)", () => {
+  it("an OUT pressed just after a beat wraps to IN carrying the lateness: no skip, the beat holds", () => {
+    const { le, s, calls } = harness({ pos: 10.0, grid: GRID, quant: true, play: true });
+    le.loopIn(); // 10.0
+    s.pos = 12.08; // a hair past the beat at 12.0: OUT snaps BACK to 12.0, behind the head
+    le.loopOut();
+    expect(le.loop).toMatchObject({ active: true, start: 10, end: 12 });
+    expect(calls.seek.at(-1)).toBeCloseTo(10.08, 6); // in, plus how far past the end the head was
+  });
+  it("an OUT ahead of the head just closes the loop (nothing to wrap)", () => {
+    const { le, s, calls } = harness({ pos: 10.0, grid: GRID, quant: true, play: true });
+    le.loopIn();
+    s.pos = 11.9; // snaps FORWARD to 12.0
+    le.loopOut();
+    expect(le.loop).toMatchObject({ start: 10, end: 12 });
+    expect(calls.seek).toEqual([]);
+  });
+  it("an OUT that snaps onto IN makes a one-beat loop instead of nothing", () => {
+    const { le, s } = harness({ pos: 10.0, grid: GRID, quant: true, play: true });
+    le.loopIn();
+    s.pos = 10.2; // nearest beat is 10.0, the in-point itself
+    le.loopOut();
+    expect(le.loop).toMatchObject({ active: true, start: 10, end: 10.5 });
+  });
+  it("without grid lock an OUT at the in-point is still rejected (no inverted loop)", () => {
+    const { le, s } = harness({ pos: 10.0, grid: GRID, quant: false });
+    le.loopIn();
+    s.pos = 10.0;
+    le.loopOut();
+    expect(le.loop).toBeNull();
+  });
+  it("while looping, IN / OUT pick the edge up for the jog instead of moving it to the head", () => {
+    const { le, s } = harness({ pos: 10, grid: GRID, quant: true });
+    le.setBeatLoop(4); // 10..12
+    s.pos = 11.3;
+    le.pressIn();
+    expect(le.adjusting).toBe("in");
+    expect(le.loop).toMatchObject({ start: 10, end: 12 }); // untouched by the press
+    le.pressIn(); // put it down
+    expect(le.adjusting).toBeNull();
+    le.pressOut();
+    expect(le.adjusting).toBe("out");
+    le.pressIn(); // switch edges
+    expect(le.adjusting).toBe("in");
+  });
+  it("with no loop, IN / OUT set the edges as before", () => {
+    const { le, s } = harness({ pos: 10 });
+    le.pressIn();
+    expect(le.loopInPoint).toBe(10);
+    s.pos = 14;
+    le.pressOut();
+    expect(le.loop).toMatchObject({ active: true, start: 10, end: 14 });
+    expect(le.adjusting).toBeNull();
+  });
+  it("a drag under grid lock moves the edge by its total travel, not tick by tick", () => {
+    const { le } = harness({ pos: 10, grid: GRID, quant: true });
+    le.setBeatLoop(4); // 10..12
+    le.pressOut();
+    for (let i = 0; i < 30; i++) le.adjustBy(0.01); // 30 small ticks = 0.3 s, past half a beat
+    expect(le.loop!.end).toBe(12.5); // the old per-tick snap rounded every tick back to 12
+  });
+});
+
+describe("a jump out of a running loop leaves it (operator, 2026-11-15)", () => {
+  it("a hot cue outside the loop exits it, then jumps; the region is kept for RELOOP", () => {
+    const { le, s, calls } = harness({ pos: 8, play: true });
+    le.hotCue(0); // set at 8
+    s.pos = 20;
+    le.setBeatLoop(4); // 20..22 (120 bpm fallback interval 0.5)
+    le.hotCue(0); // outside the loop
+    expect(le.loop?.active).toBe(false);
+    expect(le.loop).not.toBeNull();
+    expect(calls.seek.at(-1)).toBe(8);
+  });
+  it("a hot cue INSIDE the loop keeps it running", () => {
+    const { le, s } = harness({ pos: 20.5, play: true });
+    le.hotCue(1); // set at 20.5
+    s.pos = 20;
+    le.setBeatLoop(4); // 20..22
+    le.hotCue(1);
+    expect(le.loop?.active).toBe(true);
+  });
+  it("jumping to the CUE point outside the loop leaves it too", () => {
+    const { le, s } = harness({ pos: 3 });
+    le.setCue(); // 3
+    s.pos = 30;
+    le.setBeatLoop(2);
+    le.jumpToCue();
+    expect(le.loop?.active).toBe(false);
   });
 });
 
@@ -282,5 +377,76 @@ describe("setBeatLoop broadcasts the region it actually set", () => {
     const { le, calls } = harness({ grid: GRID, load: false });
     le.setBeatLoop(4);
     expect(calls.loopEdit).toBe(0);
+  });
+});
+
+// ★ EVERY LOCAL LOOP MUTATION ENDS IN ONE BROADCAST (operator, 2026-11-11: session sync audit).
+// in/out/exit/reloop/roll/clear/recall used to fire nothing, so their results never crossed in
+// absolute form. One edit per gesture, named, with the head move when there was one.
+describe("onLoopEdit fires once per local mutation, with the seek it made", () => {
+  it("names each gesture and carries the seek", () => {
+    const { le, s, calls } = harness({ pos: 10, play: true, raw: 31 });
+    le.loopIn();
+    s.pos = 12;
+    le.loopOut();
+    le.exitLoop();
+    le.reloop();
+    le.toggleLoop();
+    le.setBeatLoop(2);
+    le.moveLoop(2);
+    le.rollOut();
+    le.clearLoop();
+    expect(calls.edits.map((e) => e.action)).toEqual(["in", "out", "exit", "reloop", "exit", "beat", "bounds", "roll", "clear"]);
+    expect(calls.edits[3].seek).toBe(10); // reloop seeks to the loop start
+    expect(calls.edits[7].seek).toBe(31); // roll snaps to the un-wrapped clock
+    expect(calls.edits[0].seek).toBeUndefined();
+  });
+  it("a pad recall and an armed in-point broadcast too", () => {
+    const { le, calls } = harness({ pos: 10 });
+    le.setBeatLoop(4);
+    le.saveLoop(1);
+    le.clearLoop();
+    calls.edits.length = 0;
+    le.hotCue(1);
+    expect(calls.edits).toEqual([{ action: "reloop", seek: 10 }]);
+    le.clearLoop();
+    calls.edits.length = 0;
+    le.toggleAdjust("in");
+    expect(calls.edits).toEqual([{ action: "in" }]);
+  });
+});
+
+describe("applyLoopState / applyHotCue — a peer's result, verbatim and silent", () => {
+  it("sets exactly the region given (no snap, no recompute) and does not broadcast", () => {
+    const { le, calls } = harness({ pos: 10.2, grid: GRID, quant: true });
+    le.applyLoopState({ start: 10.13, end: 11.77, active: true, beats: 3 }, 9.9);
+    expect(le.loop).toEqual({ active: true, start: 10.13, end: 11.77, beats: 3 });
+    expect(le.loopInPoint).toBe(9.9);
+    expect(calls.loopEdit).toBe(0);
+  });
+  it("null clears the region; a seek is followed; a playing head outside a fresh loop is pulled in", () => {
+    const { le, s, calls } = harness({ pos: 40, play: true });
+    le.applyLoopState({ start: 10, end: 12, active: true });
+    expect(calls.seek.at(-1)).toBe(10);
+    le.applyLoopState(null, null, 33);
+    expect(le.loop).toBeNull();
+    expect(s.pos).toBe(33);
+    expect(calls.rebase).toBeGreaterThan(0); // the active loop was unwrapped
+  });
+  it("leaves the in-point alone when the message did not carry one; ignores an inverted region", () => {
+    const { le } = harness({ pos: 10 });
+    le.loopIn();
+    le.applyLoopState({ start: 20, end: 24, active: false });
+    expect(le.loopInPoint).toBe(10);
+    le.applyLoopState({ start: 30, end: 30, active: true });
+    expect(le.loop!.start).toBe(20);
+  });
+  it("applyHotCue stores a cue or a saved loop on the slot, exactly", () => {
+    const { le } = harness();
+    le.applyHotCue(2, 12.34, null);
+    expect(le.hotCues[2]).toBe(12.34);
+    le.applyHotCue(2, null, { start: 4, end: 6, beats: 4 });
+    expect(le.hotCues[2]).toBeNull();
+    expect(le.hotLoops[2]).toEqual({ active: false, start: 4, end: 6, beats: 4 });
   });
 });

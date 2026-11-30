@@ -22,6 +22,10 @@ export interface FxPadDef {
   off?: (d: Deck) => void;
   active?: (d: Deck) => boolean; // lights the pad while sounding
   hint: string;
+  /** A TOGGLE (FX2's stem pads): every press fires `on`, the release does nothing, and `active` only
+   *  lights the pad. Without this a lit pad reads as a latched effect, so the press is skipped and the
+   *  release turns it "off": a stem that was playing could never be switched out. */
+  toggle?: boolean;
   /** SHIFT's own layer for this pad, replacing the latch: `on` at the press, `off` (if any) at the
    *  release. A one-shot has no `off` (FX2 SPIN: a real backspin); a held alternate has both (the
    *  scratch pads: SHIFT plays the pair's other pattern while held). */
@@ -131,6 +135,11 @@ export function fxPadPress(deck: Deck, deckId: string, slot: number, shift = fal
     heldPads.set(key, { wasOn, latch: !pad.shift.off, alt: true }); // a one-shot's release is inert
     pad.shift.on(deck);
     return { fired: true, alt: true, kind: pad.kind };
+  }
+  if (pad.toggle) {
+    heldPads.set(key, { wasOn, latch: true }); // the release is inert
+    pad.on(deck);
+    return { fired: true, kind: pad.kind };
   }
   heldPads.set(key, { wasOn, latch: shift });
   if (shift) {

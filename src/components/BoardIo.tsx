@@ -50,6 +50,7 @@ export function BoardIo({
   hasMic = false,
   onMicRoute,
   children,
+  vertical = false,
 }: {
   sampler: SamplerApi;
   ctlRef?: MutableRefObject<{ trigger: (i: number) => void; release: (i: number) => void } | null>;
@@ -61,7 +62,11 @@ export function BoardIo({
   // (offered once, sticky) is settings-shaped and lives with settings; this row only reports.
   onMicRoute?: (dest: "master" | "A" | "B") => void;
   children?: ReactNode; // the crossfader itself — it sits BETWEEN the two tails
+  vertical?: boolean; // stood on end (a phone on its side): the mic level drags UP the screen
 }) {
+  const verticalRef = useRef(vertical);
+  verticalRef.current = vertical;
+  const along = (e: { clientX: number; clientY: number }) => (verticalRef.current ? -e.clientY : e.clientX);
   const s = sampler;
   const engine = useEngine();
 
@@ -193,9 +198,9 @@ export function BoardIo({
     const move = (e: PointerEvent) => {
       const d = micDrag.current;
       if (!d) return;
-      if (!d.moved && Math.abs(e.clientX - d.x) < SLOP) return;
+      if (!d.moved && Math.abs(along(e) - d.x) < SLOP) return;
       d.moved = true;
-      const next = Math.max(0, Math.min(1, d.v + (e.clientX - d.x) / 140));
+      const next = Math.max(0, Math.min(1, d.v + (along(e) - d.x) / 140));
       setMicVol(next);
       engine.setMicLevel(next);
       flashVal();
@@ -217,7 +222,7 @@ export function BoardIo({
   // those two apart), so nothing about the off state's primary gesture changes.
   const micDown = (e: ReactPointerEvent) => {
     if (e.button !== 0) return;
-    micDrag.current = { x: e.clientX, v: micLive.current.micVol, moved: false };
+    micDrag.current = { x: along(e), v: micLive.current.micVol, moved: false };
   };
   /** ★ RESTORED. As a ValueCell the mic had a wheel handler and arrow keys; as a plain button it
    *  had neither, which was a straight regression with no design behind it — a desktop DJ scrolls
@@ -256,7 +261,7 @@ export function BoardIo({
   const tail = Math.max(leftSlots, rightSlots) * SLOT;
 
   return (
-    <div className="xrow">
+    <div className={`xrow ${vertical ? "vertical" : ""}`}>
       <div className="xtail xtail-l" style={{ width: tail }}>
       <div className="xtail-in">
       {hasMic && (
@@ -278,12 +283,12 @@ export function BoardIo({
           {/* Two layers, both silent at rest: the LEVEL you set as a fill, the live input as a
               brighter overlay. The number appears only while you are dragging — a value readout
               that is always on would make this button a different width from every other one. */}
-          <span className="dev-set" style={{ width: `${Math.round(micVol * 100)}%` }} />
+          <span className="dev-set" style={vertical ? { height: `${Math.round(micVol * 100)}%` } : { width: `${Math.round(micVol * 100)}%` }} />
           <span className="dev-meter"><span ref={meterRef} /></span>
           {micNudging ? (
             <span className="dev-val">{Math.round(micVol * 100)}</span>
           ) : (
-            <span className="dev-mark" aria-hidden="true">🎙</span>
+            <span className="dev-mark" aria-hidden="true"><DevIcon kind="mic" /></span>
           )}
         </button>
       )}
@@ -304,7 +309,7 @@ export function BoardIo({
         {/* ★ GLYPH ONLY, so the source is the DOT'S COLOUR rather than a word beside it: master is
             neutral, a deck takes that deck's accent, the mic takes the lit tint. Same information,
             no text, and every button stays exactly one slot wide. */}
-        <span className={`dev-mark dev-src-${recSrc}`} aria-hidden="true">{recording ? "■" : "●"}</span>
+        <span className={`dev-mark dev-src-${recSrc}`} aria-hidden="true"><DevIcon kind={recording ? "stop" : "rec"} /></span>
       </button>
       {phones && (
         <button
@@ -313,7 +318,7 @@ export function BoardIo({
           aria-label="Headphone cue"
           {...holdBind("cue")}
         >
-          <span className="dev-mark" aria-hidden="true">🎧</span>
+          <span className="dev-mark" aria-hidden="true"><DevIcon kind="phones" /></span>
         </button>
       )}
       </div>
@@ -335,7 +340,7 @@ export function BoardIo({
       {/* LEVEL is not in the mic cluster — it is the button you opened this from. A setting with a
           home on the surface does not get a second one in a menu. */}
       {pop?.kind === "mic" && (
-        <Menu x={pop.x || 40} y={pop.y || 40} head="MIC" onClose={() => setPop(null)}>
+        <Menu cover=".decks-third" x={pop.x || 40} y={pop.y || 40} head="MIC" onClose={() => setPop(null)}>
           <div className="io-pop-row">
             <ValueCell className="io-pop-cell" label="DUCK" value={duck} min={0} max={1} step={0.02} reset={0.6}
               format={(v) => `${Math.round(v * 100)}`} onChange={(v) => { setDuck(v); engine.setMicDuck(v); }} />
@@ -360,7 +365,7 @@ export function BoardIo({
         </Menu>
       )}
       {pop?.kind === "rec" && (
-        <Menu x={pop.x || 40} y={pop.y || 40} head="RECORD FROM" onClose={() => setPop(null)}>
+        <Menu cover=".decks-third" x={pop.x || 40} y={pop.y || 40} head="RECORD FROM" onClose={() => setPop(null)}>
           {SRC_ORDER.map((srcOpt) => (
             <button key={srcOpt} className={`fx-palette-item ${recSrc === srcOpt ? "sel" : ""}`} role="menuitem"
               onClick={() => { setRecSrc(srcOpt); setPop(null); }}>
@@ -370,7 +375,7 @@ export function BoardIo({
         </Menu>
       )}
       {pop?.kind === "cue" && phones && (
-        <Menu x={pop.x || 40} y={pop.y || 40} head="CUE" onClose={() => setPop(null)}>
+        <Menu cover=".decks-third" x={pop.x || 40} y={pop.y || 40} head="CUE" onClose={() => setPop(null)}>
           <div className="io-pop-row">
             {/* BLEND, not "MIX", so it never collides with the REC source value MST. */}
             <ValueCell className="io-pop-cell" label="BLEND" value={phones.mix} min={0} max={1} pivot={0.5}
@@ -381,5 +386,30 @@ export function BoardIo({
         </Menu>
       )}
     </div>
+  );
+}
+
+// ★ DRAWN, NOT TYPED (operator, 2026-11-17: "the mic glyph is also off center vertically"). 🎙, ● and 🎧
+// were text, so where they sat depended on the font: an emoji's ascent, a bullet on its baseline, each
+// platform's metrics. Drawn in a 16-unit box they centre the same in every cap on every device.
+function DevIcon({ kind }: { kind: "mic" | "rec" | "stop" | "phones" }) {
+  return (
+    <svg className="dev-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+      {kind === "mic" && (
+        <g fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+          <rect x="5.5" y="1.5" width="5" height="8.5" rx="2.5" fill="currentColor" stroke="none" />
+          <path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5M5.5 14.5h5" />
+        </g>
+      )}
+      {kind === "rec" && <circle cx="8" cy="8" r="4.5" fill="currentColor" />}
+      {kind === "stop" && <rect x="4" y="4" width="8" height="8" rx="1.2" fill="currentColor" />}
+      {kind === "phones" && (
+        <g fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+          <path d="M2.5 10V8a5.5 5.5 0 0 1 11 0v2" />
+          <rect x="2" y="9.5" width="3" height="4.5" rx="1" fill="currentColor" stroke="none" />
+          <rect x="11" y="9.5" width="3" height="4.5" rx="1" fill="currentColor" stroke="none" />
+        </g>
+      )}
+    </svg>
   );
 }

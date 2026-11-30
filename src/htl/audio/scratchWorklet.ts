@@ -52,9 +52,45 @@ if (!globalThis.__htlPcm) globalThis.__htlPcm = new Map();
 // recorder stores whole milliseconds, which adds jitter longer windows average away, so the real
 // capture is biased toward longer windows; 640 rather than its preferred 768 is the hedge.)
 const MIN_INTERVAL = 640;
-// How far a move from rest may travel and still be a MICRO JOG (seconds of audio), for the arrival
-// stop below. A nudge is a few ticks (2.5 ms each); a scratch sweeps tens of milliseconds and more.
+// How far a move from rest may travel and still be a MICRO JOG (seconds of audio), played as the
+// hand's own trajectory (see HAND TRAJECTORY below). A nudge is a few ticks (2.5 ms each); a scratch
+// sweeps tens of milliseconds and more.
 const MICRO_SPAN = 0.06;
+// HAND TRAJECTORY timing (seconds), all from the operator's FLX4 capture (fixtures/flx4-jog-real-
+// 2026-11-02.json, every start of motion after >= 30 ms of stillness):
+//  TJ_WAIT    how long the first tick after rest waits for a second one to learn the hand's pace.
+//             The gap from the first to the second tick was 0-6 ms in 17 of 20 starts, then 14, 15
+//             and 23 ms, so 6.5 ms catches the common case and costs nothing more than that wait.
+//  TJ_SINGLE  the duration given to a tick whose follower did not come inside TJ_WAIT: a slow
+//             finger. Over all 47 starts in the capture (after stillness or at a reversal), the 13
+//             first gaps longer than TJ_WAIT were 7-23 ms, median 10, so a lone tick plays over
+//             10 ms (0.25x).
+//  TJ_MIN     the shortest segment: ticks share a 1 ms USB frame, so a gap under 1 ms is timestamp
+//             quantisation, not a faster hand.
+//  TJ_CONT    a gap below this (or below 2.5x the previous gap, up to TJ_CONT_MAX) is the hand still
+//             moving, played over its real length; a longer one is a pause, and the next tick starts
+//             afresh with TJ_WAIT.
+const TJ_WAIT = 0.0065, TJ_SINGLE = 0.010, TJ_MIN = 0.001, TJ_CONT = 0.05, TJ_CONT_MAX = 0.15;
+// TJ_AVG: a continuing segment is paced by the mean of the last 3 gaps. The ticks' timestamps sit
+// on a 1 ms USB clock, so a hand at ~1x shows gaps of 2, 3, 2, 3 ms and single-gap pacing flips the
+// pitch 0.8x/1.25x per tick: measured on the capture's real nudges, 390-730 cents RMS of tick-rate
+// flutter; 3 gaps 270-415 (4: 240-400 but later stops). Every tick position is still passed exactly.
+const TJ_AVG = 3;
+// ★ THE CARTRIDGE (operator, 2026-11-15: "on super tiny movements i get clicks click click popping
+// as it tries to play tiny samples"). A phono cartridge is a VELOCITY sensor: its output scales with
+// how fast the groove moves under the stylus, so a record barely turning is nearly silent and a
+// stopped one is silent. This played every sample it read at full level whatever the speed: a nudge
+// snapped from silence to full and back (a click at each edge), and a stopped head kept outputting
+// the last sample it read (a held level under a still platter, which lurched when motion resumed).
+// Now the level follows the speed, linearly up to CART_FULL of normal speed (full above it, so
+// ordinary scratching is untouched), smoothed over CART_TAU so it never steps.
+const CART_FULL = 0.5, CART_TAU = 0.003;
+// The other half of a click is the SPEED snapping: a micro jog walks the hand's trajectory as straight
+// segments, so the head went from still to moving (and between segment speeds) inside one sample, a
+// kink in the waveform even at low level. The read head now follows that trajectory through a
+// TRAJ_TAU smoother, so its speed changes continuously; 2 ms of lag on a nudge is not audible as
+// lateness, and every tick position is still reached.
+const TRAJ_TAU = 0.002;
 class Scratch extends AudioWorkletProcessor {
   constructor(options) {
     super();
@@ -76,6 +112,10 @@ class Scratch extends AudioWorkletProcessor {
     this.nominal = Math.round(sampleRate / 60); // expected samples per UI frame
     this.kStep = 1 - Math.exp(-1 / (0.005 * sampleRate)); // ~5 ms pitch smoothing
     this.kGain = 1 - Math.exp(-1 / (0.004 * sampleRate)); // ~4 ms declick
+    this.cart = 0; // the cartridge level: follows the head's speed (see CART_FULL)
+    this.kCart = 1 - Math.exp(-1 / (CART_TAU * sampleRate));
+    this.rpos = -1; // the smoothed read head for a micro jog's trajectory (see TRAJ_TAU); -1 = unset
+    this.kTraj = 1 - Math.exp(-1 / (TRAJ_TAU * sampleRate));
     // GRANULAR fast-scrub: a continuous resampler can only walk through every sample,
     // so a fast/zoomed-out drag (the finger covering minutes of audio) rate-limits to
     // a multi-second 32× "spin" that LAGS the finger. The fix every pro scrubber uses:
@@ -104,7 +144,13 @@ class Scratch extends AudioWorkletProcessor {
     // 1 kHz timer; here it's per output sample). Reports position back for the visual playhead.
     this.ramping = false; this.rampTarget = 0; this.rampTau = 0.1; this.rampSince = 0;
     this.rampLoopStart = -1; this.rampLoopEnd = -1; // -1,-1 = no active loop (ramp runs to the track edge)
-    this.rampServo = true; this.rampA = 0; this.rampZ = 0; // servoStep / brakeFriction state
+    this.rampServo = true; this.rampA = 0; this.rampZ = 0; this.rampAccel = 0; // servoStep / brakeFriction / motorStep state
+    // HAND TRAJECTORY state (see the move handler): a queue of { to, dur } segments in samples,
+    // dur -1 = a first tick still waiting to learn its pace (at = when it arrived, on this.clk).
+    this.clk = 0;          // output samples processed, the worklet's own clock
+    this.traj = false; this.tjQ = []; this.tjFrom = 0; this.tjEl = 0; this.tjLastT = -1; this.tjGap = 0; this.tjGuess = false;
+    this.tjWait = TJ_WAIT * sampleRate; this.tjSingle = TJ_SINGLE * sampleRate; this.tjMin = TJ_MIN * sampleRate;
+    this.tjCont = TJ_CONT * sampleRate; this.tjContMax = TJ_CONT_MAX * sampleRate;
     this.port.onmessage = (e) => {
       const d = e.data;
       if (d.type === 'start') {
@@ -123,7 +169,8 @@ class Scratch extends AudioWorkletProcessor {
         this.accDt = 0; // a fresh grab must not inherit the previous gesture's cadence
         this.repace = false;
         this.onset = 0; // samples of first-motion window left (see the move handler)
-        this.micro = false; this.restPos = d.pos; this.quiet = 1e9; this.lastGap = 0; this.steadyRun = false; // see the arrival stop
+        this.trkH = []; this.trkT = 0; this.trkTs0 = -1; this.micro = false; this.restPos = d.pos; this.quiet = 1e9; this.lastGap = 0; this.steadyRun = false; // see the micro jog notes
+        this.traj = false; this.tjQ.length = 0; this.tjLastT = -1; this.tjGap = 0; this.tjGuess = false; this.tjEl = 0;
         this.lp[0][0] = this.lp[0][1] = this.lp[1][0] = this.lp[1][1] = 0;
         this.lpA = 1;
         this.active = true;
@@ -198,7 +245,11 @@ class Scratch extends AudioWorkletProcessor {
         // (> 20 ms: only SPARSE input. 60 Hz touch reaches "rest" between ordinary moves ~17 ms
         // apart, and pacing those as a slow turn cost touch scratching its alignment — measured.)
         const steady = fromRest && this.lastGap > 0 && this.quiet > 960 && this.quiet < 2.5 * this.lastGap && this.quiet < 7200;
-        if (fromRest && !steady && this.quiet > 1600) { this.micro = true; this.restPos = this.target; }
+        if (fromRest && !steady && this.quiet > 1600) {
+          this.micro = true; this.restPos = this.target;
+          this.traj = !!d.hw; this.tjQ.length = 0; this.tjFrom = this.pos; this.tjTo = this.target; this.tjEl = 0; this.tjLastT = -1; this.tjGap = 0; this.tjGuess = false;
+          this.granular = false; this.steadyRun = false;
+        }
         else if (this.micro && (rel > MICRO_SPAN || rel < -MICRO_SPAN)) this.micro = false;
         if (d.pos !== this.target) { this.lastGap = this.quiet < 1e8 ? this.quiet : 0; this.quiet = 0; }
         if (!this.granular && d.pos === this.target) {
@@ -212,9 +263,11 @@ class Scratch extends AudioWorkletProcessor {
           // roughness 0.044 → 0.090 and the real FLX4 capture 0.173 → 0.250, and the banking alone
           // still cost 60 Hz touch scratching (0.049 → 0.058, worse alignment). So the hold is for
           // a micro jog and the banking for a steady slow turn; anything else runs the old pacing.
+          // (A controller micro jog never runs past the hand at all: it plays the hand's trajectory
+          // and holds on its last tick, so a settle post has nothing to correct there.)
           const ahead = (this.pos - this.target) * this.curStep;
-          if (this.micro && ahead > 0) { this.target = this.pos; this.step = this.curStep = 0; this.since = 0; return; }
-          if (this.steadyRun && (this.target - this.pos) * this.curStep > 0) { this.accDt += dtIn; this.since = 0; return; }
+          if (this.micro && !this.traj && ahead > 0) { this.target = this.pos; this.step = this.curStep = 0; this.since = 0; return; }
+          if (!this.traj && this.steadyRun && (this.target - this.pos) * this.curStep > 0) { this.accDt += dtIn; this.since = 0; return; }
         }
         if (steady) {
           this.interval = Math.max(MIN_INTERVAL, Math.min(7200, this.lastGap)); // lastGap = this tick's gap (set above)
@@ -248,8 +301,74 @@ class Scratch extends AudioWorkletProcessor {
         this.target = d.pos;
         // A sub-quantum update moves the TARGET (the chase always aims at the latest position)
         // but leaves the pacing alone — there is no new timing to pace with yet.
+        // ★ SPEED FROM A TRACKER, NOT FROM TICKS COUNTED PER WINDOW (operator, 2026-11-10: a steady
+        // jog spin gave "wobble, warp and weird ugly noises, not the playback"; picked this by ear
+        // from scripts/joglab/scratchwav.mjs, render p4-proposed). The step used to be "distance
+        // since the last re-pace ÷ that window". A steady 1x FLX4 turn sends a tick every 2.5 ms on
+        // a 1 ms USB clock, so a ~13 ms window held 5 or 6 ticks and the speed flipped ~0.9x/1.1x:
+        // 4.1% RMS flutter at ~25 Hz (18.7% with main-thread delivery jitter). Now every move — tick
+        // or settle post — is a (time, position) sample timed by d.ts (the controller's own
+        // MIDIMessageEvent.timeStamp, else the post time), the speed is the least-squares slope over
+        // the last 24 ms of them, and the gap between the fitted hand and the read head is pulled
+        // in over ~200 ms, so the head never drifts off the platter but no single tick jerks the
+        // pitch: 0.26% (0.36% under jitter). A stopped hand's settle posts read as speed 0.
+        {
+          if (!this.trkH) this.trkH = [];
+          if (typeof d.ts === 'number') {
+            if (this.trkTs0 < 0) this.trkTs0 = d.ts;
+            this.trkT = ((d.ts - this.trkTs0) * sampleRate) / 1000;
+          } else {
+            this.trkT = (this.trkT || 0) + dtIn;
+          }
+          const H = this.trkH;
+          H.push(this.trkT, d.pos);
+          const win = 0.024 * sampleRate;
+          while (H.length > 4 && this.trkT - H[0] > win) H.splice(0, 2);
+          const n = H.length / 2;
+          let st = 0, sp = 0, stt = 0, stp = 0;
+          for (let i = 0; i < H.length; i += 2) {
+            const t = H[i] - this.trkT, p = H[i + 1] - d.pos;
+            st += t; sp += p; stt += t * t; stp += t * p;
+          }
+          const den = n * stt - st * st;
+          const v = den > 1e-6 ? (n * stp - st * sp) / den : 0;
+          const fit = d.pos + (sp - v * st) / n; // the fitted hand position NOW
+          this.trk = v + (fit - this.pos) / (0.2 * sampleRate);
+        }
+        // ★ HAND TRAJECTORY: A MICRO JOG PLAYS WHAT THE HAND DID (operator, 2026-11-10: micro jogs
+        // sounded like "little raygun pew pews... R2D2 bird whines... smeary and low pitch"; asked for
+        // "physical parity"). A record moved N ticks plays exactly those N x 2.5 ms of audio over
+        // exactly the time the finger took. The chase above paced every nudge from rest over a fixed
+        // ~13 ms, so a 2-4 tick flick the hand made at ~2.5x came out as a flat 0.37-0.72x plateau and
+        // a stop (scripts/joglab/scratchwav.mjs): low, smeared, the same for every nudge. Now a micro
+        // jog is played piecewise-linearly through the tick positions, each tick-to-tick segment
+        // over its REAL gap (tracker clock: the controller's own tick timestamps), one segment behind
+        // the hand: the head starts a segment once its end tick is known. The first tick after rest
+        // has no start time; it waits up to TJ_WAIT for the second and takes that gap, else it plays
+        // over TJ_SINGLE (and is re-timed if the second tick comes while it plays). It holds exactly
+        // on the last tick when no more come (settle posts add nothing), and hands over to the
+        // tracker once the motion leaves MICRO_SPAN, with the head's speed carried into the ease.
+        // Only for CONTROLLER ticks (d.hw: JogEngine got the tick's own timestamp). Pointer input
+        // coalesces several events into one post time, so its gaps are not the hand's; it keeps
+        // the chase pacing and the ARRIVAL STOP (measured: as a trajectory, mouse roughness doubled).
+        // Measured on the capture's real nudges (scratchwav.mjs 04-capture-micro): the head starts
+        // 4-8 ms after the first tick (the first gap, or TJ_WAIT), and stops 9-30 ms after the last.
+        if (this.traj) {
+          if (this.micro) {
+            if (d.pos !== this.tjTo) this.tjTick(d.pos, this.trkT);
+            return;
+          }
+          this.traj = false; this.tjQ.length = 0; this.tjGuess = false;
+          this.onset = 0; this.accDt = 0; this.interval = MIN_INTERVAL; this.repace = true;
+        }
         if (!this.repace) return; // keep the current step; the next re-pace will use the banked time
-        this.stepRaw = (this.target - this.pos) / this.interval; // uncapped (granular tracks the finger)
+        // The tracker drives CONTINUING motion. A move from rest (the onset) and a pointer micro jog
+        // keep the chase pacing their own tests were tuned on: 24 ms of history is nothing to fit at
+        // the first tick, and the tracker's ~200 ms pull would overrun a nudge's stop. (A controller
+        // micro jog is the trajectory above.)
+        this.stepRaw = this.micro || this.onset > 0 || fromRest
+          ? (this.target - this.pos) / this.interval
+          : this.trk; // uncapped (granular tracks the finger)
         let s = this.stepRaw;
         if (s > 32) s = 32; else if (s < -32) s = -32; // continuous resampler clamp
         this.step = s;
@@ -287,9 +406,10 @@ class Scratch extends AudioWorkletProcessor {
         this.curStep = d.vel;
         this.rampTarget = d.target;
         this.rampTau = Math.max(0.001, d.tau);
-        this.rampServo = d.servo; // true = motor servo (spinback/soft-start), false = friction brake
+        this.rampServo = d.servo; // true = motor servo (soft-start), false = friction brake
+        this.rampAccel = d.accel > 0 ? d.accel / sampleRate : 0; // > 0 = constant-torque catch (spinback), per sample
         this.rampA = 0; this.rampZ = 0; // fresh state per ramp — see servoStep/brakeFriction in JogEngine.ts
-        this.ramping = true; this.granular = false; this.rampSince = 0;
+        this.ramping = true; this.granular = false; this.rampSince = 0; this.traj = false;
         this.active = true; this.gainTarget = 1;
         // loopStart/loopEnd (worklet-local samples), or -1,-1 when the deck has no active
         // loop — a spinback/soft-start ramp that's headed back to play stays inside a live
@@ -302,6 +422,38 @@ class Scratch extends AudioWorkletProcessor {
         if (d.index >= 0 && d.index < 4) this.gain_[d.index] = d.value;
       }
     };
+  }
+  // A micro jog's new tick (position "to", at tracker time T in samples) joins the trajectory queue.
+  tjTick(to, T) {
+    const known = this.tjLastT >= 0;
+    const g0 = known ? T - this.tjLastT : 0;
+    this.tjLastT = T;
+    this.tjTo = to;
+    const g = g0 > this.tjMin ? g0 : this.tjMin;
+    const Q = this.tjQ;
+    const last = Q.length ? Q[Q.length - 1] : null;
+    if (known && last && last.dur < 0) {
+      // the second tick came inside the wait: its gap paces the first segment too
+      last.dur = g; Q.push({ to, dur: g }); this.tjGap = g0; this.tjH = [g]; return;
+    }
+    if (known && this.tjGuess && Q.length) {
+      // the lone first tick is already playing over its guess: finish it at the real pace, from
+      // where the head is now (so the position does not jump, only the speed changes)
+      const e = Q[0];
+      const left = 1 - this.tjEl / e.dur;
+      this.tjFrom = this.tjFrom + (e.to - this.tjFrom) * (this.tjEl / e.dur);
+      this.tjEl = 0; e.dur = left * g > 1 ? left * g : 1;
+      this.tjGuess = false; Q.push({ to, dur: g }); this.tjGap = g0; this.tjH = [g]; return;
+    }
+    const cont = known && (this.tjGap > 0 ? g0 < 2.5 * this.tjGap && g0 < this.tjContMax : g0 < this.tjCont);
+    if (cont) {
+      // paced by the mean of the last TJ_AVG gaps: every tick position is still passed exactly,
+      // only the 1 ms USB-frame quantisation of each single gap is averaged out of the pitch
+      const H = this.tjH || (this.tjH = []);
+      H.push(g); if (H.length > TJ_AVG) H.shift();
+      let m = 0; for (let i = 0; i < H.length; i++) m += H[i];
+      Q.push({ to, dur: m / H.length }); this.tjGap = g0;
+    } else { Q.push({ to, dur: -1, at: this.clk }); this.tjGap = 0; this.tjH = []; }
   }
   // One sample of one output channel (0=L, 1=R) from the shared PCM registry, weighted by
   // this.gain_ per group — the same live per-stem mute/level state stretchWorklet's own
@@ -378,13 +530,19 @@ class Scratch extends AudioWorkletProcessor {
     const a = this.lpA;
     const glen = this.glen, gh = this.gh, gwin = this.gwin;
     for (let i = 0; i < frames; i++) {
-      this.since++;
+      this.since++; this.clk++;
       this.gain += (this.gainTarget - this.gain) * this.kGain;
       if (this.ramping) {
         // Motor ramp: ease the read velocity toward the target every sample. Two DIFFERENT
         // physical processes, not one curve (kept in sync by hand with servoStep/brakeFriction
         // in JogEngine.ts; a worklet can't import a TS module — see the design notes there).
-        if (this.rampServo) {
+        if (this.rampAccel > 0) {
+          // A thrown record caught by the slipmat (motorStep in JogEngine.ts): kinetic friction is
+          // constant, so the speed moves at a constant rate, linearly through zero, and locks on
+          // the play rate exactly.
+          const dv = this.rampTarget - this.curStep, m = this.rampAccel;
+          this.curStep = dv > m ? this.curStep + m : dv < -m ? this.curStep - m : this.rampTarget;
+        } else if (this.rampServo) {
           // Catch-up-to-play: a torque-driven 2nd-order servo step response, anchored to the
           // real Technics SL-1200 spec (0.7s standstill-to-speed) — omegaN*tau ~= 6.64 at
           // zeta=1.05 reproduces that, verified by simulation across this exact dt range.
@@ -460,25 +618,56 @@ class Scratch extends AudioWorkletProcessor {
       // stall is the stutter / DC-buzz that distorted the scrub. Pure feed-forward needs no
       // position correction: each 'move' recomputes step from the ACTUAL current pos, so
       // any drift self-nulls within one update with no built-in convergence stall.
-      this.curStep += (this.step - this.curStep) * this.kStep; // ease toward target velocity
-      if (this.curStep > 32) this.curStep = 32; else if (this.curStep < -32) this.curStep = -32;
       const p0 = this.pos;
-      this.pos += this.curStep; // feed-forward glide (fills the inter-update gap, no parking)
+      let trajRead = -1; // a micro jog reads its smoothed head: from trajRead to this.rpos
       this.quiet++;
-      if (this.micro && this.curStep !== 0) {
-        // A micro jog lands ON the hand's position and stops there (see ARRIVAL STOP above).
-        const r0 = this.target - p0, r1 = this.target - this.pos;
-        if (r0 * r1 < 0 || r1 === 0) { this.pos = this.target; this.curStep = 0; this.step = 0; }
+      if (this.traj) {
+        // A micro jog: walk the hand's trajectory (see HAND TRAJECTORY in the move handler). Each
+        // segment ends exactly on its tick; with the queue empty the head holds on the last one.
+        const Qe = this.tjQ;
+        let e = Qe.length ? Qe[0] : null;
+        if (e && e.dur < 0 && this.clk - e.at >= this.tjWait) { e.dur = this.tjSingle; this.tjGuess = true; this.tjEl = 0; }
+        if (e && e.dur > 0) {
+          this.tjEl += 1;
+          while (e && e.dur > 0 && this.tjEl >= e.dur) {
+            this.tjEl -= e.dur; this.tjFrom = e.to; Qe.shift(); this.tjGuess = false;
+            e = Qe.length ? Qe[0] : null;
+            if (e && e.dur < 0) {
+              if (this.clk - e.at >= this.tjWait) { e.dur = this.tjSingle; this.tjGuess = true; }
+              this.tjEl = 0;
+            }
+          }
+          if (!e || e.dur < 0) this.tjEl = 0;
+          this.pos = e && e.dur > 0 ? this.tjFrom + (e.to - this.tjFrom) * (this.tjEl / e.dur) : this.tjFrom;
+        }
+        // Read along the trajectory through the smoother (TRAJ_TAU): continuous speed, no kink.
+        if (this.rpos < 0) this.rpos = p0;
+        const r0 = this.rpos;
+        this.rpos += (this.pos - this.rpos) * this.kTraj;
+        this.curStep = this.step = this.rpos - r0;
+        trajRead = r0;
+      } else {
+        this.rpos = -1; // not on a trajectory: the next one starts its smoother from the head
+        this.curStep += (this.step - this.curStep) * this.kStep; // ease toward target velocity
+        if (this.curStep > 32) this.curStep = 32; else if (this.curStep < -32) this.curStep = -32;
+        this.pos += this.curStep; // feed-forward glide (fills the inter-update gap, no parking)
+        if (this.micro && this.curStep !== 0) {
+          // A pointer micro jog lands ON the hand's position and stops there (see ARRIVAL STOP).
+          const r0 = this.target - p0, r1 = this.target - this.pos;
+          if (r0 * r1 < 0 || r1 === 0) { this.pos = this.target; this.curStep = 0; this.step = 0; }
+        }
       }
       if (this.pos < 0) { this.pos = 0; if (this.curStep < 0) this.curStep = 0; }
       else if (this.pos > last) { this.pos = last; if (this.curStep > 0) this.curStep = 0; }
       const sp = this.curStep < 0 ? -this.curStep : this.curStep;
+      this.cart += ((sp >= CART_FULL ? 1 : sp / CART_FULL) - this.cart) * this.kCart; // see CART_FULL
+      const ra = trajRead >= 0 ? trajRead : p0, rb = trajRead >= 0 ? this.rpos : this.pos;
       for (let c = 0; c < nCh; c++) {
-        const s = this.readScrub(c, p0, this.pos, sp);
+        const s = this.readScrub(c, ra, rb, sp);
         const st = this.lp[c] || (this.lp[c] = [0, 0]);
         st[0] += a * (s - st[0]);       // two cascaded one-poles clean the residual sidelobes
         st[1] += a * (st[0] - st[1]);
-        output[c][i] = st[1] * this.gain;
+        output[c][i] = st[1] * this.gain * this.cart;
       }
     }
     if (this.gainTarget === 0 && this.gain < 1e-3) this.active = false;

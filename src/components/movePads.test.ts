@@ -3,85 +3,117 @@ import { MOVE_PADS } from "./movePads";
 import { fireFxPadArg, fxPadPress, fxPadRelease, padsForDeck } from "./fxPads";
 import type { Deck } from "@htl/audio";
 
-// FX2 = deck moves (operator, 2026-11-07): FREEZE · CENSOR · BRAKE · CUT / SPIN · BABY · SCRIBBLE · TEAR.
-// Every move but CUT runs on the deck's move stack (moveDown / moveUp — see moveStack.test.ts).
+// FX2 (operator, 2026-11-07, re-laid 2026-11-15): FREEZE · SPIN · BRAKE · CUT, plain = SLIP (lands on
+// the beat), SHIFT = COMMIT; pads 5-8 switch the stems (drums, bass, vocals, other), SHIFT solos.
 function fakeDeck(padMode = "fx2") {
   const held = new Set<string>();
   return {
     padMode,
     calls: [] as string[],
     cut: false,
-    moveDown(k: string) { this.calls.push(`down ${k}`); held.add(k); },
+    paused: false,
+    moveDown(k: string, commit = false) { this.calls.push(`down ${k}${commit ? " commit" : ""}`); held.add(k); },
     moveUp(k: string) { this.calls.push(`up ${k}`); held.delete(k); },
     moveHeld: (k: string) => held.has(k),
-    spinback() { this.calls.push("spinback"); },
     setCut(on: boolean) { this.cut = on; },
     get cutting(): boolean { return this.cut; },
+    cutPause(on: boolean) { this.paused = on; this.calls.push(`pause ${on}`); },
+    get cutPaused(): boolean { return this.paused; },
+    stemControlsReady: true,
+    muted: new Set<string>(),
+    toggleStem(n: string) { this.calls.push(`toggle ${n}`); if (this.muted.has(n)) this.muted.delete(n); else this.muted.add(n); },
+    soloStem(n: string) { this.calls.push(`solo ${n}`); },
+    stemActive(n: string) { return !this.muted.has(n); },
   };
 }
 const D = (d: ReturnType<typeof fakeDeck>) => d as unknown as Deck;
+const LABELS = ["FREEZE", "SPIN", "BRAKE", "CUT", "DRUMS", "BASS", "VOCAL", "INST"];
+const KINDS = ["freeze", "spin", "brake", null, null, null, null, null];
 
-describe("FX2 moves", () => {
-  it("the bank: FREEZE · CENSOR · BRAKE · CUT / SPIN · BABY · SCRIBBLE · TEAR", () => {
-    expect(padsForDeck(D(fakeDeck())).map((p) => p?.label ?? null)).toEqual(["FREEZE", "CENSOR", "BRAKE", "CUT", "SPIN", "BABY", "SCRIBBLE", "TEAR"]);
+describe("FX2: plain = slip, SHIFT = commit, on every pad", () => {
+  it("the bank", () => {
+    expect(padsForDeck(D(fakeDeck())).map((p) => p?.label ?? null)).toEqual(LABELS);
   });
 
-  it("a scratch pad: the plain pattern while held, its pair under SHIFT (also held)", () => {
+  it("every move pad: plain holds the slip move, SHIFT holds the SAME move committed", () => {
+    KINDS.forEach((k, i) => {
+      if (!k) return;
+      const d = fakeDeck();
+      fxPadPress(D(d), "Y", i);
+      expect(fxPadRelease(D(d), "Y", i)).toBe(true);
+      expect(fxPadPress(D(d), "Y", i, true)).toMatchObject({ fired: true, alt: true });
+      expect(fxPadRelease(D(d), "Y", i)).toBe("alt");
+      expect(d.calls).toEqual([`down ${k}`, `up ${k}`, `down ${k} commit`, `up ${k}`]);
+    });
+  });
+
+  it("CUT: plain mutes while the track runs on; SHIFT is a real pause", () => {
     const d = fakeDeck();
-    fxPadPress(D(d), "Y", 5); // BABY
-    fxPadRelease(D(d), "Y", 5);
-    expect(fxPadPress(D(d), "Y", 5, true)).toMatchObject({ fired: true, alt: true }); // SHIFT → DRAG
-    expect(fxPadRelease(D(d), "Y", 5)).toBe("alt");
-    expect(d.calls).toEqual(["down baby", "up baby", "down drag", "up drag"]);
+    fxPadPress(D(d), "C", 3);
+    expect(d.cut).toBe(true);
+    fxPadRelease(D(d), "C", 3);
+    expect(d.cut).toBe(false);
+    fxPadPress(D(d), "C", 3, true);
+    expect(d.paused).toBe(true);
+    fxPadRelease(D(d), "C", 3);
+    expect(d.calls).toEqual(["pause true", "pause false"]);
   });
 
-  it("the SHIFT pair crosses the wire as the pad's alt layer, down AND up", () => {
+  it("SHIFT never latches on this bank: the release always ends the move", () => {
+    const d = fakeDeck();
+    fxPadPress(D(d), "L", 1, true);
+    expect(fxPadRelease(D(d), "L", 1)).toBe("alt");
+    expect(d.calls).toEqual(["down spin commit", "up spin"]);
+  });
+
+  it("both layers cross the wire: a co-DJ hears the slip or the commit you played", () => {
     const d = fakeDeck("cue");
-    fireFxPadArg(D(d), "@moves:7!", true);
-    fireFxPadArg(D(d), "@moves:7!", false);
-    expect(d.calls).toEqual(["down stab", "up stab"]);
+    fireFxPadArg(D(d), "@moves:1", true);
+    fireFxPadArg(D(d), "@moves:1", false);
+    fireFxPadArg(D(d), "@moves:2!", true);
+    fireFxPadArg(D(d), "@moves:2!", false);
+    fireFxPadArg(D(d), "@moves:6", true);
+    fireFxPadArg(D(d), "@moves:6", false);
+    expect(d.calls).toEqual(["down spin", "up spin", "down brake commit", "up brake", "toggle vocals"]);
   });
 
-  it("a move pad is a held stack move: down on press, up on release", () => {
+  it("a move pad lights while its move sounds", () => {
     const d = fakeDeck();
     const brake = MOVE_PADS[2]!;
     brake.on(D(d));
     expect(brake.active!(D(d))).toBe(true);
     brake.off!(D(d));
-    expect(d.calls).toEqual(["down brake", "up brake"]);
-  });
-
-  it("CUT is not a stack move: it only mutes, so it layers over the others", () => {
-    const d = fakeDeck();
-    const cut = MOVE_PADS[3]!;
-    cut.on(D(d));
-    expect(d.cut).toBe(true);
-    cut.off!(D(d));
-    expect(d.cut).toBe(false);
-    expect(d.calls).toEqual([]);
-  });
-
-  it("a received move fires on the receiver even when it sits in another bank", () => {
-    const d = fakeDeck("cue");
-    fireFxPadArg(D(d), "@moves:0", true);
-    fireFxPadArg(D(d), "@moves:0", false);
-    expect(d.calls).toEqual(["down freeze", "up freeze"]);
+    expect(brake.active!(D(d))).toBe(false);
   });
 });
 
-describe("FX2 SHIFT + SPIN", () => {
-  it("is a real backspin (playhead goes back), fired on the press, inert on release", () => {
-    const d = fakeDeck();
-    const r = fxPadPress(D(d), "Z", 4, true);
-    expect(r).toMatchObject({ fired: true, alt: true });
-    expect(fxPadRelease(D(d), "Z", 4)).toBe(false);
-    expect(d.calls).toEqual(["spinback"]);
+describe("FX2 pads 5-8: the stems (operator, 2026-11-15)", () => {
+  const NAMES = ["drums", "bass", "vocals", "other"];
+  it("each pad switches its stem in and out, and lights while it plays", () => {
+    NAMES.forEach((n, k) => {
+      const d = fakeDeck();
+      const pad = MOVE_PADS[4 + k]!;
+      expect(pad.active!(D(d))).toBe(true);
+      fxPadPress(D(d), "S", 4 + k);
+      fxPadRelease(D(d), "S", 4 + k);
+      expect(d.calls).toEqual([`toggle ${n}`]);
+      expect(pad.active!(D(d))).toBe(false); // out
+      fxPadPress(D(d), "S", 4 + k);
+      fxPadRelease(D(d), "S", 4 + k);
+      expect(pad.active!(D(d))).toBe(true); // back in
+    });
   });
-
-  it("crosses the wire as its own gesture, so a co-DJ hears the real backspin too", () => {
-    const d = fakeDeck("cue");
-    fireFxPadArg(D(d), "@moves:4!", true);
-    fireFxPadArg(D(d), "@moves:4!", false);
-    expect(d.calls).toEqual(["spinback"]);
+  it("SHIFT solos that stem", () => {
+    const d = fakeDeck();
+    fxPadPress(D(d), "T", 6, true);
+    fxPadRelease(D(d), "T", 6);
+    expect(d.calls).toEqual(["solo vocals"]);
+  });
+  it("does nothing while the stems are not ready (no separated track)", () => {
+    const d = fakeDeck();
+    d.stemControlsReady = false;
+    fxPadPress(D(d), "S", 4);
+    expect(d.calls).toEqual([]);
+    expect(MOVE_PADS[4]!.active!(D(d))).toBe(false);
   });
 });

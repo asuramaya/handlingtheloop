@@ -252,23 +252,9 @@
     flex-basis: 40px;
     width: 40px;
   }
-  /* And the deck header wraps like a phone's: its wrap rule is gated on (max-width: 768px), so in
-     landscape the DECK id, title, time, BPM and key were squeezed onto one row and printed over
-     each other ("DECK A" across "90.5 BPM", the time broken over two lines, the title gone). */
-  .lane-info {
-    flex-wrap: wrap;
-    row-gap: 1px;
-    column-gap: 10px;
-  }
-  /* scoped for the same bundle-order reason as the rails: board.css's `.lane-head { flex: 1 }`
-     comes later and won, leaving the title a 0px box (measured). */
-  .stage .lane-info .lane-head {
-    flex: 1 1 100%;
-  }
-  .lane-bpm,
-  .lane-time {
-    white-space: nowrap;
-  }
+  /* The deck header takes the phone's two-row grid here too (board.css, "THE DECK HEADER, LAID
+     OUT", whose query includes this shape): on one row in landscape the DECK id, title, time, BPM
+     and key printed over each other. */
   /* (SYNC in the ~181px pitch row is handled by board.css's pitchrow container query: initials
      below 300px of row, rather than shrinking the text until it fits one label and not the other.) */
   /* The chin is a fixed cost on a screen with 390px to spend — tighten it, do not remove it:
@@ -277,4 +263,287 @@
     padding-top: 2px;
     padding-bottom: 2px;
   }
+}
+
+/* ★ THE FX PAGE, SIDEWAYS (operator, 2026-11-12: the FX panel "dissapears or its overflown to
+   where i cannot see it"). The portrait pages (board.css, fx.css: PERFORM or FX, never both) are
+   gated on (max-width: 768px), which a phone in landscape is not, so here the panel always opened
+   UNDER the transport, pads and stems: measured at 844x390 the FX stage sat at y=381..546, below
+   the bottom of the screen, inside the deck's own scroll. A deck turned to its FX page in portrait
+   kept the ✕ when rotated, with the panel out of sight. FxStrip now turns the page on a tab tap in
+   landscape as well (useLandscapePhone), and these are the same page rules for this shape. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .bank.page-fx .jog,
+  .bank.page-fx .loops,
+  .bank.page-fx .loop-sizes,
+  .bank.page-fx .pad-mode,
+  .bank.page-fx .hotcues,
+  .bank.page-fx .bank-load,
+  .bank.page-fx .pitch-row,
+  .bank.page-fx .stems-row {
+    display: none;
+  }
+  .bank.page-perform .fx-body {
+    display: none;
+  }
+  .stage .decks-row .bank.page-fx .bank-main > .eq-row,
+  .stage .decks-row .bank.page-fx .bank-main .fx-strip,
+  .bank.page-fx .fx-stage {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  .bank.page-fx .fx-strip {
+    --fx-body-h: 100%;
+  }
+}
+
+/* ★ ONE DECK'S CONTROLS, SIDEWAYS TOO (operator, 2026-11-17: "make it single deck instead of double
+   deck on the right side, same concept as portrait"). The portrait rule (board.css, SOLO CONTROLS ON
+   A PHONE) is gated on (max-width: 768px), which a phone on its side is not, so the right half held
+   two ~170 px banks with every pad cramped. Same rule, same guards: the focused deck owns the control
+   half, the other is put away until its lane or DECK header is tapped, and an explicit EXPAND still
+   wins. Both waveforms stay on the left half. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .stage .decks-row:has(> .bank.focused):not(:has(> .bank.expanded)) > .bank.focused {
+    flex: 1 1 100%;
+  }
+  .stage .decks-row:has(> .bank.focused):not(:has(> .bank.expanded)) > .bank:not(.focused) {
+    display: none;
+  }
+}
+
+/* ★ THE DECK FILLS ITS HALF ON EVERY PAGE, SIDEWAYS (operator, 2026-11-17: "effects focus mode is
+   bugged out"). The control half is a column (crossfader strip, then the decks row), but the row kept
+   its desktop `flex: 0 1 auto`, content height: on the MIX page the content happened to fill it, on
+   the FX page (eight rows hidden) the deck shrank to 213 of 345 px and left a dead band below the
+   effect. The portrait block gives the row `flex: 1 1 auto`; this is the same for this shape, and the
+   FX stage then grows into it (the page rules above). */
+@media (max-height: 560px) and (pointer: coarse) {
+  .stage > .decks-third {
+    display: flex;
+    flex-direction: column;
+  }
+  .stage .decks-row {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+}
+
+/* ★ THE DECK'S SCROLL TAKES NO WIDTH ON A PHONE (operator, 2026-11-17, an iPhone 12 Pro sideways: the
+   control rows cut off at the right edge, where a 14 Pro fitted). At 390 px tall a deck with stems
+   is taller than its half, so .bank-main scrolls; a classic scrollbar (desktop browsers emulating a
+   phone) took ~15 px from rows that need their full width, and overflow-x: hidden cut them. The
+   scroll still works by touch and wheel; it just draws no gutter. */
+@media (max-width: 768px), (max-height: 560px) and (pointer: coarse) {
+  .stage .decks-row .bank-main {
+    scrollbar-width: none;
+  }
+  .stage .decks-row .bank-main::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* ★ SIDEWAYS, THE CHAIN STRIP LIVES AT THE BOTTOM TOO (operator, 2026-11-17: "on mobile horizontal the
+   chains strip lands on the wrong place, it should be at the bottom"). Portrait anchors the EQ/FX row
+   to the deck's foot and puts the chain bar under the effect panel (fx.css, THE FX STRIP IS ANCHORED
+   TO THE BOTTOM OF THE DECK), but only below 768 px wide, so on a phone on its side the bar sat on top
+   of the effect, under the level fader. Same two rules here. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .decks-row .bank-main > .eq-row {
+    margin-top: auto;
+  }
+  .fx-strip > .fx-rack-bar {
+    order: 1;
+    min-height: var(--fx-exit-h);
+  }
+  /* (operator: "stems spacing applies even when there is no stems … stems on one deck, no stems on the
+     other results in dead space"). The reserve only aligns two decks side by side; sideways one deck's
+     controls show at a time, so it is space with nothing beside it to align with. Portrait already
+     collapses it. */
+  .stems-row.stems-reserve {
+    display: none;
+  }
+}
+
+
+
+
+
+/* ★ SIDEWAYS, THE BOARD STRIP STANDS BETWEEN THE HALVES (operator, 2026-11-17: "on mobile horizontal,
+   possibly we can place the mix a/b slider in the middle between the viewport and the controls"; then
+   "the mic/record boxes and the master fader didn't move with the a/b fader, and the box came out
+   rectangular instead of square"). On a phone on its side App renders the whole BoardBar (master,
+   mic, crossfader, record, phones) in .xfader-col between the lanes and the controls, as a column:
+     - the MASTER band runs up the left edge, turned a quarter anticlockwise so its level fills from
+       the bottom up (MasterBand reads the drag up the screen);
+     - the mic sits at the top, record and phones at the bottom, upright, one above the other;
+     - the CROSSFADER fills the middle, its track turned a quarter clockwise (A at the top, B at the
+       bottom, beside their lanes); the bar is a size container so the track's length is its height;
+     - the handle is square, the value upright.
+   Nothing that opens a menu is transformed: the mic / record / phones menus are fixed-position and
+   would follow a rotated ancestor. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .stage > .xfader-col {
+    flex: 0 0 52px;
+    position: relative;
+    min-height: 0;
+    display: flex;
+  }
+  .board-bar.vertical {
+    position: relative;
+    flex: 1 1 auto;
+    width: auto;
+    height: 100%;
+    flex-direction: row;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    container-type: size;
+  }
+  .board-bar.vertical > .mband {
+    position: absolute;
+    top: 50%;
+    left: 5px;
+    width: 100cqh;
+    transform: translate(-50%, -50%) rotate(-90deg);
+    margin: 0;
+  }
+  .board-bar.vertical > .xrow.vertical {
+    position: absolute;
+    inset: 0 0 0 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+  .xrow.vertical > .xtail {
+    width: auto !important;
+    flex: none;
+  }
+  .xrow.vertical .xtail-in {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .xrow.vertical .dev-btn {
+    width: 100%;
+    height: 34px;
+  }
+  .xrow.vertical > .xfader-bar.vertical {
+    position: relative;
+    flex: 1 1 0;
+    min-height: 0;
+    width: auto;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    container-type: size;
+  }
+  .xfader-bar.vertical > .xbar-track {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    flex: none;
+    width: 100cqh;
+    height: 40px;
+    border-top: 0;
+    border-radius: 6px;
+    transform: translate(-50%, -50%) rotate(90deg);
+  }
+  .xfader-bar.vertical .xbar-val {
+    width: 34px;
+    height: 34px;
+  }
+  .xfader-bar.vertical .xbar-val > span {
+    display: inline-block;
+    transform: rotate(-90deg);
+  }
+}
+
+/* The device buttons split their tail's WIDTH (flex 1 1 0); stood on end that basis is a height of
+   0, so record measured 0 px tall. In the column each is a fixed 34 px cap, rounded at both ends. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .xrow.vertical .dev-btn {
+    flex: 0 0 34px;
+    border-radius: 5px !important;
+  }
+  .xrow.vertical .xtail-in > .dev-btn + .dev-btn {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  .xrow.vertical > .xtail-l,
+  .xrow.vertical > .xtail-r {
+    border: 0;
+  }
+}
+
+/* ★ SIDEWAYS, EVERY ROW TAKES ITS SHARE (operator, 2026-11-17, a phone on its side: "still getting this dead
+   vertical space"; then "pad heights went out of control"; then, with stems on the deck, "cues too tall,
+   key strip and stems too short" and "an unnecessary gap between the play strip and the arrows strip,
+   wasted space and bad proportions"). Earlier passes handed the spare height to one or two rows and, when
+   stems showed, pinned PLAY / CUE / SHIFT, the pitch row and the stems at 30 px; that pin out-ranked the
+   rows' own stretch, so the PLAY row's box grew while its buttons did not (the gap). Now every button row
+   starts from nothing (basis 0) and shares what the deck has between its own floor and ceiling, the pads
+   taking a double share; the buttons fill their row. Whatever fits, fits; whatever does not, each row
+   gives back to its floor, so a 390 px phone with stems still does not scroll. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .stage .decks-row .bank-main {
+    gap: 3px;
+  }
+  .stage .decks-row .bank-main > :is(.jog, .loops, .bank-load, .pitch-row, .stems-row, .hotcues, .loop-sizes) {
+    flex: 1 1 0;
+    align-items: stretch;
+  }
+  .stage .decks-row .bank-main > .jog { min-height: 26px; max-height: 42px; }
+  .stage .decks-row .bank-main > .loops { min-height: 24px; max-height: 40px; }
+  .stage .decks-row .bank-main > .bank-load { min-height: 30px; max-height: 54px; }
+  .stage .decks-row .bank-main > .pitch-row { min-height: 30px; max-height: 52px; }
+  .stage .decks-row .bank-main > .stems-row { min-height: 30px; max-height: 52px; }
+  .stage .decks-row .bank-main > :is(.hotcues, .loop-sizes) {
+    flex-grow: 2;
+    min-height: 30px;
+    max-height: 66px;
+    grid-auto-rows: 1fr;
+    align-content: stretch;
+    justify-items: stretch;
+  }
+  .stage .decks-row .bank-main > :is(.jog, .loops, .bank-load, .pitch-row, .stems-row) > :is(.hw-btn, .skip-btn, .vcell, .loop-btn, .jog-btn, button) {
+    height: auto;
+    min-height: 0;
+  }
+  .stage .decks-row .bank-main > .pitch-row > .keylock-btn {
+    align-self: center;
+    height: 30px;
+  }
+  .stage .decks-row .bank-main > :is(.hotcues, .loop-sizes) :is(.pad, .loop-btn) {
+    height: auto;
+    min-height: 0;
+    width: 100%;
+    max-width: none;
+    aspect-ratio: auto;
+  }
+  .stems-row.stems-pending {
+    min-height: 30px;
+  }
+}
+
+/* ★ SIDEWAYS, THE SAME PROPORTIONS AS PORTRAIT (operator, 2026-11-17: "mobile horizontal still has
+   disproportionate cue buttons that shrink other key elements", portrait for reference). The pads took a
+   double share and out-grew the rows that matter while playing. Weighted like the portrait deck now: the
+   TEMPO / KEY row and the stem cells tallest, then PLAY / CUE / SHIFT and the pads, then the arrows and
+   the loop row; each still between its floor and ceiling. */
+@media (max-height: 560px) and (pointer: coarse) {
+  .stage .decks-row .bank-main > .pitch-row,
+  .stage .decks-row .bank-main > .stems-row { flex-grow: 1.5; max-height: 56px; }
+  .stage .decks-row .bank-main > .bank-load { flex-grow: 1.15; max-height: 48px; }
+  .stage .decks-row .bank-main > :is(.hotcues, .loop-sizes) { flex-grow: 1.1; max-height: 46px; }
+  .stage .decks-row .bank-main > .jog { flex-grow: 0.9; max-height: 38px; }
+  .stage .decks-row .bank-main > .loops { flex-grow: 0.75; max-height: 32px; }
+}
+
+/* "No stems" and "Stems loading" stay centred in their row wherever the row rules stretch a stem row's
+   items (sideways: operator, 2026-11-17, "no stems text off center on mobile horizontal"). */
+.stage .decks-row .bank-main > .stems-row:is(.stems-reserve, .stems-pending) {
+  align-items: center;
+  justify-content: center;
 }

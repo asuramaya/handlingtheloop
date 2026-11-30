@@ -13,6 +13,7 @@ import {
   loadStems,
   loadStemsPackedInt16,
   loadStemsLocal,
+  loadStemsLocalPacked,
   getStemModel,
   modelSupport,
   isMobileDevice,
@@ -37,6 +38,7 @@ import type { StemStatus, StemPhase } from "../App";
 import { onModelLoading } from "../htl/stems/separate";
 import { whenIdle } from "../util/idle";
 import { useSpine } from "./spine";
+import { event } from "../htl/debug/trace";
 
 // Stem names in the fixed deck order. Shared with App (snapshot apply) + the session stem-sync.
 export const STEM_KEYS = ["drums", "bass", "vocals", "other"] as const;
@@ -78,12 +80,15 @@ export interface StemPipelineDeps {
   stemJobs: MutableRefObject<Map<string, Promise<Stems>>>;
   snapFollowRef: MutableRefObject<boolean>;
   lastSnapshotRef: MutableRefObject<{ decks?: Partial<Record<DeckId, { hasStems?: boolean } | undefined>> } | null>;
+  /** Fired when the LAST running derive for a deck finishes (several can overlap: a load, a stems-lost
+   *  re-derive, a model change). `note` is the last non-success stem status, "" when none. */
+  onDeriveSettled?: (id: DeckId, note: string) => void;
 }
 
 export function useStemPipeline(deps: StemPipelineDeps) {
   const { engine, refresh } = useSpine();
   const {
-    setStatusFor,
+    setStatusFor: setStatusRaw,
     requestStemsFromHost,
     maySeparate,
     stemModelRef,
@@ -95,7 +100,20 @@ export function useStemPipeline(deps: StemPipelineDeps) {
     stemJobs,
     snapFollowRef,
     lastSnapshotRef,
+    onDeriveSettled,
   } = deps;
+  // The last thing the pipeline said about a deck's stems that was NOT a success. Several of those
+  // statuses clear themselves after a few seconds; the restore notice reads this to say why a deck's
+  // stems did not come back after the pill has gone.
+  const lastStemNote = useRef<Record<DeckId, string>>({ A: "", B: "" });
+  const setStatusFor = useCallback(
+    (id: DeckId, st: StemStatus | null) => {
+      if (st && (st.phase === "unavailable" || st.phase === "failed")) lastStemNote.current[id] = st.detail;
+      else if (st && (st.phase === "ready" || st.phase === "cached" || st.phase === "promoted")) lastStemNote.current[id] = "";
+      setStatusRaw(id, st);
+    },
+    [setStatusRaw],
+  );
 
   const promoteCachedStems = useCallback(
     async (id: DeckId, videoId: string, mix: AudioBuffer, stale?: () => boolean) => {
@@ -176,7 +194,7 @@ export function useStemPipeline(deps: StemPipelineDeps) {
   // if none ever does it keeps playing the mix with the stem buttons dark. That is the honest
   // shape, and it is the one a reader debugging "why are the buttons dark" needs to be told.
   // `stale()` (when given) drops results if the deck moved on to another track.
-  const deriveStems = useCallback(
+  const deriveStemsOnce = useCallback(
     async (id: DeckId, videoId: string, mix: AudioBuffer, stale?: () => boolean) => {
       const model = getStemModel(stemModelRef.current);
       // Idempotency: skip a repeat derive of the exact same (track, model) on this deck.
@@ -290,6 +308,16 @@ export function useStemPipeline(deps: StemPipelineDeps) {
             // (below) rather than let the tab OOM. Byte-accurate, unlike the old seconds proxy.
             const incomingBytes = STEM_SET_BYTES_PER_SAMPLE * Math.round(mix.duration * engine.ctx.sampleRate);
             if (engine.deck(otherId).stemBytes + incomingBytes > MOBILE_STEM_BYTE_BUDGET) return { kind: "over" as const };
+            // THIS DEVICE'S OWN SAVED SET FIRST (see loadStemsLocalPacked): a refresh reads it off disk,
+            // offline included, instead of re-downloading four stems it already has.
+            for (const mid of PROMOTE_ORDER) {
+              const local = await loadStemsLocalPacked(engine.ctx, videoId, mid);
+              if (stale?.()) return { kind: "stale" as const };
+              if (local) {
+                event("stems.local-hit", { deck: id, vid: videoId, model: mid });
+                return { kind: "neuralPacked" as const, packed: local, mid, local: true };
+              }
+            }
             // SHARED NEURAL CACHE ONLY. Probe R2 best-first; the first complete set wins and is
             // DOWNLOADED (loadStems takes the no-separation branch on a complete manifest).
             for (const mid of PROMOTE_ORDER) {
@@ -310,11 +338,15 @@ export function useStemPipeline(deps: StemPipelineDeps) {
                 if (packed) return { kind: "neuralPacked" as const, packed, mid };
                 const stems = await loadStems(engine.ctx, videoId, mix, m, onPct);
                 return { kind: "neural" as const, stems, mid };
-              } catch {
-                break; // download failed → plain mix
+              } catch (e) {
+                // download failed → plain mix, but SAY it failed: "no shared stems" was a lie here.
+                return { kind: "failed" as const, err: String((e as Error)?.message ?? e).slice(0, 120) };
               }
             }
-            return { kind: "none" as const }; // nothing cached → plain mix (NO on-device separation)
+            // Nothing cached → plain mix (NO on-device separation). Offline, "nothing cached" is
+            // unknowable — the manifest probe could not ask — so it is reported as offline instead.
+            if (typeof navigator !== "undefined" && navigator.onLine === false) return { kind: "offline" as const };
+            return { kind: "none" as const };
           });
           mobileDeriveChain = run.catch(() => undefined);
           // ARM around the whole download+decode. The byte budget inside `run` projects RESIDENT
@@ -352,8 +384,13 @@ export function useStemPipeline(deps: StemPipelineDeps) {
             dropCachedBuffer(videoId);
             refresh();
             const lanes = Object.keys(engine.deck(id).stemPyramids ?? {}).length;
-            setStatusFor(id, { phase: "ready", src: stemSrcLabel(res.mid), detail: `${getStemModel(res.mid).label} stems · ${lanes} lanes` });
+            if ("local" in res && res.local)
+              setStatusFor(id, { phase: "cached", src: stemSrcLabel(res.mid), detail: `${getStemModel(res.mid).label} — cached (loaded from disk).` });
+            else setStatusFor(id, { phase: "ready", src: stemSrcLabel(res.mid), detail: `${getStemModel(res.mid).label} stems · ${lanes} lanes` });
           } else {
+            event("stems.mobile-none", { deck: id, vid: videoId, kind: res?.kind ?? "?", ...(res?.kind === "failed" ? { err: res.err } : {}) });
+            // A failed download or an offline probe is worth another try later; "none"/"over" are answers.
+            if (res?.kind === "failed" || res?.kind === "offline") deriveGuard.current[id] = "";
             // No cached stems (or over budget) → PLAIN MIX. The worklet already holds it from
             // setBuffer; KEEP the buffer (do NOT releaseMixBuffer) so playback never goes silent.
             engine.deck(id).setStems(null);
@@ -364,12 +401,17 @@ export function useStemPipeline(deps: StemPipelineDeps) {
               detail:
                 res?.kind === "over"
                   ? "Both tracks exceed the on-device stem budget — this deck plays the mix."
-                  : "No shared stems for this track yet — playing the mix.",
+                  : res?.kind === "offline"
+                    ? "Offline, and this track's stems aren't saved on this device — playing the mix."
+                    : res?.kind === "failed"
+                      ? "The stem download failed — playing the mix."
+                      : "No shared stems for this track yet — playing the mix.",
             });
             setTimeout(() => !stale?.() && setStatusFor(id, null), 5000);
           }
         } catch (e) {
           console.warn("[htl] mobile stem fetch failed:", e);
+          event("stems.mobile-fail", { deck: id, vid: videoId, err: String((e as Error)?.message ?? e).slice(0, 120) });
           engine.deck(id).setStems(null); // plain mix; un-latch so a re-tap / reload can retry
           deriveGuard.current[id] = "";
           setStatusFor(id, { phase: "unavailable", detail: "Couldn't load shared stems — playing the mix." });
@@ -532,6 +574,34 @@ export function useStemPipeline(deps: StemPipelineDeps) {
     [engine, refresh, setStatusFor, promoteCachedStems, requestStemsFromHost, maySeparate],
   );
 
+  // ★ EVERY DERIVE ENDS, AND THE END IS OBSERVABLE. Every caller fires this and forgets it
+  // (`void deriveStems(...)`), so a throw anywhere outside the inner try blocks — a stem decode, a
+  // setStems on a deck mid-swap — was an unhandled rejection: no status, no ring line, and the derive
+  // guard still latched, so the deck could not try again until the track changed. The wrapper turns
+  // that into a visible failure and un-latches the guard, and counts overlapping derives per deck so
+  // the restore can ask "did the stems come back?" only once the last one is done.
+  const settledRef = useRef(onDeriveSettled);
+  settledRef.current = onDeriveSettled;
+  const running = useRef<Record<DeckId, number>>({ A: 0, B: 0 });
+  const deriveStems = useCallback(
+    async (id: DeckId, videoId: string, mix: AudioBuffer, stale?: () => boolean): Promise<void> => {
+      running.current[id] += 1;
+      try {
+        await deriveStemsOnce(id, videoId, mix, stale);
+      } catch (e) {
+        const err = String((e as Error)?.message ?? e).slice(0, 120);
+        console.warn("[htl] stem derive threw:", e);
+        event("stems.derive-threw", { deck: id, vid: videoId, err });
+        deriveGuard.current[id] = "";
+        if (!stale?.()) setStatusFor(id, { phase: "failed", detail: `Stems failed (${err}) — playing the mix.` });
+      } finally {
+        running.current[id] -= 1;
+        if (running.current[id] === 0) settledRef.current?.(id, lastStemNote.current[id]);
+      }
+    },
+    [deriveStemsOnce, deriveGuard, setStatusFor],
+  );
+
   // ── WARM AHEAD ────────────────────────────────────────────────────────────────────────────
   //
   // Separate a track that is NOT on a deck, so its stems are already on disk by the time it is.
@@ -608,5 +678,7 @@ export function useStemPipeline(deps: StemPipelineDeps) {
     [engine, stemModelRef, stemJobs],
   );
 
-  return { deriveStems, warmStems };
+  const deriveRunning = useCallback((id: DeckId) => running.current[id], []);
+  const stemNote = useCallback((id: DeckId) => lastStemNote.current[id], []);
+  return { deriveStems, warmStems, deriveRunning, stemNote };
 }

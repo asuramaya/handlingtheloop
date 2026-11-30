@@ -12,9 +12,14 @@
 // precisely the material Whisper hallucinated through. The multilingual problem doesn't get solved
 // here, it EVAPORATES: there is no acoustic model, so there is nothing to be monolingual about.
 //
-// LRCLIB is free, needs no API key, and serves `access-control-allow-origin: *` — so the BROWSER
-// calls it directly. No worker route, no proxy, no secret.
+// LRCLIB is free, needs no API key, and serves `access-control-allow-origin: *`. The browser used to
+// call it directly; since 2026-11-19 the worker asks once per video and keeps the answer for every
+// device (server/lyricsLookup.ts, GET /api/lyrics/lookup). The browser call below is only the
+// fallback for a server without that route. Both ask the same way (lrclibQuery.ts).
 import type { LyricsLine } from "./types";
+import { queryLrcLib, type LrcLibRow } from "./lrclibQuery";
+
+export { cleanTitle, primaryArtist } from "./lrclibQuery";
 
 /** One line of an LRC file: when it starts, and what is sung. */
 export interface LrcLine {
@@ -30,13 +35,6 @@ export interface LrcResult {
   /** LRCLIB knows this recording has no vocals — a free, CORRECT "no lyrics", where Whisper used to
    *  hallucinate a verse over a techno track. This is what replaces looksDegenerate(). */
   instrumental: boolean;
-}
-
-interface LrcLibRow {
-  syncedLyrics?: string | null;
-  plainLyrics?: string | null;
-  instrumental?: boolean;
-  duration?: number;
 }
 
 // `[mm:ss.xx] text` — the whole format. Some files use a 2-digit centisecond, some 3-digit ms; some
@@ -69,21 +67,8 @@ export function parseLrc(body: string): LrcLine[] {
   return out.sort((a, b) => a.t - b.t);
 }
 
-/** Strip the version noise LRCLIB doesn't index on ("(radio edit)", "- 2011 Remaster", "feat. X"). */
-export function cleanTitle(title: string): string {
-  return title
-    .replace(/\s*[([][^)\]]*(edit|mix|version|remaster|remix|feat\.?|ft\.?|radio|live|bonus)[^)\]]*[)\]]/gi, "")
-    .replace(/\s*[-–—]\s*[^-–—]*(remaster|version|edit|mix)[^-–—]*$/gi, "")
-    .trim();
-}
-
-/** The first credited artist. LRCLIB indexes on one name; our identity layer joins them with commas
- *  ("Afrojack, Eva Simons"), and a comma-joined string matches nothing. */
-export function primaryArtist(artist: string): string {
-  return artist.split(/\s*[,&]\s*|\s+(?:feat\.?|ft\.?|with)\s+/i)[0].trim();
-}
-
-function readRow(r: LrcLibRow | null | undefined): LrcResult | null {
+/** LRCLIB's raw row (or the worker's stored copy of it) → parsed lines. null = nothing usable. */
+export function readRow(r: LrcLibRow | null | undefined): LrcResult | null {
   if (!r) return null;
   if (r.instrumental) return { synced: null, plain: null, instrumental: true };
   const synced = r.syncedLyrics ? parseLrc(r.syncedLyrics) : [];
@@ -95,100 +80,22 @@ function readRow(r: LrcLibRow | null | undefined): LrcResult | null {
   return { synced: synced.length ? synced : null, plain: plain.length ? plain : null, instrumental: false };
 }
 
-const BASE = "https://lrclib.net/api";
 // LRCLIB asks clients to identify themselves. Be a good citizen of a free service.
 const UA = "handlingtheloop (https://handlingtheloop.com)";
 
-// Each REQUEST gets its own budget. LRCLIB is a free service and it is genuinely slow — a duration-
-// matched /get takes about 4 s and a fuzzy /search about 9 s (measured). Those are not hangs, they
-// are the service working, and a budget that cannot tell the difference will abort a lookup that was
-// about to succeed and report it as "no match".
-const REQ_TIMEOUT_MS = 15000;
-// ★ A 404 IS A MISS; EVERYTHING ELSE IS A FAILURE, AND THE TWO MUST NOT BLUR. This used to return
-// null for any non-ok status, so a 429 (we lean on a free service, and it is measurably slow — a
-// /get takes 7-10s live) read exactly like "LRCLIB has never seen this recording". A timeout
-// reported as a miss sends the caller to the WRONG fallback: captions for a track whose lyrics
-// exist. Misses return null; failures throw, and fetchLrcLib re-throws them at the end unless some
-// other request genuinely answered.
-async function get(url: string, signal?: AbortSignal): Promise<unknown> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), REQ_TIMEOUT_MS);
-  const onAbort = () => ctrl.abort();
-  signal?.addEventListener("abort", onAbort);
-  try {
-    const r = await fetch(url, { headers: { "Lrclib-Client": UA }, signal: ctrl.signal });
-    if (r.status === 404) return null;
-    if (!r.ok) throw new Error(`lrclib ${r.status}`);
-    return await r.json();
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", onAbort);
-  }
-}
-
 /**
- * Find a track's lyrics. Tries the exact (artist, title, duration) match first — LRCLIB's `/get`
- * checks duration to within a couple of seconds, which is what stops us pulling a cover or a live
- * take — then falls back to a fuzzier search on a cleaned title and the primary artist.
+ * Find a track's lyrics from the browser (the fallback; see the header). Each request carries its
+ * own 15 s budget: LRCLIB is genuinely slow — a duration-matched /get takes about 4 s and a fuzzy
+ * /search about 9 s (measured) — and a budget that cannot tell slow from hung aborts a lookup that
+ * was about to succeed and reports it as "no match".
  *
- * Everything is best-effort: any failure is a miss, and the caller falls through to YouTube captions.
+ * null = a real miss; throws when the lookup failed (a timeout is not a miss).
  */
 export async function fetchLrcLib(
   q: { artist: string; title: string; album?: string | null; duration?: number },
   signal?: AbortSignal,
 ): Promise<LrcResult | null> {
-  const artist = q.artist.trim();
-  const title = q.title.trim();
-  if (!artist || !title) return null;
-  // Any request that FAILED (threw) rather than MISSED (404). If nothing hits and at least one
-  // request failed, we don't know the track is absent — so the whole lookup throws, and the
-  // caller's `bounded` records it as lookupFailed instead of a miss.
-  let failed = false;
-  const tryGet = async (url: string): Promise<unknown> => {
-    try {
-      return await get(url, signal);
-    } catch {
-      failed = true;
-      return null;
-    }
-  };
-
-  // 1) Exact — with duration, so a 3-minute radio edit can't match a 7-minute extended mix.
-  if (q.duration && q.duration > 0) {
-    const p = new URLSearchParams({
-      artist_name: artist,
-      track_name: title,
-      duration: String(Math.round(q.duration)),
-    });
-    if (q.album) p.set("album_name", q.album);
-    const hit = readRow((await tryGet(`${BASE}/get?${p}`)) as LrcLibRow | null);
-    if (hit) return hit;
-  }
-
-  // 2) Fuzzier: primary artist + a title with the version noise stripped. This is what rescues
-  //    "Afrojack, Eva Simons — Take Over Control (radio edit)", which is a real row in our library.
-  for (const [a, t] of [
-    [artist, title],
-    [primaryArtist(artist), cleanTitle(title)],
-  ]) {
-    if (!a || !t) continue;
-    const p = new URLSearchParams({ artist_name: a, track_name: t });
-    const rows = (await tryGet(`${BASE}/search?${p}`)) as LrcLibRow[] | null;
-    if (!Array.isArray(rows) || !rows.length) continue;
-    // Prefer a row whose duration is close to ours AND that carries real line timings.
-    const scored = rows
-      .map((r) => ({
-        r,
-        dt: q.duration && r.duration ? Math.abs(r.duration - q.duration) : 999,
-        sync: r.syncedLyrics ? 0 : 1,
-      }))
-      .sort((x, y) => x.sync - y.sync || x.dt - y.dt);
-    const hit = readRow(scored[0].r);
-    if (hit) return hit;
-  }
-  // No hit anywhere, and at least one request DIED rather than answered: this is not a miss.
-  if (failed) throw new Error("lrclib lookup failed");
-  return null;
+  return readRow(await queryLrcLib(q, { signal, headers: { "Lrclib-Client": UA }, timeoutMs: 15000 }));
 }
 
 /** Turn LRC lines into our ribbon's shape, with no per-word timing yet (lrcAlign fills that in). */

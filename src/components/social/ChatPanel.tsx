@@ -16,7 +16,7 @@ const SLOW_OPTS = [
   { v: 15, l: "15s", t: "Slow mode — one line per 15s" },
 ] as const;
 
-export function ChatPanel({ room, revealed }: { room: RoomState; revealed: boolean }) {
+export function ChatPanel({ room, revealed, fill = false }: { room: RoomState; revealed: boolean; fill?: boolean }) {
   const [text, setText] = useState("");
   const [reported, setReported] = useState<Set<string>>(new Set());
   const endRef = useRef<HTMLDivElement>(null);
@@ -71,11 +71,71 @@ export function ChatPanel({ room, revealed }: { room: RoomState; revealed: boole
     room.sendChat(t);
     setText("");
   };
-  const placeholder = off ? "Chat is off" : room.iAmMuted ? "You're muted" : room.chatSlow > 0 ? `Slow mode · ${room.chatSlow}s` : "Say something…";
+  const placeholder = off
+    ? "Chat is off"
+    : room.iAmMuted
+      ? "You're muted"
+      : room.chatSlow > 0
+        ? `Slow mode · ${room.chatSlow}s`
+        : fill && room.chatFollowers && !room.host
+          ? "Say something… (followers only)"
+          : "Say something…";
   const pct = Math.round(room.hype * 100);
 
+  // ★ MY ACCOUNT, NOT MY DEVICE (operator, 2026-11-11: "it does not recognise 2 devices on the same
+  // account as the same you"). A line typed on my phone showed up on my laptop under my masked
+  // name, as if a stranger had said it. Mine = this device, or any device on my own account: for
+  // the host that is every host device; for a guest, its devices carry the same account name.
+  const me = room.peers.find((p) => p.id === room.you) ?? null;
+  const myDevices = new Set(
+    room.peers.filter((p) => p.id === room.you || (me != null && p.host === me.host && (me.host || p.name === me.name))).map((p) => p.id),
+  );
+  // A device that has since LEFT is no longer in the roster; its lines are mine when they carry my
+  // account name. (A device still present is judged by the roster, never by name alone.)
+  const present = new Set(room.peers.map((p) => p.id));
+  const mine = (dev: string, name: string) =>
+    dev === room.you || myDevices.has(dev) || (me != null && !present.has(dev) && name === me.name);
+
+  // The chat-mode row: a heading row in the card form; in the Chat TAB it sits under the composer
+  // (operator: "chat controls should move to the bottom", unlabelled — the controls say what they do).
+  const controls = (
+      <div className="social-section-head chat-head">
+        {fill ? null : "💬 Chat"}
+        {/* A listener sees WHY the room may refuse them; the host gets the toggle. */}
+        {!room.host && room.chatFollowers && (
+          <span className="chat-mode-badge">
+            👥 Followers only
+          </span>
+        )}
+        {room.host && (
+          <span className="chat-slow-sel" role="group" aria-label="Chat mode">
+            <button
+              className={`chat-slow-opt chat-followers-opt ${room.chatFollowers ? "on" : ""}`}
+              onClick={() => room.setChatFollowers(!room.chatFollowers)}
+              aria-pressed={room.chatFollowers}
+            >
+              {fill ? "Followers" : "👥"}
+            </button>
+            {SLOW_OPTS.map((o) => (
+              <button
+                key={o.v}
+                className={`chat-slow-opt ${room.chatSlow === o.v ? "on" : ""}`}
+                onClick={() => room.setChatSlow(o.v)}
+                title={o.t}
+                aria-pressed={room.chatSlow === o.v}
+              >
+                {o.l}
+              </button>
+            ))}
+          </span>
+        )}
+      </div>
+  );
+
   return (
-    <div className="chat-panel">
+    // `fill`: the Session's Chat TAB. The log takes the tab's height and the composer sits on its
+    // floor, like any messenger; no card frame and no "Chat" heading (the tab already says it).
+    <div className={`chat-panel ${fill ? "fill" : ""}`}>
       {crowd && (
         <>
           <div className="hype-row">
@@ -101,41 +161,17 @@ export function ChatPanel({ room, revealed }: { room: RoomState; revealed: boole
         </>
       )}
 
-      <div className="social-section-head chat-head">
-        💬 Chat
-        {/* A listener sees WHY the room may refuse them; the host gets the toggle. */}
-        {!room.host && room.chatFollowers && (
-          <span className="chat-mode-badge">
-            👥 Followers only
-          </span>
-        )}
-        {room.host && (
-          <span className="chat-slow-sel" role="group" aria-label="Chat mode">
-            <button
-              className={`chat-slow-opt chat-followers-opt ${room.chatFollowers ? "on" : ""}`}
-              onClick={() => room.setChatFollowers(!room.chatFollowers)}
-              aria-pressed={room.chatFollowers}
-            >
-              👥
-            </button>
-            {SLOW_OPTS.map((o) => (
-              <button
-                key={o.v}
-                className={`chat-slow-opt ${room.chatSlow === o.v ? "on" : ""}`}
-                onClick={() => room.setChatSlow(o.v)}
-                title={o.t}
-                aria-pressed={room.chatSlow === o.v}
-              >
-                {o.l}
-              </button>
-            ))}
-          </span>
-        )}
-      </div>
+      {!fill && controls}
       <div className="chat-log">
-        {room.chatLog.length === 0 && <div className="chat-empty">No messages yet — say hi 👋</div>}
+        {room.chatLog.length === 0 && (
+          <div className="chat-empty">
+            <span className="chat-empty-wave" aria-hidden="true">👋</span>
+            <b>No messages yet</b>
+            <span>Say hi to the room.</span>
+          </div>
+        )}
         {room.chatLog.map((m) => {
-          const self = m.dev === room.you;
+          const self = mine(m.dev, m.name);
           return (
             <div key={m.id} className={`chat-line ${self ? "self" : ""}`}>
               <span className="chat-who">{self ? "You" : revealed ? m.name : maskName(m.name)}</span>
@@ -205,6 +241,7 @@ export function ChatPanel({ room, revealed }: { room: RoomState; revealed: boole
           Send
         </button>
       </form>
+
     </div>
   );
 }

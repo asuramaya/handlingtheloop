@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { watchBox } from "./canvasBox";
-import { simulateHit, HIT_PEAK, type HitDot } from "./compHit";
+import { simulateHit, type HitDot } from "./compHit";
 import { COMP_MODES, type Deck, type CompFx } from "@htl/audio";
 
 // The compressor's instrument — a transfer curve you GRAB, not a row of number cells describing one.
@@ -392,8 +392,8 @@ export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, childr
     // The test hit's path (compHit), recomputed only when something it depends on changes.
     let hitKey = "";
     let hitDots: HitDot[] = [];
-    // Where the peak's stand would START with no lookahead (output dB), to show what lookahead takes.
-    let hitFreeStart: number | null = null;
+    // The same hit with no lookahead: its attack stretch, to show what lookahead takes off.
+    let hitFree: HitDot[] = [];
 
 
     // Only the device's OWN input needs tapping — the worklet's real gainReduction already
@@ -667,41 +667,42 @@ export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, childr
 
       // ── WHAT IT IS DOING, AND WHAT A HIT WOULD DO (operator, 2026-11-30: "what if it alters the
       // main curve next to it instead", "always but with a different pattern or texture more
-      // subtle", then "keep working on that curve, need it to feel accurate and tactile, reflect
-      // what it does to the audio"). The curve says how far a level is pulled down; this says how
-      // fast, in two layers, both drawn as fine dots so they never read as a second curve:
+      // subtle", "need it to feel accurate and tactile, reflect what it does to the audio", then
+      // "take away the dots, undotted ... this peak thing has to change its weird and hard to
+      // read"). The curve says how far a level is pulled down; this says how fast. Thin solid
+      // white lines and soft fills, never the accent's thick glowing stroke, so they do not read as
+      // a second curve:
       //
       //   • THE LIVE TRACE — the real thing. Every 128 samples the worklet reports the loudest
       //     detector level and the gain it had applied at that sample (CompFx.trace): a point on
-      //     this plot's own axes. The last ~half second is drawn, newest brightest, with a bead at
-      //     the head. On the curve: the gain has caught up. Above it: a transient getting through
-      //     (attack). Below it: the gain still held down after the level fell (release; pumping).
+      //     this plot's own axes. The last ~half second is a line fading with age, with a bead at
+      //     the head. On the curve: the gain has caught up. Above it: a transient getting through.
+      //     Below it: the gain still held down after the level fell (pumping).
       //   • THE HIT — what one drum hit would do with these settings (compHit.ts: the worklet's own
-      //     gain computer and ballistics), from its peak on: it stands up from the curve as far as
-      //     the attack lets the peak through, then sags below it while the release holds, with the
-      //     sag shaded as a faint wake. It steps back while real audio is moving the trace, and
-      //     comes forward while a time slider is touched, lighting what THAT slider governs:
-      //       ATTACK   the stand: how far the peak gets above the curve before the gain catches it
-      //       RELEASE  the sag and its wake: how long the gain stays down after the hit falls
-      //       LOOKAHEAD  only what it takes OFF the stand: a bracket from where the stand would
-      //                start with no lookahead down to where it does start. At 0 there is none.
-      //     (Touching lookahead used to light the whole stand, the same as attack, so the two
-      //     looked like one control; and a bead used to replay the hit on every touch — "the
-      //     animation thing is weird and confusing ... remove the little thing that plays every
-      //     time i hover it", operator, 2026-11-30.)
+      //     gain computer and ballistics), from where it leaves the curve: up the transient, ABOVE
+      //     the curve for as long as the attack lets it through, back onto it, then BELOW it while
+      //     the release holds. Two soft shapes come of that, one on each side of the curve:
+      //       the WEDGE above it — the transient that gets through (ATTACK lights it)
+      //       the WAKE below it — the gain held down after the hit (RELEASE lights it)
+      //     and LOOKAHEAD is the part of the wedge it removes: the same hit without lookahead,
+      //     shaded between that wedge and this one (LOOKAHEAD lights it; at 0 there is none).
+      //     The hit steps back while real audio moves the trace.
+      //     (It used to be a dotted line from the peak, which stood up the peak's level as a column
+      //     with a bracket beside it for lookahead, and a bead replayed it on every touch.)
       {
         const mode = Math.round(dev.getParam("mode"));
         const hp = { mode, attack: dev.getParam("attack"), release: dev.getParam("release"), look: dev.getParam("lookahead"), auto: dev.getParam("auto") >= 0.5 };
         const key = JSON.stringify([hp, cp.thresh, cp.ratio, cp.knee]);
+        // From where the hit leaves the curve: the bottom of the knee (below it the curve IS the
+        // 1:1 line, and the path would only be drawn over the curve).
+        const leaves = (ds: HitDot[]) => {
+          const k = ds.findIndex((d) => d.phase !== "lead" && d.inDb >= cp.thresh - cp.knee / 2 - 0.5);
+          return k < 0 ? [] : ds.slice(k);
+        };
         if (key !== hitKey) {
           hitKey = key;
-          const all = simulateHit((x) => transfer(x, cp), hp, 1.06);
-          const i0 = all.findIndex((d) => d.inDb >= HIT_PEAK - 1e-6);
-          hitDots = i0 < 0 ? [] : all.slice(i0);
-          if (hp.look > 0) {
-            const free = simulateHit((x) => transfer(x, cp), { ...hp, look: 0 }, 1.06);
-            hitFreeStart = free.find((d) => d.inDb >= HIT_PEAK - 1e-6)?.outDb ?? null;
-          } else hitFreeStart = null;
+          hitDots = leaves(simulateHit((x) => transfer(x, cp), hp, 1.06));
+          hitFree = hp.look > 0 ? leaves(simulateHit((x) => transfer(x, cp), { ...hp, look: 0 }, 1.06)).filter((d) => d.phase !== "release") : [];
         }
         const th = timeHot?.current ?? null;
         const lit = th === "look" ? "look" : th === "atk" ? "attack" : th === "rel" ? "release" : null;
@@ -730,25 +731,49 @@ export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, childr
         ctx.rect(G.L, G.T, G.R - G.L, G.B - G.T);
         ctx.clip();
 
-        // THE HIT — faint behind real audio, unless a time slider is touched
-        const pts = hitDots.map((d) => ({ x: dbToX(d.inDb), y: dbToY(d.outDb), ph: d.phase === "release" ? "release" : "attack" }));
-        const back = playing && !lit ? 0.35 : 1;
+        const back = playing && !lit ? 0.35 : 1; // the hit steps back behind real audio
+        const fillPct = (who: string, base: number) => Math.round((lit === who ? base * 2.2 : lit ? base * 0.5 : base) * back);
+        const P = (d: HitDot) => ({ x: dbToX(d.inDb), y: dbToY(d.outDb), ph: d.phase === "release" ? "release" : "attack" });
+        const pts = hitDots.map(P);
+        const atk = pts.filter((q) => q.ph === "attack"),
+          rel = pts.filter((q) => q.ph === "release");
+        // a shape between a run of points and the curve, on one side of it
+        const shape = (run: { x: number; y: number }[], above: boolean) => {
+          ctx.beginPath();
+          ctx.moveTo(run[0].x, G.onCurve(run[0].x));
+          for (const q of run) ctx.lineTo(q.x, above ? Math.min(q.y, G.onCurve(q.x)) : Math.max(q.y, G.onCurve(q.x)));
+          for (let k = run.length - 1; k >= 0; k--) ctx.lineTo(run[k].x, G.onCurve(run[k].x));
+          ctx.closePath();
+        };
+        // LOOKAHEAD: what it takes off the wedge — between the hit without it and the hit with it
+        if (hitFree.length > 1 && atk.length > 0) {
+          const free = hitFree.map(P);
+          ctx.beginPath();
+          ctx.moveTo(free[0].x, free[0].y);
+          for (const q of free) ctx.lineTo(q.x, Math.min(q.y, G.onCurve(q.x)));
+          for (let k = atk.length - 1; k >= 0; k--) ctx.lineTo(atk[k].x, Math.min(atk[k].y, G.onCurve(atk[k].x)));
+          ctx.closePath();
+          ctx.fillStyle = `rgba(255,255,255,${(fillPct("look", 7) / 100).toFixed(3)})`;
+          ctx.fill();
+        }
+        // ATTACK: the wedge above the curve
+        if (atk.length > 1) {
+          shape(atk, true);
+          ctx.fillStyle = `color-mix(in srgb, ${accent} ${fillPct("attack", 12)}%, transparent)`;
+          ctx.fill();
+        }
+        // RELEASE: the wake below it
+        if (rel.length > 1) {
+          shape([atk[atk.length - 1] ?? rel[0], ...rel], false);
+          ctx.fillStyle = `color-mix(in srgb, ${accent} ${fillPct("release", 9)}%, transparent)`;
+          ctx.fill();
+        }
+        // the hit's own line, thin and solid, a stretch at a time so the touched one can be lit
         if (pts.length > 1) {
-          const rel = pts.filter((q) => q.ph === "release");
-          if (rel.length > 1) {
-            ctx.beginPath();
-            ctx.moveTo(rel[0].x, rel[0].y);
-            for (const q of rel) ctx.lineTo(q.x, Math.max(q.y, G.onCurve(q.x)));
-            for (let k = rel.length - 1; k >= 0; k--) ctx.lineTo(rel[k].x, G.onCurve(rel[k].x));
-            ctx.closePath();
-            ctx.fillStyle = `color-mix(in srgb, ${accent} ${Math.round((lit === "release" ? 16 : lit ? 4 : 8) * back)}%, transparent)`;
-            ctx.fill();
-          }
-          ctx.lineCap = "round";
           ctx.lineJoin = "round";
-          ctx.setLineDash([0.01, G.big ? 4 : 3.5]);
+          ctx.lineCap = "round";
           for (const ph of ["attack", "release"]) {
-            const on = lit === ph;
+            const on = lit === ph || (lit === "look" && ph === "attack" && hitFree.length > 1); // lookahead at 0 changes nothing, so lights nothing
             ctx.beginPath();
             let open = false;
             for (let k = 0; k < pts.length; k++) {
@@ -762,46 +787,28 @@ export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, childr
               else ctx.lineTo(q.x, q.y);
               open = true;
             }
-            const a = on ? 0.95 : (lit ? 0.22 : 0.5) * back;
+            const a = on ? 0.85 : (lit ? 0.18 : 0.42) * back;
             ctx.strokeStyle = `rgba(255,255,255,${a.toFixed(3)})`;
-            ctx.lineWidth = (G.big ? 2 : 1.7) + (on ? 0.6 : 0);
+            ctx.lineWidth = (G.big ? 1.5 : 1.2) + (on ? 0.4 : 0);
             ctx.stroke();
           }
-          ctx.setLineDash([]);
           ctx.lineCap = "butt";
         }
 
-        // LOOKAHEAD: what it takes off the stand — from where the stand would start without it
-        // (above) down to where it does start, at the peak's level
-        if (pts.length > 0 && hitFreeStart !== null) {
-          const x = pts[0].x,
-            y0 = dbToY(hitFreeStart),
-            y1 = pts[0].y;
-          if (y1 - y0 > 1.5) {
-            const on = lit === "look";
-            const a = on ? 0.95 : (lit ? 0.22 : 0.45) * back;
-            ctx.strokeStyle = `rgba(255,255,255,${a.toFixed(3)})`;
-            ctx.lineWidth = on ? 1.6 : 1.1;
-            const cw = G.big ? 5 : 4;
+        // THE LIVE TRACE — a line fading with age, a bead at the head
+        if (live.length > 1) {
+          ctx.lineCap = "round";
+          ctx.lineWidth = G.big ? 1.6 : 1.3;
+          for (let k = 1; k < live.length; k++) {
+            const a = live[k - 1],
+              b2 = live[k];
             ctx.beginPath();
-            ctx.moveTo(x - 4, y0);
-            ctx.lineTo(x - 4 - cw, y0);
-            ctx.moveTo(x - 4 - cw / 2, y0);
-            ctx.lineTo(x - 4 - cw / 2, y1);
-            ctx.moveTo(x - 4, y1);
-            ctx.lineTo(x - 4 - cw, y1);
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b2.x, b2.y);
+            ctx.strokeStyle = `rgba(255,255,255,${(0.8 * (1 - b2.age) ** 1.5).toFixed(3)})`;
             ctx.stroke();
           }
-        }
-
-        // THE LIVE TRACE — newest brightest, a bead at the head
-        if (live.length > 1) {
-          for (const q of live) {
-            ctx.beginPath();
-            ctx.arc(q.x, q.y, G.big ? 1.5 : 1.25, 0, Math.PI * 2);
-            ctx.fillStyle = `rgba(255,255,255,${(0.75 * (1 - q.age) ** 1.5).toFixed(3)})`;
-            ctx.fill();
-          }
+          ctx.lineCap = "butt";
           if (headLive) {
             const hd = live[live.length - 1];
             ctx.beginPath();

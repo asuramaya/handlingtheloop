@@ -126,7 +126,7 @@ import { GateFx } from "./GateFx";
 import { NoiseFx } from "./NoiseFx";
 import { RING_BEND, stepBend } from "./bendPhysics";
 import { nextFollowRate } from "./followClock";
-import { NO_PUSH, pushTempoGrid, type PushMemo } from "./tempoPush";
+import { NO_PUSH, keyHzOf, pushTempoGrid, type PushMemo } from "./tempoPush";
 import { deckClock } from "../clock/deckClock";
 import type { SongClockState } from "../clock/songClock";
 
@@ -1671,7 +1671,7 @@ export class Deck {
    * closed. Pushes only on change (tempoPush.ts). docs/daw-layer.md §3.0: the clock pushes, nothing pulls.
    */
   pushTempoGrid(): void {
-    this.tempoPushMemo = pushTempoGrid(this.rack.allDevices, this.effectiveBpm, this.barGridCtx(), this.tempoPushMemo);
+    this.tempoPushMemo = pushTempoGrid(this.rack.allDevices, this.effectiveBpm, this.barGridCtx(), this.tempoPushMemo, keyHzOf(this.effectiveKey));
   }
 
   // --- follower visual clock ---

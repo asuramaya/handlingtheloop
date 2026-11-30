@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NO_PUSH, pushTempoGrid, type BarRef } from "./tempoPush";
+import { NO_PUSH, keyHzOf, pushTempoGrid, type BarRef } from "./tempoPush";
 
 function device(kind: "gate" | "mod" | "eq") {
   const calls: string[] = [];
@@ -61,5 +61,28 @@ describe("pushTempoGrid — the deck pushes tempo/grid to its synced FX (cd16207
     const gate = device("gate");
     pushTempoGrid([gate], null, null, NO_PUSH);
     expect(gate.calls).toEqual(["grid null"]);
+  });
+});
+
+describe("the KEY rides the same push (NoiseFx's TONAL layer, formerly set from NoiseViz's render loop)", () => {
+  const noise = () => {
+    const calls: string[] = [];
+    return { calls, setSyncBpm: (b: number) => calls.push(`bpm ${b}`), setGrid: () => calls.push("grid"), setKeyHz: (h: number) => calls.push(`key ${h.toFixed(2)}`) };
+  };
+  it("keyHzOf: the tonic in the C2 octave; no key = 0", () => {
+    expect(keyHzOf({ tonic: 0 })).toBeCloseTo(65.41, 2); // C2
+    expect(keyHzOf({ tonic: 9 })).toBeCloseTo(110, 1); // A2
+    expect(keyHzOf(null)).toBe(0);
+  });
+  it("a key change with NO panel open reaches the device; an unchanged key is not re-pushed", () => {
+    const d = noise();
+    const g = { at: 1, bar: 2 };
+    let m = pushTempoGrid([d], 120, g, NO_PUSH, keyHzOf({ tonic: 0 }));
+    expect(d.calls).toContain("key 65.41");
+    d.calls.length = 0;
+    m = pushTempoGrid([d], 120, g, m, keyHzOf({ tonic: 0 }));
+    expect(d.calls).toEqual([]);
+    pushTempoGrid([d], 120, g, m, keyHzOf({ tonic: 2 })); // the deck pitched up a whole tone
+    expect(d.calls).toContain(`key ${keyHzOf({ tonic: 2 }).toFixed(2)}`);
   });
 });

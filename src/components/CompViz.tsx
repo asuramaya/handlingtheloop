@@ -523,8 +523,11 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
             ctx.lineWidth = 1;
             ctx.stroke();
           };
-          body(2, "rgba(255,255,255,0.13)", "rgba(255,255,255,0.3)"); // in
-          body(3, `color-mix(in srgb, ${accent} 34%, #07090c)`, `color-mix(in srgb, ${accent} 80%, transparent)`); // out, opaque: it hides the in body where they overlap
+          // Quiet on purpose: this is the ground the curve stands on, not a second figure
+          // (operator, 2026-11-30: "the colored portion is a bit too bright ... it overlaps too much
+          // with the main curve and it is hard to read").
+          body(2, "rgba(255,255,255,0.08)", "rgba(255,255,255,0.2)"); // in
+          body(3, `color-mix(in srgb, ${accent} 15%, #07090c)`, `color-mix(in srgb, ${accent} 42%, transparent)`); // out, opaque: it hides the in body where they overlap
         }
         ctx.restore();
       }
@@ -655,6 +658,13 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
 
       // ── the curve: the gain computer. Thickness + glow breathe with live GR ───────────────
       const curveW = 2 + Math.min(5, grSmooth * 0.35);
+      // a dark outline under it, so it stays legible over the scrolling view behind it
+      ctx.beginPath();
+      trace(curve);
+      ctx.strokeStyle = "rgba(7,9,12,0.85)";
+      ctx.lineWidth = curveW + 5;
+      ctx.lineJoin = "round";
+      ctx.stroke();
       ctx.beginPath();
       trace(curve);
       ctx.strokeStyle = accent;

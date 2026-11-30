@@ -30,9 +30,10 @@ import { fxParamIntent } from "@htl/room/fxWire";
 // row of orange pills doesn't show you what any of them DO.
 //   • CompViz replaces THRESH/RATIO/KNEE with one instrument: a draggable transfer curve (node =
 //     threshold, the line above it = ratio, two grips = knee) that breathes with live gain reduction.
-//   • CompArPad is the compressor's three TIMES — lookahead, attack, release — drawn as what the
-//     gain does around a hit: it falls (attack), holds, and climbs back (release), with a handle on
-//     each. It sits to the curve's LEFT (under it on a phone).
+//   • CompArPad is the compressor's three TIMES — lookahead, attack, release — as three sliders,
+//     each the box's full width, ranged per mode. What they DO is drawn on the curve: one test
+//     hit's path across it, as dots (compHit.ts), lit where the touched slider governs it. The box
+//     sits to the curve's LEFT, on a phone too, with the SIDECHAIN / AUTO buttons under it.
 //   • SC-HP/SC-LP is the shared ribbon (drawFreqRibbon / hitFreqRibbon / dragHp / dragLp /
 //     dragBand), and it now sits where Delay's and Reverb's sit: on the READOUT's own canvas, at
 //     the top of the panel, spanning its FULL width — CompHead. Two earlier attempts put it in a
@@ -61,6 +62,12 @@ export function CompPanel({ deck, id, slot, accent }: CompPanelProps) {
   const setHot = useCallback((v: string | null) => {
     hot.current = v;
   }, []);
+  // Which time slider is touched, for the curve to light that part of the test hit's path. A ref
+  // for the same reason as `hot`.
+  const timeHot = useRef<string | null>(null);
+  const onTime = useCallback((g: string | null) => {
+    timeHot.current = g;
+  }, []);
   // CompViz drags continuously — see useFrameSync.
   const pushFrame = useFrameSync((param, value) => emit(fxParamIntent(deck, id, slot, param, value)), refresh);
   const live = (param: string, value: number) => {
@@ -83,18 +90,19 @@ export function CompPanel({ deck, id, slot, accent }: CompPanelProps) {
             MODE       the threshold handle wears it as a glyph; a tap on the handle steps it
             AUTO       the right of two equal buttons under the time section (CompSwitches)
             SC source  the left of those two buttons (tap steps it); also named in the head
-            LOOK       the envelope's own handle, left of the hit: how early the fall starts, 0 – 10 ms
+            LOOK       the first of the three time sliders, 0 – 10 ms
           THRESH/RATIO/KNEE are the curve (node, line, grips), MAKEUP the fader in its right gutter;
-          ATTACK/RELEASE are the envelope. */}
+          ATTACK/RELEASE are the other two time sliders. */}
       <CompViz
         deck={deck}
         slot={slot}
         accent={accent}
         set={live}
         setHot={setHot}
+        timeHot={timeHot}
         left={
           <div className="comp-left">
-            <CompArPad deck={deck} slot={slot} accent={accent} set={live} setHot={setHot} />
+            <CompArPad deck={deck} slot={slot} accent={accent} set={live} setHot={setHot} onTime={onTime} />
             <CompSwitches deck={deck} id={id} slot={slot} accent={accent} micReady={micReady} set={live} setHot={setHot} />
           </div>
         }

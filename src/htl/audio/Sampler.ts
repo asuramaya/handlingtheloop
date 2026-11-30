@@ -33,6 +33,7 @@ export interface PlayOpts {
   mode: SampleMode;
   gain?: number; // 0..1.5 (unity = 1)
   rate?: number; // playback rate (region voices tempo-sync to the deck; default 1 = original)
+  when?: number; // AudioContext time to start at; absent or past = now (see play())
 }
 
 export class Sampler {
@@ -57,9 +58,22 @@ export class Sampler {
     for (const t of Object.values(this.taps)) t.connect(this.tapAll);
   }
 
-  /** Trigger pad `pad`. Retrigger stops the pad's current voice first (re-fire from 0). */
-  play(pad: number, o: PlayOpts): void {
-    this.stop(pad, true);
+  /** Trigger pad `pad`. Retrigger chokes the pad's current voice (re-fire from 0).
+   *
+   *  ★ `o.when` (AudioContext time) schedules the hit instead of firing now — the studio layer's
+   *  scheduler (src/htl/clock/scheduler.ts) uses it for note repeat and launch-quantized loops. A
+   *  scheduled hit chokes the previous voice AT `when`, not at the call: note repeat hands several
+   *  hits for one pad to the audio thread inside a single look-ahead window, and each must cut the
+   *  one before it exactly on the grid. A `when` that is absent or already past means "now", so
+   *  every pre-existing caller behaves exactly as before. One-shots played by hand stay immediate on
+   *  purpose — on an MPC, Timing Correct quantizes the RECORDED note, never the sound you hear.
+   *
+   *  Returns a canceller that withdraws THIS voice if it has not been superseded (the scheduler calls
+   *  it on a seek/stop for hits that have not sounded yet). */
+  play(pad: number, o: PlayOpts): () => void {
+    const when = o.when !== undefined && o.when > this.ctx.currentTime ? o.when : 0;
+    if (when > 0) this.chokeAt(pad, when);
+    else this.stop(pad, true);
     if (this.ctx.state === "suspended") void this.ctx.resume();
     const src = this.ctx.createBufferSource();
     src.buffer = o.buffer;
@@ -77,15 +91,15 @@ export class Sampler {
       src.loop = true;
       src.loopStart = 0;
       src.loopEnd = src.buffer.duration;
-      src.start(0, 0);
+      src.start(when, 0);
     } else if (o.mode === "loop") {
       src.loop = true;
       src.loopStart = start;
       src.loopEnd = len ? Math.min(o.buffer.duration, start + len) : o.buffer.duration;
-      src.start(0, start);
+      src.start(when, start);
     } else {
       // one-shot / gate play the window once; gate is stopped early on release().
-      src.start(0, start, len);
+      src.start(when, start, len);
     }
     src.onended = () => {
       const v = this.voices.get(pad);
@@ -96,6 +110,40 @@ export class Sampler {
     };
     this.voices.set(pad, { src, g });
     this.onChange?.();
+    return () => {
+      const v = this.voices.get(pad);
+      if (v && v.src === src) this.stop(pad);
+      else Sampler.kill(src, g); // superseded: just make sure it never sounds
+    };
+  }
+
+  /** Stop the pad's current voice at context time `when` (a scheduled retrigger's choke point), and
+   *  release its nodes once it has actually ended. The map entry is handed to the new voice now. */
+  private chokeAt(pad: number, when: number): void {
+    const v = this.voices.get(pad);
+    if (!v) return;
+    this.voices.delete(pad);
+    v.src.onended = () => Sampler.kill(v.src, v.g);
+    try {
+      v.src.stop(when);
+    } catch {
+      Sampler.kill(v.src, v.g);
+    }
+  }
+
+  private static kill(src: AudioBufferSourceNode, g: GainNode): void {
+    try {
+      src.onended = null;
+      src.stop();
+    } catch {
+      /* already stopped */
+    }
+    try {
+      src.disconnect();
+      g.disconnect();
+    } catch {
+      /* ignore */
+    }
   }
 
   /** Gate release — stop the held voice. (No-op for one-shot/loop if already ended.) */

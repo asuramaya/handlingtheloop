@@ -561,16 +561,37 @@ construction. Don't widen it. Add a **sibling registry for global actions**, sam
 register/apply shape, no deck argument. The deck bus stays honest, transport gets a
 proper home, and the forward-compat property (unknown action no-ops) is preserved.
 
-### Step 3 — Quantized pad launch + note repeat: the first thing you can hear
-`Sampler.play()` is `src.start(0, …)` on every path; it gains a `when`. Pads fire
-through the scheduler at the next TC division instead of immediately. Note repeat is a
-held pad re-queued at that division, inheriting **swing (50–75%)**.
+### Step 3 — Note repeat + launch-quantized loops: the first thing you can hear
+`Sampler.play()` was `src.start(0, …)` on every path; it now takes a `when`.
 
-This is small, it is the most satisfying change in the whole plan, and **it improves the
-instrument htl already is even if nothing after it ever ships.**
+> **★ Corrected 2026-11-30.** The earlier text here said hand-played pads should "fire at
+> the next TC division instead of immediately." **That is wrong for drum hits.** On an
+> MPC a pad *sounds* the instant it is struck; Timing Correct moves the *recorded* note
+> (manual pp.73–74). Delaying the sound to the next 16th would make the instrument feel
+> late. Grid-timed *sounding* is right in exactly two places:
+> - **Note repeat** — a held pad retriggering on the grid, inheriting the TC division
+>   **and swing (50–75%)**.
+> - **Launch quantize for loop pads** — a looping slice starts on the next beat or bar,
+>   like clip launch. A press a hair *after* the line starts *now*, offset into the loop,
+>   phase-aligned, instead of waiting a whole bar.
+>
+> Hand-played one-shots stay immediate; quantizing them belongs to recording (stage 3).
 
-Acceptance: on glass. Hit a pad off-beat and it lands on the beat; note repeat at 1/16
-with swing at 58% produces visibly alternating intervals in a capture.
+**Built (2026-11-30, branch `daw-layer-design`):** `Sampler.play(… when)` — a scheduled
+hit chokes the previous voice *at* `when` rather than at the call, and `play` returns a
+canceller for the scheduler's `reset()`. `src/htl/clock/noteRepeat.ts` — divisions incl.
+triplets, swing over division pairs (bar-aligned), stable per-(pad, tick) event ids, and
+`launchTick` returning `{tick, offsetTicks, late}`. **Not yet wired into the UI** — that
+needs a running clock in DJ mode (see below).
+
+Acceptance: on glass. Note repeat at 1/16 with swing at 58% produces visibly alternating
+intervals in a capture; a loop pad pressed just after a bar line starts in phase.
+
+**Open design question for wiring:** in DJ mode there is no arrangement, so *which clock
+do live pads follow?* The natural answer is the **deck's own beatgrid** — a pad sliced
+from deck A repeats on deck A's grid, a global pad on the sync master's — via a SongClock
+state derived from that deck's tempo and phase. Reasonable as a default; it is the
+operator's call because it decides what "on the beat" means when two decks disagree.
 
 ### Then, and only then
 Stage 2 of §7 — blocks own their source, plus materialization. That is the next

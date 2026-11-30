@@ -31,9 +31,9 @@ import { fxParamIntent } from "@htl/room/fxWire";
 //   • CompViz replaces THRESH/RATIO/KNEE with one instrument: a draggable transfer curve (node =
 //     threshold, the line above it = ratio, two grips = knee) that breathes with live gain reduction.
 //   • CompArPad is the compressor's three TIMES — lookahead, attack, release — as three sliders,
-//     each the box's full width, ranged per mode. What they DO is drawn on the curve: one test
-//     hit's path across it, as dots (compHit.ts), lit where the touched slider governs it. The box
-//     sits to the curve's LEFT, on a phone too, with the SIDECHAIN / AUTO buttons under it.
+//     each the box's full width, ranged per mode. What they DO is the scrolling view behind the
+//     curve (CompViz): the audio in, the audio out and the gain reduction, measured in the worklet.
+//     The box sits to the curve's LEFT, on a phone too, with the SIDECHAIN / AUTO buttons under it.
 //   • SC-HP/SC-LP is the shared ribbon (drawFreqRibbon / hitFreqRibbon / dragHp / dragLp /
 //     dragBand), and it now sits where Delay's and Reverb's sit: on the READOUT's own canvas, at
 //     the top of the panel, spanning its FULL width — CompHead. Two earlier attempts put it in a
@@ -61,12 +61,6 @@ export function CompPanel({ deck, id, slot, accent }: CompPanelProps) {
   const hot = useRef<string | null>(null);
   const setHot = useCallback((v: string | null) => {
     hot.current = v;
-  }, []);
-  // Which time slider is touched, for the curve to light that part of the test hit's path. A ref
-  // for the same reason as `hot`.
-  const timeHot = useRef<string | null>(null);
-  const onTime = useCallback((g: string | null) => {
-    timeHot.current = g;
   }, []);
   // CompViz drags continuously — see useFrameSync.
   const pushFrame = useFrameSync((param, value) => emit(fxParamIntent(deck, id, slot, param, value)), refresh);
@@ -99,10 +93,9 @@ export function CompPanel({ deck, id, slot, accent }: CompPanelProps) {
         accent={accent}
         set={live}
         setHot={setHot}
-        timeHot={timeHot}
         left={
           <div className="comp-left">
-            <CompArPad deck={deck} slot={slot} accent={accent} set={live} setHot={setHot} onTime={onTime} />
+            <CompArPad deck={deck} slot={slot} accent={accent} set={live} setHot={setHot} />
             <CompSwitches deck={deck} id={id} slot={slot} accent={accent} micReady={micReady} set={live} setHot={setHot} />
           </div>
         }

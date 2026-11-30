@@ -60,12 +60,16 @@ export class CompFx extends BaseFxDevice {
     ceilingDb: -0.3,
   };
   private _gr = 0; // live gain reduction (dB, ≥ 0) — the needle
-  // The worklet's TRACE: per 128-sample block, [detector level dB, gain dB (≤ 0)], newest last, in a
-  // ring of TRACE_LEN points (~1.4 s at 48 kHz). `traceCount` counts every point ever written, so a
-  // reader can tell what is new since it last looked. Metering only.
-  static readonly TRACE_LEN = 512;
-  readonly trace = new Float32Array(CompFx.TRACE_LEN * 2);
+  // The worklet's TRACE: per 128-sample block, TRACE_STRIDE numbers — [detector level dB, gain dB
+  // (≤ 0) at that sample, audio in peak dB, audio out peak dB (before makeup), deepest GR dB (≥ 0)] —
+  // newest last, in a ring of TRACE_LEN blocks (~5.5 s at 48 kHz). `traceCount` counts every block
+  // ever written, so a reader can tell what is new; `traceAt` is when the last batch arrived
+  // (performance.now()), so a scrolling view can glide between batches. Metering only.
+  static readonly TRACE_LEN = 2048;
+  static readonly TRACE_STRIDE = 5;
+  readonly trace = new Float32Array(CompFx.TRACE_LEN * CompFx.TRACE_STRIDE);
   traceCount = 0;
+  traceAt = 0;
   /** Built without its worklet → carrying audio but not compressing it. See FxDevice.degraded. */
   degraded = false;
 
@@ -89,13 +93,15 @@ export class CompFx extends BaseFxDevice {
       this.node.port.onmessage = (e) => {
         const { gr, tr } = e.data as { gr?: number; tr?: number[] };
         if (typeof gr === "number") this._gr = gr;
-        if (tr)
-          for (let i = 0; i + 1 < tr.length; i += 2) {
-            const k = (this.traceCount % CompFx.TRACE_LEN) * 2;
-            this.trace[k] = tr[i];
-            this.trace[k + 1] = tr[i + 1];
+        if (tr) {
+          const S = CompFx.TRACE_STRIDE;
+          for (let i = 0; i + S - 1 < tr.length; i += S) {
+            const k = (this.traceCount % CompFx.TRACE_LEN) * S;
+            for (let j = 0; j < S; j++) this.trace[k + j] = tr[i + j];
             this.traceCount += 1;
           }
+          this.traceAt = typeof performance !== "undefined" ? performance.now() : 0;
+        }
       };
       for (const k in this.wp) this.node.port.postMessage({ [k]: this.wp[k] });
     } catch (e) {

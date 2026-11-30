@@ -11,6 +11,9 @@ import { TakeLooper } from "../studio/takeLooper";
 import { Studio } from "../studio/studio";
 import { Baker } from "../studio/bake";
 import { idbBakeKv } from "../studio/bakeStore";
+import { SourceAcquirer } from "../studio/acquire";
+import { getCachedTrack } from "./trackCache";
+import { decodeAudio } from "./decode";
 import type { Op } from "../studio/arrangement";
 import { audibleCtxTime } from "../clock/scheduler";
 import type { StemName } from "../stems";
@@ -111,8 +114,12 @@ export class AudioEngine {
   // ── STUDIO: the song (studio/studio.ts) ──────────────────────────────────────────────────────────
   /** The song: lanes of blocks on a shared timeline + its transport, one CRDT, played from bakes. */
   readonly studio: Studio;
-  /** Bakes a block's region out of whichever deck holds its track, into a persistent store. */
+  /** Bakes a block's region into a persistent store, from wherever this board can get the track. */
   readonly baker: Baker;
+  private readonly acquirer: SourceAcquirer;
+  /** Where a track's bytes come from when no deck holds it: this device's saved copy, else the
+   *  network. App injects it (the engine stays free of storage and network code). */
+  trackSource: { stored: (vid: string) => Promise<ArrayBuffer | null>; download: (vid: string) => Promise<ArrayBuffer | null> } | null = null;
   /** Room clock: server ms − performance.now() ms, or null solo / before the clock has synced.
    *  App sets it from the room client. Solo, the song's time base is performance.now(). */
   serverOffset: (() => number | null) | null = null;
@@ -278,13 +285,21 @@ export class AudioEngine {
     // The song plays into its own bus on the master, alongside the decks.
     this.studioBus = this.ctx.createGain();
     this.studioBus.connect(this.master);
+    // A block's source comes from a deck holding its track, else the decoded-track cache, else this
+    // device's stored copy, else a download (studio/acquire.ts) — so a block keeps sounding after its
+    // deck moves on, and a late joiner who never had the track still hears it.
+    this.acquirer = new SourceAcquirer({
+      deckFor: (vid) => this.deckForVideo?.(vid) ?? null,
+      deckRegion: (id, start, end, stems) => this.deck(id).regionPcm(start, end, stems as StemName[] | undefined),
+      cached: (vid) => getCachedTrack(vid)?.buffer ?? null,
+      stored: (vid) => this.trackSource?.stored(vid) ?? Promise.resolve(null),
+      download: (vid) => this.trackSource?.download(vid) ?? Promise.resolve(null),
+      decode: (bytes) => decodeAudio(this.ctx, bytes),
+    });
     this.baker = new Baker(idbBakeKv, {
-      acquire: async (vid) => this.deckForVideo?.(vid) != null,
-      regionPcm: async (vid, start, end, stems) => {
-        const id = this.deckForVideo?.(vid);
-        return id ? this.deck(id).regionPcm(start, end, stems as StemName[] | undefined) : null;
-      },
-      release: () => {},
+      acquire: (vid) => this.acquirer.acquire(vid),
+      regionPcm: (vid, start, end, stems) => this.acquirer.regionPcm(vid, start, end, stems),
+      release: (vid) => this.acquirer.release(vid),
       toBuffer: (channels, sampleRate) => {
         const b = this.ctx.createBuffer(channels.length, channels[0]?.length ?? 1, sampleRate);
         channels.forEach((c, i) => b.copyToChannel(c as Float32Array<ArrayBuffer>, i));

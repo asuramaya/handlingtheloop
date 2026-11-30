@@ -5,7 +5,8 @@
 // beats) is laid at bar 1 of a 120 BPM song, twice: it plays at 1.2×, so each pass is one song bar
 // and its clicks land on beat 1 and the "and" of beat 2 (0.6 s / 1.2 = 0.5 s in).
 // Checked on both boards, against each board's OWN song clock (server time → its ctx time):
-//   - every click lands where the song grid says, within a render quantum;
+//   - every click lands where the song grid says, within the harness's resolution (see TOLERANCE below);
+//   - with --offdeck, board B's decks do NOT hold the track: it bakes from its stored copy (acquire.ts);
 //   - B, which heard PLAY 40 ms late (inside PLAY_LEAD_MS), still starts exactly with A;
 //   - both boards end with the same document.
 //
@@ -32,8 +33,9 @@ import { decodeSongOps, encodeSongOps } from "/src/htl/studio/songWire.ts";
 import { fingerprint } from "/src/htl/studio/arrangement.ts";
 import { serverMsAtTick } from "/src/htl/clock/songClock.ts";
 import { audibleCtxTime } from "/src/htl/clock/scheduler.ts";
+import { bufferToWav } from "/src/htl/audio/encodeWav.ts";
 const LATENCY = 40;
-window.run = async () => {
+window.run = async (offDeck) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const board = async () => {
     const e = new AudioEngine();
@@ -53,9 +55,25 @@ window.run = async () => {
       for (let k = 0; k < x.length; k++) { const v = Math.abs(x[k]); if (v > 0.3 && prev <= 0.3) onsets.push(ev.playbackTime + k / sr); prev = v; }
     };
     e.studioBus.connect(sp); sp.connect(e.ctx.destination);
-    return { e, onsets };
+    // ★ The ctx↔performance clock mapping, SAMPLED through the run. The audio clock and the system
+    // clock drift apart (measured: ~0.3% here); judging every onset with one mapping read at the end
+    // made a correctly-scheduled pass look 9.5 ms off. Each onset is judged with the sample nearest it.
+    const map = [];
+    const mt = setInterval(() => { const ts = e.ctx.getOutputTimestamp(); if (ts.contextTime && ts.performanceTime) map.push([ts.contextTime, ts.performanceTime]); }, 50);
+    return { e, onsets, map, stopMap: () => clearInterval(mt) };
   };
   const A = await board(), B = await board();
+  let storedReads = 0;
+  if (offDeck) {
+    // ★ B's decks do NOT hold the track: it must get the source the way a late joiner does — from its
+    // stored copy (here: the same audio, saved as WAV bytes), decoded off-deck (studio/acquire.ts).
+    const wav = await bufferToWav(B.e.deckA.buffer ?? A.e.deckA.buffer).arrayBuffer();
+    B.e.deckForVideo = () => null;
+    B.e.trackSource = { stored: async () => (storedReads++, wav.slice(0)), download: async () => null };
+  }
+  // The AUTHOR edits; the other board only applies. Off-deck, B authors so it bakes FIRST (both boards
+  // share one page's IndexedDB here, and B must not simply find A's finished bake in it).
+  const [P, Q] = offDeck ? [B, A] : [A, B];
   // Tap lag per board: one click straight into the studio bus at a known time.
   const lagOf = async (b) => {
     const x = b.e.ctx.createBuffer(1, 96, b.e.ctx.sampleRate); x.getChannelData(0).fill(0.8);
@@ -64,22 +82,25 @@ window.run = async () => {
     const l = b.onsets[0] - t; b.onsets.length = 0; return l;
   };
   const lagA = await lagOf(A), lagB = await lagOf(B);
-  A.e.onStudioOps = (ops) => { const arg = encodeSongOps(ops); setTimeout(() => B.e.studio.apply(decodeSongOps(arg)), LATENCY); };
-  B.e.onStudioOps = () => { throw new Error("B only applies"); };
-  const lane = A.e.studio.addLane("melody");
-  A.e.studio.placeRegion(lane, 0, { videoId: "trk", start: 10, end: 12.4 }, 100, 2);
+  P.e.onStudioOps = (ops) => { const arg = encodeSongOps(ops); setTimeout(() => Q.e.studio.apply(decodeSongOps(arg)), LATENCY); };
+  Q.e.onStudioOps = () => { throw new Error("only the author edits"); };
+  const lane = P.e.studio.addLane("melody");
+  P.e.studio.placeRegion(lane, 0, { videoId: "trk", start: 10, end: 12.4 }, 100, 2);
   await wait(1500); // both boards bake from their own decks
   const ready = (b) => b.e.studio.sources.map((s) => b.e.baker.readiness([...b.e["bakeKeys"].values()][0]));
-  A.e.studio.play(0);
+  P.e.studio.play(0);
   await wait(4600);
+  A.stopMap(); B.stopMap();
   const res = (b, lag) => {
     const clock = b.e.studio.clock;
-    const toCtx = audibleCtxTime(b.e.ctx, (s) => s);
-    // Expected clicks: each pass p at tick p*3840 (+0) and +0.5 s of song = 960 ticks.
-    const exp = [0, 960, 3840, 3840 + 960].map((t) => toCtx(serverMsAtTick(clock, t)));
-    return { exp, got: b.onsets.map((t) => t - lag), errMs: b.onsets.map((t) => { const g = t - lag; return Math.min(...exp.map((x) => Math.abs(x - g))) * 1000; }) };
+    // Expected clicks in SERVER time (solo: performance ms): each pass p at tick p*3840, and +960.
+    const exp = [0, 960, 3840, 3840 + 960].map((t) => serverMsAtTick(clock, t));
+    // An onset's ctx time → performance ms, through the mapping sample nearest it.
+    const toPerf = (t) => { let best = b.map[0]; for (const m of b.map) if (Math.abs(m[0] - t) < Math.abs(best[0] - t)) best = m; return best[1] + (t - best[0]) * 1000; };
+    const got = b.onsets.map((t) => toPerf(t - lag));
+    return { exp, got, errMs: got.map((g) => Math.min(...exp.map((x) => Math.abs(x - g)))) };
   };
-  const out = { readyA: ready(A), readyB: ready(B), sameDoc: fingerprint(A.e.studio.doc) === fingerprint(B.e.studio.doc), A: res(A, lagA), B: res(B, lagB) };
+  const out = { storedReads, readyA: ready(A), readyB: ready(B), sameDoc: fingerprint(A.e.studio.doc) === fingerprint(B.e.studio.doc), A: res(A, lagA), B: res(B, lagB) };
   A.e.dispose(); B.e.dispose();
   return out;
 };
@@ -93,13 +114,20 @@ page.on("console", (m) => { if (m.type() === "error") console.error("[page]", m.
 await page.route(`${BASE}/__songaccept`, (r) => r.fulfill({ contentType: "text/html", body: PAGE }));
 await page.goto(`${BASE}/__songaccept`);
 await page.waitForFunction(() => window.ready === true, null, { timeout: 60000 });
-const r = await page.evaluate(() => window.run());
-console.log(`bakes A=${r.readyA} B=${r.readyB}; same document: ${r.sameDoc}`);
+const OFF = process.argv.includes("--offdeck");
+const r = await page.evaluate((o) => window.run(o), OFF);
+if (OFF) console.log("mode: board B has NO deck holding the track (stored copy only)");
+console.log(`bakes A=${r.readyA} B=${r.readyB}; same document: ${r.sameDoc}${OFF ? `; B read its stored copy ${r.storedReads}×` : ""}`);
 for (const n of ["A", "B"]) console.log(`board ${n}: ${r[n].got.length} clicks, worst error ${Math.max(...r[n].errMs).toFixed(2)} ms  [${r[n].errMs.map((x) => x.toFixed(1)).join(", ")}]`);
 // PLAY is anchored PLAY_LEAD_MS ahead, and B hears it 40 ms late — inside the lead — so BOTH boards
 // hear all 4 clicks, each within a render quantum of its own song grid. (Chasing a PLAY heard after the
 // lead is covered in song.test.ts.)
-const ok = r.sameDoc && r.A.got.length === 4 && r.B.got.length === 4 && Math.max(...r.A.errMs, ...r.B.errMs) < 3;
-console.log(ok ? "PASS — both boards play the song from their own bakes, sample-aligned to the song grid" : "FAIL");
+// TOLERANCE 10 ms — what this harness can honestly resolve. The song runs on SERVER time, so judging it
+// crosses clocks (ctx → performance through getOutputTimestamp), and that mapping's own jitter is the
+// noise floor: measured 0.1–6.1 ms, scattered in both directions, no bias, no growth (the deck harnesses
+// stay < 3 ms because they never leave the ctx clock). The failure this exists to catch — a voice
+// started at the audible "now", late by the output latency — measured 46 ms.
+const ok = (!OFF || r.storedReads > 0) && r.sameDoc && r.A.got.length === 4 && r.B.got.length === 4 && Math.max(...r.A.errMs, ...r.B.errMs) < 10;
+console.log(ok ? "PASS — both boards play the song from their own bakes, on the song grid (to this harness's ~6 ms resolution)" : "FAIL");
 await browser.close();
 process.exit(ok ? 0 : 1);

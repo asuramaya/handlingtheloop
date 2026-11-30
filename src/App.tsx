@@ -197,6 +197,7 @@ import { syncStateIntents, keyStateIntents, FollowTempoGate, SYNC_ECHO_TEMPO_EPS
 import { registerBoardAction } from "@htl/board/boardActions";
 import { REPEAT_ACTION, TAKE_ACTION, decodeRepeat, decodeTakeOp, encodeTakeOp } from "@htl/studio/takeWire";
 import { SONG_ACTION, decodeSongOps, encodeSongOps } from "@htl/studio/songWire";
+import { SongPanel } from "./components/SongPanel";
 
 type DeckId = "A" | "B";
 
@@ -760,6 +761,7 @@ function AppBody() {
     }
     closing.forEach((k) => PANEL_CLOSERS[k]());
   };
+  const [songOpen, setSongOpen] = useState(false);
   const toggleLib = () => {
     // Functional update so the keyboard (Alt) and chin button never read a stale libOpen.
     setLibOpen((v) => {
@@ -5177,6 +5179,10 @@ function AppBody() {
         <button className={`chin-btn chin-library ${libOpen ? "active" : ""}`} onClick={toggleLib} aria-label="Library">
           <span className="chin-label">Library</span>
         </button>
+        {/* STUDIO MODE: the song timeline (components/SongPanel.tsx). */}
+        <button className={`chin-btn chin-song ${songOpen ? "active" : ""}`} onClick={() => setSongOpen((v) => !v)} aria-label="Song" aria-pressed={songOpen}>
+          <span className="chin-label">Song</span>
+        </button>
         <button
           className={`chin-btn chin-settings ${settingsOpen ? "active" : ""}`}
           onClick={toggleSettings}
@@ -5454,6 +5460,7 @@ function AppBody() {
 
       {/* The track lists poll which decks are RUNNING (lib/deckPlaying.ts): App does not re-render
           on transport, so a prop would go stale the moment AUTO or the board starts a deck. */}
+      {songOpen && <SongPanel engine={engine} onClose={() => setSongOpen(false)} />}
       <DeckPlayingContext.Provider value={deckPlayingGet}>
       <LibraryPanel
         ref={libRef}

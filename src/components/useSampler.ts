@@ -19,6 +19,7 @@ import {
 } from "@htl/media";
 import type { Me } from "@htl/account";
 import type { Division } from "@htl/clock/noteRepeat";
+import { fromRegion } from "@htl/studio/source";
 import type { GlobalPadSnapshot, PadsSnapshot, RegionPadSnapshot } from "@htl/state/session";
 
 // The sampler's state engine. The 24 pads split into one GLOBAL bank + two per-deck
@@ -430,6 +431,31 @@ export function useSampler(
     },
     [engine, regions, loaded.A, loaded.B],
   );
+  /**
+   * Send a region pad to the SONG (studio mode): its slice becomes a block. It joins the lane that
+   * already holds this track (appended after the lane's last block), or a new lane. The first block
+   * of a song sets the song's tempo to what the deck is playing now. False if the pad cannot go.
+   * Every step is a studio edit, so it reaches the room like any other.
+   */
+  const sendToSong = useCallback(
+    (i: number): boolean => {
+      if (routeOf(i) === "master") return false;
+      const id = regionDeck(i);
+      const vid = id === "A" ? loaded.A : loaded.B;
+      const r = vid ? regions[vid]?.[regionSlot(i)] : null;
+      const d = engine.deck(id);
+      const srcBpm = d.beatgrid?.bpm;
+      const src = vid && r ? fromRegion(vid, r) : null;
+      if (!src || !srcBpm) return false;
+      const st = engine.studio;
+      if (st.blocks.length === 0) st.setTempo(Math.round(srcBpm * d.rate * 10) / 10);
+      const lane = st.blocks.find((b) => b.source.videoId === vid)?.lane ?? st.addLane(r?.name || vid || "lane");
+      const end = st.blocks.filter((b) => b.lane === lane).reduce((m, b) => Math.max(m, b.startTick + b.lengthTicks), 0);
+      return st.placeRegion(lane, end, src, srcBpm, 1) !== null;
+    },
+    [engine, regions, loaded.A, loaded.B],
+  );
+
   /** Stop repeating pad i. True if it WAS repeating (so the caller tells the room). */
   const releaseRepeat = useCallback(
     (i: number): boolean => {
@@ -879,7 +905,7 @@ export function useSampler(
   );
   applyRemoteRef.current = applyRemote;
 
-  return { pads, error, clearError: () => setError(null), trigger, release, stop, holdRepeat, releaseRepeat, takes: engine.takes, applyRemote, snapshotPads, applyPadsSnapshot, assignRegion, assignFile, captureToGlobal, clearPad, setMode, setGain, setStems, setPitch };
+  return { pads, error, clearError: () => setError(null), trigger, release, stop, holdRepeat, releaseRepeat, sendToSong, takes: engine.takes, applyRemote, snapshotPads, applyPadsSnapshot, assignRegion, assignFile, captureToGlobal, clearPad, setMode, setGain, setStems, setPitch };
 }
 
 export type SamplerApi = ReturnType<typeof useSampler>;

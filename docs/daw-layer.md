@@ -614,6 +614,24 @@ React): two decks 0.3 s apart, a pad held on each at 1/16. Steps are 125.000 ms;
 deck B's hits sit 52.7 ms off deck A's grid, and nothing sounds after release.
 Mutation-checked: feeding deck A's clock to deck B fails it (50 ms).
 
+**Built (2026-11-30): loop the performance, per deck.** `studio/takeLooper.ts` plus
+`AudioEngine.takes`. The SMP row has `LEN · REC · CLR`:
+- REC lays an N-bar loop on the deck's next bar line, records hand hits and note-repeat
+  hits, flips to OVERDUB on the first wrap, and plays the take back on that deck's grid.
+- SHIFT+REC undoes the last take.
+- Real-engine acceptance: `scripts/clocklab/takeaccept.mjs` PASS.
+
+Two rules the measurements forced:
+- **A struck hit is never replayed on its own pass.** It already sounded, and a hit
+  quantized slightly ahead would otherwise double.
+- **A repeat hit recorded at plan time is retracted if its voice is withdrawn.** The
+  first real-engine run caught a released repeat leaving a phantom hit on the next
+  downbeat.
+
+Local only. Next for multiplayer: take events become notes in a pattern block of the
+arrangement document (`arrangement.ts` `putNote`), so the wire carries control data
+and every board plays the take off its own copy of the deck.
+
 ### Then, and only then
 Stage 2 of §7 — blocks own their source, plus materialization. That is the next
 structural piece, and it is where the phone becomes real.

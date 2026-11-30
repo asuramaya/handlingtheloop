@@ -59,17 +59,20 @@ class Comp extends AudioWorkletProcessor {
     this.ringW = 0;
     this.grMax = 0;       // worst GR since the last meter post (for the needle)
     this.metCnt = 0;
-    // THE TRACE (metering only; the audio never reads it). Once per 128-sample block, five numbers:
+    // THE TRACE (metering only; the audio never reads it). Once per 128-sample block, six numbers:
     //   the loudest DETECTOR level, and the gain the ballistics had applied at that same sample —
     //     where the compressor is on its own curve (CompViz's bead);
     //   the loudest AUDIO sample going in and coming out (before makeup and LIMIT's clamp), and the
-    //     deepest gain reduction in the block — CompViz's scrolling view of what it did to the audio.
+    //     deepest gain reduction in the block — CompViz's scrolling view of what it did to the audio;
+    //   the release time actually in use at the block's end, in ms — in GLUE with AUTO and in OPTO
+    //     it is the program release, which moves (CompArPad marks it on the release slider).
     // Posted with gr, every 8 blocks.
     this.trLvl = -140;
     this.trEnv = 0;
     this.trIn = 0;
     this.trOut = 0;
     this.trGr = 0;
+    this.trRel = 0;
     this.trace = [];
 
     this.port.onmessage = (e) => {
@@ -223,6 +226,7 @@ class Comp extends AudioWorkletProcessor {
         rMs = Math.max(relMs, 50);
       }
       const relC = Math.exp(-1 / (sr * Math.max(1e-4, rMs / 1000)));
+      this.trRel = rMs;
 
       // Smooth in the dB domain: attack when we need MORE reduction, release when less.
       const coef = target < this.envDb ? atkC : relC;
@@ -270,7 +274,7 @@ class Comp extends AudioWorkletProcessor {
 
     // Post the worst gain reduction of the last ~21 ms (8 blocks) back to the UI. A compressor you can't see
     // is a compressor you can't set — the needle IS the interface.
-    this.trace.push(this.trLvl, this.trEnv, this.trIn > 1e-7 ? Math.log(this.trIn) * DB : -140, this.trOut > 1e-7 ? Math.log(this.trOut) * DB : -140, this.trGr);
+    this.trace.push(this.trLvl, this.trEnv, this.trIn > 1e-7 ? Math.log(this.trIn) * DB : -140, this.trOut > 1e-7 ? Math.log(this.trOut) * DB : -140, this.trGr, this.trRel);
     this.trLvl = -140;
     this.trIn = 0;
     this.trOut = 0;

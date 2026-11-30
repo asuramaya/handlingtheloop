@@ -61,12 +61,13 @@ export class CompFx extends BaseFxDevice {
   };
   private _gr = 0; // live gain reduction (dB, ≥ 0) — the needle
   // The worklet's TRACE: per 128-sample block, TRACE_STRIDE numbers — [detector level dB, gain dB
-  // (≤ 0) at that sample, audio in peak dB, audio out peak dB (before makeup), deepest GR dB (≥ 0)] —
+  // (≤ 0) at that sample, audio in peak dB, audio out peak dB (before makeup), deepest GR dB (≥ 0),
+  // the release in use (ms)] —
   // newest last, in a ring of TRACE_LEN blocks (~5.5 s at 48 kHz). `traceCount` counts every block
   // ever written, so a reader can tell what is new; `traceAt` is when the last batch arrived
   // (performance.now()), so a scrolling view can glide between batches. Metering only.
   static readonly TRACE_LEN = 2048;
-  static readonly TRACE_STRIDE = 5;
+  static readonly TRACE_STRIDE = 6;
   readonly trace = new Float32Array(CompFx.TRACE_LEN * CompFx.TRACE_STRIDE);
   traceCount = 0;
   traceAt = 0;

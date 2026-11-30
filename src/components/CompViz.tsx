@@ -690,31 +690,6 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
         }
       }
 
-      // ── WHERE IT IS NOW, on the curve: the newest point of the worklet's trace (the loudest
-      // detector level in the last 128 samples, and the gain at that sample), while there is any
-      // signal. On the curve: the gain has caught up; above it: a transient getting through; below
-      // it: the release still holding the gain down. (A predicted hit used to be drawn here too —
-      // dots, then a loop — and is gone: the scrolling view behind the curve shows the times.)
-      {
-        const S = CompFx.TRACE_STRIDE,
-          N = CompFx.TRACE_LEN;
-        if (dev.traceCount > 0) {
-          const k = ((dev.traceCount - 1) % N) * S;
-          const lvl = dev.trace[k],
-            env = dev.trace[k + 1];
-          if (lvl >= DB_MIN) {
-            const x = dbToX(Math.min(PLOT_MAX, lvl)),
-              y = dbToY(Math.min(PLOT_MAX, lvl + env));
-            if (x >= G.L && x <= G.R && y >= G.T && y <= G.B) {
-              ctx.beginPath();
-              ctx.arc(x, y, G.big ? 4 : 3.2, 0, Math.PI * 2);
-              ctx.fillStyle = scExt ? SC_COLOR : "#fff";
-              ctx.fill();
-            }
-          }
-        }
-      }
-
       // ── THE KNEE: the part of the curve that is rounded, drawn lighter, and a grip at each end.
       if (!isLimit) {
         if (cp.knee > 0.2) {

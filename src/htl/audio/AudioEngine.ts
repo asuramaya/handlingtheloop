@@ -7,6 +7,7 @@ import { Deck, type SyncRole, type StretchEngineConfig } from "./Deck";
 import { cachedBytes } from "./trackCache";
 import { Sampler } from "./Sampler";
 import { PadPerformer } from "../studio/padPerformer";
+import { TakeLooper } from "../studio/takeLooper";
 import { clockMoved } from "../clock/deckClock";
 import type { SongClockState } from "../clock/songClock";
 import { MicInput, type MicRoute } from "./MicInput";
@@ -89,6 +90,14 @@ export class AudioEngine {
    * by number: `padVoice` — set by the sampler hook, which owns buffers and regions — makes the sound.
    */
   readonly pads: PadPerformer;
+  /**
+   * "Loop the performance": per-deck take loopers (studio/takeLooper.ts). REC lays an N-bar loop on
+   * the deck's next bar line; pad hits (hand-played via strike(), and note-repeat hits automatically)
+   * are recorded with Timing Correct and play back on that deck's grid. Local to this device for now.
+   */
+  readonly takes: Record<"A" | "B", TakeLooper>;
+  /** Fired when a looper's visible state changes (phase, wrap, clear) — the UI re-renders on it. */
+  onTakeChange: (() => void) | null = null;
   /** Sound `pad` at ctx time `when` (0 = now). Null until the sampler hook binds it. */
   padVoice: ((pad: number, when: number) => (() => void) | void) | null = null;
   private padClockA: SongClockState | null = null;
@@ -211,8 +220,32 @@ export class AudioEngine {
     this.pads = new PadPerformer({
       nowServerMs: () => this.ctx.currentTime * 1000,
       toCtxTime: (ms) => ms / 1000,
-      playPad: (pad, when) => this.padVoice?.(pad, when),
+      playPad: (pad, when, deck) => {
+        // A note-repeat hit is part of the performance: a recording take on that deck keeps it, at
+        // the moment it SOUNDS (`when`), so its own occurrence is not replayed on top of it. It is
+        // recorded when PLANNED, so if the voice is withdrawn (pad released before it sounds) the
+        // recording is withdrawn with it: a take keeps only hits that were heard.
+        const take = this.takes[deck];
+        const id = take.strike(pad, 100, when > 0 ? when * 1000 : this.ctx.currentTime * 1000);
+        const stop = this.padVoice?.(pad, when);
+        if (!id) return stop;
+        return () => {
+          stop?.();
+          take.retract(id);
+        };
+      },
     });
+    // One take looper per deck, on that deck's own grid (same time base and same push as `pads`).
+    const author = Math.random().toString(36).slice(2, 10); // this engine's id prefix for recorded events
+    const looper = () =>
+      new TakeLooper({
+        nowMs: () => this.ctx.currentTime * 1000,
+        toCtxTime: (ms) => ms / 1000,
+        playPad: (pad, when) => this.padVoice?.(pad, when),
+        author,
+        onChange: () => this.onTakeChange?.(),
+      });
+    this.takes = { A: looper(), B: looper() };
     // Cue bus: both decks' pre-fader sends mix into cueMaster (unity). Its downstream
     // (the second device sink) is built on demand in setCueSinkId — until then this is
     // a dangling sub-mix with no output, so it costs nothing and makes no sound.
@@ -1070,6 +1103,8 @@ export class AudioEngine {
    *  hot-reload so the interval doesn't leak. */
   dispose(): void {
     this.pads.dispose();
+    this.takes.A.dispose();
+    this.takes.B.dispose();
     if (this.syncCorrectTimer != null) {
       clearInterval(this.syncCorrectTimer);
       this.syncCorrectTimer = null;
@@ -1088,11 +1123,13 @@ export class AudioEngine {
     if (clockMoved(this.padClockA, a, now)) {
       this.padClockA = a;
       this.pads.setDeckClock("A", a);
+      this.takes.A.setClock(a);
     }
     const b = this.deckB.padClock();
     if (clockMoved(this.padClockB, b, now)) {
       this.padClockB = b;
       this.pads.setDeckClock("B", b);
+      this.takes.B.setClock(b);
     }
   }
 

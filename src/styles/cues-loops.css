@@ -285,3 +285,14 @@ body:not(.no-glow) .pad.fx2.latched {
   outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent);
 }
+
+/* SMP's repeat + take row: REC lights red while armed, recording or overdubbing. */
+.repeat-row button.take-rec.rec {
+  border-color: var(--danger, #ff6b6b);
+  background: color-mix(in srgb, var(--danger, #ff6b6b) 26%, var(--panel));
+  color: #fff;
+}
+.repeat-row button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}

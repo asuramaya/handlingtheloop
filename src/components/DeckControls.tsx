@@ -22,8 +22,18 @@ import { VIEW_BOARD_ID } from "../App/listenerFocus";
 import { isBent, useLiveRate } from "./useLiveRate";
 import { harmonicDistance } from "@htl/analysis";
 import type { Division } from "@htl/clock/noteRepeat";
+import type { LooperPhase } from "@htl/studio/takeLooper";
 
 const REPEAT_DIVS = ["1/4", "1/8", "1/16", "1/32"] as const;
+const TAKE_BARS = [1, 2, 4, 8];
+const TAKE_REC_LABEL: Record<LooperPhase, string> = { empty: "REC", armed: "ARM", recording: "REC", overdub: "OVR", playing: "OVR" };
+const TAKE_REC_TITLE: Record<LooperPhase, string> = {
+  empty: "Record a loop of pad hits, starting on the next bar",
+  armed: "Waiting for the bar line — tap to cancel recording",
+  recording: "Recording (flips to overdub on the first wrap) — tap to stop recording",
+  overdub: "Overdubbing — tap to stop recording",
+  playing: "Loop playing — tap to overdub onto it",
+};
 type RepeatStraight = (typeof REPEAT_DIVS)[number];
 
 // Per-stem cells (under the PITCH foot). Each is a level knob AND the mute toggle:
@@ -260,6 +270,19 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
   // released (ruling 3efa87e3). null = off, pads play as before. Local to this board for now.
   const [repeatDiv, setRepeatDiv] = useState<RepeatStraight | null>(null);
   const [repeatTriplet, setRepeatTriplet] = useState(false);
+  const take = sampler?.takes[id];
+  const takePhase: LooperPhase = take?.phase ?? "empty";
+  const [takeBars, setTakeBars] = useState<number>(2);
+  // REC: empty → lay a loop and record; while recording/armed → punch out (it keeps playing);
+  // a playing loop → overdub onto it. SHIFT+REC = undo the last take.
+  const takeRecPress = () => {
+    if (locked || !take) return;
+    if (shift) take.undo();
+    else if (takePhase === "empty") take.record(takeBars);
+    else if (takePhase === "playing") take.overdub();
+    else take.stopRecording();
+    refresh();
+  };
   const smpDown = (pad: SamplerPad) => {
     if (locked) return; // watch-only: see the lock note above changePadMode
     if (!sampler) return;
@@ -617,6 +640,26 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
           ))}
           <button className={repeatTriplet ? "on" : ""} title="Triplet divisions" onClick={() => { if (locked) return; setRepeatTriplet(!repeatTriplet); }}>
             T
+          </button>
+          {/* LOOP THE PERFORMANCE: LEN sets the loop's bars; REC lays it on the next bar line and
+              records pad hits (repeats included), flipping to OVERDUB on the first wrap. */}
+          <button
+            className="take-len"
+            disabled={takePhase !== "empty"}
+            title="Loop length for the next REC"
+            onClick={() => { if (locked) return; setTakeBars(TAKE_BARS[(TAKE_BARS.indexOf(takeBars) + 1) % TAKE_BARS.length]); }}
+          >
+            {takeBars}BAR
+          </button>
+          <button
+            className={`take-rec ${takePhase === "recording" || takePhase === "overdub" || takePhase === "armed" ? "rec" : ""}`}
+            title={shift ? "Undo the last take" : TAKE_REC_TITLE[takePhase]}
+            onClick={takeRecPress}
+          >
+            {shift ? "UNDO" : TAKE_REC_LABEL[takePhase]}
+          </button>
+          <button disabled={takePhase === "empty"} title="Clear this deck's loop" onClick={() => { if (locked) return; take?.clear(); refresh(); }}>
+            CLR
           </button>
         </div>
         )}

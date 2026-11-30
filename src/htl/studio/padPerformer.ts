@@ -23,7 +23,8 @@ export interface PadPerformerDeps {
   nowServerMs: () => number;
   toCtxTime: (serverMs: number) => number;
   /** Sound `pad` at context time `ctxTime` (0 = now). Return a canceller (Sampler.play does). */
-  playPad: (pad: number, ctxTime: number) => (() => void) | void;
+  /** `deck` = whose grid the hit is on, so a host can also RECORD it into that deck's take. */
+  playPad: (pad: number, ctxTime: number, deck: DeckRef) => (() => void) | void;
   immediateFirstHit?: boolean;
   lookaheadMs?: number;
   wakeMs?: number;
@@ -55,7 +56,7 @@ export class PadPerformer {
         // A frozen placeholder state when the deck has no clock: planWindow plans nothing for it.
         state: () => this.clocks[deck] ?? STOPPED,
         events: () => this.eventsFor(deck),
-        fire: (e, ctxTime) => d.playPad(e.pad, ctxTime),
+        fire: (e, ctxTime) => d.playPad(e.pad, ctxTime, deck),
         lookaheadMs: this.lookahead,
         wakeMs: d.wakeMs ?? WAKE_MS,
         setInterval: d.setInterval,
@@ -73,7 +74,7 @@ export class PadPerformer {
   /** Start note repeat on `pad`, quantized to `deck`'s own grid. */
   hold(pad: number, deck: DeckRef, division: Division, swing = 50): void {
     this.held.set(pad, { pad, deck, division, swing });
-    if (this.d.immediateFirstHit) this.d.playPad(pad, 0);
+    if (this.d.immediateFirstHit) this.d.playPad(pad, 0, deck);
     const s = this.schedulers[deck];
     if (!s.running) s.start();
     else s.wake();

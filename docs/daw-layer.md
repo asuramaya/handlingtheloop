@@ -675,7 +675,11 @@ late in an arrangement is not. Open for stage 8.
 set, not a published arrangement; a versioning policy is owed before stage 8. *Per
 deckard (`3c581919`), the FX redesigns in flight are **not** instances of this — EQ
 `3e1f01d..8a00bd9`, COMP `701d5f3..6c0dccd`, FX board `02dfbe9` are UI only, no DSP,
-worklet or parameter range touched. I had wrongly cited them.*
+worklet or parameter range touched. I had wrongly cited them.* **Update 2026-11-30
+(deckard, DM 20463):** COMP has since moved to `028e934` and **does** include one DSP
+change — the GLUE+AUTO and OPTO program release now scales with the release setting
+(identical at the defaults). So the in-flight work is again a small instance of this
+risk, and the first concrete case for the versioning policy.
 
 **Stems are a cache problem.** Only desktop Chromium with WebGPU separates; everyone else
 downloads from R2. A forked arrangement whose stems aren't warm degrades — and a stem
@@ -726,7 +730,8 @@ Corrections I owe, recorded rather than quietly fixed:
   defect is staler and wider — three devices running on frozen tempo/grid. I had read a
   comment's claim about its neighbour and not opened the file. Deckard caught it;
   `cd162078` is the real thread.
-- **I cited the in-flight FX redesigns as DSP risk.** They're UI only.
+- **I cited the in-flight FX redesigns as DSP risk.** They were UI only at the time;
+  COMP has since gained one DSP change (`028e934`, release scaling), noted under risks.
 
 Unchanged since v1: the song clock is the keystone; third-party audio is referenced,
 never shipped; don't widen `DeckId`; and performing and arranging must be the same act.

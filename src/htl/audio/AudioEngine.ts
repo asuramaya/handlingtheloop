@@ -8,6 +8,12 @@ import { cachedBytes } from "./trackCache";
 import { Sampler } from "./Sampler";
 import { PadPerformer } from "../studio/padPerformer";
 import { TakeLooper } from "../studio/takeLooper";
+import { Studio } from "../studio/studio";
+import { Baker } from "../studio/bake";
+import { idbBakeKv } from "../studio/bakeStore";
+import type { Op } from "../studio/arrangement";
+import { audibleCtxTime } from "../clock/scheduler";
+import type { StemName } from "../stems";
 import type { TakeOp } from "../studio/takeWire";
 import { clockMoved } from "../clock/deckClock";
 import type { SongClockState } from "../clock/songClock";
@@ -101,6 +107,24 @@ export class AudioEngine {
   onTakeChange: (() => void) | null = null;
   /** A local take action produced a wire op (studio/takeWire.ts). App sends it to the room. */
   onTakeOp: ((deck: "A" | "B", op: TakeOp) => void) | null = null;
+
+  // ── STUDIO: the song (studio/studio.ts) ──────────────────────────────────────────────────────────
+  /** The song: lanes of blocks on a shared timeline + its transport, one CRDT, played from bakes. */
+  readonly studio: Studio;
+  /** Bakes a block's region out of whichever deck holds its track, into a persistent store. */
+  readonly baker: Baker;
+  /** Room clock: server ms − performance.now() ms, or null solo / before the clock has synced.
+   *  App sets it from the room client. Solo, the song's time base is performance.now(). */
+  serverOffset: (() => number | null) | null = null;
+  /** Which deck holds `videoId` right now (App knows the loaded tracks) — what a bake extracts from. */
+  deckForVideo: ((videoId: string) => "A" | "B" | null) | null = null;
+  /** Local song edits → the room (App emits them as a board intent). */
+  onStudioOps: ((ops: Op[]) => void) | null = null;
+  /** The song changed (local or remote) — the UI re-renders. */
+  onStudioChange: (() => void) | null = null;
+  /** The song's output bus (into the master) — public as a TAP point, like sampler.taps. */
+  readonly studioBus: GainNode;
+  private readonly bakeKeys = new Map<string, string | Promise<string>>();
   /** Sound `pad` at ctx time `when` (0 = now). Null until the sampler hook binds it. */
   padVoice: ((pad: number, when: number) => (() => void) | void) | null = null;
   private padClockA: SongClockState | null = null;
@@ -250,6 +274,65 @@ export class AudioEngine {
         onOp: (op) => this.onTakeOp?.(deck, op), // a LOCAL action → the room (App emits it as a board intent)
       });
     this.takes = { A: looper("A"), B: looper("B") };
+
+    // The song plays into its own bus on the master, alongside the decks.
+    this.studioBus = this.ctx.createGain();
+    this.studioBus.connect(this.master);
+    this.baker = new Baker(idbBakeKv, {
+      acquire: async (vid) => this.deckForVideo?.(vid) != null,
+      regionPcm: async (vid, start, end, stems) => {
+        const id = this.deckForVideo?.(vid);
+        return id ? this.deck(id).regionPcm(start, end, stems as StemName[] | undefined) : null;
+      },
+      release: () => {},
+      toBuffer: (channels, sampleRate) => {
+        const b = this.ctx.createBuffer(channels.length, channels[0]?.length ?? 1, sampleRate);
+        channels.forEach((c, i) => b.copyToChannel(c as Float32Array<ArrayBuffer>, i));
+        return b;
+      },
+    });
+    const serverNow = () => performance.now() + (this.serverOffset?.() ?? 0);
+    this.studio = new Studio({
+      nowServerMs: serverNow,
+      // Stamps must survive a reload: server time in a room, the wall clock solo.
+      stampMs: () => (this.serverOffset?.() != null ? serverNow() : Date.now()),
+      toCtxTime: audibleCtxTime(this.ctx, (ms) => ms - (this.serverOffset?.() ?? 0)),
+      // The server time that maps to the context's PRESENT (+10 ms): the earliest a voice can still
+      // start on time. Through the output timestamp, so it accounts for the output latency.
+      earliestServerMs: () => {
+        const ts = this.ctx.getOutputTimestamp();
+        const off = this.serverOffset?.() ?? 0;
+        if (!ts.contextTime || !ts.performanceTime) return performance.now() + off;
+        return ts.performanceTime + (this.ctx.currentTime + 0.01 - ts.contextTime) * 1000 + off;
+      },
+      playBuffer: (buf, at, offsetSec, durSec, rate, gain) => {
+        const src = this.ctx.createBufferSource();
+        src.buffer = buf;
+        src.playbackRate.value = rate;
+        const g = this.ctx.createGain();
+        g.gain.value = gain;
+        src.connect(g).connect(this.studioBus);
+        src.start(Math.max(at, this.ctx.currentTime), offsetSec, durSec);
+        return () => {
+          try {
+            src.stop();
+          } catch {
+            /* already ended */
+          }
+          src.disconnect();
+        };
+      },
+      voiceOf: (source) => {
+        const k = this.bakeKeys.get(JSON.stringify(source));
+        return typeof k === "string" ? this.baker.voice(k) : null;
+      },
+      author,
+      onOps: (ops) => this.onStudioOps?.(ops),
+      onChange: () => {
+        this.warmStudio();
+        this.onStudioChange?.();
+      },
+    });
     // Cue bus: both decks' pre-fader sends mix into cueMaster (unity). Its downstream
     // (the second device sink) is built on demand in setCueSinkId — until then this is
     // a dangling sub-mix with no output, so it costs nothing and makes no sound.
@@ -1109,6 +1192,7 @@ export class AudioEngine {
     this.pads.dispose();
     this.takes.A.dispose();
     this.takes.B.dispose();
+    this.studio.dispose();
     if (this.syncCorrectTimer != null) {
       clearInterval(this.syncCorrectTimer);
       this.syncCorrectTimer = null;
@@ -1121,6 +1205,26 @@ export class AudioEngine {
    * pushing an unchanged clock each tick would cancel and re-voice hits for nothing. Called from the
    * sync tick; public so a deck event (seek, play) can push at once instead of within 80 ms.
    */
+  /**
+   * Bake whatever the song needs that this board has not baked yet — from the decks' OWN copies of
+   * the source tracks. Called on every song change, and by App when a deck loads a track (a source
+   * that was "unavailable" may be extractable now). Readiness never gates the song clock: an unbaked
+   * block is silent until this lands.
+   */
+  warmStudio(): void {
+    const sources = this.studio.sources;
+    for (const src of sources) {
+      const id = JSON.stringify(src);
+      if (this.bakeKeys.has(id)) continue;
+      const p = this.baker.keyOf(src).then((k) => {
+        this.bakeKeys.set(id, k);
+        return k;
+      });
+      this.bakeKeys.set(id, p);
+    }
+    void this.baker.warm(sources).then(() => this.onStudioChange?.());
+  }
+
   pushPadClocks(): void {
     const now = this.ctx.currentTime * 1000;
     const a = this.deckA.padClock();

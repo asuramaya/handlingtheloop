@@ -160,6 +160,8 @@ export function fieldsTouchedBy(intent: Intent): { key: TouchKey; fields: SnapFi
       if (intent.id === "padMode") return { key: intent.deck, fields: ["padMode"] };
       // The DAW layer's take loops and note repeat (studio/takeWire.ts) touch the takes, nothing on the deck.
       if (intent.id === "take" || intent.id === "padRepeat") return { key: "board", fields: ["takes"] };
+      // The song merges by stamp, so a snapshot never needs holding off for it.
+      if (intent.id === "song") return null;
       // Board gestures (pad modes, FX-pad throws, moves) are registry-defined; they can roll a loop,
       // throw an effect or gate a stem. Hold all three rather than guess which.
       return { key: intent.deck, fields: ["loop", "fx", "stems"] };

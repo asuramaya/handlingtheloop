@@ -7,6 +7,7 @@ import { Store } from "../persistence";
 import type { FxSlot, FxChainSlot, SampleMode, StemName } from "../room/protocol";
 import type { WireGrid } from "../room/gridWire";
 import type { TakeSnapshot } from "../studio/takeWire";
+import type { PackedDoc } from "../studio/arrangement";
 
 /** One REGION sampler pad (a slice of the track on its deck), as the board describes it. */
 export interface RegionPadSnapshot {
@@ -132,6 +133,9 @@ export interface SessionSnapshot {
   /** Each deck's take loop (studio/takeWire.ts), so a late joiner hears the loop already playing.
    *  null = no take on that deck (a follower drops its own copy). Absent = an older anchor. */
   takes?: { A?: TakeSnapshot | null; B?: TakeSnapshot | null };
+  /** The song (studio/studio.ts), packed (arrangement.ts packDoc). A follower MERGES it — LWW on
+   *  stamps — so it needs no hold: nothing newer can be lost to it. Absent = an older anchor. */
+  song?: PackedDoc;
 }
 
 const store = new Store<SessionSnapshot | null>("session", null, 1);

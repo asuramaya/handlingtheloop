@@ -196,6 +196,7 @@ import type { LoopEdit } from "@htl/audio/LoopEngine";
 import { syncStateIntents, keyStateIntents, FollowTempoGate, SYNC_ECHO_TEMPO_EPS, shouldAnnounceAutoRole } from "@htl/room/syncRoles";
 import { registerBoardAction } from "@htl/board/boardActions";
 import { REPEAT_ACTION, TAKE_ACTION, decodeRepeat, decodeTakeOp, encodeTakeOp } from "@htl/studio/takeWire";
+import { SONG_ACTION, decodeSongOps, encodeSongOps } from "@htl/studio/songWire";
 
 type DeckId = "A" | "B";
 
@@ -402,6 +403,19 @@ function AppBody() {
   //    engine.onTakeOp → a `board` intent on that deck. Received ops apply without re-emitting.
   //  - A held note repeat crosses as down/up; the receiver runs it on ITS deck's grid but does not
   //    record it (record: false) — the presser's board records, and its hits arrive as take ops.
+  // THE SONG (studio/studio.ts) crosses the same way: its edits are arrangement ops on one board id,
+  // sent on deck A (board-wide). Received ops merge by stamp; nothing is re-emitted.
+  useEffect(() => {
+    engine.onStudioOps = (ops) => emitRef.current({ kind: "board", deck: "A", id: SONG_ACTION, arg: encodeSongOps(ops) });
+    registerBoardAction(SONG_ACTION, (deck, _phase, arg) => {
+      if (deck !== engine.deckA) return;
+      const ops = decodeSongOps(arg);
+      if (ops.length) engine.studio.apply(ops);
+    });
+    return () => {
+      engine.onStudioOps = null;
+    };
+  }, [engine]);
   useEffect(() => {
     engine.onTakeOp = (deck, op) => emitRef.current({ kind: "board", deck, id: TAKE_ACTION, arg: encodeTakeOp(op) });
     registerBoardAction(TAKE_ACTION, (deck, _phase, arg) => {
@@ -2207,6 +2221,7 @@ function AppBody() {
         A: loaded.A ? engine.takes.A.snapshot(loaded.A) : null,
         B: loaded.B ? engine.takes.B.snapshot(loaded.B) : null,
       },
+      song: engine.studio.snapshot(),
     };
   }, [engine]);
   // Stamp a board for the ROOM: a growing rev and our device id, so followers order it (snapshotRepair).
@@ -3349,6 +3364,12 @@ function AppBody() {
     [engine, emit, room.controlling],
   );
   emitRef.current = emit;
+  // The song's time base is the ROOM clock (server ms), so every board computes the same position.
+  // null solo / before the clock syncs: the song then runs on this device's performance clock.
+  engine.serverOffset = () => {
+    const s = room.serverNow();
+    return s == null ? null : s - performance.now();
+  };
   emitDeckRef.current = emitDeckControls;
   // ★ ROLE CHANGES NOBODY PRESSED, SAID BY THE ANCHOR (operator, 2026-11-11: session sync audit).
   // The automatic master hand-off, a re-align after a load, a release by a tempo move, and the

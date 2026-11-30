@@ -1994,3 +1994,42 @@ describe("DjRoom carries the DAW layer (take loops + note repeat)", () => {
     expect(stored.length).toBeLessThan(128 * 1024); // …and under the cap
   });
 });
+
+describe("DjRoom carries the SONG (studio/studio.ts) next to the takes", () => {
+  let h: ReturnType<typeof makeRoom>;
+  beforeEach(() => {
+    h = makeRoom();
+  });
+
+  it("a song edit reaches the other board byte-for-byte", async () => {
+    const host = (await h.connect({ device: "host1", host: true })).ws!;
+    await h.send(host, { t: "join" });
+    await h.send(host, { t: "control", on: true });
+    const co = (await h.connect({ device: "g1", invited: true })).ws!;
+    await h.send(co, { t: "join" });
+    const intent = { kind: "board", deck: "A", id: "song", arg: '[["lane","a:lane0","name","melody",1700000000000,"a"]]' };
+    await h.send(host, { t: "intent", intent });
+    expect(co.msgs().filter((m) => m.t === "intent").map((m) => m.intent)).toContainEqual(intent);
+  });
+
+  it("★ the WORST case board — a full song AND two full takes — persists under the value cap", async () => {
+    const host = (await h.connect({ device: "host1", host: true })).ws!;
+    await h.send(host, { t: "join" });
+    const events = Array.from({ length: 1024 }, (_, i) => `abc123:${i},${i % 16},${(i * 30) % 30720},100`).join(";");
+    const take = { vid: "TRACKVID001", startTick: 3840, loopTicks: 30720, phase: "idle", events };
+    // 256 blocks (MAX_BLOCKS), packed the way the client packs them (one stamp group per block).
+    const block: Record<string, [number, string, Record<string, unknown>][]> = {};
+    for (let i = 0; i < 256; i++)
+      block[`abc123:blk${i}`] = [[1700000000000 + i, "abc123", { type: "region", lane: "abc123:lane0", startTick: i * 3840, lengthTicks: 7680, loopTicks: 3840, source: { videoId: "abcdefghijk", start: i, end: i + 2.4, stems: ["drums", "bass"] }, srcBpm: 128.5 }]];
+    const song = { lane: { "abc123:lane0": [[1700000000000, "abc123", { name: "melody", order: 0 }]] }, block, song: { transport: [[1700000000999, "abc123", { playing: true, anchorServerMs: 1700000000999, anchorTick: 0, bpm: 120, num: 4 }]] } };
+    await h.send(host, { t: "state", snapshot: { decks: { A: { videoId: "TRACKVID001" }, B: { videoId: "TRACKVID001" } }, takes: { A: take, B: take }, song } });
+    const friend = (await h.connect({ device: "g1", invited: true })).ws!;
+    await h.send(friend, { t: "join" });
+    const st = friend.last("state") as { snapshot?: { song?: typeof song } } | undefined;
+    expect(Object.keys(st?.snapshot?.song?.block ?? {})).toHaveLength(256);
+    await new Promise((r) => setTimeout(r, 0));
+    const stored = JSON.stringify(h.state.store.get("snapshot") ?? null);
+    expect(stored).toContain("abc123:blk255");
+    expect(stored.length).toBeLessThan(128 * 1024);
+  });
+});

@@ -82,29 +82,39 @@ describe("Studio — a song both boards play", () => {
     r.at(1100);
     expect(fingerprint(b.doc)).toBe(fingerprint(a.doc));
     a.seek(0);
-    a.play(); // at t=1100 from tick 0 → bar 2 starts at 3100, the repeat at 5100
+    a.play(); // at t=1100, anchored PLAY_LEAD_MS out (1250) from tick 0 → bar 2 at 3250, the repeat at 5250
     r.at(6500);
     for (const i of [0, 1]) expect(r.heard(i).map((v) => [v.at, v.rate, v.offset])).toEqual([
-      [3100, 1.2, 0],
-      [5100, 1.2, 0],
+      [3250, 1.2, 0],
+      [5250, 1.2, 0],
     ]);
   });
 
-  it("★ a board that hears PLAY late CHASES: it starts mid-block, offset into the audio — not late", () => {
+  it("★ PLAY is anchored PLAY_LEAD_MS ahead: a board hearing it within the lead starts SAMPLE-ALIGNED", () => {
     const r = room(2, 40);
     r.bake(0, "terraBeppin");
     r.bake(1, "terraBeppin");
     const [a] = r.boards;
-    const lane = a.addLane("melody");
-    a.placeRegion(lane, 0, SRC, SRC_BPM, 4);
+    a.placeRegion(a.addLane("melody"), 0, SRC, SRC_BPM, 4);
     r.at(1200);
-    a.play(); // anchored at 1200, tick 0 — the block is ALREADY under the playhead
-    r.at(1300);
+    a.play(); // anchored at 1350; B hears it at 1240 — in time
+    r.at(1500);
+    expect(r.heard(0)[0]).toMatchObject({ at: 1350, offset: 0 });
+    expect(r.heard(1)[0]).toMatchObject({ at: 1350, offset: 0 });
+  });
+
+  it("★ a board that hears PLAY AFTER the lead CHASES: it starts mid-block, offset into the audio — not late", () => {
+    const r = room(2, 300);
+    r.bake(0, "terraBeppin");
+    r.bake(1, "terraBeppin");
+    const [a] = r.boards;
+    a.placeRegion(a.addLane("melody"), 0, SRC, SRC_BPM, 4);
+    r.at(1200);
+    a.play(); // anchored at 1350; B hears it at 1500, 150 ms into the block
+    r.at(1600);
     const b = r.heard(1)[0];
-    // B applied it 40 ms late: it starts at once, 40 ms of song time (×1.2 of buffer) into the audio.
-    expect(b.at).toBe(1240);
-    expect(b.offset).toBeCloseTo(0.048, 3);
-    expect(r.heard(0)[0]).toMatchObject({ at: 1200, offset: 0 });
+    expect(b.at).toBe(1500);
+    expect(b.offset).toBeCloseTo(0.15 * 1.2, 3); // 150 ms of song, ×1.2 of buffer
   });
 
   it("a TEMPO change re-times what is sounding: old voices stop, new ones chase at the new rate", () => {
@@ -176,7 +186,7 @@ describe("Studio — a song both boards play", () => {
     c.applySnapshot(JSON.parse(JSON.stringify(a.snapshot())));
     expect(fingerprint(c.doc)).toBe(fingerprint(a.doc));
     expect(heard[0]).toMatchObject({ at: 2000 });
-    expect(heard[0].offset).toBeCloseTo(1.0 * 1.2, 3); // play anchored at 1000: 1 s of song into the block, ×1.2
+    expect(heard[0].offset).toBeCloseTo(0.85 * 1.2, 3); // play anchored at 1150: 850 ms of song into the block, ×1.2
     now = 2001;
     c.applySnapshot(a.snapshot()); // again: idempotent, no second voice
     expect(heard).toHaveLength(1);
@@ -191,7 +201,7 @@ describe("Studio — a song both boards play", () => {
     expect(r.heard(0)).toHaveLength(0);
     r.bake(0, "terraBeppin");
     r.at(5200);
-    expect(r.heard(0).map((v) => v.at)).toEqual([3000, 5000]);
+    expect(r.heard(0).map((v) => v.at)).toEqual([3150, 5150]);
   });
 
   it("stamps never go backwards (a reload's clock behind its own last edit still wins over it)", () => {

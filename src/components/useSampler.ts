@@ -445,6 +445,9 @@ export function useSampler(
   useEffect(() => {
     engine.takes.A.setTrack(loaded.A);
     engine.takes.B.setTrack(loaded.B);
+    // The song's bakes extract from whichever deck holds a source's track; a load may make one possible.
+    engine.deckForVideo = (vid) => (loaded.A === vid ? "A" : loaded.B === vid ? "B" : null);
+    engine.warmStudio();
   }, [engine, loaded.A, loaded.B]);
 
   // The take loopers live on the engine; the board re-renders when one changes phase (REC → OVERDUB

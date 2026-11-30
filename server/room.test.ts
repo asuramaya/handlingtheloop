@@ -1923,3 +1923,74 @@ describe("DjRoom relay shards learn of anchor moves, in order (session sync audi
     expect(intents).toEqual(["load", "transport"]);
   });
 });
+
+// ★ THE DAW LAYER THROUGH THE REAL ROOM (operator, 2026-11-30: "multiplayer has to work for
+// everything being built end to end"). Take loops and note repeat ride the board intent with the op
+// packed into its scalar `arg` (src/htl/studio/takeWire.ts). These pin the server half: the room
+// relays them byte-for-byte to the other boards, gates them like any deck gesture, and a late joiner's
+// catch-up board carries the takes — persisted, under the value cap.
+describe("DjRoom carries the DAW layer (take loops + note repeat)", () => {
+  let h: ReturnType<typeof makeRoom>;
+  beforeEach(() => {
+    h = makeRoom();
+  });
+  const intents = (ws: FakeWs) => ws.msgs().filter((m) => m.t === "intent").map((m) => m.intent as { kind: string; id?: string; arg?: unknown; phase?: string });
+  async function hostAndCoDj() {
+    const host = (await h.connect({ device: "host1", host: true })).ws!;
+    await h.send(host, { t: "join" });
+    await h.send(host, { t: "control", on: true });
+    const co = (await h.connect({ device: "g1", invited: true })).ws!;
+    await h.send(co, { t: "join" });
+    await h.send(host, { t: "grant", to: "g1", on: true });
+    return { host, co };
+  }
+
+  it("take ops and a repeat hold reach the other board byte-for-byte", async () => {
+    const { host, co } = await hostAndCoDj();
+    const sent = [
+      { kind: "board", deck: "A", id: "take", arg: "rec|3840|7680" },
+      { kind: "board", deck: "A", id: "take", arg: "hit|k3j2h1g9:0|9|480|100" },
+      { kind: "board", deck: "A", id: "padRepeat", phase: "down", arg: "9|1/16T|58" },
+      { kind: "board", deck: "A", id: "padRepeat", phase: "up", arg: 9 },
+      { kind: "board", deck: "A", id: "take", arg: "del|k3j2h1g9:0" },
+    ];
+    for (const intent of sent) await h.send(host, { t: "intent", intent });
+    const got = intents(co).filter((i) => i.kind === "board");
+    expect(got).toEqual(sent);
+  });
+
+  it("a granted co-DJ's take hit reaches the host (two performers, one take)", async () => {
+    const { host, co } = await hostAndCoDj();
+    await h.send(co, { t: "intent", intent: { kind: "board", deck: "B", id: "take", arg: "hit|zz:4|17|240|90" } });
+    expect(intents(host).some((i) => i.id === "take" && i.arg === "hit|zz:4|17|240|90")).toBe(true);
+  });
+
+  it("a crowd listener cannot write into a take (gated like any deck gesture)", async () => {
+    const host = (await h.connect({ device: "host1", host: true })).ws!;
+    await h.send(host, { t: "join" });
+    await h.send(host, { t: "control", on: true });
+    await h.send(host, { t: "public", on: true });
+    const lis = (await h.connect({ device: "L1", pub: true })).ws!;
+    await h.send(lis, { t: "intent", intent: { kind: "board", deck: "A", id: "take", arg: "clear" } });
+    expect(intents(host).some((i) => i.id === "take")).toBe(false);
+  });
+
+  it("a late joiner's catch-up board carries the takes; two FULL takes persist under the value cap", async () => {
+    const host = (await h.connect({ device: "host1", host: true })).ws!;
+    await h.send(host, { t: "join" });
+    // Two full takes (1024 events each, packed as the client packs them).
+    const events = Array.from({ length: 1024 }, (_, i) => `abc123:${i},${i % 16},${(i * 30) % 30720},100`).join(";");
+    const take = { vid: "TRACKVID001", startTick: 3840, loopTicks: 30720, phase: "idle", events };
+    await h.send(host, { t: "state", snapshot: { decks: { A: { videoId: "TRACKVID001" }, B: { videoId: "TRACKVID001" } }, takes: { A: take, B: take } } });
+    const friend = (await h.connect({ device: "g1", invited: true })).ws!;
+    await h.send(friend, { t: "join" });
+    const st = friend.last("state") as { snapshot?: { takes?: { A?: typeof take } } } | undefined;
+    expect(st?.snapshot?.takes?.A?.events).toBe(events);
+    // Persisted for a cold restart: FakeState refuses (throws on) an oversized value, as production does.
+    await new Promise((r) => setTimeout(r, 0));
+    await vi.runOnlyPendingTimersAsync?.().catch(() => {});
+    const stored = JSON.stringify(h.state.store.get("snapshot") ?? null);
+    expect(stored).toContain("abc123:1023"); // the takes really reached storage…
+    expect(stored.length).toBeLessThan(128 * 1024); // …and under the cap
+  });
+});

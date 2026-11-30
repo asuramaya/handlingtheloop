@@ -6,6 +6,7 @@
 import { Store } from "../persistence";
 import type { FxSlot, FxChainSlot, SampleMode, StemName } from "../room/protocol";
 import type { WireGrid } from "../room/gridWire";
+import type { TakeSnapshot } from "../studio/takeWire";
 
 /** One REGION sampler pad (a slice of the track on its deck), as the board describes it. */
 export interface RegionPadSnapshot {
@@ -128,6 +129,9 @@ export interface SessionSnapshot {
   rev?: number;
   by?: string;
   pads?: PadsSnapshot;
+  /** Each deck's take loop (studio/takeWire.ts), so a late joiner hears the loop already playing.
+   *  null = no take on that deck (a follower drops its own copy). Absent = an older anchor. */
+  takes?: { A?: TakeSnapshot | null; B?: TakeSnapshot | null };
 }
 
 const store = new Store<SessionSnapshot | null>("session", null, 1);

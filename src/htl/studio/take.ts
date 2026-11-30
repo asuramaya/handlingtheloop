@@ -97,3 +97,16 @@ export function removeEvent(s: TakeState, id: string): TakeState {
   const events = s.events.filter((e) => e.id !== id);
   return events.length === s.events.length ? s : { ...s, events };
 }
+
+/** Insert an event verbatim (a REMOTE recording: already quantized, id minted by its author).
+ *  Idempotent by id, so a redelivered message or a snapshot overlapping live ops cannot double it. */
+export function insertEvent(s: TakeState, ev: Omit<TakeEvent, "take">): TakeState {
+  if (s.events.some((e) => e.id === ev.id)) return s;
+  const tick = toLoopTick(ev.tick, 0, s.loopTicks);
+  return { ...s, events: [...s.events, { ...ev, tick, take: s.take }] };
+}
+
+/** Set the phase verbatim (a remote OVERDUB / punch-out). */
+export function setPhase(s: TakeState, phase: TakePhase): TakeState {
+  return s.phase === phase ? s : { ...s, phase };
+}

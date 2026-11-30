@@ -329,6 +329,12 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
         if (snap.keySlave !== undefined) engine.applyKeyRole(snap.keySlave);
         // The sampler pads (a joiner never got the ones assigned before it arrived).
         if (snap.pads && !replayActiveRef?.current && !heldB("pads")) samplerPadsRef?.current?.apply(snap.pads);
+        // The take loops (a joiner hears the loop already playing). Held while we just touched one,
+        // like the pads, so our own op in flight is not reverted by an older board.
+        if (snap.takes && !replayActiveRef?.current && !heldB("takes")) {
+          engine.takes.A.applySnapshot(snap.takes.A ?? null);
+          engine.takes.B.applySnapshot(snap.takes.B ?? null);
+        }
       }
       (["A", "B"] as DeckId[]).forEach((id) => {
         const d = snap.decks[id];

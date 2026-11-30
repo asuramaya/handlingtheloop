@@ -801,7 +801,11 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               // their own second implementation. Re-slice only makes sense for a LOCAL region pad;
               // a global pad carries an uploaded file.
               ...(sampler.pads[smpMenu.i].route !== "master"
-                ? [{ glyph: "↻", title: "Re-slice this pad from the deck", onClick: () => { sampler.assignRegion(smpMenu.i); setSmpMenu(null); refresh(); } }]
+                ? [
+                    { glyph: "↻", title: "Re-slice this pad from the deck", onClick: () => { sampler.assignRegion(smpMenu.i); setSmpMenu(null); refresh(); } },
+                    // STUDIO: the slice becomes a block on the song's timeline (it reaches the room as a song edit).
+                    { glyph: "→♪", title: "Send to the SONG timeline", onClick: () => { if (!locked) sampler.sendToSong(smpMenu.i); setSmpMenu(null); } },
+                  ]
                 : []),
               { glyph: "✕", title: "Clear this pad", danger: true, onClick: () => { sampler.clearPad(smpMenu.i); setSmpMenu(null); refresh(); } },
             ]}

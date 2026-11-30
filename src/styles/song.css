@@ -1,0 +1,141 @@
+/* THE SONG PANEL (components/SongPanel.tsx) — studio mode's timeline, a sheet above the chin. */
+.song-panel {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: 64px;
+  z-index: 40;
+  max-height: 46vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+.song-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.song-bar button {
+  min-width: 30px;
+  height: 28px;
+  border: 1px solid var(--btn-border, var(--line));
+  background: var(--panel-2);
+  color: var(--muted);
+  border-radius: 5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.song-bar button:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.song-bar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.song-bar .song-play.on {
+  background: color-mix(in srgb, var(--accent) 24%, var(--panel));
+  border-color: var(--accent);
+  color: #fff;
+}
+.song-bpm {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 800;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.song-bpm span {
+  min-width: 34px;
+  text-align: center;
+}
+.song-sel {
+  display: flex;
+  gap: 4px;
+  margin-left: 12px;
+}
+.song-bar .danger:hover {
+  border-color: var(--danger, #ff6b6b);
+}
+.song-close {
+  margin-left: auto;
+}
+.song-empty {
+  padding: 18px;
+  color: var(--muted);
+}
+.song-scroll {
+  overflow: auto;
+  flex: 1;
+}
+.song-canvas {
+  position: relative;
+  padding-bottom: 6px;
+}
+.song-ruler {
+  position: relative;
+  height: 18px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.song-ruler span {
+  position: absolute;
+  top: 2px;
+  padding-left: 4px;
+  font-size: 10px;
+  color: var(--muted);
+  border-left: 1px solid var(--line);
+  height: 14px;
+}
+.song-lane {
+  position: relative;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+}
+.song-lane-name {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  display: inline-block;
+  line-height: 14px;
+  font-size: 10px;
+  color: var(--muted);
+  padding: 2px 4px;
+  pointer-events: none;
+}
+.song-block {
+  position: absolute;
+  top: 15px; /* below the lane's name line, so both read */
+  bottom: 3px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 30%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  cursor: grab;
+  touch-action: none;
+}
+.song-block.sel {
+  border-color: #fff;
+  box-shadow: 0 0 0 1px #fff;
+}
+.song-rep {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  border-left: 1px dashed color-mix(in srgb, #fff 45%, transparent);
+}
+.song-head {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: #fff;
+  pointer-events: none;
+  will-change: transform;
+}

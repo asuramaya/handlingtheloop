@@ -3372,6 +3372,16 @@ function AppBody() {
     const s = room.serverNow();
     return s == null ? null : s - performance.now();
   };
+  // A song block's track when no deck holds it (studio/acquire.ts): the saved copy, else a download,
+  // saved for next time exactly as a deck load saves it.
+  engine.trackSource ??= {
+    stored: async (vid) => (await getAudio(vid))?.bytes ?? null,
+    download: async (vid) => {
+      const bytes = await fetchYouTubeAudio(vid);
+      void putAudio(vid, bytes.slice(0));
+      return bytes;
+    },
+  };
   emitDeckRef.current = emitDeckControls;
   // ★ ROLE CHANGES NOBODY PRESSED, SAID BY THE ANCHOR (operator, 2026-11-11: session sync audit).
   // The automatic master hand-off, a re-align after a load, a release by a tempo move, and the

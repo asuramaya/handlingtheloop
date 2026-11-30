@@ -59,14 +59,9 @@ export function NoiseViz({ deck, slot, accent, set }: NoiseVizProps) {
       // answering getParam() with whatever it held when it was replaced — so the picture
       // simply freezes, with no error anywhere to explain it. Costs one map lookup a frame.
       const dev = (deck.fxDeviceAt(slot) as NoiseFx | undefined) ?? dev0;
-      // ★ Tempo and bar grid are PUSHED by the deck from the engine's sync tick (Deck.pushTempoGrid,
-      // cd162078), so a SNAPped build lands on the bar with this panel closed.
-      // ⚠ The KEY below is still set from here: TONAL follows the deck's key only while this panel is
-      // open — the same defect class, deliberately left for a follow-up (outside cd162078's scope).
-      const key = deck.effectiveKey;
-      // tonic pitch class → Hz, in the octave a riser's pitched layer wants to start from
-      // (~65‥123 Hz, i.e. C2 up): 16.3516 is C0.
-      dev.setKeyHz(key ? 16.3516 * Math.pow(2, key.tonic / 12) * 4 : 0);
+      // ★ Tempo, bar grid AND key are PUSHED by the deck from the engine's sync tick
+      // (Deck.pushTempoGrid, cd162078): a SNAPped build lands on the bar, and the TONAL layer
+      // follows the key, with this panel closed. This loop only reads.
 
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const w = box.w;

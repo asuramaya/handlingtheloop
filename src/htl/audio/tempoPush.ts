@@ -1,4 +1,4 @@
-// TEMPO/GRID PUSH — the deck tells its tempo-synced FX where the beat is (thread cd162078).
+// TEMPO/GRID/KEY PUSH — the deck tells its tempo-synced FX where the beat is, and what key (thread cd162078).
 //
 // ★ THE DEFECT. Gate, Noise and Mod schedule against a tempo and a bar grid, but those were set ONLY
 // from their viz components' rAF loops (GateViz/NoiseViz/ModViz called setSyncBpm/setGrid every
@@ -29,23 +29,37 @@ const GRID_EPS_S = 1e-4;
 const BPM_EPS = 1e-4;
 const differs = (a: number | null, b: number | null, eps: number) => (a === null || b === null ? a !== b : Math.abs(a - b) > eps);
 
-/** A device that follows tempo and/or the bar grid (GateFx, NoiseFx: both; ModFx: tempo only). */
+/** A device that follows tempo, the bar grid and/or the key (GateFx: tempo+grid; NoiseFx: all three,
+ *  the key tunes its TONAL layer; ModFx: tempo only). */
 export interface TempoGridTarget {
   setSyncBpm?(bpm: number): void;
   setGrid?(ref: BarRef | null): void;
+  setKeyHz?(hz: number): void;
 }
 
 export interface PushMemo {
   readonly bpm: number | null;
   readonly gridAt: number | null;
   readonly gridBar: number | null;
+  readonly keyHz: number;
   readonly devices: readonly unknown[];
 }
 
-export const NO_PUSH: PushMemo = { bpm: null, gridAt: null, gridBar: null, devices: [] };
+export const NO_PUSH: PushMemo = { bpm: null, gridAt: null, gridBar: null, keyHz: -1, devices: [] };
 
 const takesTempo = (d: unknown): d is TempoGridTarget =>
-  !!d && typeof d === "object" && (typeof (d as TempoGridTarget).setSyncBpm === "function" || typeof (d as TempoGridTarget).setGrid === "function");
+  !!d &&
+  typeof d === "object" &&
+  (typeof (d as TempoGridTarget).setSyncBpm === "function" || typeof (d as TempoGridTarget).setGrid === "function" || typeof (d as TempoGridTarget).setKeyHz === "function");
+
+/**
+ * The key's tonic as the frequency a riser's pitched layer starts from: the tonic pitch class in the
+ * C2 octave (~65‥123 Hz). 16.3516 Hz is C0. 0 = no key (the TONAL layer then has nothing to follow).
+ * Moved here from NoiseViz's render loop, where it only ran while that panel was open.
+ */
+export function keyHzOf(key: { tonic: number } | null | undefined): number {
+  return key ? 16.3516 * Math.pow(2, key.tonic / 12) * 4 : 0;
+}
 
 function sameDevices(a: readonly unknown[], b: readonly unknown[]): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
@@ -56,18 +70,20 @@ function sameDevices(a: readonly unknown[], b: readonly unknown[]): boolean {
  * `last`. Returns the memo to pass next time. A null/non-positive bpm is not pushed (a deck with no
  * beatgrid has no tempo to give); the grid is pushed as-is, null included (it means "no bar lines").
  */
-export function pushTempoGrid(devices: readonly unknown[], bpm: number | null, grid: BarRef | null, last: PushMemo): PushMemo {
+export function pushTempoGrid(devices: readonly unknown[], bpm: number | null, grid: BarRef | null, last: PushMemo, keyHz = 0): PushMemo {
   const targets = devices.filter(takesTempo);
-  const next: PushMemo = { bpm, gridAt: grid?.at ?? null, gridBar: grid?.bar ?? null, devices: targets };
+  const next: PushMemo = { bpm, gridAt: grid?.at ?? null, gridBar: grid?.bar ?? null, keyHz, devices: targets };
   const changed =
     differs(next.bpm, last.bpm, BPM_EPS) ||
     differs(next.gridAt, last.gridAt, GRID_EPS_S) ||
     differs(next.gridBar, last.gridBar, GRID_EPS_S) ||
+    next.keyHz !== last.keyHz ||
     !sameDevices(targets, last.devices);
   if (!changed) return last;
   for (const d of targets) {
     if (bpm && bpm > 0) d.setSyncBpm?.(bpm);
     d.setGrid?.(grid);
+    d.setKeyHz?.(keyHz);
   }
   return next;
 }

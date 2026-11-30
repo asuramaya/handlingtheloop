@@ -59,6 +59,12 @@ class Comp extends AudioWorkletProcessor {
     this.ringW = 0;
     this.grMax = 0;       // worst GR since the last meter post (for the needle)
     this.metCnt = 0;
+    // THE TRACE (metering only; the audio never reads it): once per 128-sample block, the loudest
+    // detector level in the block and the gain the ballistics had applied at that same sample, so
+    // the UI can draw where the compressor ACTUALLY is on its own curve (CompViz). Posted with gr.
+    this.trLvl = -140;
+    this.trEnv = 0;
+    this.trace = [];
 
     this.port.onmessage = (e) => {
       const d = e.data;
@@ -219,6 +225,10 @@ class Comp extends AudioWorkletProcessor {
       this.makeupS = makeupLin + (this.makeupS - makeupLin) * mkC;
       const g = Math.exp(this.envDb / DB) * this.makeupS;
       if (-this.envDb > this.grMax) this.grMax = -this.envDb;
+      if (levelDb > this.trLvl) {
+        this.trLvl = levelDb;
+        this.trEnv = this.envDb;
+      }
 
       // ---- apply to the LOOKAHEAD-delayed audio ----------------------------
       // The detector sees the sample NOW; the output is playing one lookahead ago. So the gain is
@@ -248,8 +258,11 @@ class Comp extends AudioWorkletProcessor {
 
     // Post the worst gain reduction of the last ~85 ms back to the UI. A compressor you can't see
     // is a compressor you can't set — the needle IS the interface.
+    this.trace.push(this.trLvl, this.trEnv);
+    this.trLvl = -140;
     if (++this.metCnt >= 8) {
-      this.port.postMessage({ gr: this.grMax });
+      this.port.postMessage({ gr: this.grMax, tr: this.trace });
+      this.trace = [];
       this.grMax = 0;
       this.metCnt = 0;
     }

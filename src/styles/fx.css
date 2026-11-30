@@ -3406,16 +3406,42 @@ button.room-tog:hover {
    max-width cap is the only concession — on a genuinely narrow panel a full square would starve
    the curve, so the pad goes as square as the width allows and no squarer. Taller than it is
    wide, but in proportion, rather than a strip. */
-.comp-ar-pad {
-  display: block;
+/* The left column: the time section, and under it the SIDECHAIN / AUTO buttons (operator,
+   2026-11-30: "sidechain and auto buttons should go back under this section, equal size").
+   SQUARE, beside the curve — the original split (operator, 2026-11-29, after a wider box, a ruler
+   in the plot's corner and a full-width lane were each tried: "revert ... keep the section as a
+   square like the original design split with the curve"); the same on a phone (2026-11-30). */
+.comp-left {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   flex: 0 0 auto;
   height: 100%;
   width: auto;
-  /* SQUARE, beside the curve — the original split (operator, 2026-11-29, after a wider box, a
-     ruler in the plot's corner and a full-width lane were each tried: "revert ... keep the section
-     as a square like the original design split with the curve"). */
   aspect-ratio: 1 / 1;
   max-width: 38%;
+  min-width: 0;
+}
+/* A fixed height, and min-height 0: a canvas's own backing-store height is its min-content size, so
+   with min-height auto it would push past the basis (it came out half the column). */
+.comp-switches {
+  display: block;
+  flex: none;
+  height: 28px;
+  min-height: 0;
+  width: 100%;
+  touch-action: manipulation;
+}
+@media (pointer: coarse) {
+  .comp-switches {
+    height: 34px;
+  }
+}
+.comp-ar-pad {
+  display: block;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
   min-width: 0;
   border: 1px solid var(--line);
   border-radius: 6px;

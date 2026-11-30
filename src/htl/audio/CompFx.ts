@@ -60,6 +60,12 @@ export class CompFx extends BaseFxDevice {
     ceilingDb: -0.3,
   };
   private _gr = 0; // live gain reduction (dB, ≥ 0) — the needle
+  // The worklet's TRACE: per 128-sample block, [detector level dB, gain dB (≤ 0)], newest last, in a
+  // ring of TRACE_LEN points (~1.4 s at 48 kHz). `traceCount` counts every point ever written, so a
+  // reader can tell what is new since it last looked. Metering only.
+  static readonly TRACE_LEN = 512;
+  readonly trace = new Float32Array(CompFx.TRACE_LEN * 2);
+  traceCount = 0;
   /** Built without its worklet → carrying audio but not compressing it. See FxDevice.degraded. */
   degraded = false;
 
@@ -81,8 +87,15 @@ export class CompFx extends BaseFxDevice {
       this.sidechain.connect(this.node, 0, 1);
       this.node.connect(this.wet);
       this.node.port.onmessage = (e) => {
-        const gr = (e.data as { gr?: number }).gr;
+        const { gr, tr } = e.data as { gr?: number; tr?: number[] };
         if (typeof gr === "number") this._gr = gr;
+        if (tr)
+          for (let i = 0; i + 1 < tr.length; i += 2) {
+            const k = (this.traceCount % CompFx.TRACE_LEN) * 2;
+            this.trace[k] = tr[i];
+            this.trace[k + 1] = tr[i + 1];
+            this.traceCount += 1;
+          }
       };
       for (const k in this.wp) this.node.port.postMessage({ [k]: this.wp[k] });
     } catch (e) {

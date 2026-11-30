@@ -23,6 +23,7 @@ export interface HitParams {
   auto: boolean;
 }
 export interface HitDot {
+  t: number; // ms from the hit's start (negative: before it, while lookahead is acting)
   inDb: number;
   outDb: number;
   // which ballistics are acting at that moment: the detector is ahead of the hit (`lead`), the
@@ -75,7 +76,7 @@ export function simulateHit(gainOf: (inDb: number) => number, p: HitParams, spac
     t += dt;
     if (t >= nextDot) {
       const x = hitInput(t);
-      dots.push({ inDb: x, outDb: x + env, phase: t < 0 ? "lead" : attacking ? "attack" : "release" });
+      dots.push({ t, inDb: x, outDb: x + env, phase: t < 0 ? "lead" : attacking ? "attack" : "release" });
       k += 1;
       nextDot = t0 + 0.01 * spacing ** k; // log-spaced (CompViz asks for a finer step, to draw a line)
     }

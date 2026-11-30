@@ -100,6 +100,7 @@ const WARP_KNEE = -24,
 const warp = (db: number) => (db >= WARP_KNEE ? db : WARP_KNEE - WARP_SOFT * Math.log(1 + (WARP_KNEE - db) / WARP_SOFT));
 const unwarp = (v: number) => (v >= WARP_KNEE ? v : WARP_KNEE - WARP_SOFT * (Math.exp((WARP_KNEE - v) / WARP_SOFT) - 1));
 const W_BOT = warp(DB_MIN);
+const CompFx_TRACE_LEN = (dev: CompFx) => dev.trace.length / 2;
 // ★ THE PLOT RUNS 6 dB PAST FULL SCALE (operator, 2026-11-29: "does it make sense for ratio to
 // disappear when threshold is at a high setting?"). It did not: the ratio IS the line above the
 // threshold, the plot ended at 0 dB, so a threshold at 0 left no line — the square on its end was
@@ -391,6 +392,10 @@ export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, childr
     // The test hit's path (compHit), recomputed only when something it depends on changes.
     let hitKey = "";
     let hitDots: HitDot[] = [];
+    // The bead that replays the hit in real time while a time slider is touched: when it started.
+    let beadT0 = 0;
+    let beadWas: string | null = null;
+
 
     // Only the device's OWN input needs tapping — the worklet's real gainReduction already
     // reflects whatever the sidechain (filtered, external or not) actually did. Approximating
@@ -661,18 +666,23 @@ export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, childr
         }
       }
 
-      // ── ONE HIT'S PATH ACROSS THE CURVE: what the TIMES do (operator, 2026-11-30: "what if it
-      // alters the main curve next to it instead", then "always but with a different pattern or
-      // texture more subtle so its obvious how they interact"). The curve says how far a level is
-      // pulled down; this says how fast. A test hit (compHit.ts — the worklet's own gain computer
-      // and ballistics) is drawn from its PEAK on: a fine dotted line that stands up from the curve
-      // as far as the attack lets the peak through, then comes back down below it while the
-      // release still holds the gain down, with that sag shaded as a faint wake. Lookahead shortens
-      // the peak's stand. While a time slider is touched, its part of the line lights up.
-      // ★ IT USED TO BE LOOSE DOTS, from the hit's first half-millisecond on ("the feedback line on
-      // the main graph needs work, its kind of ugly"): they clumped into a column, scattered below
-      // the curve and ran up the 1:1 diagonal during the hit's rise, which says nothing about
-      // attack or release. One even line, from the peak, and one soft shape.
+      // ── WHAT IT IS DOING, AND WHAT A HIT WOULD DO (operator, 2026-11-30: "what if it alters the
+      // main curve next to it instead", "always but with a different pattern or texture more
+      // subtle", then "keep working on that curve, need it to feel accurate and tactile, reflect
+      // what it does to the audio"). The curve says how far a level is pulled down; this says how
+      // fast, in two layers, both drawn as fine dots so they never read as a second curve:
+      //
+      //   • THE LIVE TRACE — the real thing. Every 128 samples the worklet reports the loudest
+      //     detector level and the gain it had applied at that sample (CompFx.trace): a point on
+      //     this plot's own axes. The last ~half second is drawn, newest brightest, with a bead at
+      //     the head. On the curve: the gain has caught up. Above it: a transient getting through
+      //     (attack). Below it: the gain still held down after the level fell (release; pumping).
+      //   • THE HIT — what one drum hit would do with these settings (compHit.ts: the worklet's own
+      //     gain computer and ballistics), from its peak on: it stands up from the curve as far as
+      //     the attack lets the peak through, then sags below it while the release holds, with the
+      //     sag shaded as a faint wake. Lookahead shortens the stand. It steps back while real audio
+      //     is moving the trace, and comes forward while a time slider is touched — when a bead
+      //     also RUNS it, in real time, looping: a 250 ms release takes 250 ms to come home.
       {
         const mode = Math.round(dev.getParam("mode"));
         const hp = { mode, attack: dev.getParam("attack"), release: dev.getParam("release"), look: dev.getParam("lookahead"), auto: dev.getParam("auto") >= 0.5 };
@@ -686,13 +696,35 @@ export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, childr
         const th = timeHot?.current ?? null;
         // lookahead acts on the same stretch the attack does: how far the peak stands up
         const lit = th === "look" || th === "atk" ? "attack" : th === "rel" ? "release" : null;
-        const pts = hitDots.map((d) => ({ x: dbToX(d.inDb), y: dbToY(d.outDb), ph: d.phase === "release" ? "release" : "attack" }));
+
+        // the live trace's points, newest last (level, gain)
+        const TRACE_SHOW = 180; // ~0.5 s of 128-sample blocks
+        const tr = dev.trace,
+          N = CompFx_TRACE_LEN(dev);
+        const have = Math.min(dev.traceCount, N, TRACE_SHOW);
+        const live: { x: number; y: number; age: number }[] = [];
+        for (let k = have - 1; k >= 0; k--) {
+          const idx = ((dev.traceCount - 1 - k) % N) * 2;
+          const lvl = tr[idx],
+            env = tr[idx + 1];
+          if (lvl < DB_MIN) continue;
+          live.push({ x: dbToX(Math.min(PLOT_MAX, lvl)), y: dbToY(Math.min(PLOT_MAX, lvl + env)), age: k / Math.max(1, have - 1) });
+        }
+        // The worklet posts every ~21 ms and keeps posting through silence (as -140 dB, skipped
+        // above), so "playing" is: enough of the last half second is audible. The head is the
+        // newest point, shown only while the newest point is itself audible.
+        const playing = live.length > 8;
+        const headLive = dev.traceCount > 0 && tr[((dev.traceCount - 1) % N) * 2] >= DB_MIN;
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(G.L, G.T, G.R - G.L, G.B - G.T);
+        ctx.clip();
+
+        // THE HIT — faint behind real audio, unless a time slider is touched
+        const pts = hitDots.map((d) => ({ x: dbToX(d.inDb), y: dbToY(d.outDb), ph: d.phase === "release" ? "release" : "attack", t: d.t }));
+        const back = playing && !lit ? 0.35 : 1;
         if (pts.length > 1) {
-          ctx.save();
-          ctx.beginPath();
-          ctx.rect(G.L, G.T, G.R - G.L, G.B - G.T);
-          ctx.clip();
-          // the wake: between the curve and the hit's way back, where it runs below the curve
           const rel = pts.filter((q) => q.ph === "release");
           if (rel.length > 1) {
             ctx.beginPath();
@@ -700,10 +732,9 @@ export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, childr
             for (const q of rel) ctx.lineTo(q.x, Math.max(q.y, G.onCurve(q.x)));
             for (let k = rel.length - 1; k >= 0; k--) ctx.lineTo(rel[k].x, G.onCurve(rel[k].x));
             ctx.closePath();
-            ctx.fillStyle = `color-mix(in srgb, ${accent} ${lit === "release" ? 16 : lit ? 4 : 8}%, transparent)`;
+            ctx.fillStyle = `color-mix(in srgb, ${accent} ${Math.round((lit === "release" ? 16 : lit ? 4 : 8) * back)}%, transparent)`;
             ctx.fill();
           }
-          // the line, a stretch at a time, so the touched one can be lit
           ctx.lineCap = "round";
           ctx.lineJoin = "round";
           ctx.setLineDash([0.01, G.big ? 4 : 3.5]);
@@ -722,14 +753,58 @@ export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, childr
               else ctx.lineTo(q.x, q.y);
               open = true;
             }
-            ctx.strokeStyle = on ? "rgba(255,255,255,0.95)" : lit ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.5)";
+            const a = on ? 0.95 : (lit ? 0.22 : 0.5) * back;
+            ctx.strokeStyle = `rgba(255,255,255,${a.toFixed(3)})`;
             ctx.lineWidth = (G.big ? 2 : 1.7) + (on ? 0.6 : 0);
             ctx.stroke();
           }
           ctx.setLineDash([]);
           ctx.lineCap = "butt";
-          ctx.restore();
         }
+
+        // the bead: runs the hit in real time while a time slider is touched, looping
+        if (th !== beadWas) {
+          beadWas = th;
+          beadT0 = performance.now();
+        }
+        if (th && pts.length > 1) {
+          const span = pts[pts.length - 1].t - pts[0].t;
+          const el = ((performance.now() - beadT0) % (span + 350)) + pts[0].t;
+          let k = 0;
+          while (k < pts.length - 2 && pts[k + 1].t < el) k++;
+          const a = pts[k],
+            b = pts[k + 1];
+          const u = Math.max(0, Math.min(1, (el - a.t) / Math.max(1e-6, b.t - a.t)));
+          if (el <= pts[pts.length - 1].t) {
+            const bx = a.x + (b.x - a.x) * u,
+              by = a.y + (b.y - a.y) * u;
+            ctx.beginPath();
+            ctx.arc(bx, by, G.big ? 5 : 4, 0, Math.PI * 2);
+            ctx.fillStyle = "#fff";
+            ctx.shadowColor = "#fff";
+            ctx.shadowBlur = 8;
+            ctx.fill();
+            ctx.shadowBlur = 0;
+          }
+        }
+
+        // THE LIVE TRACE — newest brightest, a bead at the head
+        if (live.length > 1) {
+          for (const q of live) {
+            ctx.beginPath();
+            ctx.arc(q.x, q.y, G.big ? 1.5 : 1.25, 0, Math.PI * 2);
+            ctx.fillStyle = `rgba(255,255,255,${(0.75 * (1 - q.age) ** 1.5).toFixed(3)})`;
+            ctx.fill();
+          }
+          if (headLive) {
+            const hd = live[live.length - 1];
+            ctx.beginPath();
+            ctx.arc(hd.x, hd.y, G.big ? 4 : 3.2, 0, Math.PI * 2);
+            ctx.fillStyle = scExt ? SC_COLOR : "#fff";
+            ctx.fill();
+          }
+        }
+        ctx.restore();
       }
 
       // ── THE KNEE: the part of the curve that is rounded, drawn lighter, and a grip at each end.

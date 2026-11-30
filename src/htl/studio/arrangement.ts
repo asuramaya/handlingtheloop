@@ -19,13 +19,15 @@
 
 import type { Block } from "./block";
 import type { SourceRef } from "./source";
+import { MAX_BPM, MIN_BPM, type SongClockState } from "../clock/songClock";
 
 export interface Stamp {
   readonly t: number; // server ms (ClockSync), so stamps from different devices are comparable
   readonly author: string; // breaks ties deterministically
 }
 
-export type Kind = "lane" | "block" | "note";
+export type Kind = "lane" | "block" | "note" | "song";
+export const KINDS: readonly Kind[] = ["lane", "block", "note", "song"];
 
 /** One setpoint. `value: undefined` is not allowed — delete with `field: "deleted", value: true`. */
 export interface Op {
@@ -47,7 +49,7 @@ export interface ArrangementDoc {
 }
 
 export function emptyDoc(): ArrangementDoc {
-  return { entities: { lane: {}, block: {}, note: {} } };
+  return { entities: { lane: {}, block: {}, note: {}, song: {} } };
 }
 
 /** Total order on stamps: time, then author. Equal stamps are the SAME write. */
@@ -58,7 +60,8 @@ export function after(a: Stamp, b: Stamp): boolean {
 /** Apply one op. Pure; returns the input unchanged when the op loses. */
 export function apply(doc: ArrangementDoc, op: Op): ArrangementDoc {
   if (op.value === undefined) throw new TypeError("op.value must be defined; delete with field 'deleted'");
-  const cur = doc.entities[op.kind][op.id]?.[op.field];
+  if (!KINDS.includes(op.kind)) return doc; // a newer peer's kind this build does not know: ignore, never throw
+  const cur = doc.entities[op.kind]?.[op.id]?.[op.field];
   if (cur && !after(op.stamp, cur.stamp)) {
     // Loses, or is the same write delivered twice. Equal stamps with different values would mean an
     // author reused a stamp — resolve deterministically by value so order still cannot matter.
@@ -79,7 +82,7 @@ const fields = (kind: Kind, id: string, stamp: Stamp, values: Record<string, unk
 
 export const putLane = (id: string, stamp: Stamp, v: { name: string; order: number }) => fields("lane", id, stamp, v);
 
-export const putRegionBlock = (id: string, stamp: Stamp, v: { lane: string; startTick: number; lengthTicks: number; loopTicks?: number; source: SourceRef; gain?: number }) =>
+export const putRegionBlock = (id: string, stamp: Stamp, v: { lane: string; startTick: number; lengthTicks: number; loopTicks?: number; source: SourceRef; gain?: number; srcBpm?: number }) =>
   fields("block", id, stamp, { type: "region", ...v });
 
 /** A pattern block: recorded notes looping over `loopTicks`, each pad sounding a SourceRef from `kit`. */
@@ -129,7 +132,95 @@ export function regionBlocks(doc: ArrangementDoc): Block[] {
       loopTicks: v.loopTicks as number | undefined,
       source: v.source as SourceRef,
       gain: v.gain as number | undefined,
+      srcBpm: typeof v.srcBpm === "number" && v.srcBpm > 0 ? v.srcBpm : undefined,
     }));
+}
+
+// ── the song transport: one "song" entity, setpoints in server time ──────────────────────────────
+//
+// ★ THE TRANSPORT IS DOCUMENT DATA (§6 I3: transport is a function over clockSync, not a stream).
+// Play/stop/seek/tempo write the WHOLE transport state under one stamp, so concurrent presses resolve
+// by the same total order as every other edit, and a late joiner's snapshot carries it like any block.
+
+export const TRANSPORT_ID = "transport";
+
+export interface TransportFields {
+  playing: boolean;
+  anchorServerMs: number;
+  anchorTick: number;
+  bpm: number;
+  num: number; // beats per bar (den is 4)
+}
+
+export const putTransport = (stamp: Stamp, v: TransportFields) => fields("song", TRANSPORT_ID, stamp, { ...v });
+
+/** The song clock the document describes (stopped at bar 1, 120 BPM, when nobody has set one). */
+export function transportOf(doc: ArrangementDoc): SongClockState {
+  const t = doc.entities.song?.[TRANSPORT_ID];
+  const v = (f: string) => t?.[f]?.value;
+  const bpm = typeof v("bpm") === "number" ? Math.min(MAX_BPM, Math.max(MIN_BPM, v("bpm") as number)) : 120;
+  const num = typeof v("num") === "number" && (v("num") as number) >= 1 && (v("num") as number) <= 16 ? Math.round(v("num") as number) : 4;
+  return {
+    timeSig: { num, den: 4 },
+    tempoMap: [{ bar: 0, bpm }],
+    playing: v("playing") === true,
+    anchor: { serverMs: typeof v("anchorServerMs") === "number" ? (v("anchorServerMs") as number) : 0, tick: typeof v("anchorTick") === "number" ? (v("anchorTick") as number) : 0 },
+  };
+}
+
+// ── the snapshot form: compact, and bounded ──────────────────────────────────────────────────────
+//
+// ★ A late joiner gets the whole document inside the room's board snapshot — one stored value under
+// a 128 KiB cap, and an oversized board is not persisted at all (server/room.ts writeSnapshot). So the
+// packed form groups each entity's cells by stamp (an edit writes all its fields under one stamp, so an
+// entity is usually one group) and the document is capped (MAX_BLOCKS). Merging a packed doc is just
+// applying its cells as ops: LWW makes that order-free and idempotent, so no grace window is needed.
+
+export const MAX_BLOCKS = 256;
+
+/** kind -> id -> [stampT, author, {field: value}][] */
+export type PackedDoc = Partial<Record<Kind, Record<string, [number, string, Record<string, unknown>][]>>>;
+
+export function packDoc(doc: ArrangementDoc): PackedDoc {
+  const out: PackedDoc = {};
+  for (const kind of KINDS) {
+    const ents = doc.entities[kind] ?? {};
+    const k: Record<string, [number, string, Record<string, unknown>][]> = {};
+    for (const [id, cells] of Object.entries(ents)) {
+      const groups = new Map<string, [number, string, Record<string, unknown>]>();
+      for (const [f, c] of Object.entries(cells)) {
+        const key = `${c.stamp.t}|${c.stamp.author}`;
+        if (!groups.has(key)) groups.set(key, [c.stamp.t, c.stamp.author, {}]);
+        groups.get(key)![2][f] = c.value;
+      }
+      k[id] = [...groups.values()];
+    }
+    if (Object.keys(k).length) out[kind] = k;
+  }
+  return out;
+}
+
+/** The packed doc as ops (malformed entries skipped, never thrown on). */
+export function unpackOps(p: unknown): Op[] {
+  const ops: Op[] = [];
+  if (!p || typeof p !== "object") return ops;
+  for (const kind of KINDS) {
+    const ents = (p as PackedDoc)[kind];
+    if (!ents || typeof ents !== "object") continue;
+    for (const [id, groups] of Object.entries(ents)) {
+      if (!Array.isArray(groups)) continue;
+      for (const g of groups) {
+        if (!Array.isArray(g) || typeof g[0] !== "number" || typeof g[1] !== "string" || !g[2] || typeof g[2] !== "object") continue;
+        for (const [field, value] of Object.entries(g[2])) if (value !== undefined) ops.push({ kind, id, field, value, stamp: { t: g[0], author: g[1] } });
+      }
+    }
+  }
+  return ops;
+}
+
+/** Live (not deleted) block count — what MAX_BLOCKS bounds. */
+export function blockCount(doc: ArrangementDoc): number {
+  return Object.values(doc.entities.block).filter((c) => c.deleted?.value !== true).length;
 }
 
 export interface PatternView {

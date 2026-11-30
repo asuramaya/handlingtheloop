@@ -22,6 +22,9 @@ export interface Block {
   readonly loopTicks?: number;
   readonly source: SourceRef;
   readonly gain?: number;
+  /** The SOURCE track's tempo where the region was taken. Played at songBpm / srcBpm (varispeed, the
+   *  way region pads tempo-sync; BAKE_FORMAT 1 stores the raw region). Absent = play at original speed. */
+  readonly srcBpm?: number;
 }
 
 export interface BlockEvent extends ClockEvent {

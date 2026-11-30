@@ -392,9 +392,8 @@ export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, childr
     // The test hit's path (compHit), recomputed only when something it depends on changes.
     let hitKey = "";
     let hitDots: HitDot[] = [];
-    // The bead that replays the hit in real time while a time slider is touched: when it started.
-    let beadT0 = 0;
-    let beadWas: string | null = null;
+    // Where the peak's stand would START with no lookahead (output dB), to show what lookahead takes.
+    let hitFreeStart: number | null = null;
 
 
     // Only the device's OWN input needs tapping — the worklet's real gainReduction already
@@ -680,9 +679,16 @@ export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, childr
       //   • THE HIT — what one drum hit would do with these settings (compHit.ts: the worklet's own
       //     gain computer and ballistics), from its peak on: it stands up from the curve as far as
       //     the attack lets the peak through, then sags below it while the release holds, with the
-      //     sag shaded as a faint wake. Lookahead shortens the stand. It steps back while real audio
-      //     is moving the trace, and comes forward while a time slider is touched — when a bead
-      //     also RUNS it, in real time, looping: a 250 ms release takes 250 ms to come home.
+      //     sag shaded as a faint wake. It steps back while real audio is moving the trace, and
+      //     comes forward while a time slider is touched, lighting what THAT slider governs:
+      //       ATTACK   the stand: how far the peak gets above the curve before the gain catches it
+      //       RELEASE  the sag and its wake: how long the gain stays down after the hit falls
+      //       LOOKAHEAD  only what it takes OFF the stand: a bracket from where the stand would
+      //                start with no lookahead down to where it does start. At 0 there is none.
+      //     (Touching lookahead used to light the whole stand, the same as attack, so the two
+      //     looked like one control; and a bead used to replay the hit on every touch — "the
+      //     animation thing is weird and confusing ... remove the little thing that plays every
+      //     time i hover it", operator, 2026-11-30.)
       {
         const mode = Math.round(dev.getParam("mode"));
         const hp = { mode, attack: dev.getParam("attack"), release: dev.getParam("release"), look: dev.getParam("lookahead"), auto: dev.getParam("auto") >= 0.5 };
@@ -692,10 +698,13 @@ export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, childr
           const all = simulateHit((x) => transfer(x, cp), hp, 1.06);
           const i0 = all.findIndex((d) => d.inDb >= HIT_PEAK - 1e-6);
           hitDots = i0 < 0 ? [] : all.slice(i0);
+          if (hp.look > 0) {
+            const free = simulateHit((x) => transfer(x, cp), { ...hp, look: 0 }, 1.06);
+            hitFreeStart = free.find((d) => d.inDb >= HIT_PEAK - 1e-6)?.outDb ?? null;
+          } else hitFreeStart = null;
         }
         const th = timeHot?.current ?? null;
-        // lookahead acts on the same stretch the attack does: how far the peak stands up
-        const lit = th === "look" || th === "atk" ? "attack" : th === "rel" ? "release" : null;
+        const lit = th === "look" ? "look" : th === "atk" ? "attack" : th === "rel" ? "release" : null;
 
         // the live trace's points, newest last (level, gain)
         const TRACE_SHOW = 180; // ~0.5 s of 128-sample blocks
@@ -722,7 +731,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, childr
         ctx.clip();
 
         // THE HIT — faint behind real audio, unless a time slider is touched
-        const pts = hitDots.map((d) => ({ x: dbToX(d.inDb), y: dbToY(d.outDb), ph: d.phase === "release" ? "release" : "attack", t: d.t }));
+        const pts = hitDots.map((d) => ({ x: dbToX(d.inDb), y: dbToY(d.outDb), ph: d.phase === "release" ? "release" : "attack" }));
         const back = playing && !lit ? 0.35 : 1;
         if (pts.length > 1) {
           const rel = pts.filter((q) => q.ph === "release");
@@ -762,29 +771,26 @@ export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, childr
           ctx.lineCap = "butt";
         }
 
-        // the bead: runs the hit in real time while a time slider is touched, looping
-        if (th !== beadWas) {
-          beadWas = th;
-          beadT0 = performance.now();
-        }
-        if (th && pts.length > 1) {
-          const span = pts[pts.length - 1].t - pts[0].t;
-          const el = ((performance.now() - beadT0) % (span + 350)) + pts[0].t;
-          let k = 0;
-          while (k < pts.length - 2 && pts[k + 1].t < el) k++;
-          const a = pts[k],
-            b = pts[k + 1];
-          const u = Math.max(0, Math.min(1, (el - a.t) / Math.max(1e-6, b.t - a.t)));
-          if (el <= pts[pts.length - 1].t) {
-            const bx = a.x + (b.x - a.x) * u,
-              by = a.y + (b.y - a.y) * u;
+        // LOOKAHEAD: what it takes off the stand — from where the stand would start without it
+        // (above) down to where it does start, at the peak's level
+        if (pts.length > 0 && hitFreeStart !== null) {
+          const x = pts[0].x,
+            y0 = dbToY(hitFreeStart),
+            y1 = pts[0].y;
+          if (y1 - y0 > 1.5) {
+            const on = lit === "look";
+            const a = on ? 0.95 : (lit ? 0.22 : 0.45) * back;
+            ctx.strokeStyle = `rgba(255,255,255,${a.toFixed(3)})`;
+            ctx.lineWidth = on ? 1.6 : 1.1;
+            const cw = G.big ? 5 : 4;
             ctx.beginPath();
-            ctx.arc(bx, by, G.big ? 5 : 4, 0, Math.PI * 2);
-            ctx.fillStyle = "#fff";
-            ctx.shadowColor = "#fff";
-            ctx.shadowBlur = 8;
-            ctx.fill();
-            ctx.shadowBlur = 0;
+            ctx.moveTo(x - 4, y0);
+            ctx.lineTo(x - 4 - cw, y0);
+            ctx.moveTo(x - 4 - cw / 2, y0);
+            ctx.lineTo(x - 4 - cw / 2, y1);
+            ctx.moveTo(x - 4, y1);
+            ctx.lineTo(x - 4 - cw, y1);
+            ctx.stroke();
           }
         }
 

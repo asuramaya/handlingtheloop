@@ -59,11 +59,17 @@ class Comp extends AudioWorkletProcessor {
     this.ringW = 0;
     this.grMax = 0;       // worst GR since the last meter post (for the needle)
     this.metCnt = 0;
-    // THE TRACE (metering only; the audio never reads it): once per 128-sample block, the loudest
-    // detector level in the block and the gain the ballistics had applied at that same sample, so
-    // the UI can draw where the compressor ACTUALLY is on its own curve (CompViz). Posted with gr.
+    // THE TRACE (metering only; the audio never reads it). Once per 128-sample block, five numbers:
+    //   the loudest DETECTOR level, and the gain the ballistics had applied at that same sample —
+    //     where the compressor is on its own curve (CompViz's bead);
+    //   the loudest AUDIO sample going in and coming out (before makeup and LIMIT's clamp), and the
+    //     deepest gain reduction in the block — CompViz's scrolling view of what it did to the audio.
+    // Posted with gr, every 8 blocks.
     this.trLvl = -140;
     this.trEnv = 0;
+    this.trIn = 0;
+    this.trOut = 0;
+    this.trGr = 0;
     this.trace = [];
 
     this.port.onmessage = (e) => {
@@ -225,6 +231,7 @@ class Comp extends AudioWorkletProcessor {
       this.makeupS = makeupLin + (this.makeupS - makeupLin) * mkC;
       const g = Math.exp(this.envDb / DB) * this.makeupS;
       if (-this.envDb > this.grMax) this.grMax = -this.envDb;
+      if (-this.envDb > this.trGr) this.trGr = -this.envDb;
       if (levelDb > this.trLvl) {
         this.trLvl = levelDb;
         this.trEnv = this.envDb;
@@ -244,7 +251,12 @@ class Comp extends AudioWorkletProcessor {
       for (let c = 0; c < ch; c++) {
         const ring = this.ring[c];
         ring[this.ringW] = inp[c] ? inp[c][i] : 0;
-        let y = (this.lookNow > 0.0001 ? ring[r0] + (ring[r1] - ring[r0]) * rf : ring[this.ringW]) * g;
+        const xd = this.lookNow > 0.0001 ? ring[r0] + (ring[r1] - ring[r0]) * rf : ring[this.ringW];
+        let y = xd * g;
+        const ax = xd < 0 ? -xd : xd;
+        if (ax > this.trIn) this.trIn = ax;
+        const ay = ax * Math.exp(this.envDb / DB);
+        if (ay > this.trOut) this.trOut = ay;
         // LIMIT is a guarantee, not a suggestion: whatever slipped past the detector gets clamped.
         if (mode === 3) {
           const ceil = Math.exp(this.ceilingDb / DB);
@@ -256,10 +268,13 @@ class Comp extends AudioWorkletProcessor {
       this.ringW = (this.ringW + 1) % this.ringLen;
     }
 
-    // Post the worst gain reduction of the last ~85 ms back to the UI. A compressor you can't see
+    // Post the worst gain reduction of the last ~21 ms (8 blocks) back to the UI. A compressor you can't see
     // is a compressor you can't set — the needle IS the interface.
-    this.trace.push(this.trLvl, this.trEnv);
+    this.trace.push(this.trLvl, this.trEnv, this.trIn > 1e-7 ? Math.log(this.trIn) * DB : -140, this.trOut > 1e-7 ? Math.log(this.trOut) * DB : -140, this.trGr);
     this.trLvl = -140;
+    this.trIn = 0;
+    this.trOut = 0;
+    this.trGr = 0;
     if (++this.metCnt >= 8) {
       this.port.postMessage({ gr: this.grMax, tr: this.trace });
       this.trace = [];

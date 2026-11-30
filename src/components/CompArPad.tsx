@@ -5,9 +5,8 @@ import type { Deck, CompFx } from "@htl/audio";
 // LOOKAHEAD · ATTACK · RELEASE — three sliders, each the box's full width. The picture of what they
 // do is on the transfer curve beside this box, not here (operator, 2026-11-30, after an envelope in
 // sections, three columns and three wrapped lanes: "how about just sliders/handles no curve, what
-// if it alters the main curve next to it instead"). CompViz draws one test hit's path across the
-// curve as a texture of dots (compHit.ts); while a slider here is touched, the part of that path it
-// governs lights up (`onTime`).
+// if it alters the main curve next to it instead"). What they do shows in CompViz's scrolling view
+// behind the curve: the audio in, the audio out and the gain reduction, as they happen.
 //
 //   LOOKAHEAD  a diamond; 0 at the left, 10 ms at the right.
 //   ATTACK     ▼ (the gain going down); this mode's attack range, log.
@@ -29,7 +28,6 @@ interface CompArPadProps {
   accent: string;
   set: (param: string, value: number) => void;
   setHot: (v: string | null) => void; // names the control under the pointer — see CompHead
-  onTime: (g: Grip | null) => void; // which slider is touched — CompViz lights its part of the hit
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -117,7 +115,7 @@ function pick(G: Lay, x: number, y: number, coarse: boolean): { g: Grip; on: boo
   return { g, on: Math.abs(x - p.x) <= (coarse || G.big ? 16 : 10) };
 }
 
-export function CompArPad({ deck, slot, accent, set, setHot, onTime }: CompArPadProps) {
+export function CompArPad({ deck, slot, accent, set, setHot }: CompArPadProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // `vx` is a VIRTUAL pointer x (canvas px): it moves a fifth as far as the real one while SHIFT is
   // held — the same fine mode the curve has. `dx` is the offset the marker was picked up with.
@@ -271,7 +269,6 @@ export function CompArPad({ deck, slot, accent, set, setHot, onTime }: CompArPad
   const report = () => {
     const dev = deck.fxDeviceAt(slot) as CompFx | undefined;
     const g = drag.current?.g ?? hover.current;
-    onTime(g);
     if (!dev || !g) return setHot(null);
     const m = modeOf(Math.round(dev.getParam("mode")), dev.getParam("auto") >= 0.5);
     if (g === "look") {

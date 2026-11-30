@@ -1,7 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { watchBox } from "./canvasBox";
-import { simulateHit, type HitDot } from "./compHit";
-import { COMP_MODES, type Deck, type CompFx } from "@htl/audio";
+import { COMP_MODES, CompFx, type Deck } from "@htl/audio";
 
 // The compressor's instrument — a transfer curve you GRAB, not a row of number cells describing one.
 //
@@ -51,7 +50,6 @@ interface CompVizProps {
   set: (param: string, value: number) => void;
   setHot: (v: string | null) => void; // names the control under the pointer — see CompHead
   left?: ReactNode; // the time section and the SC/AUTO switches, rendered before the canvas
-  timeHot?: { current: string | null }; // which time slider is touched ("look" | "atk" | "rel") — lights its part of the hit
   children?: ReactNode;
 }
 
@@ -100,7 +98,6 @@ const WARP_KNEE = -24,
 const warp = (db: number) => (db >= WARP_KNEE ? db : WARP_KNEE - WARP_SOFT * Math.log(1 + (WARP_KNEE - db) / WARP_SOFT));
 const unwarp = (v: number) => (v >= WARP_KNEE ? v : WARP_KNEE - WARP_SOFT * (Math.exp((WARP_KNEE - v) / WARP_SOFT) - 1));
 const W_BOT = warp(DB_MIN);
-const CompFx_TRACE_LEN = (dev: CompFx) => dev.trace.length / 2;
 // ★ THE PLOT RUNS 6 dB PAST FULL SCALE (operator, 2026-11-29: "does it make sense for ratio to
 // disappear when threshold is at a high setting?"). It did not: the ratio IS the line above the
 // threshold, the plot ended at 0 dB, so a threshold at 0 left no line — the square on its end was
@@ -373,7 +370,7 @@ export function drawScGlyph(ctx: CanvasRenderingContext2D, src: number, x: numbe
   ctx.restore();
 }
 
-export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, children }: CompVizProps) {
+export function CompViz({ deck, slot, accent, set, setHot, left, children }: CompVizProps) {
   const mainRef = useRef<HTMLCanvasElement>(null);
   const drag = useRef<DragState | null>(null);
   const lastTap = useRef(0); // double-tap / double-click reset — see onDown
@@ -389,11 +386,6 @@ export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, childr
     if (!canvas || !dev0) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    // The test hit's path (compHit), recomputed only when something it depends on changes.
-    let hitKey = "";
-    let hitDots: HitDot[] = [];
-    // The same hit with no lookahead: its attack stretch, to show what lookahead takes off.
-    let hitFree: HitDot[] = [];
 
 
     // Only the device's OWN input needs tapping — the worklet's real gainReduction already
@@ -422,8 +414,6 @@ export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, childr
       return peak > 1e-6 ? 20 * Math.log10(peak) : -80;
     };
 
-    const HIST_LEN = 240; // ~4s at 60fps
-    const history = new Array(HIST_LEN).fill(0);
 
     // ★ METER BALLISTICS. The worklet's gainReduction is a per-block instantaneous number: read
     // it raw at 60fps and print it as text and it flickers through every digit, which is what
@@ -480,38 +470,63 @@ export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, childr
       inSmooth += (ownDb - inSmooth) * (ownDb > inSmooth ? 0.6 : 0.09);
       inPeak = ownDb >= inPeak ? ownDb : Math.max(ownDb, inPeak - 0.35);
 
-      history.push(gr);
-      if (history.length > HIST_LEN) history.shift();
 
-      // ── GR history wash — the plot's own weather, drawn first ────────────────────────────
+      // ── THE SCROLLING VIEW: what it did to the audio, drawn first, behind everything (operator,
+      // 2026-11-30, after a predicted hit drawn on the curve as dots, then as a loop with a wedge
+      // and a wake: "the unified curve does not achieve its intent of communicating what the
+      // levers do", choosing this — the view FabFilter's Pro-C made the norm). The last 1.2 s
+      // scroll right to left across the plot, all of it MEASURED in the worklet, 128 samples at a
+      // time (CompFx.trace):
+      //   • the audio going IN — a light grey body from the floor up to its level;
+      //   • the audio coming OUT — the accent body in front of it, before makeup.
+      // The grey left showing above the accent IS what the compressor took off, in place, on the
+      // plot's own dB scale (the 0 / -12 / -24 lines read against it). A slow attack lets each
+      // hit's front through (the accent spikes up into the grey before it is pulled down); a slow
+      // release keeps the accent low after the hit, the grey gap open; lookahead closes the gap's
+      // front edge. (This replaced the reduction-history wash hanging from the top — the same
+      // numbers, once a frame, out of place.)
       {
-        const scale = 24;
-        const maxFrac = 0.62;
-        const plotW = w - PAD.l - PAD.r;
-        const plotH = plotBottom - PAD.t;
-        const stepX = plotW / (HIST_LEN - 1);
-        const levelY = (v: number) => PAD.t + Math.min(maxFrac, v / scale) * plotH;
-
+        const S = CompFx.TRACE_STRIDE,
+          N = CompFx.TRACE_LEN;
+        const blockMs = (128 / actx.sampleRate) * 1000;
+        const SPAN = 1200; // ms across the plot
+        const nShow = Math.min(N - 16, Math.ceil(SPAN / blockMs), dev.traceCount);
+        const plotL = G.L,
+          plotR = G.R,
+          plotW = plotR - plotL;
+        const px = plotW / Math.ceil(SPAN / blockMs);
+        // glide between the worklet's batches (8 blocks, ~21 ms) so the scroll is smooth
+        const glide = Math.min(8, Math.max(0, (performance.now() - dev.traceAt) / blockMs));
+        const tr = dev.trace;
+        const at = (k: number, j: number) => tr[(((dev.traceCount - 1 - k) % N) + N) % N * S + j]; // k blocks back from the newest
+        const xOf = (k: number) => plotR - (k + glide) * px;
+        const lvlY = (db: number) => dbToY(clamp(db, DB_MIN, PLOT_MAX));
+        ctx.save();
         ctx.beginPath();
-        ctx.moveTo(PAD.l, PAD.t);
-        for (let i = 0; i < HIST_LEN; i++) ctx.lineTo(PAD.l + i * stepX, levelY(history[i]));
-        ctx.lineTo(PAD.l + plotW, PAD.t);
-        ctx.closePath();
-        const grad = ctx.createLinearGradient(0, PAD.t, 0, PAD.t + maxFrac * plotH);
-        grad.addColorStop(0, `color-mix(in srgb, ${accent} 30%, transparent)`);
-        grad.addColorStop(1, `color-mix(in srgb, ${accent} 2%, transparent)`);
-        ctx.fillStyle = grad;
-        ctx.fill();
-
-        ctx.beginPath();
-        for (let i = 0; i < HIST_LEN; i++) {
-          const y = levelY(history[i]);
-          if (i === 0) ctx.moveTo(PAD.l, y);
-          else ctx.lineTo(PAD.l + i * stepX, y);
+        ctx.rect(plotL, G.T, plotW, G.B - G.T);
+        ctx.clip();
+        if (nShow > 1) {
+          const body = (j: number, fill: string, edge: string) => {
+            ctx.beginPath();
+            ctx.moveTo(xOf(0), G.B);
+            for (let k = 0; k < nShow; k++) ctx.lineTo(xOf(k), lvlY(at(k, j)));
+            ctx.lineTo(xOf(nShow - 1), G.B);
+            ctx.closePath();
+            ctx.fillStyle = fill;
+            ctx.fill();
+            ctx.beginPath();
+            for (let k = 0; k < nShow; k++) {
+              if (k === 0) ctx.moveTo(xOf(k), lvlY(at(k, j)));
+              else ctx.lineTo(xOf(k), lvlY(at(k, j)));
+            }
+            ctx.strokeStyle = edge;
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          };
+          body(2, "rgba(255,255,255,0.13)", "rgba(255,255,255,0.3)"); // in
+          body(3, `color-mix(in srgb, ${accent} 34%, #07090c)`, `color-mix(in srgb, ${accent} 80%, transparent)`); // out, opaque: it hides the in body where they overlap
         }
-        ctx.strokeStyle = `color-mix(in srgb, ${accent} 55%, transparent)`;
-        ctx.lineWidth = 1;
-        ctx.stroke();
+        ctx.restore();
       }
 
       // ── grid, on the plot's own (non-linear) dB scale ───────────────────────────────────
@@ -665,159 +680,29 @@ export function CompViz({ deck, slot, accent, set, setHot, left, timeHot, childr
         }
       }
 
-      // ── WHAT IT IS DOING, AND WHAT A HIT WOULD DO (operator, 2026-11-30: "what if it alters the
-      // main curve next to it instead", "always but with a different pattern or texture more
-      // subtle", "need it to feel accurate and tactile, reflect what it does to the audio", then
-      // "take away the dots, undotted ... this peak thing has to change its weird and hard to
-      // read"). The curve says how far a level is pulled down; this says how fast. Thin solid
-      // white lines and soft fills, never the accent's thick glowing stroke, so they do not read as
-      // a second curve:
-      //
-      //   • THE LIVE TRACE — the real thing. Every 128 samples the worklet reports the loudest
-      //     detector level and the gain it had applied at that sample (CompFx.trace): a point on
-      //     this plot's own axes. The last ~half second is a line fading with age, with a bead at
-      //     the head. On the curve: the gain has caught up. Above it: a transient getting through.
-      //     Below it: the gain still held down after the level fell (pumping).
-      //   • THE HIT — what one drum hit would do with these settings (compHit.ts: the worklet's own
-      //     gain computer and ballistics), from where it leaves the curve: up the transient, ABOVE
-      //     the curve for as long as the attack lets it through, back onto it, then BELOW it while
-      //     the release holds. Two soft shapes come of that, one on each side of the curve:
-      //       the WEDGE above it — the transient that gets through (ATTACK lights it)
-      //       the WAKE below it — the gain held down after the hit (RELEASE lights it)
-      //     and LOOKAHEAD is the part of the wedge it removes: the same hit without lookahead,
-      //     shaded between that wedge and this one (LOOKAHEAD lights it; at 0 there is none).
-      //     The hit steps back while real audio moves the trace.
-      //     (It used to be a dotted line from the peak, which stood up the peak's level as a column
-      //     with a bracket beside it for lookahead, and a bead replayed it on every touch.)
+      // ── WHERE IT IS NOW, on the curve: the newest point of the worklet's trace (the loudest
+      // detector level in the last 128 samples, and the gain at that sample), while there is any
+      // signal. On the curve: the gain has caught up; above it: a transient getting through; below
+      // it: the release still holding the gain down. (A predicted hit used to be drawn here too —
+      // dots, then a loop — and is gone: the scrolling view behind the curve shows the times.)
       {
-        const mode = Math.round(dev.getParam("mode"));
-        const hp = { mode, attack: dev.getParam("attack"), release: dev.getParam("release"), look: dev.getParam("lookahead"), auto: dev.getParam("auto") >= 0.5 };
-        const key = JSON.stringify([hp, cp.thresh, cp.ratio, cp.knee]);
-        // From where the hit leaves the curve: the bottom of the knee (below it the curve IS the
-        // 1:1 line, and the path would only be drawn over the curve).
-        const leaves = (ds: HitDot[]) => {
-          const k = ds.findIndex((d) => d.phase !== "lead" && d.inDb >= cp.thresh - cp.knee / 2 - 0.5);
-          return k < 0 ? [] : ds.slice(k);
-        };
-        if (key !== hitKey) {
-          hitKey = key;
-          hitDots = leaves(simulateHit((x) => transfer(x, cp), hp, 1.06));
-          hitFree = hp.look > 0 ? leaves(simulateHit((x) => transfer(x, cp), { ...hp, look: 0 }, 1.06)).filter((d) => d.phase !== "release") : [];
-        }
-        const th = timeHot?.current ?? null;
-        const lit = th === "look" ? "look" : th === "atk" ? "attack" : th === "rel" ? "release" : null;
-
-        // the live trace's points, newest last (level, gain)
-        const TRACE_SHOW = 180; // ~0.5 s of 128-sample blocks
-        const tr = dev.trace,
-          N = CompFx_TRACE_LEN(dev);
-        const have = Math.min(dev.traceCount, N, TRACE_SHOW);
-        const live: { x: number; y: number; age: number }[] = [];
-        for (let k = have - 1; k >= 0; k--) {
-          const idx = ((dev.traceCount - 1 - k) % N) * 2;
-          const lvl = tr[idx],
-            env = tr[idx + 1];
-          if (lvl < DB_MIN) continue;
-          live.push({ x: dbToX(Math.min(PLOT_MAX, lvl)), y: dbToY(Math.min(PLOT_MAX, lvl + env)), age: k / Math.max(1, have - 1) });
-        }
-        // The worklet posts every ~21 ms and keeps posting through silence (as -140 dB, skipped
-        // above), so "playing" is: enough of the last half second is audible. The head is the
-        // newest point, shown only while the newest point is itself audible.
-        const playing = live.length > 8;
-        const headLive = dev.traceCount > 0 && tr[((dev.traceCount - 1) % N) * 2] >= DB_MIN;
-
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(G.L, G.T, G.R - G.L, G.B - G.T);
-        ctx.clip();
-
-        const back = playing && !lit ? 0.35 : 1; // the hit steps back behind real audio
-        const fillPct = (who: string, base: number) => Math.round((lit === who ? base * 2.2 : lit ? base * 0.5 : base) * back);
-        const P = (d: HitDot) => ({ x: dbToX(d.inDb), y: dbToY(d.outDb), ph: d.phase === "release" ? "release" : "attack" });
-        const pts = hitDots.map(P);
-        const atk = pts.filter((q) => q.ph === "attack"),
-          rel = pts.filter((q) => q.ph === "release");
-        // a shape between a run of points and the curve, on one side of it
-        const shape = (run: { x: number; y: number }[], above: boolean) => {
-          ctx.beginPath();
-          ctx.moveTo(run[0].x, G.onCurve(run[0].x));
-          for (const q of run) ctx.lineTo(q.x, above ? Math.min(q.y, G.onCurve(q.x)) : Math.max(q.y, G.onCurve(q.x)));
-          for (let k = run.length - 1; k >= 0; k--) ctx.lineTo(run[k].x, G.onCurve(run[k].x));
-          ctx.closePath();
-        };
-        // LOOKAHEAD: what it takes off the wedge — between the hit without it and the hit with it
-        if (hitFree.length > 1 && atk.length > 0) {
-          const free = hitFree.map(P);
-          ctx.beginPath();
-          ctx.moveTo(free[0].x, free[0].y);
-          for (const q of free) ctx.lineTo(q.x, Math.min(q.y, G.onCurve(q.x)));
-          for (let k = atk.length - 1; k >= 0; k--) ctx.lineTo(atk[k].x, Math.min(atk[k].y, G.onCurve(atk[k].x)));
-          ctx.closePath();
-          ctx.fillStyle = `rgba(255,255,255,${(fillPct("look", 7) / 100).toFixed(3)})`;
-          ctx.fill();
-        }
-        // ATTACK: the wedge above the curve
-        if (atk.length > 1) {
-          shape(atk, true);
-          ctx.fillStyle = `color-mix(in srgb, ${accent} ${fillPct("attack", 12)}%, transparent)`;
-          ctx.fill();
-        }
-        // RELEASE: the wake below it
-        if (rel.length > 1) {
-          shape([atk[atk.length - 1] ?? rel[0], ...rel], false);
-          ctx.fillStyle = `color-mix(in srgb, ${accent} ${fillPct("release", 9)}%, transparent)`;
-          ctx.fill();
-        }
-        // the hit's own line, thin and solid, a stretch at a time so the touched one can be lit
-        if (pts.length > 1) {
-          ctx.lineJoin = "round";
-          ctx.lineCap = "round";
-          for (const ph of ["attack", "release"]) {
-            const on = lit === ph || (lit === "look" && ph === "attack" && hitFree.length > 1); // lookahead at 0 changes nothing, so lights nothing
-            ctx.beginPath();
-            let open = false;
-            for (let k = 0; k < pts.length; k++) {
-              const q = pts[k];
-              const mine = q.ph === ph || (k > 0 && pts[k - 1].ph === ph); // includes the joining point
-              if (!mine) {
-                open = false;
-                continue;
-              }
-              if (!open) ctx.moveTo(q.x, q.y);
-              else ctx.lineTo(q.x, q.y);
-              open = true;
+        const S = CompFx.TRACE_STRIDE,
+          N = CompFx.TRACE_LEN;
+        if (dev.traceCount > 0) {
+          const k = ((dev.traceCount - 1) % N) * S;
+          const lvl = dev.trace[k],
+            env = dev.trace[k + 1];
+          if (lvl >= DB_MIN) {
+            const x = dbToX(Math.min(PLOT_MAX, lvl)),
+              y = dbToY(Math.min(PLOT_MAX, lvl + env));
+            if (x >= G.L && x <= G.R && y >= G.T && y <= G.B) {
+              ctx.beginPath();
+              ctx.arc(x, y, G.big ? 4 : 3.2, 0, Math.PI * 2);
+              ctx.fillStyle = scExt ? SC_COLOR : "#fff";
+              ctx.fill();
             }
-            const a = on ? 0.85 : (lit ? 0.18 : 0.42) * back;
-            ctx.strokeStyle = `rgba(255,255,255,${a.toFixed(3)})`;
-            ctx.lineWidth = (G.big ? 1.5 : 1.2) + (on ? 0.4 : 0);
-            ctx.stroke();
-          }
-          ctx.lineCap = "butt";
-        }
-
-        // THE LIVE TRACE — a line fading with age, a bead at the head
-        if (live.length > 1) {
-          ctx.lineCap = "round";
-          ctx.lineWidth = G.big ? 1.6 : 1.3;
-          for (let k = 1; k < live.length; k++) {
-            const a = live[k - 1],
-              b2 = live[k];
-            ctx.beginPath();
-            ctx.moveTo(a.x, a.y);
-            ctx.lineTo(b2.x, b2.y);
-            ctx.strokeStyle = `rgba(255,255,255,${(0.8 * (1 - b2.age) ** 1.5).toFixed(3)})`;
-            ctx.stroke();
-          }
-          ctx.lineCap = "butt";
-          if (headLive) {
-            const hd = live[live.length - 1];
-            ctx.beginPath();
-            ctx.arc(hd.x, hd.y, G.big ? 4 : 3.2, 0, Math.PI * 2);
-            ctx.fillStyle = scExt ? SC_COLOR : "#fff";
-            ctx.fill();
           }
         }
-        ctx.restore();
       }
 
       // ── THE KNEE: the part of the curve that is rounded, drawn lighter, and a grip at each end.

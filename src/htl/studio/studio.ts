@@ -704,16 +704,31 @@ export class Studio {
     if (!c) return false;
     const st = this.trackState(c.lane);
     if (c.launch.mode === "toggle" && (st.queued === id || (st.playing === id && st.queued === null))) return this.stopTrack(c.lane), true;
-    this.edit(this.launchOps([{ lane: c.lane, clip: id }], this.quantFor(c)));
+    const q = this.quantFor(c);
+    this.edit(this.launchOps([{ lane: c.lane, clip: id, repeat: c.launch.mode === "repeat" ? q || PPQ / 4 : undefined }], q));
     return true;
   }
 
-  /** A GATE clip plays while held: letting go stops its track (on the launch line). */
+  /**
+   * Letting go of a held clip. GATE: its track stops (on the launch line). REPEAT: the retriggering
+   * stops at the next retrigger line, and the clip plays on from where that last retrigger left it.
+   */
   release(id: string): void {
     const c = this.sessionClips.find((x) => x.id === id);
-    if (!c || c.launch.mode !== "gate") return;
+    if (!c) return;
+    const lane = this.lanes.find((l) => l.id === c.lane);
     const st = this.trackState(c.lane);
-    if (st.playing === id || st.queued === id) this.stopTrack(c.lane);
+    if (c.launch.mode === "gate") {
+      if (st.playing === id || st.queued === id) this.stopTrack(c.lane);
+      return;
+    }
+    const p = lane?.play;
+    if (c.launch.mode !== "repeat" || !p || p.clip !== id || !p.repeat) return;
+    const now = tickAt(this.clock, this.earliest());
+    const q = p.repeat;
+    const line = now <= p.at ? p.at + q : p.at + Math.ceil((now - p.at) / q) * q;
+    const next: PlayState = { clip: id, at: line, origin: line - q, seed: p.seed };
+    this.edit(putLanePlay(c.lane, this.stamp(), chain(next, p, tickAt(this.clock, this.d.nowServerMs()))));
   }
 
   /** The track's stop button: silence its launcher (and its arrangement — until Back to Arrangement). */
@@ -929,7 +944,7 @@ export class Studio {
    * as one. A LEGATO clip inherits the phase of what its track is playing at that line. With the song
    * stopped, the song starts, and the clips with it.
    */
-  private launchOps(items: { lane: string; clip: string | null; arr?: boolean }[], q: number): Op[] {
+  private launchOps(items: { lane: string; clip: string | null; arr?: boolean; repeat?: number }[], q: number): Op[] {
     let at: number;
     if (!this.clock.playing) {
       this.play();
@@ -947,7 +962,7 @@ export class Studio {
         const seg = segments(l.play, this.slotClipsOf(l.id), at, at + 1)[0];
         if (seg?.kind === "clip") origin = seg.origin;
       }
-      const next: PlayState = { clip: it.clip, arr: it.arr === true, at, origin, seed: Math.floor((this.d.random ?? Math.random)() * 4294967296) >>> 0 };
+      const next: PlayState = { clip: it.clip, arr: it.arr === true, at, origin, seed: Math.floor((this.d.random ?? Math.random)() * 4294967296) >>> 0, ...(it.repeat ? { repeat: it.repeat } : {}) };
       ops.push(...putLanePlay(l.id, stamp, chain(next, l.play, nowTick)));
     }
     return ops;

@@ -145,6 +145,25 @@ describe("launching (Ableton's Session View)", () => {
     expect(s.trackState(t2).queued).toBe("stop");
   });
 
+  it("★ REPEAT: held, the clip retriggers on every line; let go, it plays on from the last retrigger", () => {
+    const r = rig();
+    const [s] = r.boards;
+    const { t1, a } = setup(s);
+    s.setLaunch(a, { mode: "repeat", quant: 960 }); // every beat
+    s.launch(a); // pressed (and held): the song starts with it
+    const t0 = r.now + PLAY_LEAD_MS;
+    r.at(t0 + 1200);
+    s.release(a); // let go in beat 3: no retrigger on beat 4 — the clip just plays on
+    r.at(t0 + 2900);
+    expect(r.heard(0, t0).filter((v) => (v[0] as number) < 2900)).toEqual([
+      [0, 10, 0],
+      [500, 10, 0], // retrigger
+      [1000, 10, 0], // retrigger
+      [1500, 10, 0.5], // released: the beat-3 retrigger plays on (0.5 s into the slice), no new attack
+    ]);
+    expect(s.trackState(t1).playing).toBe(a);
+  });
+
   it("LEGATO: the new clip continues from where the old one was in its loop", () => {
     const r = rig();
     const [s] = r.boards;

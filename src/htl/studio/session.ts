@@ -32,7 +32,7 @@ import { PPQ } from "../clock/songClock";
 export type FollowAction = "none" | "stop" | "again" | "prev" | "next" | "first" | "last" | "any" | "other";
 export const FOLLOW_ACTIONS: readonly FollowAction[] = ["none", "stop", "again", "prev", "next", "first", "last", "any", "other"];
 
-export type LaunchMode = "trigger" | "gate" | "toggle";
+export type LaunchMode = "trigger" | "gate" | "toggle" | "repeat";
 
 /** How a clip launches. `quant`: "global" (the song's), 0 (none: at once), or a step in ticks. */
 export interface LaunchSettings {
@@ -59,7 +59,7 @@ export function normalizeLaunch(v: unknown): LaunchSettings {
   const f = o.follow && typeof o.follow === "object" ? (o.follow as Partial<FollowSettings>) : null;
   const act = (x: unknown): FollowAction => (FOLLOW_ACTIONS.includes(x as FollowAction) ? (x as FollowAction) : "none");
   return {
-    mode: o.mode === "gate" || o.mode === "toggle" ? o.mode : "trigger",
+    mode: o.mode === "gate" || o.mode === "toggle" || o.mode === "repeat" ? o.mode : "trigger",
     quant: typeof o.quant === "number" && o.quant >= 0 ? Math.round(o.quant) : "global",
     legato: o.legato === true,
     follow: f
@@ -85,6 +85,11 @@ export interface PlayState {
   origin: number;
   /** Seeds the follow-action dice: chosen by the board that launched, carried to every board. */
   seed: number;
+  /**
+   * REPEAT (Ableton's launch mode, held): the clip retriggers every `repeat` ticks from `at` — from its
+   * top each time — until a release replaces this setpoint. 0/absent = it plays on.
+   */
+  repeat?: number;
 }
 export interface PlaySetpoint extends PlayState {
   /**
@@ -111,6 +116,7 @@ export function normalizePlay(v: unknown, depth = 0): PlaySetpoint | null {
     at: x.at,
     origin: typeof x.origin === "number" ? x.origin : x.at,
     seed: typeof x.seed === "number" ? x.seed >>> 0 : 0,
+    ...(typeof x.repeat === "number" && x.repeat > 0 ? { repeat: Math.round(x.repeat) } : {}),
     prev: normalizePlay(x.prev, depth + 1),
   };
 }
@@ -247,6 +253,15 @@ function walk(p: PlaySetpoint | null, clips: readonly SlotClip[], from: number, 
     if (until <= from) continue;
     if (st.arr || st.clip === null) {
       push(out, { kind: st.arr ? "arr" : "stop", start, end: until, origin: 0 }, from, to);
+      continue;
+    }
+    if (st.repeat && st.repeat > 0 && byId.has(st.clip)) {
+      // REPEAT: a retrigger on every line from the launch, each from the clip's top.
+      const q = st.repeat;
+      for (let k = Math.max(0, Math.floor((from - st.at) / q)); st.at + k * q < Math.min(until, to); k++) {
+        const a = st.at + k * q;
+        push(out, { kind: "clip", clip: st.clip, start: a, end: Math.min(a + q, until), origin: a }, from, to);
+      }
       continue;
     }
     // Walk the follow-action chain from this launch.

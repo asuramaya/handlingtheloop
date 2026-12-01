@@ -166,8 +166,8 @@ export function SessionGrid({
                         setSel(c.id);
                         press(c);
                       }}
-                      onPointerUp={() => !locked && c.launch.mode === "gate" && studio.release(c.id)}
-                      onPointerLeave={(e) => e.buttons && !locked && c.launch.mode === "gate" && studio.release(c.id)}
+                      onPointerUp={() => !locked && (c.launch.mode === "gate" || c.launch.mode === "repeat") && studio.release(c.id)}
+                      onPointerLeave={(e) => e.buttons && !locked && (c.launch.mode === "gate" || c.launch.mode === "repeat") && studio.release(c.id)}
                     >
                       ▶
                     </button>
@@ -221,6 +221,7 @@ function Inspector({ studio, clip, locked, onEdit, onClose }: { studio: Studio; 
           <option value="trigger">Trigger</option>
           <option value="gate">Gate</option>
           <option value="toggle">Toggle</option>
+          <option value="repeat">Repeat</option>
         </select>
       </label>
       <label>

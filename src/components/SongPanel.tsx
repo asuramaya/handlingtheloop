@@ -551,6 +551,28 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   /** Lay `src` down: on `at.lane`/`at.startTick`, else the armed track (or a new one) at the playhead. */
   /** A shelf card's item, read NOW (a deck's "bars from here" is where its playhead is at the drop). */
   const shelfItemOf = (src: string) => (src.startsWith("shelf:") ? ((engine.shelf?.() ?? []).find((i) => i.key === src.slice(6)) ?? null) : null);
+  /** A new track is named by its sound: the record (or the pad), and which stems — "SICKO MODE · drums". */
+  const trackName = (item: ShelfItem) => {
+    const base = item.key.startsWith("pad:") ? item.name : item.label;
+    return item.source.stems?.length ? `${base} · ${item.source.stems.join("+")}` : base;
+  };
+  /**
+   * Where a CLICKED (or "+ Track"-dropped) sound goes, so layers STACK (found making a beat: a click
+   * at the playhead's bar put the drums two bars off the loop they belonged under): under the selected
+   * clips, as long as they are; else into the loop brace; else bar 1 of an empty song; else the bar
+   * the playhead is in.
+   */
+  const stackAt = (): { startTick: number; minBars: number } => {
+    if (selBlocks.length) {
+      const a = Math.min(...selBlocks.map((b) => b.startTick));
+      const z = Math.max(...selBlocks.map((b) => b.startTick + b.lengthTicks));
+      return { startTick: a, minBars: Math.max(1, Math.round((z - a) / bar)) };
+    }
+    const lp = studio.loop;
+    if (lp?.on && lp.end > lp.start) return { startTick: lp.start, minBars: Math.max(1, Math.round((lp.end - lp.start) / bar)) };
+    const empty = !studio.blocks.length && !studio.patterns.length;
+    return { startTick: empty ? 0 : Math.floor(Math.max(0, studio.positionTick) / bar) * bar, minBars: 4 };
+  };
   /** The first sound of a song sets its tempo to the deck's, as you hear it. */
   const tempoFrom = (item: ShelfItem) => {
     if (studio.blocks.length || studio.patterns.length || studio.sessionClips.length) return;
@@ -563,7 +585,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
       let id: string | null = null;
       studio.batch(() => {
         tempoFrom(item);
-        const lane = at.lane ?? studio.addLane(item.key.startsWith("pad:") ? item.name : `${item.label}`);
+        const lane = at.lane ?? studio.addLane(trackName(item));
         const startTick = at.startTick ?? 0;
         id = studio.paste(shelfClip(item, { lane, startTick }, bar, minBars), { lane, startTick });
       });
@@ -578,8 +600,8 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   const pick = (src: string) => {
     if (locked) return;
     if (!src.startsWith("shelf:")) return drop(src);
-    const empty = !studio.blocks.length && !studio.patterns.length;
-    drop(src, { startTick: empty ? 0 : Math.floor(Math.max(0, studio.positionTick) / bar) * bar }, 4);
+    const at = stackAt();
+    drop(src, { startTick: at.startTick }, at.minBars);
   };
   const dragSrc = (src: string) => (e: React.DragEvent) => {
     e.dataTransfer.setData(DND, src);
@@ -598,7 +620,16 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
       setDropLane(null);
       const src = e.dataTransfer.getData(DND);
       if (!src || locked) return;
-      if (lane === null) return drop(src, { lane: studio.addLane(`Track ${lanes.length + 1}`) }); // onto "+ Track": a new one
+      if (lane === null) {
+        // Onto "+ Track" / the space under the tracks: a NEW track. A shelf sound names it, and lands on
+        // the bar under the pointer — or, dropped on the "+ Track" button itself, stacked like a click.
+        if (src.startsWith("shelf:")) {
+          const t = tickAtX(e.clientX);
+          const at = t >= 0 && lanes.length ? { startTick: Math.floor(t / bar) * bar, minBars: 1 } : stackAt();
+          return drop(src, { startTick: at.startTick }, at.minBars);
+        }
+        return drop(src, { lane: studio.addLane(`Track ${lanes.length + 1}`) });
+      }
       drop(src, { lane, startTick: Math.max(0, Math.floor(tickAtX(e.clientX) / bar)) * bar });
     },
   });
@@ -1143,7 +1174,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
                   })}
               </div>
             ))}
-            <div className={`song-addrow ${dropLane === "+" ? "drop" : ""}`} style={{ width: NAME_W }} {...laneDrop(null)}>
+            <div className={`song-addrow ${dropLane === "+" ? "drop" : ""}`} style={{ width: NAME_W + songBars * ppb }} {...laneDrop(null)} title="Drop a sound here: it gets a new track">
               <button className="song-add" onClick={addTrack} onPointerDown={(e) => e.stopPropagation()} disabled={locked}>
                 + Track
               </button>

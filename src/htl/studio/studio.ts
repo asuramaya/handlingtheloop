@@ -341,7 +341,12 @@ export class Studio {
 
   play(fromTick?: number): void {
     const at = this.earliest() + PLAY_LEAD_MS;
-    this.edit(this.anchorOps(this.stamp(), { playing: true, atMs: at, tick: fromTick ?? this.positionTick }));
+    let tick = fromTick ?? this.positionTick;
+    // LOOP ON and the playhead already PAST the brace: playing from there would never loop (and is often
+    // silence — found making a beat, 2026-12-01: loop set, ▶, nothing). Start at the brace instead.
+    const lp = this.loop;
+    if (fromTick === undefined && lp?.on && lp.end > lp.start && tick >= lp.end) tick = lp.start;
+    this.edit(this.anchorOps(this.stamp(), { playing: true, atMs: at, tick }));
   }
   /**
    * STOP. The playhead stays where it stopped (in the brace, if looping). Launched clips stop too

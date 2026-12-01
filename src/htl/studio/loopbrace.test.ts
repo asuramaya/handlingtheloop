@@ -110,6 +110,21 @@ describe("the arrangement loop", () => {
     ]);
   });
 
+  it("▶ with the loop on and the playhead PAST the brace starts at the brace (not silence past it)", () => {
+    const r = rig();
+    const [s] = r.boards;
+    three(s);
+    s.setLoopBrace({ on: true, start: 0, end: 2 * BAR });
+    s.seek(6 * BAR); // a click on the timeline put the playhead out there
+    s.play();
+    r.at(r.now + PLAY_LEAD_MS + 100);
+    expect(s.positionTick).toBeLessThan(2 * BAR);
+    s.stop();
+    s.play(6 * BAR); // asked for explicitly: honoured (Live: past the brace plays on)
+    r.at(r.now + PLAY_LEAD_MS + 100);
+    expect(s.positionTick).toBeGreaterThan(6 * BAR);
+  });
+
   it("moving the brace while playing never makes the playhead jump", () => {
     const r = rig();
     const [s] = r.boards;

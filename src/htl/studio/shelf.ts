@@ -37,9 +37,16 @@ export function deckGrab(g: Beatgrid, position: number, loop: { start: number; e
   // Before the track's first downbeat (a deck at 0:00) the bar "here" starts before the audio does:
   // take the first WHOLE bar instead — a clamped one would be short, and loop short.
   if (first.start < 0) first = barAnchor(g, first.start + first.length + 1e-3);
-  let end = first.start;
+  let start = first.start;
+  let end = start;
   for (let k = 0; k < bars; k++) end += barAnchor(g, end + 1e-3).length || first.length;
-  const start = Math.max(0, first.start);
+  // Past the track's end (a deck that played to the end — "here" is the last instant): step back whole
+  // bars until the grab fits inside the track, rather than return a sliver.
+  while (end > duration + 1e-3 && start - first.length >= -1e-3) {
+    start -= first.length;
+    end -= first.length;
+  }
+  start = Math.max(0, start);
   end = Math.min(duration, end);
   return end - start > 0.05 ? { start, end } : null;
 }

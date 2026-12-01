@@ -40,6 +40,7 @@
 }
 .song-bar {
   display: flex;
+  flex-wrap: wrap; /* a narrow window wraps the bar — never pushes close/export off-screen */
   align-items: center;
   gap: 6px;
   padding: 6px 8px;
@@ -210,6 +211,8 @@
 .song-addrow {
   position: sticky;
   left: 0;
+  min-height: 48px; /* the space under the tracks takes a dropped sound (a new track) */
+  box-sizing: border-box;
   padding: 6px 8px;
   background: var(--panel);
 }

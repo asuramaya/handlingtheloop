@@ -86,6 +86,22 @@ await page.waitForTimeout(600);
 await page.locator(".song-play").click();
 await page.waitForTimeout(200);
 check("first steps: “press ▶” ticks itself", (await doneSteps()) === 3, await doneSteps());
+// A click STACKS: with the 4-bar loop selected, the pad goes under it — bar 1, 4 bars — on a track
+// named by the sound (found making a beat: clicks landed at the playhead's bar, off the loop).
+await page.evaluate(() => {
+  const b = window.__studio.blocks[0];
+  return b.id;
+});
+await page.locator(".song-lane .song-block, .song-lane [data-id]").first().click();
+await page.waitForTimeout(150);
+await page.locator('.shelf-card[data-src^="shelf:pad:"]').click();
+await page.waitForTimeout(300);
+const stacked = await page.evaluate(() => {
+  const s = window.__studio;
+  const b = s.blocks.find((x) => x.source.start === 20);
+  return b && { start: b.startTick, len: b.lengthTicks, lane: s.lanes.find((l) => l.id === b.lane)?.name, tracks: s.lanes.length };
+});
+check("click with a clip selected: the sound STACKS under it (bar 1, its 4 bars), on a track named by the sound", !!stacked && stacked.start === 0 && stacked.len === 4 * BAR && stacked.lane === "snare" && stacked.tracks === 2, stacked);
 await shot("2-clicked");
 
 // 3. DRAG the pad onto track 1 at bar 5.
@@ -97,7 +113,7 @@ const laneBox = await page.locator(".song-lane").first().boundingBox();
 await page.locator('.shelf-card[data-src^="shelf:pad:"]').dragTo(page.locator(".song-lane").first(), { targetPosition: { x: ppb.x0 - laneBox.x + 4.5 * ppb.w, y: laneBox.height / 2 } });
 await page.waitForTimeout(300);
 d = await page.evaluate(() => window.__studio.blocks.map((b) => ({ lane: b.lane, start: b.startTick, len: b.lengthTicks, loop: b.loopTicks, src: b.source.start })));
-const pad = d.find((b) => b.src === 20);
+const pad = d.find((b) => b.src === 20 && b.start === 4 * BAR);
 check("drag a pad onto a track: it lands on the bar under the pointer, looping", !!pad && pad.start === 4 * BAR && pad.loop === 960 && pad.len === BAR, d);
 // A second sound on its OWN track: click the pad card.
 await page.locator('.shelf-card[data-src^="shelf:pad:"]').click();

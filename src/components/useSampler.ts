@@ -496,13 +496,15 @@ export function useSampler(
         const loop = d.loop ? { start: d.loop.start, end: d.loop.end } : null;
         const title = engine.deckTitle?.(id) || `Deck ${id}`;
         const stems = regionStems({ stems: d.activeStems() as StemName[] });
+        // What the grab will hold, said on the card: "· drums only", "· no vocals" (stems are what you hear).
+        const what = !stems ? "" : stems.length === 1 ? ` · ${stems[0]} only` : STEM_NAMES.length - stems.length === 1 ? ` · no ${STEM_NAMES.find((n) => !stems.includes(n))}` : ` · ${stems.join("+")}`;
         if (loop) {
           const span = deckGrab(g, d.position(), loop, d.duration, 1);
-          if (span) out.push(shelfItem(`${id}:loop`, id, title, `its loop · ${Math.round(((span.end - span.start) * g.bpm) / 60)} beats`, vid, span, g.bpm, stems));
+          if (span) out.push(shelfItem(`${id}:loop`, id, title, `its loop · ${Math.round(((span.end - span.start) * g.bpm) / 60)} beats${what}`, vid, span, g.bpm, stems));
         } else
           for (const bars of [1, 4]) {
             const span = deckGrab(g, d.position(), null, d.duration, bars);
-            if (span) out.push(shelfItem(`${id}:bars:${bars}`, id, title, `${bars} bar${bars > 1 ? "s" : ""} from here`, vid, span, g.bpm, stems));
+            if (span) out.push(shelfItem(`${id}:bars:${bars}`, id, title, `${bars} bar${bars > 1 ? "s" : ""} from here${what}`, vid, span, g.bpm, stems));
           }
         const rs = regions[vid] ?? [];
         rs.forEach((r, slot) => {

@@ -767,6 +767,7 @@ function AppBody() {
     setLibOpen((v) => {
       const next = !v;
       if (next) evictFor("library");
+      if (next) setSongOpen(false); // Library and Song share the bottom: one at a time, like tabs
       return next;
     });
   };
@@ -3640,7 +3641,7 @@ function AppBody() {
   const sampler = useSampler(engine, loaded, me, emit);
   // The Song panel's shelf names a deck's material by its track (not "Deck A").
   useEffect(() => {
-    engine.deckTitle = (id) => meta[id].name || null;
+    engine.deckTitle = (id) => (meta[id].name ? displayTrack(meta[id].name, meta[id].artist).title || meta[id].name : null);
   }, [engine, meta]);
   const samplerRef = useRef(sampler); // the board's pad lamps read it from a polled push
   samplerRef.current = sampler;
@@ -5194,7 +5195,7 @@ function AppBody() {
           <span className="chin-label">Library</span>
         </button>
         {/* STUDIO MODE: the song timeline (components/SongPanel.tsx). */}
-        <button className={`chin-btn chin-song ${songOpen ? "active" : ""}`} onClick={() => setSongOpen((v) => !v)} aria-label="Song" aria-pressed={songOpen}>
+        <button className={`chin-btn chin-song ${songOpen ? "active" : ""}`} onClick={() => (songOpen ? setSongOpen(false) : (setLibOpen(false), setSongOpen(true)))} aria-label="Song" aria-pressed={songOpen}>
           <span className="chin-label">Song</span>
         </button>
         <button

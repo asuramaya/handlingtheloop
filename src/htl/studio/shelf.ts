@@ -33,7 +33,10 @@ export interface ShelfItem {
  */
 export function deckGrab(g: Beatgrid, position: number, loop: { start: number; end: number } | null, duration: number, bars: number): { start: number; end: number } | null {
   if (loop && loop.end - loop.start > 0.05) return { start: loop.start, end: Math.min(duration, loop.end) };
-  const first = barAnchor(g, Math.max(0, position));
+  let first = barAnchor(g, Math.max(0, position));
+  // Before the track's first downbeat (a deck at 0:00) the bar "here" starts before the audio does:
+  // take the first WHOLE bar instead — a clamped one would be short, and loop short.
+  if (first.start < 0) first = barAnchor(g, first.start + first.length + 1e-3);
   let end = first.start;
   for (let k = 0; k < bars; k++) end += barAnchor(g, end + 1e-3).length || first.length;
   const start = Math.max(0, first.start);

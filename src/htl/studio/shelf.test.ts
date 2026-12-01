@@ -12,6 +12,9 @@ describe("the sounds shelf", () => {
     expect(deckGrab(grid, 3.1, null, 60, 1)).toEqual({ start: 2.25, end: 4.25 }); // mid-bar 2 → bar 2
     expect(deckGrab(grid, 3.1, null, 60, 4)).toEqual({ start: 2.25, end: 10.25 });
     expect(deckGrab(grid, 3.1, null, 5, 4)).toEqual({ start: 2.25, end: 5 }); // the track ends first
+    // A deck at 0:00 — before its first downbeat (0.25 s): the first WHOLE bar, never a clamped short one.
+    const late = { ...grid, firstBeat: 0.25, downbeat: 0, beats: undefined };
+    expect(deckGrab(late, 0, null, 60, 1)).toEqual({ start: 0.25, end: 2.25 });
   });
 
   it("the tempo is FITTED so a slice is whole beats (it loops without creeping); a one-shot keeps the track's", () => {

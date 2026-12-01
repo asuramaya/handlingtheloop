@@ -957,6 +957,16 @@ It is a clip field, so it crosses the room. The controls are in the hit grid's b
 - Voice signatures use the tempo in force now, so a press restarts nothing.
 - Known limit: the export renders one tempo.
 
+**Built (2026-12-01): SESSION RECORD and PAN automation.**
+- Session record (Live 12 ch. 17). An armed track's empty slots offer ●. The take starts on the next
+  launch line, in song time. Stopping ends it on the next bar line, lays it in the slot as a whole-bar
+  loop, and launches it with its phase origin where the take started, so it loops on with no gap
+  (two boards tested).
+- Pan automation uses the same machinery as volume. `AUTO` describes each parameter's field, override
+  flag and range (gain 0–1.5, pan −1…+1). The pan knob overrides only the pan envelope. The engine
+  rides the StereoPanner per parameter, and the export renders the pan breakpoints. "A" cycles
+  Av → Ap → off.
+
 ### Then, and only then
 Stage 2 of §7 — blocks own their source, plus materialization. That is the next
 structural piece, and it is where the phone becomes real.

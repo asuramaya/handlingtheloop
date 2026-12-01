@@ -71,11 +71,11 @@ export function copyRegion(r: RegionPcmLike): { channels: Float32Array[]; sample
 
 // Stored layout: channel buffers followed by one 8-byte header [sampleRate f64]. Kept in the same
 // ArrayBuffer[] shape the stem store already uses, so no schema change is needed to persist bakes.
-function encode(channels: Float32Array[], sampleRate: number): ArrayBuffer[] {
+export function encode(channels: Float32Array[], sampleRate: number): ArrayBuffer[] {
   const head = new Float64Array([sampleRate]);
   return [...channels.map((c) => c.slice().buffer as ArrayBuffer), head.buffer as ArrayBuffer];
 }
-function decode(stored: ArrayBuffer[]): { channels: Float32Array[]; sampleRate: number } | null {
+export function decode(stored: ArrayBuffer[]): { channels: Float32Array[]; sampleRate: number } | null {
   if (stored.length < 2) return null;
   const head = new Float64Array(stored[stored.length - 1]);
   const sampleRate = head[0];

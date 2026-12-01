@@ -81,8 +81,16 @@ window.run = async () => {
   const wav = await e.ctx.decodeAudioData(await x.wav.arrayBuffer());
   const exp = analyse(wav.getChannelData(0), 0, wav.sampleRate);
   const expGap = exp.on.slice(1).map((t, i) => (t - exp.on[i]) * 1000);
+  // A reload: the in-memory warps are gone — the warp must come back from the store, not be re-rendered.
+  const rendered = e["warpRenders"];
+  e["warps"].clear();
+  const t0 = performance.now();
+  let reloaded = null;
+  while (!reloaded && performance.now() - t0 < 5000) { reloaded = e.warpedOf({ videoId: "trk", start: 10, end: 12 }, 120, 100); await wait(20); }
+  const reloadMs = performance.now() - t0;
+  const renderedAfter = e["warpRenders"];
   e.dispose();
-  return { warpedBefore, liveHz: live.hz.map((h) => Math.round(h)), grid, expHz: exp.hz.map((h) => Math.round(h)), expGap: expGap.map((g) => +g.toFixed(1)), expFirst: exp.on[0] };
+  return { rendered, renderedAfter, reloadMs, reloaded: !!reloaded, warpedBefore, liveHz: live.hz.map((h) => Math.round(h)), grid, expHz: exp.hz.map((h) => Math.round(h)), expGap: expGap.map((g) => +g.toFixed(1)), expFirst: exp.on[0] };
 };
 window.ready = true;
 </script>`;
@@ -105,7 +113,9 @@ const warpedLater = r.liveHz.slice(-8).every((h) => Math.abs(h - 440) < 12);
 const onGrid = late.every((g) => g.errMs < 10);
 const expOk = r.expHz.every((h) => Math.abs(h - 440) < 12) && r.expGap.every((g) => Math.abs(g - 600) < 6) && r.expFirst * 1000 < 6;
 console.log(`varispeed while baking ${varispeedFirst ? "✓" : "✗"} · warped (440 Hz) once baked ${warpedLater ? "✓" : "✗"} · on the 100 BPM grid ${onGrid ? "✓" : "✗"} · export warped and on the grid ${expOk ? "✓" : "✗"}`);
-const ok = !r.warpedBefore && varispeedFirst && warpedLater && onGrid && expOk;
+const fromStore = r.reloaded && r.renderedAfter === r.rendered;
+console.log(`after clearing memory: the warp came back from the store in ${r.reloadMs.toFixed(0)} ms, renders ${r.rendered} → ${r.renderedAfter} ${fromStore ? "✓" : "✗"}`);
+const ok = !r.warpedBefore && varispeedFirst && warpedLater && onGrid && expOk && fromStore;
 console.log(ok ? "PASS — a 120 BPM clip plays in a 100 BPM song at its own pitch, on the grid, live and exported" : "FAIL");
 await browser.close();
 process.exit(ok ? 0 : 1);

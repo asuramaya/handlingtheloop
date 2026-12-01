@@ -12,6 +12,14 @@
 // Until a clip's warp is baked it plays VARISPEED (tempo right, pitch shifted): readiness never gates
 // time (§6 I4). Pad hits stay varispeed always — a pad's pitch is part of its sound.
 
+/** Bumped when the warp bake changes (pad, calibration, the engine's algorithm): stored warps of an
+ *  older format are simply not found — re-baked, never mixed with new ones. */
+export const WARP_FORMAT = 1;
+
+/** Where a warp is stored (the bake store's IndexedDB, bakeStore.ts): it cannot collide with a stem
+ *  key (`${videoId}:${modelId}`) or a bake (`bake:` …). */
+export const warpStoreKey = (bakeKey: string, speed: number) => `warp:${WARP_FORMAT}:${bakeKey}|${speed}`;
+
 /** Lead-in silence in front of a warped source (s). */
 export const WARP_PAD_SEC = 0.1;
 /** Where the calibration impulse sits after the pad (s). */

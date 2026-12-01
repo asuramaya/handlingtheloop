@@ -14,7 +14,8 @@ import { idbBakeKv } from "../studio/bakeStore";
 import { SourceAcquirer } from "../studio/acquire";
 import { renderSong } from "../studio/render";
 import { bufferPeaks } from "../studio/peaks";
-import { onsetIndex, WARP_CAL_AT_SEC, WARP_PAD_SEC, warpSpeed, warpTrim } from "../studio/warp";
+import { onsetIndex, WARP_CAL_AT_SEC, WARP_PAD_SEC, warpSpeed, warpStoreKey, warpTrim } from "../studio/warp";
+import { decode as decodeBake, encode as encodeBake } from "../studio/bake";
 import { ENGINE_RATE_MAX, ENGINE_RATE_MIN } from "./stretchWorklet";
 import type { SourceRef } from "../studio/source";
 import { getCachedTrack } from "./trackCache";
@@ -145,6 +146,8 @@ export class AudioEngine {
   private readonly warpLags = new Map<string, Promise<number>>();
   private warpQueue: Promise<unknown> = Promise.resolve();
   private warpUrl: string | null = null;
+  /** How many warps were RENDERED (not loaded from the store) — for the acceptance harness. */
+  private warpRenders = 0;
   /** Each song track's mixer strip: level → pan → studioBus. */
   private readonly laneStrips = new Map<string, { gain: GainNode; pan: StereoPannerNode }>();
   /** Sound `pad` at ctx time `when` (0 = now). Null until the sampler hook binds it. */
@@ -1352,7 +1355,19 @@ export class AudioEngine {
         return null;
       }
       try {
-        const out = await this.warpRender(raw, speed);
+        // A warp made before (this session or an earlier one) is in the bake store: no re-render.
+        const sk = warpStoreKey(k, speed);
+        const stored = await idbBakeKv.get(sk).catch(() => null);
+        const d = stored ? decodeBake(stored) : null;
+        let out: AudioBuffer;
+        if (d && d.channels.length) {
+          out = this.ctx.createBuffer(d.channels.length, d.channels[0].length, d.sampleRate);
+          d.channels.forEach((c, i) => out.copyToChannel(c as Float32Array<ArrayBuffer>, i));
+        } else {
+          out = await this.warpRender(raw, speed);
+          this.warpRenders++;
+          void idbBakeKv.put(sk, encodeBake(Array.from({ length: out.numberOfChannels }, (_, c) => out.getChannelData(c)), out.sampleRate)).catch(() => {}); // re-derivable
+        }
         this.warps.set(key, out);
         while (this.warps.size > 48) this.warps.delete(this.warps.keys().next().value as string);
         return out;

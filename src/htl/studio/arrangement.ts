@@ -85,9 +85,42 @@ export const putLane = (id: string, stamp: Stamp, v: { name: string; order: numb
 export const putRegionBlock = (id: string, stamp: Stamp, v: { lane: string; startTick: number; lengthTicks: number; loopTicks?: number; source: SourceRef; gain?: number; srcBpm?: number }) =>
   fields("block", id, stamp, { type: "region", ...v });
 
-/** A pattern block: recorded notes looping over `loopTicks`, each pad sounding a SourceRef from `kit`. */
-export const putPatternBlock = (id: string, stamp: Stamp, v: { lane: string; startTick: number; lengthTicks: number; loopTicks: number; kit: Record<number, SourceRef> }) =>
-  fields("block", id, stamp, { type: "pattern", ...v });
+/** One pad of a pad clip's kit — what that pad SOUNDED like when the clip was recorded, so the clip
+ *  owns its sounds and keeps playing after the deck moves on. A bare SourceRef is accepted (older docs). */
+export interface KitPad {
+  source: SourceRef;
+  /** The source track's tempo: played at songBpm / srcBpm (as region blocks are). */
+  srcBpm?: number;
+  /** Semitones of varispeed repitch (the pad's PITCH). */
+  pitch?: number;
+  gain?: number;
+}
+
+/** A pad clip's notes, PACKED: "id,pad,tick,vel;…" (ticks relative to the clip start). One field, not
+ *  one entity per note: a 500-hit performance as entities would be ~2000 ops in ONE room message. */
+export const MAX_CLIP_NOTES = 2048;
+export function packNotes(notes: readonly { id: string; pad: number; tick: number; velocity: number }[]): string {
+  return notes.slice(0, MAX_CLIP_NOTES).map((n) => `${n.id},${n.pad},${Math.round(n.tick)},${Math.round(n.velocity)}`).join(";");
+}
+export function unpackNotes(s: unknown): { id: string; pad: number; tick: number; velocity: number }[] {
+  if (typeof s !== "string" || !s) return [];
+  const out: { id: string; pad: number; tick: number; velocity: number }[] = [];
+  for (const part of s.split(";")) {
+    const [id, p, t, v] = part.split(",");
+    const pad = Number(p);
+    const tick = Number(t);
+    const velocity = Number(v);
+    if (id && Number.isFinite(pad) && Number.isFinite(tick) && Number.isFinite(velocity)) out.push({ id, pad, tick, velocity });
+  }
+  return out.slice(0, MAX_CLIP_NOTES);
+}
+
+/** A pattern block (a PAD CLIP): recorded notes looping over `loopTicks`, each pad sounding its `kit` entry. */
+export const putPatternBlock = (
+  id: string,
+  stamp: Stamp,
+  v: { lane: string; startTick: number; lengthTicks: number; loopTicks: number; kit: Record<number, KitPad | SourceRef>; notes?: string; name?: string },
+) => fields("block", id, stamp, { type: "pattern", ...v });
 
 export const putNote = (id: string, stamp: Stamp, v: { block: string; pad: number; tick: number; velocity: number }) => fields("note", id, stamp, v);
 
@@ -226,10 +259,11 @@ export function blockCount(doc: ArrangementDoc): number {
 export interface PatternView {
   id: string;
   lane: string;
+  name?: string;
   startTick: number;
   lengthTicks: number;
   loopTicks: number;
-  kit: Record<number, SourceRef>;
+  kit: Record<number, KitPad>;
   notes: { id: string; pad: number; tick: number; velocity: number }[];
 }
 
@@ -250,9 +284,22 @@ export function patterns(doc: ArrangementDoc): PatternView[] {
       startTick: v.startTick as number,
       lengthTicks: v.lengthTicks as number,
       loopTicks: v.loopTicks as number,
-      kit: (v.kit as Record<number, SourceRef>) ?? {},
-      notes: (byBlock.get(id) ?? []).sort((a, b) => a.tick - b.tick || a.pad - b.pad || (a.id < b.id ? -1 : 1)),
+      name: typeof v.name === "string" ? v.name : undefined,
+      kit: normalizeKit(v.kit),
+      // Packed notes (a recorded clip) plus any note entities (finer-grained edits), by id.
+      notes: [...unpackNotes(v.notes), ...(byBlock.get(id) ?? [])].sort((a, b) => a.tick - b.tick || a.pad - b.pad || (a.id < b.id ? -1 : 1)),
     }));
+}
+
+function normalizeKit(k: unknown): Record<number, KitPad> {
+  const out: Record<number, KitPad> = {};
+  if (!k || typeof k !== "object") return out;
+  for (const [pad, e] of Object.entries(k as Record<string, unknown>)) {
+    if (!e || typeof e !== "object") continue;
+    const kp = (e as { videoId?: string }).videoId ? { source: e as SourceRef } : (e as KitPad);
+    if (kp.source && typeof kp.source.videoId === "string") out[Number(pad)] = kp;
+  }
+  return out;
 }
 
 /** Deterministic fingerprint of the visible arrangement — two devices agree iff these are equal. */

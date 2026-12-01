@@ -35,7 +35,7 @@ describe("Arrangement — the operator's worked example as a document", () => {
     expect(lanes(doc).map((l) => l.name)).toEqual(["Melody", "Drums"]);
     expect(regionBlocks(doc)).toEqual([{ id: "m1", lane: "melody", startTick: 0, lengthTicks: 8 * BAR, loopTicks: 2 * BAR, source: terra, gain: undefined }]);
     const [p] = patterns(doc);
-    expect(p.kit[0]).toEqual(hard);
+    expect(p.kit[0]).toEqual({ source: hard }); // a bare SourceRef (older docs) reads as a KitPad
     expect(p.notes.map((n) => n.tick)).toEqual([0, 2 * PPQ]);
   });
 });

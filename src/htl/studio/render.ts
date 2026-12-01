@@ -12,7 +12,8 @@
 import { PPQ, ticksPerBar, type SongClockState } from "../clock/songClock";
 import { type Block, blockEvents } from "./block";
 import type { SourceRef } from "./source";
-import { voicePlan } from "./studio";
+import { padClipHits, voicePlan } from "./studio";
+import type { PatternView } from "./arrangement";
 
 /** The slice of OfflineAudioContext this needs (structural, so tests can fake it). */
 export interface RenderContext {
@@ -24,6 +25,8 @@ export interface RenderContext {
 
 export interface RenderInput {
   blocks: readonly Block[];
+  /** Pad clips (recorded performances), placed by the SAME padClipHits live playback uses. */
+  patterns?: readonly PatternView[];
   clock: Pick<SongClockState, "timeSig" | "tempoMap">;
   bpm: number;
   voiceOf: (source: SourceRef) => AudioBuffer | null;
@@ -36,8 +39,8 @@ export interface RenderInput {
 export type RenderResult = { ok: true; buffer: AudioBuffer; seconds: number } | { ok: false; missing: SourceRef[] };
 
 /** The song's length: from bar 1 to the end of its last block, rounded up to a whole bar. */
-export function songEndTick(blocks: readonly Block[], clock: Pick<SongClockState, "timeSig">): number {
-  const end = blocks.reduce((m, b) => Math.max(m, b.startTick + b.lengthTicks), 0);
+export function songEndTick(blocks: readonly Block[], clock: Pick<SongClockState, "timeSig">, patterns: readonly PatternView[] = []): number {
+  const end = [...blocks, ...patterns].reduce((m, b) => Math.max(m, b.startTick + b.lengthTicks), 0);
   const bar = ticksPerBar(clock.timeSig as SongClockState["timeSig"]);
   return Math.ceil(end / bar) * bar;
 }
@@ -46,20 +49,25 @@ export async function renderSong(input: RenderInput): Promise<RenderResult> {
   const { blocks, bpm } = input;
   const missing: SourceRef[] = [];
   const seen = new Set<string>();
-  for (const b of blocks) {
-    const k = JSON.stringify(b.source);
-    if (!seen.has(k) && !input.voiceOf(b.source)) missing.push(b.source);
+  const need = [...blocks.map((b) => b.source), ...(input.patterns ?? []).flatMap((p) => Object.values(p.kit).map((k) => k.source))];
+  for (const src of need) {
+    const k = JSON.stringify(src);
+    if (!seen.has(k) && !input.voiceOf(src)) missing.push(src);
     seen.add(k);
   }
   if (missing.length) return { ok: false, missing };
 
   const sr = input.sampleRate ?? 48000;
-  const endTick = songEndTick(blocks, input.clock);
+  const endTick = songEndTick(blocks, input.clock, input.patterns);
   const secPerTick = 60 / bpm / PPQ;
   const seconds = endTick * secPerTick + (input.tailSec ?? 0);
   const ctx = input.makeContext(2, Math.max(1, Math.ceil(seconds * sr)), sr);
-  for (const e of blockEvents(blocks, 0, endTick)) {
-    const block = blocks.find((b) => b.id === e.blockId)!;
+  const hits = [
+    ...blockEvents(blocks, 0, endTick).map((e) => ({ tick: e.tick, maxTicks: e.maxTicks, block: blocks.find((b) => b.id === e.blockId)! })),
+    ...padClipHits(input.patterns ?? [], 0, endTick),
+  ];
+  for (const e of hits) {
+    const block = e.block;
     const buf = input.voiceOf(block.source)!;
     const plan = voicePlan(block, e.maxTicks, 0, bpm, buf.duration);
     if (!plan) continue;

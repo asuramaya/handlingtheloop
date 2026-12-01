@@ -16,7 +16,7 @@ import { renderSong } from "../studio/render";
 import type { SourceRef } from "../studio/source";
 import { getCachedTrack } from "./trackCache";
 import { decodeAudio } from "./decode";
-import type { Op } from "../studio/arrangement";
+import type { KitPad, Op } from "../studio/arrangement";
 import { audibleCtxTime } from "../clock/scheduler";
 import type { StemName } from "../stems";
 import type { TakeOp } from "../studio/takeWire";
@@ -127,6 +127,8 @@ export class AudioEngine {
   serverOffset: (() => number | null) | null = null;
   /** Which deck holds `videoId` right now (App knows the loaded tracks) — what a bake extracts from. */
   deckForVideo: ((videoId: string) => "A" | "B" | null) | null = null;
+  /** What a pad sounds like right now (useSampler knows the pads) — captured into recorded pad clips. */
+  padSource: ((pad: number) => KitPad | null) | null = null;
   /** Local song edits → the room (App emits them as a board intent). */
   onStudioOps: ((ops: Op[]) => void) | null = null;
   /** The song changed (local or remote) — the UI re-renders. */
@@ -263,11 +265,15 @@ export class AudioEngine {
         // recording is withdrawn with it: a take keeps only hits that were heard.
         const take = this.takes[deck];
         const id = record ? take.strike(pad, 100, when > 0 ? when * 1000 : this.ctx.currentTime * 1000) : null;
+        // …and a song recording (an armed track) keeps it too, at the server time it will sound.
+        const songMs = performance.now() + (this.serverOffset?.() ?? 0) + Math.max(0, when - this.ctx.currentTime) * 1000;
+        const songHit = record ? this.studio.recordHit(pad, songMs) : null;
         const stop = this.padVoice?.(pad, when);
-        if (!id) return stop;
+        if (!id && songHit === null) return stop;
         return () => {
           stop?.();
-          take.retract(id);
+          if (id) take.retract(id);
+          if (songHit !== null) this.studio.unrecordHit(songHit);
         };
       },
     });
@@ -345,6 +351,7 @@ export class AudioEngine {
       },
       author,
       onOps: (ops) => this.onStudioOps?.(ops),
+      padSource: (pad) => this.padSource?.(pad) ?? null,
       onChange: () => {
         this.warmStudio();
         this.onStudioChange?.();
@@ -1244,6 +1251,7 @@ export class AudioEngine {
     };
     const r = await renderSong({
       blocks: this.studio.blocks,
+      patterns: this.studio.patterns,
       clock: this.studio.clock,
       bpm: this.studio.bpm,
       voiceOf,

@@ -106,7 +106,7 @@ export function playable(inp: PlayableInput, from: number, to: number, opts: Pla
         sig: JSON.stringify(["s", c.id, s.start, s.origin, c.loopTicks, c.offsetTicks, c.kind === "audio" ? [c.source, c.gain, c.srcBpm] : c.kit]),
       };
       if (c.kind === "audio") regions.push({ ...v, source: c.source, gain: c.gain, srcBpm: c.srcBpm });
-      else pads.push({ ...v, kit: c.kit, notes: c.notes, name: c.name });
+      else pads.push({ ...v, kit: c.kit, notes: c.notes, name: c.name, groove: c.groove });
     }
   }
   return { regions, pads, segs };

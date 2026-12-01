@@ -77,6 +77,30 @@ export function HitGrid({ studio, clip, locked, padSource, onClose }: { studio: 
         <button title="Timing Correct: every hit onto the 1/16 grid" disabled={locked} onClick={() => !locked && studio.quantizeClip(clip.id)}>
           Q
         </button>
+        <span className="hit-groove" title="GROOVE — the clip's feel, applied as it plays (its hits are never rewritten). RANDOM differs every pass, and is the same for everyone in the room.">
+          <label>
+            Swing
+            <select value={clip.groove?.swing ?? 50} disabled={locked} onChange={(e) => !locked && studio.setGroove(clip.id, { swing: Number(e.target.value) })}>
+              {[50, 54, 58, 62, 66, 70, 75].map((v) => (
+                <option key={v} value={v}>
+                  {v === 50 ? "off" : `${v}%`}
+                </option>
+              ))}
+            </select>
+          </label>
+          <select value={clip.groove?.base ?? STEP} disabled={locked} title="The grid the groove works on" onChange={(e) => !locked && studio.setGroove(clip.id, { base: Number(e.target.value) })}>
+            <option value={STEP}>1/16</option>
+            <option value={STEP * 2}>1/8</option>
+          </select>
+          <label title="Pull each hit toward its line before the swing">
+            Q
+            <input type="range" min={0} max={100} step={5} value={clip.groove?.quantize ?? 0} disabled={locked} onChange={(e) => !locked && studio.setGroove(clip.id, { quantize: Number(e.target.value) })} />
+          </label>
+          <label title="Humanize: random timing, up to ±½ a step">
+            Rnd
+            <input type="range" min={0} max={100} step={5} value={clip.groove?.random ?? 0} disabled={locked} onChange={(e) => !locked && studio.setGroove(clip.id, { random: Number(e.target.value) })} />
+          </label>
+        </span>
         {addable.length > 0 && (
           <select
             className="hit-add"

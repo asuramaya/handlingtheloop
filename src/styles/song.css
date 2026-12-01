@@ -854,3 +854,29 @@
   color: #ff9d2e;
   box-shadow: 0 0 0 1px #ff9d2e inset;
 }
+
+/* The hit grid's GROOVE controls. */
+.hit-groove {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.hit-groove label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.hit-groove select {
+  height: 22px;
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 11px;
+}
+.hit-groove input[type="range"] {
+  width: 64px;
+  accent-color: #b07cff;
+}

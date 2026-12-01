@@ -63,6 +63,7 @@ import {
 } from "./arrangement";
 import { type Block, blockEvents, blockHitAt, blockPhase } from "./block";
 import { OPEN_END, playable, type Playable } from "./playable";
+import { type Groove, grooveTick, hash32, NO_GROOVE, normalizeGroove } from "./groove";
 import { type LoopBrace, looping, passes, posOf } from "./loop";
 import { chain, launchTick, type LaunchSettings, normalizeLaunch, type PlaySetpoint, type PlayState, type Segment, segments } from "./session";
 import type { SourceRef } from "./source";
@@ -157,7 +158,7 @@ export interface ClipSpec {
 /** A block lifted off the timeline — everything needed to lay it down again elsewhere. */
 export type BlockCopy =
   | { kind: "audio"; lane: string; startTick: number; lengthTicks: number; loopTicks?: number; offsetTicks?: number; source: SourceRef; gain?: number; srcBpm?: number }
-  | { kind: "pads"; lane: string; startTick: number; lengthTicks: number; loopTicks: number; offsetTicks?: number; kit: Record<number, KitPad>; notes: string; name?: string };
+  | { kind: "pads"; lane: string; startTick: number; lengthTicks: number; loopTicks: number; offsetTicks?: number; kit: Record<number, KitPad>; notes: string; name?: string; groove?: Groove | null };
 
 /** One undoable gesture: what to write to put it back, and what to write to do it again. */
 interface UndoEntry {
@@ -464,7 +465,7 @@ export class Studio {
   /** A self-contained copy of a block (audio or pad clip) — for duplicate, copy/paste and alt-drag. */
   copyOf(id: string): BlockCopy | null {
     const p = this.patterns.find((x) => x.id === id) ?? this.sessionClips.find((x): x is SessionClipView & PatternView => x.id === id && x.kind === "pads");
-    if (p) return { kind: "pads", lane: p.lane, startTick: p.startTick, lengthTicks: p.lengthTicks, loopTicks: p.loopTicks, offsetTicks: p.offsetTicks, kit: p.kit, notes: packNotes(p.notes), name: p.name };
+    if (p) return { kind: "pads", lane: p.lane, startTick: p.startTick, lengthTicks: p.lengthTicks, loopTicks: p.loopTicks, offsetTicks: p.offsetTicks, kit: p.kit, notes: packNotes(p.notes), name: p.name, groove: p.groove ?? undefined };
     const b = this.blocks.find((x) => x.id === id) ?? this.sessionClips.find((x): x is SessionClipView & Block => x.id === id && x.kind === "audio");
     if (b) return { kind: "audio", lane: b.lane, startTick: b.startTick, lengthTicks: b.lengthTicks, loopTicks: b.loopTicks, offsetTicks: b.offsetTicks, source: b.source, gain: b.gain, srcBpm: b.srcBpm };
     return null;
@@ -482,7 +483,7 @@ export class Studio {
     const extra = slot !== undefined ? { slot, launch: DEFAULT_LAUNCH_SETTINGS } : {};
     if (c.kind === "pads") {
       const id = this.mint("clip");
-      this.edit([...putPatternBlock(id, this.stamp(), { lane, startTick, lengthTicks, loopTicks: loopTicks ?? c.loopTicks, offsetTicks: c.offsetTicks, kit: c.kit, notes: c.notes, name: c.name }), ...this.slotOps(id, extra)]);
+      this.edit([...putPatternBlock(id, this.stamp(), { lane, startTick, lengthTicks, loopTicks: loopTicks ?? c.loopTicks, offsetTicks: c.offsetTicks, kit: c.kit, notes: c.notes, name: c.name, groove: c.groove ?? undefined }), ...this.slotOps(id, extra)]);
       return id;
     }
     const id = this.mint("blk");
@@ -702,6 +703,14 @@ export class Studio {
     const ops: Op[] = [{ kind: "block", id: clip, field: "notes", value: packNotes(notes), stamp }];
     for (const n of p.notes) if (this.docState.entities.note[n.id]) ops.push(...remove("note", n.id, stamp));
     this.edit(ops);
+  }
+
+  /** A pad clip's GROOVE (groove.ts): swing, quantize, random — its feel, applied at playback. */
+  setGroove(id: string, v: Partial<Groove> | null): void {
+    const p = this.padClip(id);
+    if (!p) return;
+    const g = v === null ? null : normalizeGroove({ ...(p.groove ?? NO_GROOVE), ...v });
+    this.edit([{ kind: "block", id, field: "groove", value: g, stamp: this.stamp() }]);
   }
 
   /** A clip's loop length (its notes past it are kept, silent, until the loop grows again). */
@@ -1341,10 +1350,13 @@ export function padClipHits(pats: readonly PatternView[], from: number, to: numb
     if (end <= from || p.startTick >= to || !(p.loopTicks > 0)) continue;
     // Repeats run from where the content's tick 0 lands — before the clip start if it is left-trimmed.
     const cs = p.startTick - blockPhase(p).offset;
-    for (let base = cs + Math.max(0, Math.floor((Math.max(from, p.startTick) - cs) / p.loopTicks)) * p.loopTicks; base < Math.min(end, to); base += p.loopTicks) {
+    // A GROOVE (groove.ts) moves hits — up to half a step later — so start one pass early.
+    const origin = p.id.split(/[#^]/)[0]; // the clip's own id (not a piece's or a pass's): the dice's seed
+    for (let base = cs + Math.max(0, Math.floor((Math.max(from, p.startTick) - cs) / p.loopTicks) - (p.groove ? 1 : 0)) * p.loopTicks; base < Math.min(end, to); base += p.loopTicks) {
+      const pass = Math.round((base - cs) / p.loopTicks);
       for (const n of p.notes) {
         if (n.tick >= p.loopTicks) continue;
-        const t = base + n.tick;
+        const t = base + grooveTick(n.tick, p.groove, hash32(`${origin}~${n.id}`), pass);
         if (t < p.startTick || t < from || t >= to || t >= end) continue;
         const kp = p.kit[n.pad];
         if (!kp) continue;
@@ -1357,7 +1369,7 @@ export function padClipHits(pats: readonly PatternView[], from: number, to: numb
   return out.sort((a, b) => a.tick - b.tick || (a.id < b.id ? -1 : 1));
 }
 
-const noteSig = (p: PatternView, n: { pad: number; tick: number; velocity: number }) => JSON.stringify([p.sig ?? p.startTick, p.loopTicks, p.offsetTicks, p.kit[n.pad], n.tick, n.velocity]);
+const noteSig = (p: PatternView, n: { pad: number; tick: number; velocity: number }) => JSON.stringify([p.sig ?? p.startTick, p.loopTicks, p.offsetTicks, p.kit[n.pad], n.tick, n.velocity, p.groove ?? null]);
 
 /**
  * A deck's take loop as a clip: its events (loop-relative ticks on the deck's grid, which shares the

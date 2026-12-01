@@ -19,6 +19,7 @@
 
 import type { Block } from "./block";
 import { type LaunchSettings, normalizeLaunch, normalizePlay, type PlaySetpoint } from "./session";
+import { type Groove, normalizeGroove } from "./groove";
 import type { SourceRef } from "./source";
 import { MAX_BPM, MIN_BPM, type SongClockState } from "../clock/songClock";
 
@@ -140,7 +141,7 @@ export function unpackNotes(s: unknown): { id: string; pad: number; tick: number
 export const putPatternBlock = (
   id: string,
   stamp: Stamp,
-  v: { lane: string; startTick: number; lengthTicks: number; loopTicks: number; offsetTicks?: number; kit: Record<number, KitPad | SourceRef>; notes?: string; name?: string },
+  v: { lane: string; startTick: number; lengthTicks: number; loopTicks: number; offsetTicks?: number; kit: Record<number, KitPad | SourceRef>; notes?: string; name?: string; groove?: Groove | null },
 ) => fields("block", id, stamp, { type: "pattern", ...v });
 
 export const putNote = (id: string, stamp: Stamp, v: { block: string; pad: number; tick: number; velocity: number }) => fields("note", id, stamp, v);
@@ -341,6 +342,8 @@ export interface PatternView {
   z?: string;
   /** See Block.sig. */
   sig?: string;
+  /** The clip's feel (groove.ts): applied at playback, the notes never rewritten. */
+  groove?: Groove | null;
 }
 
 const offsetOf = (v: Record<string, unknown>): number | undefined => (typeof v.offsetTicks === "number" && Number.isFinite(v.offsetTicks) && v.offsetTicks !== 0 ? v.offsetTicks : undefined);
@@ -372,6 +375,7 @@ function patternOf(id: string, v: Record<string, unknown>, byBlock: Map<string, 
       lengthTicks: v.lengthTicks as number,
       loopTicks: v.loopTicks as number,
       offsetTicks: offsetOf(v),
+      groove: normalizeGroove(v.groove),
       name: typeof v.name === "string" ? v.name : undefined,
       kit: normalizeKit(v.kit),
       // Packed notes (a recorded clip) plus any note entities (finer-grained edits), by id.

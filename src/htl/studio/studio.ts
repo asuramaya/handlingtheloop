@@ -44,6 +44,9 @@ import {
   putLaneMix,
   putLanePlay,
   putSession,
+  putLoop,
+  loopOf,
+  perfOffsetOf,
   sessionClips,
   type SessionClipView,
   sessionOf,
@@ -60,6 +63,7 @@ import {
 } from "./arrangement";
 import { type Block, blockEvents, blockHitAt, blockPhase } from "./block";
 import { OPEN_END, playable, type Playable } from "./playable";
+import { type LoopBrace, looping, passes, posOf } from "./loop";
 import { chain, launchTick, type LaunchSettings, normalizeLaunch, type PlaySetpoint, type PlayState, type Segment, segments } from "./session";
 import type { SourceRef } from "./source";
 import { quantizeTick, TC_DEFAULT } from "../clock/timingCorrect";
@@ -204,6 +208,7 @@ export class Studio {
   /** ARRANGEMENT RECORD in progress (local, like Ableton's): each track's setpoints as they arrived. */
   private arrRec: { from: number; hist: Map<string, { t: number; play: PlaySetpoint | null }[]> } | null = null;
   private transportSig = "";
+  private rateSig = "";
   private armedLane: string | null = null;
   private rec: Recording | null = null;
   private recSeq = 0;
@@ -286,9 +291,17 @@ export class Studio {
   get captured(): number {
     return this.phrase().length;
   }
-  /** The song position now, in ticks. */
+  /** The ARRANGEMENT position now, in ticks (it wraps inside the loop brace). */
   get positionTick(): number {
-    return tickAt(this.clock, this.d.nowServerMs());
+    return this.posAt(this.d.nowServerMs());
+  }
+  /** The arrangement loop (Ableton's loop brace), or null if none was ever set. */
+  get loop(): LoopBrace | null {
+    return loopOf(this.docState);
+  }
+  /** Performance time − song time (constant between transport anchors). */
+  get perfOffset(): number {
+    return perfOffsetOf(this.docState);
   }
   /** Every distinct source the song needs — what the bake layer should warm. */
   get sources(): SourceRef[] {
@@ -310,28 +323,50 @@ export class Studio {
   // ── transport (local) ──────────────────────────────────────────────────────────────────────────
 
   play(fromTick?: number): void {
-    const c = this.clock;
     const at = this.earliest() + PLAY_LEAD_MS;
-    this.edit(putTransport(this.stamp(), { playing: true, anchorServerMs: at, anchorTick: fromTick ?? tickAt(c, this.d.nowServerMs()), bpm: this.bpm, num: c.timeSig.num }));
+    this.edit(this.anchorOps(this.stamp(), { playing: true, atMs: at, tick: fromTick ?? this.positionTick }));
   }
+  /**
+   * STOP. The playhead stays where it stopped (in the brace, if looping). Launched clips stop too
+   * (Ableton): their tracks stay the launcher's — silent — until Back to Arrangement.
+   */
   stop(): void {
     if (this.rec) this.stopRecording();
     if (this.arrRec) this.stopArrangementRecord();
-    const c = this.clock;
     const now = this.d.nowServerMs();
-    this.edit(putTransport(this.stamp(), { playing: false, anchorServerMs: now, anchorTick: tickAt(c, now), bpm: this.bpm, num: c.timeSig.num }));
+    const stamp = this.stamp();
+    const P = this.perfAt(now);
+    const ops = this.anchorOps(stamp, { playing: false, atMs: now, tick: this.posAt(now) });
+    for (const l of this.lanes) {
+      const st = this.trackState(l.id);
+      if (st.playing || (st.queued && st.queued !== "arr" && st.queued !== "stop")) ops.push(...putLanePlay(l.id, stamp, chain({ clip: null, at: P, origin: P, seed: 0 }, l.play, P)));
+    }
+    this.edit(ops);
   }
   seek(tick: number): void {
-    const c = this.clock;
     // While playing, the jump lands PLAY_LEAD_MS out, like a start, so every board makes it together.
-    const at = c.playing ? this.earliest() + PLAY_LEAD_MS : this.d.nowServerMs();
-    this.edit(putTransport(this.stamp(), { playing: c.playing, anchorServerMs: at, anchorTick: Math.max(0, tick), bpm: this.bpm, num: c.timeSig.num }));
+    const at = this.clock.playing ? this.earliest() + PLAY_LEAD_MS : this.d.nowServerMs();
+    this.edit(this.anchorOps(this.stamp(), { playing: this.clock.playing, atMs: at, tick: Math.max(0, tick) }));
   }
   setTempo(bpm: number): void {
-    const c = this.clock;
     const now = this.d.nowServerMs();
     // Re-anchored at now, so the playhead does not jump: only the rate from here on changes.
-    this.edit(putTransport(this.stamp(), { playing: c.playing, anchorServerMs: now, anchorTick: tickAt(c, now), bpm, num: c.timeSig.num }));
+    this.edit(this.anchorOps(this.stamp(), { playing: this.clock.playing, atMs: now, tick: this.posAt(now), bpm }));
+  }
+
+  /**
+   * Set the ARRANGEMENT LOOP (brace and/or on). While playing, the transport is re-anchored in the same
+   * op at where the music IS — so changing the brace never makes the playhead jump.
+   */
+  setLoopBrace(v: Partial<LoopBrace>): void {
+    const cur = this.loop ?? { on: false, start: 0, end: 4 * ticksPerBar(this.clock.timeSig) };
+    const next = { ...cur, ...v };
+    if (!(next.end > next.start)) return;
+    const stamp = this.stamp();
+    const now = this.d.nowServerMs();
+    const ops = putLoop(stamp, { on: next.on, start: Math.max(0, Math.round(next.start)), end: Math.round(next.end) });
+    if (this.clock.playing) ops.push(...this.anchorOps(stamp, { playing: true, atMs: now, tick: this.posAt(now) }));
+    this.edit(ops);
   }
 
   // ── editing (local) ────────────────────────────────────────────────────────────────────────────
@@ -476,7 +511,7 @@ export class Studio {
     if (!lane || this.rec) return false;
     if (!this.clock.playing) this.play();
     const c = this.clock;
-    this.rec = { lane, startTick: Math.max(0, tickAt(c, Math.max(this.d.nowServerMs(), c.anchor.serverMs))), notes: [], kit: {} };
+    this.rec = { lane, startTick: Math.max(0, this.posAt(Math.max(this.d.nowServerMs(), c.anchor.serverMs))), notes: [], kit: {} };
     this.d.onChange?.();
     return true;
   }
@@ -495,15 +530,16 @@ export class Studio {
     const velocity = opts.velocity ?? 100;
     const n = this.recSeq++;
     const c = this.clock;
-    const songTick = c.playing && atServerMs >= c.anchor.serverMs ? tickAt(c, atServerMs) : null;
+    const songTick = c.playing && atServerMs >= c.anchor.serverMs ? this.posAt(atServerMs) : null;
     const wasEmpty = this.heard.length === 0;
     this.heard.push({ n, pad, atMs: atServerMs, songTick, grid: opts.grid ?? null, velocity, kit: kp });
     if (this.heard.length > MAX_CLIP_NOTES) this.heard.splice(0, this.heard.length - MAX_CLIP_NOTES);
     const r = this.rec;
     if (r) {
-      const tick = quantizeTick(tickAt(c, atServerMs), TC_DEFAULT);
-      // (earlier than this is the count-in, not the take)
-      if (tick >= r.startTick - PPQ / 8) {
+      const tick = quantizeTick(this.posAt(atServerMs), TC_DEFAULT);
+      // (earlier than this is the count-in, not the take; a hit already there — the loop came round
+      // and you played it again — is an overdub of the same note, kept once)
+      if (tick >= r.startTick - PPQ / 8 && !r.notes.some((x) => x.pad === pad && x.tick === Math.max(r.startTick, tick))) {
         r.kit[pad] ??= kp;
         r.notes.push({ n, pad, tick: Math.max(r.startTick, tick), velocity });
       }
@@ -602,7 +638,11 @@ export class Studio {
     }
     const bar = ticksPerBar(this.clock.timeSig);
     const start = Math.floor(r.startTick / bar) * bar;
-    const endTick = Math.max(tickAt(this.clock, this.d.nowServerMs()), ...r.notes.map((x) => x.tick + 1));
+    // Recorded round the loop brace: the take runs to the brace's end (its passes overdubbed into one).
+    const nowPos = this.positionTick;
+    const lp = this.loop;
+    const wrapped = lp && looping(lp, this.clock.anchor.tick) && nowPos < r.startTick;
+    const endTick = Math.max(wrapped ? lp.end : nowPos, ...r.notes.map((x) => x.tick + 1));
     const length = Math.max(bar, Math.ceil((endTick - start) / bar) * bar);
     const id = this.mint("clip");
     const notes = r.notes.map((x, i) => ({ id: `${i}`, pad: x.pad, tick: x.tick - start, velocity: x.velocity }));
@@ -681,7 +721,7 @@ export class Studio {
   /** The launcher state of `lane` now (what the UI lights). */
   trackState(lane: string): TrackLauncher {
     const l = this.lanes.find((x) => x.id === lane);
-    const t = tickAt(this.clock, this.d.nowServerMs());
+    const t = this.perfAt(this.d.nowServerMs());
     const seg = l ? segments(l.play, this.slotClipsOf(lane), t, t + 1)[0] : undefined;
     const p = l?.play ?? null;
     const queued = p && p.at > t ? (p.arr ? "arr" : (p.clip ?? "stop")) : null;
@@ -724,11 +764,11 @@ export class Studio {
     }
     const p = lane?.play;
     if (c.launch.mode !== "repeat" || !p || p.clip !== id || !p.repeat) return;
-    const now = tickAt(this.clock, this.earliest());
+    const now = this.perfAt(this.earliest());
     const q = p.repeat;
     const line = now <= p.at ? p.at + q : p.at + Math.ceil((now - p.at) / q) * q;
     const next: PlayState = { clip: id, at: line, origin: line - q, seed: p.seed };
-    this.edit(putLanePlay(c.lane, this.stamp(), chain(next, p, tickAt(this.clock, this.d.nowServerMs()))));
+    this.edit(putLanePlay(c.lane, this.stamp(), chain(next, p, this.perfAt(this.d.nowServerMs()))));
   }
 
   /** The track's stop button: silence its launcher (and its arrangement — until Back to Arrangement). */
@@ -749,7 +789,8 @@ export class Studio {
 
   /** BACK TO ARRANGEMENT: `lane` (or every overridden track) plays its timeline again, at once. */
   backToArrangement(lane?: string): void {
-    const ls = this.lanes.filter((l) => (lane ? l.id === lane : true) && l.play && !(l.play.arr && l.play.at <= this.positionTick));
+    const P = this.perfAt(this.d.nowServerMs());
+    const ls = this.lanes.filter((l) => (lane ? l.id === lane : true) && l.play && !(l.play.arr && l.play.at <= P));
     if (ls.length) this.edit(this.launchOps(ls.map((l) => ({ lane: l.id, clip: null, arr: true })), 0));
   }
 
@@ -802,7 +843,7 @@ export class Studio {
   startArrangementRecord(): void {
     if (this.arrRec) return;
     if (!this.clock.playing) this.play();
-    const from = Math.max(0, tickAt(this.clock, Math.max(this.d.nowServerMs(), this.clock.anchor.serverMs)));
+    const from = this.perfAt(Math.max(this.d.nowServerMs(), this.clock.anchor.serverMs));
     this.arrRec = { from, hist: new Map(this.lanes.map((l) => [l.id, [{ t: from, play: l.play }]])) };
     this.d.onChange?.();
   }
@@ -821,7 +862,7 @@ export class Studio {
     const r = this.arrRec;
     this.arrRec = null;
     if (!r) return [];
-    const to = tickAt(this.clock, this.d.nowServerMs());
+    const to = this.perfAt(this.d.nowServerMs());
     const made: string[] = [];
     this.batch(() => {
       for (const [lane, hist] of r.hist) {
@@ -835,8 +876,16 @@ export class Studio {
           if (sg.kind !== "clip" || !sg.clip || !(sg.end > sg.start)) continue;
           const c = this.copyOf(sg.clip);
           if (!c) continue;
-          const id = this.paste({ ...c, loopTicks: c.loopTicks ?? c.lengthTicks, lengthTicks: sg.end - sg.start, offsetTicks: (c.offsetTicks ?? 0) + (sg.start - sg.origin) }, { lane, startTick: sg.start });
-          if (id) made.push(id);
+          // Performance time → song time → the arrangement (pass by pass, if the loop brace wrapped).
+          const D = this.perfOffset;
+          for (const ps of passes(sg.start - D, sg.end - D, this.loop, this.clock.anchor.tick)) {
+            const p0 = ps.t0 + D; // this piece's start, in performance time
+            const id = this.paste(
+              { ...c, loopTicks: c.loopTicks ?? c.lengthTicks, lengthTicks: ps.t1 - ps.t0, offsetTicks: (c.offsetTicks ?? 0) + (p0 - sg.origin) },
+              { lane, startTick: ps.t0 - ps.shift },
+            );
+            if (id) made.push(id);
+          }
         }
       }
     });
@@ -945,12 +994,13 @@ export class Studio {
    * stopped, the song starts, and the clips with it.
    */
   private launchOps(items: { lane: string; clip: string | null; arr?: boolean; repeat?: number }[], q: number): Op[] {
+    // Launch lines are the SONG's bar grid; the setpoint is in PERFORMANCE time (it never jumps).
     let at: number;
     if (!this.clock.playing) {
       this.play();
-      at = this.clock.anchor.tick;
-    } else at = launchTick(tickAt(this.clock, this.earliest()), q);
-    const nowTick = tickAt(this.clock, this.d.nowServerMs());
+      at = this.clock.anchor.tick + this.perfOffset;
+    } else at = launchTick(tickAt(this.clock, this.earliest()), q) + this.perfOffset;
+    const nowTick = this.perfAt(this.d.nowServerMs());
     const stamp = this.stamp();
     const ops: Op[] = [];
     for (const it of items) {
@@ -968,13 +1018,38 @@ export class Studio {
     return ops;
   }
 
+  /**
+   * A hit's id: its block and WHEN. A launched clip's hits are named in PERFORMANCE time, so a seek or
+   * a loop wrap of the arrangement (song time) does not rename them — the voice already sounding is
+   * recognised, and neither doubled nor restarted.
+   */
+  private hitId(blockId: string, tick: number): string {
+    return blockId.startsWith("s:") ? `block:${blockId}@P${Math.round(tick + this.perfOffset)}` : `block:${blockId}@${tick}`;
+  }
+
+  /** Performance time at server time `ms` (the launcher's clock). */
+  private perfAt(ms: number): number {
+    return tickAt(this.clock, ms) + this.perfOffset;
+  }
+
+  /** The arrangement position at server time `ms` (wrapped by the loop brace). */
+  private posAt(ms: number): number {
+    return posOf(tickAt(this.clock, ms), this.loop, this.clock.anchor.tick);
+  }
+
+  /** A transport anchor: arrangement position `tick` at `atMs`, performance time kept CONTINUOUS. */
+  private anchorOps(stamp: { t: number; author: string }, v: { playing: boolean; atMs: number; tick: number; bpm?: number }): Op[] {
+    const c = this.clock;
+    return putTransport(stamp, { playing: v.playing, anchorServerMs: v.atMs, anchorTick: v.tick, bpm: v.bpm ?? this.bpm, num: c.timeSig.num, perfTick: this.perfAt(v.atMs) });
+  }
+
   private lastStampValue() {
     return { t: this.lastStamp, author: this.d.author };
   }
 
   /** Everything that sounds in [from, to): the timeline (overlaps resolved) and the launcher. */
   private playableIn(from: number, to: number): Playable {
-    return playable({ regions: this.blocks, patterns: this.patterns, session: this.sessionClips, lanes: this.lanes }, from, to);
+    return playable({ regions: this.blocks, patterns: this.patterns, session: this.sessionClips, lanes: this.lanes }, from, to, { loop: { brace: this.loop, anchorTick: this.clock.anchor.tick }, perfOffset: this.perfOffset });
   }
 
   /** Any block (audio or pad clip) by id, as its placement fields. */
@@ -1073,8 +1148,9 @@ export class Studio {
     const to = tickAt(c, now + this.lookahead + (this.d.wakeMs ?? WAKE_MS) * 2);
     const pl = this.playableIn(from, to);
     const blocks = new Map(pl.regions.map((b) => [b.id, b]));
-    const region = blockEvents(pl.regions, from, to).map((e) => ({ id: e.id, tick: e.tick, block: blocks.get(e.blockId)!, maxTicks: e.maxTicks, into: e.into }));
-    return [...region, ...padClipHits(pl.pads, from, to)];
+    const region = blockEvents(pl.regions, from, to).map((e) => ({ id: this.hitId(e.blockId, e.tick), tick: e.tick, block: blocks.get(e.blockId)!, maxTicks: e.maxTicks, into: e.into }));
+    const pads = padClipHits(pl.pads, from, to).map((h) => ({ ...h, id: this.hitId(h.block.id, h.tick) }));
+    return [...region, ...pads];
   }
 
   /** Sound one hit at ctx time `at`, `intoTicks` into it (a chase starts a voice mid-block). */
@@ -1112,19 +1188,32 @@ export class Studio {
     const c = this.clock;
     if (this.arrRec) {
       // Every setpoint a track's launcher takes while recording (ours or the room's), from when it came.
-      const t = Math.max(this.arrRec.from, tickAt(c, now));
+      const t = Math.max(this.arrRec.from, this.perfAt(now));
       for (const l of this.lanes) {
         const h = this.arrRec.hist.get(l.id) ?? [];
         this.arrRec.hist.set(l.id, h);
         if (JSON.stringify(h[h.length - 1]?.play ?? null) !== JSON.stringify(l.play)) h.push({ t: h.length ? t : this.arrRec.from, play: l.play });
       }
     }
-    const tsig = JSON.stringify([c.playing, c.anchor, c.tempoMap]);
+    const tsig = JSON.stringify([c.playing, c.anchor, c.tempoMap, this.loop]);
+    const rateSig = JSON.stringify([c.playing, c.tempoMap]);
     for (const [id, v] of this.voices) if (v.endsAt <= now) this.voices.delete(id);
-    if (tsig !== this.transportSig) {
+    if (tsig !== this.transportSig && rateSig !== this.rateSig) {
+      // Started, stopped, or a new tempo: every voice is wrong now.
       this.transportSig = tsig;
+      this.rateSig = rateSig;
       this.stopAll();
     } else {
+      if (tsig !== this.transportSig) {
+        // The ARRANGEMENT moved (a seek, the loop brace) at the same rate: its voices are wrong now, but
+        // launched clips run on performance time — which did not jump — so theirs play on.
+        this.transportSig = tsig;
+        for (const [id, v] of this.voices)
+          if (!id.startsWith("block:s:")) {
+            v.stop();
+            this.voices.delete(id);
+          }
+      }
       // What is still meant to sound around now — its signature, and where it now ENDS: a voice whose
       // clip changed is stopped; one whose clip just got SHORTER (a launch line, a stop, a clip placed
       // over it) keeps sounding and is cut exactly where its clip now ends — no restart, no click.
@@ -1163,7 +1252,7 @@ export class Studio {
     for (const b of this.playableIn(nowTick, nowTick + 1).regions) {
       const h = blockHitAt(b, nowTick);
       if (!h) continue;
-      const id = `block:${b.id}@${h.tick}`;
+      const id = this.hitId(b.id, h.tick);
       if (this.voices.has(id)) continue;
       this.voice({ id, tick: h.tick, block: b, maxTicks: h.maxTicks, into: h.into }, this.d.toCtxTime(now), now, nowTick - h.tick);
     }
@@ -1201,7 +1290,7 @@ export function naturalTicks(source: SourceRef, srcBpm: number): number {
 }
 
 /** What a voice depends on. NOT the length: a clip that only gets shorter keeps its voice, cut at its new end. */
-const blockSig = (b: Block) => JSON.stringify([b.startTick, b.loopTicks, b.offsetTicks, b.source, b.gain, b.srcBpm]);
+const blockSig = (b: Block) => b.sig ?? JSON.stringify([b.startTick, b.loopTicks, b.offsetTicks, b.source, b.gain, b.srcBpm]);
 
 interface Voice {
   stop: () => void;
@@ -1255,7 +1344,7 @@ export function padClipHits(pats: readonly PatternView[], from: number, to: numb
   return out.sort((a, b) => a.tick - b.tick || (a.id < b.id ? -1 : 1));
 }
 
-const noteSig = (p: PatternView, n: { pad: number; tick: number; velocity: number }) => JSON.stringify([p.startTick, p.loopTicks, p.offsetTicks, p.kit[n.pad], n.tick, n.velocity]);
+const noteSig = (p: PatternView, n: { pad: number; tick: number; velocity: number }) => JSON.stringify([p.sig ?? p.startTick, p.loopTicks, p.offsetTicks, p.kit[n.pad], n.tick, n.velocity]);
 
 /**
  * A deck's take loop as a clip: its events (loop-relative ticks on the deck's grid, which shares the

@@ -836,3 +836,21 @@
   height: 18px;
   background: var(--line);
 }
+
+/* THE LOOP BRACE on the ruler (Ableton's Arrangement Loop). */
+.song-brace {
+  position: absolute;
+  top: 1px;
+  height: 6px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--muted) 45%, transparent);
+  pointer-events: none;
+}
+.song-brace.on {
+  background: #ff9d2e;
+}
+.song-bar .song-loop.on {
+  border-color: #ff9d2e;
+  color: #ff9d2e;
+  box-shadow: 0 0 0 1px #ff9d2e inset;
+}

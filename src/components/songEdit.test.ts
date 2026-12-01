@@ -69,6 +69,7 @@ describe("the keyboard map (while the song has the keys)", () => {
     expect(k("ArrowRight", "ArrowRight", { shiftKey: true })).toBe("nudgeRightBar");
     expect(k("Escape", "Escape")).toBe("deselect");
     expect(k("Tab", "Tab")).toBe("view");
+    expect(k("KeyL", "l", { ctrlKey: true })).toBe("loop");
   });
   it("everything else is left to the decks", () => {
     expect(k("KeyQ", "q")).toBeNull();

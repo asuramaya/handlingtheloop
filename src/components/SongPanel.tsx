@@ -164,6 +164,8 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   const [preview, setPreview] = useState<Preview | null>(null);
   const clipboard = useRef<BlockCopy[] | null>(null);
   const grip = useRef<{ y0: number; h0: number } | null>(null);
+  const braceDrag = useRef<{ mode: "start" | "end" | "new"; x0: number; moved: boolean; t0: number } | null>(null);
+  const [bracePreview, setBracePreview] = useState<{ start: number; end: number } | null>(null);
   // What can be dropped in: CAPTURE (the phrase just played) and each deck's take loop. Polled in the
   // frame loop (they change on every pad hit — no push needed, and none re-renders the app).
   const [tray, setTray] = useState({ cap: 0, A: 0, B: 0, ov: "", arrRec: false });
@@ -264,6 +266,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     if (!armed) studio.arm(id); // a new track is ready to record into
   };
   const single = selBlocks.length === 1 ? selBlocks[0] : null;
+  const braceShown = bracePreview ? { on: true, ...bracePreview } : studio.loop;
   // Where clips overlap, the one placed last is on top — drawn on top, and the only one heard there.
   const zRank = new Map([...blocks].sort((a, b) => ((a.z ?? "") < (b.z ?? "") ? -1 : 1)).map((b, i) => [b.id, 1 + Math.min(14, i)]));
   const x = (ticks: number) => NAME_W + (ticks / bar) * ppb;
@@ -342,6 +345,16 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     e.stopPropagation();
     if (k === "deselect") return editing ? setEditing(null) : setSel([]);
     if (k === "view") return switchView(view === "arr" ? "session" : "arr");
+    if (k === "loop") {
+      if (locked) return;
+      // Ableton's Loop Selection: the brace round the selected clips (to the bar), looping.
+      if (selBlocks.length) {
+        const a = Math.floor(Math.min(...selBlocks.map((b) => b.startTick)) / bar) * bar;
+        const z = Math.ceil(Math.max(...selBlocks.map((b) => b.startTick + b.lengthTicks)) / bar) * bar;
+        return studio.setLoopBrace({ on: true, start: a, end: Math.max(z, a + bar) });
+      }
+      return studio.setLoopBrace({ on: !studio.loop?.on });
+    }
     if (k === "selectAll") return setSel(blocks.map((b) => b.id));
     if (k === "copy") return copySel();
     if (locked) return;
@@ -685,12 +698,20 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
           </button>
           {(["A", "B"] as const).map((d) =>
             tray[d] ? (
-              <button key={d} className="song-chip" draggable={!locked} onDragStart={dragSrc(d)} onClick={() => drop(d)} title={`Deck ${d}'s loop (${tray[d]} hits) — click: onto the armed track at the playhead · drag: onto any track and bar`}>
+              <button key={d} className="song-chip" draggable={!locked} onDragStart={dragSrc(d)} onClick={() => !locked && drop(d)} title={`Deck ${d}'s loop (${tray[d]} hits) — click: onto the armed track at the playhead · drag: onto any track and bar`}>
                 {d}⟳
               </button>
             ) : null,
           )}
         </div>
+        <button
+          className={`song-loop ${studio.loop?.on ? "on" : ""}`}
+          title="LOOP the arrangement between the brace (drag on the ruler to set it) · Ctrl/⌘ L: loop the selection"
+          aria-pressed={!!studio.loop?.on}
+          onClick={() => !locked && studio.setLoopBrace({ on: !studio.loop?.on })}
+        >
+          ⟳
+        </button>
         <div className="song-bpm">
           <button onClick={() => (locked ? undefined : studio.setTempo(Math.round(studio.bpm) - 1))} aria-label="Slower">
             −
@@ -834,8 +855,43 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
           }}
         >
           <div className="song-canvas" ref={canvas} style={{ width: NAME_W + songBars * ppb }}>
-            <div className="song-ruler" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => (e.stopPropagation(), seekTo(e))}>
+            <div
+              className="song-ruler"
+              title="Click: put the playhead here · drag: set the LOOP brace (drag its ends to move them)"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                if (locked) return;
+                if (e.button !== 0) return;
+                capture(e);
+                const t = tickAtX(e.clientX);
+                const near = (tick: number) => Math.abs(x(tick) - (e.clientX - (canvas.current?.getBoundingClientRect().left ?? 0))) < 7;
+                const lp = studio.loop;
+                braceDrag.current = lp && near(lp.start) ? { mode: "start", x0: e.clientX, moved: false, t0: t } : lp && near(lp.end) ? { mode: "end", x0: e.clientX, moved: false, t0: t } : { mode: "new", x0: e.clientX, moved: false, t0: t };
+              }}
+              onPointerMove={(e) => {
+                const d = braceDrag.current;
+                if (!d || locked) return;
+                if (!d.moved && Math.abs(e.clientX - d.x0) < 4) return;
+                d.moved = true;
+                const t = Math.max(0, snap(tickAtX(e.clientX), unit));
+                const lp = studio.loop ?? { on: true, start: 0, end: bar };
+                const next = d.mode === "start" ? { start: Math.min(t, lp.end - unit), end: lp.end } : d.mode === "end" ? { start: lp.start, end: Math.max(t, lp.start + unit) } : { start: Math.min(snap(d.t0, unit), t), end: Math.max(snap(d.t0, unit), t) };
+                if (next.end > next.start) setBracePreview(next);
+              }}
+              onPointerUp={(e) => {
+                if (locked) return;
+                const d = braceDrag.current;
+                braceDrag.current = null;
+                const p = bracePreview;
+                setBracePreview(null);
+                if (!d) return;
+                if (!d.moved) return void seekTo(e as unknown as React.MouseEvent<HTMLDivElement>);
+                if (p) studio.setLoopBrace({ on: true, start: p.start, end: p.end });
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
               <span className="song-ruler-pad" style={{ width: NAME_W }} />
+              {braceShown ? <i className={`song-brace ${braceShown.on ? "on" : ""}`} style={{ left: x(braceShown.start), width: x(braceShown.end) - x(braceShown.start) }} /> : null}
               {Array.from({ length: songBars }, (_, i) =>
                 i % labelEvery === 0 ? (
                   <span key={i} style={{ left: NAME_W + i * ppb }}>

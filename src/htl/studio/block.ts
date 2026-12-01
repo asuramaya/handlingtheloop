@@ -33,6 +33,9 @@ export interface Block {
   readonly srcBpm?: number;
   /** Placement order: the clip placed last is on top where clips overlap (session.ts visiblePieces). */
   readonly z?: string;
+  /** A voice signature that overrides the computed one: a launched clip's is in PERFORMANCE time, so a
+   *  seek of the arrangement (which moves its song-time start) leaves its voice alone. */
+  readonly sig?: string;
 }
 
 export interface BlockEvent extends ClockEvent {

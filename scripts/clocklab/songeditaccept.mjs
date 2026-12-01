@@ -179,6 +179,28 @@ const closed = (await page.locator(".hit-grid").count()) === 0;
 check("×2 doubles the loop with its hits; Esc closes the grid", loop === 2 * BAR && doubled.length === 8 && closed, { loop, doubled, closed });
 await shot("3-final");
 
+const S = (f, a) => page.evaluate(f, a);
+// 10. THE LOOP BRACE: drag on the ruler from bar 2 to bar 4 → the brace, looping; the playhead then
+//     wraps inside it; ⟳ turns it off; Ctrl+L loops the selection.
+const ruler = await page.locator(".song-ruler").boundingBox();
+const rx = (tick) => ruler.x + headW + (tick / BAR) * ppb;
+await dragBy(rx(BAR) + 2, ruler.y + 9, rx(3 * BAR) - rx(BAR), 0);
+const brace = await S(() => window.__studio.loop);
+await page.locator(".song-play").click();
+await page.waitForTimeout(6500); // 3+ bars: past the brace's end
+const pos = await S(() => window.__studio.positionTick);
+await page.locator(".song-play").click();
+check("a drag on the ruler sets the loop brace; the playhead wraps inside it", brace?.on && brace.start === BAR && brace.end === 3 * BAR && pos >= BAR && pos < 3 * BAR, { brace, pos });
+await page.locator(".song-loop").click();
+const off = await S(() => window.__studio.loop.on);
+await page.locator(`[data-id="${padId}"]`).click();
+await page.keyboard.press("Control+KeyL");
+const sel = await S((id) => {
+  const p = window.__studio.patterns.find((x) => x.id === id);
+  return { loop: window.__studio.loop, start: p.startTick, end: p.startTick + p.lengthTicks };
+}, padId);
+check("⟳ turns the loop off; Ctrl+L loops the selection (to the bar)", off === false && sel.loop.on && sel.loop.start === Math.floor(sel.start / BAR) * BAR && sel.loop.end === Math.ceil(sel.end / BAR) * BAR, { off, sel });
+
 const ok = checks.every(Boolean);
 console.log(ok ? `PASS — ${checks.length} gestures on the real panel did what Ableton's would` : "FAIL");
 await browser.close();

@@ -228,9 +228,34 @@ export interface TransportFields {
   anchorTick: number;
   bpm: number;
   num: number; // beats per bar (den is 4)
+  /**
+   * PERFORMANCE time at the anchor (studio.ts): the launcher's clock. It never jumps — a seek, a loop
+   * wrap, a stop and a play all keep it continuous — so launched clips keep their phase while the
+   * arrangement is moved around under them. Absent (older docs) = the anchor tick.
+   */
+  perfTick?: number;
 }
 
 export const putTransport = (stamp: Stamp, v: TransportFields) => fields("song", TRANSPORT_ID, stamp, { ...v });
+
+/** The ARRANGEMENT LOOP (loop.ts): on/off and the brace, on the transport entity (its own fields). */
+export const putLoop = (stamp: Stamp, v: { on: boolean; start: number; end: number }) => fields("song", TRANSPORT_ID, stamp, { loopOn: v.on, loopStart: v.start, loopEnd: v.end });
+
+/** Performance time minus arrangement time at the anchor (constant between anchors). */
+export function perfOffsetOf(doc: ArrangementDoc): number {
+  const t = doc.entities.song?.[TRANSPORT_ID];
+  const p = t?.perfTick?.value;
+  const a = t?.anchorTick?.value;
+  return typeof p === "number" && typeof a === "number" ? p - a : 0;
+}
+
+export function loopOf(doc: ArrangementDoc): { on: boolean; start: number; end: number } | null {
+  const t = doc.entities.song?.[TRANSPORT_ID];
+  const st = t?.loopStart?.value;
+  const en = t?.loopEnd?.value;
+  if (typeof st !== "number" || typeof en !== "number" || !(en > st)) return null;
+  return { on: t?.loopOn?.value === true, start: st, end: en };
+}
 
 /** The song clock the document describes (stopped at bar 1, 120 BPM, when nobody has set one). */
 export function transportOf(doc: ArrangementDoc): SongClockState {
@@ -314,6 +339,8 @@ export interface PatternView {
   notes: { id: string; pad: number; tick: number; velocity: number }[];
   /** Placement order (the clip placed last is on top) — see session.ts visiblePieces. */
   z?: string;
+  /** See Block.sig. */
+  sig?: string;
 }
 
 const offsetOf = (v: Record<string, unknown>): number | undefined => (typeof v.offsetTicks === "number" && Number.isFinite(v.offsetTicks) && v.offsetTicks !== 0 ? v.offsetTicks : undefined);
@@ -407,5 +434,5 @@ function normalizeKit(k: unknown): Record<number, KitPad> {
 
 /** Deterministic fingerprint of the visible arrangement — two devices agree iff these are equal. */
 export function fingerprint(doc: ArrangementDoc): string {
-  return JSON.stringify({ lanes: lanes(doc), regions: regionBlocks(doc), patterns: patterns(doc), session: sessionClips(doc), settings: sessionOf(doc) });
+  return JSON.stringify({ lanes: lanes(doc), regions: regionBlocks(doc), patterns: patterns(doc), session: sessionClips(doc), settings: sessionOf(doc), loop: loopOf(doc) });
 }

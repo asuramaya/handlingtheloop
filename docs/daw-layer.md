@@ -831,8 +831,51 @@ by stamp. The export renders the resolved timeline.
 Known limits:
 - Follow-action chains are evaluated from their launch, capped at 4096 steps (over two hours of
   1-bar loops), then silence until the next launch.
-- Launch mode Repeat is not built.
-- Scene tempo / time signature is not built.
+- Scene tempo / time signature is not built: the transport has one tempo, and a tempo change at a
+  future launch line needs a tempo map.
+
+**Built (2026-12-01): click-free cuts, Repeat, the loop brace, and performance time.**
+
+*Click-free cuts* (`edgeFades`). Fades go only where the waveform is cut: entering mid-content fades
+in, and stopping before the slice ends fades out, both over 4 ms (Live's default). A slice played
+from its top keeps its transient. Every cut, including stopAt at a launch line, ramps on the voice's
+own cut gain node.
+- The first version ramped the level node with `cancelAndHoldAtTime`, and Chromium dropped the voice
+  the instant it was called.
+- `fadeaccept.mjs`: a pure sine through launch cuts, a legato entry, a chase and a stop. Worst step
+  0.0462 against the sine's own 0.0461; with hard cuts, 0.23.
+
+*Repeat* (Live: "triggered repeatedly at the clip quantization rate" while held).
+`PlayState.repeat` makes the press one setpoint that lays a retrigger on every line. Letting go is
+one more setpoint: the clip plays on from the last retrigger.
+
+*The loop brace* (`loop.ts`). Song time T stays linear; only the arrangement position wraps:
+`p = start + (T − start) mod length` once T passes the end.
+- `playable()` cuts each scheduler window into passes and plays the timeline per pass, shifted by
+  whole loop lengths.
+- A clip spanning the brace's start is cut there, so it re-enters mid-content on every pass.
+- No message is sent at a wrap.
+- A brace edit while playing re-anchors the transport in the same op, so the playhead doesn't jump.
+- Recording round the loop gives one clip of the brace's span, with each pass overdubbed into it and
+  a replayed hit kept once.
+- UI: drag on the ruler to set the brace, drag its ends to move them; ⟳ toggles it; Ctrl/⌘ L loops
+  the selection to the bar.
+
+*★ Performance time.* The launcher used to run on song time, so a seek or a loop re-anchor would have
+jumped every launched clip's phase. The transport setpoint now carries `perfTick`, a second,
+monotonic clock that seeks, wraps, stops and plays all keep continuous.
+- The launcher's setpoints, follow chains and hit ids live in performance time.
+- Launch lines are still taken on the song's bar grid.
+- A re-anchor at the same tempo stops only the arrangement's voices; launched clips play on
+  untouched.
+- Stop silences launched clips, and their tracks stay the launcher's until Back to Arrangement
+  (Live's behaviour).
+
+*Verified.*
+- `loop.test.ts` (4) and `loopbrace.test.ts` (7), mutation-checked on five mechanisms: the cut at the
+  brace start, the re-anchor, launcher hit ids, performance continuity, and overdub dedupe.
+- `loopaccept.mjs`, two real engines: A B C, then B C B C, on both boards, worst 2.2 ms off the grid.
+- `songeditaccept`: 13 real gestures, including drawing the brace, ⟳ and Ctrl+L.
 
 ### Then, and only then
 Stage 2 of §7 — blocks own their source, plus materialization. That is the next

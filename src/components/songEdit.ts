@@ -75,7 +75,7 @@ export function groupSpan(blocks: readonly { startTick: number; lengthTicks: num
 }
 
 /** What a key does on the timeline. Null = not ours (it goes to the decks). */
-export type SongKey = "view" | "play" | "delete" | "duplicate" | "copy" | "cut" | "paste" | "selectAll" | "deselect" | "undo" | "redo" | "nudgeLeft" | "nudgeRight" | "nudgeLeftBar" | "nudgeRightBar";
+export type SongKey = "loop" | "view" | "play" | "delete" | "duplicate" | "copy" | "cut" | "paste" | "selectAll" | "deselect" | "undo" | "redo" | "nudgeLeft" | "nudgeRight" | "nudgeLeftBar" | "nudgeRightBar";
 
 export function songKey(e: { key: string; code: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean }): SongKey | null {
   const mod = e.ctrlKey || e.metaKey;
@@ -85,6 +85,8 @@ export function songKey(e: { key: string; code: string; ctrlKey: boolean; metaKe
     switch (e.code) {
       case "KeyD":
         return "duplicate";
+      case "KeyL":
+        return "loop"; // Ableton: Loop Selection
       case "KeyC":
         return "copy";
       case "KeyX":

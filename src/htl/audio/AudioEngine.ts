@@ -138,6 +138,8 @@ export class AudioEngine {
   /** The SOUNDS SHELF (studio/shelf.ts): what the song can be made from right now — each loaded deck's
    *  loop / bars at its playhead, and every cut region pad. Set by the sampler (it knows the loads). */
   shelf: (() => ShelfItem[]) | null = null;
+  /** The title of the track on a deck (the app's deck metadata) — how the shelf and new tracks name it. */
+  deckTitle: ((id: "A" | "B") => string | null) | null = null;
   /** Local song edits → the room (App emits them as a board intent). */
   onStudioOps: ((ops: Op[]) => void) | null = null;
   /** The song changed (local or remote) — the UI re-renders. */

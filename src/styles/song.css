@@ -85,6 +85,14 @@
   gap: 4px;
   margin-left: 12px;
 }
+/* Words, not glyphs (operator, 2026-12-01: "alien and confusing"). */
+.song-bar .song-sel button {
+  width: auto;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
 .song-bar .danger:hover {
   border-color: var(--danger, #ff6b6b);
 }
@@ -1131,9 +1139,7 @@
   line-height: 1.35;
 }
 .shelf-card {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
+  display: block;
   width: 100%;
   margin: 0 0 4px;
   padding: 6px 8px;
@@ -1151,9 +1157,15 @@
 .shelf-card:active {
   cursor: grabbing;
 }
+.shelf-card b,
+.shelf-card span {
+  display: block;
+}
 .shelf-card b {
-  flex: none;
   font-weight: 800;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .shelf-card span {
   min-width: 0;

@@ -494,14 +494,15 @@ export function useSampler(
         const g = d.beatgrid;
         if (!vid || !g || !d.hasLocalPcm) continue;
         const loop = d.loop ? { start: d.loop.start, end: d.loop.end } : null;
+        const title = engine.deckTitle?.(id) || `Deck ${id}`;
         const stems = regionStems({ stems: d.activeStems() as StemName[] });
         if (loop) {
           const span = deckGrab(g, d.position(), loop, d.duration, 1);
-          if (span) out.push(shelfItem(`${id}:loop`, id, `Deck ${id}`, `its loop · ${Math.round(((span.end - span.start) * g.bpm) / 60)} beats`, vid, span, g.bpm, stems));
+          if (span) out.push(shelfItem(`${id}:loop`, id, title, `its loop · ${Math.round(((span.end - span.start) * g.bpm) / 60)} beats`, vid, span, g.bpm, stems));
         } else
           for (const bars of [1, 4]) {
             const span = deckGrab(g, d.position(), null, d.duration, bars);
-            if (span) out.push(shelfItem(`${id}:bars:${bars}`, id, `Deck ${id}`, `${bars} bar${bars > 1 ? "s" : ""} from here`, vid, span, g.bpm, stems));
+            if (span) out.push(shelfItem(`${id}:bars:${bars}`, id, title, `${bars} bar${bars > 1 ? "s" : ""} from here`, vid, span, g.bpm, stems));
           }
         const rs = regions[vid] ?? [];
         rs.forEach((r, slot) => {

@@ -784,7 +784,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
                 studio.batch(() => selBlocks.forEach((b) => studio.toSlot(b.id)));
               }}
             >
-              ⇥
+              → Session
             </button>
             <button
               title="CONSOLIDATE TIME TO NEW SCENE: the selected span becomes a scene row (each track's clip there)"
@@ -795,32 +795,32 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
                 studio.rangeToScene(a, z);
               }}
             >
-              ⇥▦
+              → Scene
             </button>
             <button title="Duplicate after itself (Ctrl/⌘ D)" onClick={duplicateSel}>
-              ⧉
+              Duplicate
             </button>
             {(single?.kind === "pads" || (single?.kind === "audio" && single.srcBpm)) && (
               <button title={single.kind === "pads" ? "Edit its hits (or double-click the clip)" : "Warp: pin its beats (or double-click the clip)"} className={editing === single.id ? "on" : ""} onClick={() => setEditing(editing === single.id ? null : single.id)}>
-                ✎
+                {single.kind === "pads" ? "Edit hits" : "Warp"}
               </button>
             )}
             {single && (
               <>
                 <button title="One more repeat" onClick={() => (locked ? undefined : studio.resizeBlock(single.id, single.lengthTicks + (single.loopTicks ?? single.lengthTicks)))}>
-                  +
+                  + repeat
                 </button>
                 <button
                   title="One repeat fewer"
                   disabled={single.lengthTicks <= (single.loopTicks ?? single.lengthTicks)}
                   onClick={() => (locked ? undefined : studio.resizeBlock(single.id, single.lengthTicks - (single.loopTicks ?? single.lengthTicks)))}
                 >
-                  −
+                  − repeat
                 </button>
               </>
             )}
             <button className="danger" title="Delete (⌫)" onClick={deleteSel}>
-              ✕
+              Delete
             </button>
             {selBlocks.length > 1 && <span className="song-count">{selBlocks.length}</span>}
           </div>

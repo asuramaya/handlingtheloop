@@ -22,8 +22,9 @@ import { type LaunchSettings, normalizeLaunch, normalizePlay, type PlaySetpoint 
 import { type Groove, normalizeGroove } from "./groove";
 import { type Envelope, envelopeAt, normalizeEnvelope } from "./automation";
 import { normalizeWarp, type WarpMarkers } from "./warp";
+import { normalizeTempoAuto, type TempoAuto, unrolledMap } from "./tempo";
 import type { SourceRef } from "./source";
-import { MAX_BPM, MIN_BPM, type SongClockState } from "../clock/songClock";
+import { MAX_BPM, MIN_BPM, PPQ, type SongClockState } from "../clock/songClock";
 
 export interface Stamp {
   readonly t: number; // server ms (ClockSync), so stamps from different devices are comparable
@@ -288,6 +289,13 @@ export function loopOf(doc: ArrangementDoc): { on: boolean; start: number; end: 
   return { on: t?.loopOn?.value === true, start: st, end: en };
 }
 
+/** The song's TEMPO POINTS (tempo.ts) and whether they are overridden. */
+export function tempoAutoOf(doc: ArrangementDoc): { points: TempoAuto | undefined; off: boolean } {
+  const t = doc.entities.song?.[TRANSPORT_ID];
+  const num = typeof t?.num?.value === "number" && (t.num.value as number) >= 1 && (t.num.value as number) <= 16 ? Math.round(t.num.value as number) : 4;
+  return { points: normalizeTempoAuto(t?.tempoAuto?.value, num * PPQ), off: t?.tempoAutoOff?.value === true };
+}
+
 /** The song clock the document describes (stopped at bar 1, 120 BPM, when nobody has set one). */
 export function transportOf(doc: ArrangementDoc): SongClockState {
   const t = doc.entities.song?.[TRANSPORT_ID];
@@ -297,12 +305,20 @@ export function transportOf(doc: ArrangementDoc): SongClockState {
   const nb = v("nextBar");
   const nbpm = v("nextBpm");
   const next = typeof nb === "number" && nb > 0 && typeof nbpm === "number" ? Math.min(MAX_BPM, Math.max(MIN_BPM, nbpm)) : null;
+  const anchor = { serverMs: typeof v("anchorServerMs") === "number" ? (v("anchorServerMs") as number) : 0, tick: typeof v("anchorTick") === "number" ? (v("anchorTick") as number) : 0 };
+  const auto = tempoAutoOf(doc);
   return {
     timeSig: { num, den: 4 },
-    // The tempo now, and — if a scene's tempo is waiting for its line — the one from that bar on.
-    tempoMap: next !== null ? [{ bar: 0, bpm }, { bar: nb as number, bpm: next }] : [{ bar: 0, bpm }],
+    // The ARRANGEMENT's tempo points, unrolled through the loop brace (tempo.ts) — unless overridden:
+    // then the tempo now, and — if a scene's tempo is waiting for its line — the one from that bar on.
+    tempoMap:
+      auto.points && !auto.off
+        ? unrolledMap(auto.points, num * PPQ, loopOf(doc), anchor.tick)
+        : next !== null
+          ? [{ bar: 0, bpm }, { bar: nb as number, bpm: next }]
+          : [{ bar: 0, bpm }],
     playing: v("playing") === true,
-    anchor: { serverMs: typeof v("anchorServerMs") === "number" ? (v("anchorServerMs") as number) : 0, tick: typeof v("anchorTick") === "number" ? (v("anchorTick") as number) : 0 },
+    anchor,
   };
 }
 

@@ -9,7 +9,8 @@
 //
 // Pure apart from the injected context factory, so the scheduling is testable without audio.
 
-import { PPQ, ticksPerBar, type SongClockState } from "../clock/songClock";
+import { bpmAt, msAtTick, ticksPerBar, type SongClockState } from "../clock/songClock";
+import { splitHit, tempoCuts } from "./tempo";
 import { type Block, blockEvents } from "./block";
 import type { SourceRef } from "./source";
 import { edgeFades, FADE_SEC, padClipHits, voicePlan } from "./studio";
@@ -37,11 +38,13 @@ export interface RenderInput {
   auto?: ReadonlyMap<string, readonly [number, number][]>;
   /** PAN automation per track: [seconds, pan] breakpoints. */
   autoPan?: ReadonlyMap<string, readonly [number, number][]>;
+  /** The song's time axis: its tempo map (a song whose tempo changes renders them). */
   clock: Pick<SongClockState, "timeSig" | "tempoMap">;
-  bpm: number;
+  /** Unused (the tempo comes from `clock`); kept so older callers still type-check. */
+  bpm?: number;
   voiceOf: (source: SourceRef) => AudioBuffer | null;
   /** Audio clips' warps at this tempo (studio.ts voice does the same substitution live). */
-  warpedOf?: (source: SourceRef, srcBpm: number, markers?: WarpMarkers) => AudioBuffer | null;
+  warpedOf?: (source: SourceRef, srcBpm: number, bpm: number, markers?: WarpMarkers) => AudioBuffer | null;
   sampleRate?: number;
   /** Extra seconds after the last block (a tail for reverb / release). */
   tailSec?: number;
@@ -58,7 +61,7 @@ export function songEndTick(blocks: readonly Block[], clock: Pick<SongClockState
 }
 
 export async function renderSong(input: RenderInput): Promise<RenderResult> {
-  const { blocks, bpm } = input;
+  const { blocks, clock } = input;
   const missing: SourceRef[] = [];
   const seen = new Set<string>();
   const need = [...blocks.map((b) => b.source), ...(input.patterns ?? []).flatMap((p) => Object.values(p.kit).map((k) => k.source))];
@@ -71,15 +74,18 @@ export async function renderSong(input: RenderInput): Promise<RenderResult> {
 
   const sr = input.sampleRate ?? 48000;
   const endTick = songEndTick(blocks, input.clock, input.patterns);
-  const secPerTick = 60 / bpm / PPQ;
-  const seconds = endTick * secPerTick + (input.tailSec ?? 0);
+  // Song time through the TEMPO MAP (tempo.ts): a song whose tempo changes renders its changes.
+  const secAt = (tick: number) => msAtTick(clock, tick) / 1000;
+  const seconds = secAt(endTick) + (input.tailSec ?? 0);
   const ctx = input.makeContext(2, Math.max(1, Math.ceil(seconds * sr)), sr);
   // The timeline as it SOUNDS: where clips overlap, the one placed last wins (playable.ts) — exactly
   // what live playback plays. (The launcher is a performance; the file is the arrangement.)
   const pl = playable({ regions: blocks, patterns: input.patterns ?? [], session: [], lanes: [] }, 0, endTick, { arrangementOnly: true });
   const byId = new Map(pl.regions.map((b) => [b.id, b]));
+  // An audio hit across a tempo change is cut there, as live playback cuts it (studio.ts hits).
+  const cuts = tempoCuts(clock.tempoMap, ticksPerBar(clock.timeSig as SongClockState["timeSig"]), 0, endTick);
   const hits = [
-    ...blockEvents(pl.regions, 0, endTick).map((e) => ({ tick: e.tick, maxTicks: e.maxTicks, into: e.into, block: byId.get(e.blockId)! })),
+    ...blockEvents(pl.regions, 0, endTick).flatMap((e) => splitHit({ tick: e.tick, maxTicks: e.maxTicks, into: e.into, block: byId.get(e.blockId)! }, cuts)),
     ...padClipHits(pl.pads, 0, endTick),
   ];
   // One strip per track, as live playback has: level, then pan, into the mix.
@@ -115,22 +121,22 @@ export async function renderSong(input: RenderInput): Promise<RenderResult> {
     if (input.mix && (input.mix.get(block.lane)?.gain ?? 1) === 0) continue; // muted / not soloed
     let buf = input.voiceOf(block.source)!;
     if (block.srcBpm && !block.id.includes("~")) {
-      const w = input.warpedOf?.(block.source, block.srcBpm, block.warp);
+      const w = input.warpedOf?.(block.source, block.srcBpm, bpmAt(clock, e.tick), block.warp);
       if (w) {
         buf = w;
         block = { ...block, srcBpm: undefined, warp: undefined };
       }
     }
     const into = e.into ?? 0; // a left-trimmed block's first hit starts into its content
-    const plan = voicePlan(block, into + e.maxTicks, into, bpm, buf.duration);
+    const plan = voicePlan(block, into + e.maxTicks, into, bpmAt(clock, e.tick), buf.duration);
     if (!plan) continue;
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.playbackRate.value = plan.rate;
-    for (const [s, r] of plan.steps ?? []) src.playbackRate.setValueAtTime?.(r, e.tick * secPerTick + s);
+    for (const [s, r] of plan.steps ?? []) src.playbackRate.setValueAtTime?.(r, secAt(e.tick) + s);
     const g = ctx.createGain();
     const level = block.gain ?? 1;
-    const t0 = e.tick * secPerTick;
+    const t0 = secAt(e.tick);
     const len = plan.lenSec;
     const F = Math.min(FADE_SEC, len / 2);
     // The same edge fades live playback makes (studio.ts edgeFades): the file is what you hear.

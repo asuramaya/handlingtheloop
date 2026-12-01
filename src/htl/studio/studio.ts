@@ -62,6 +62,8 @@ import {
   regionBlocks,
   remove,
   transportOf,
+  tempoAutoOf,
+  type Stamp,
   unpackOps,
 } from "./arrangement";
 import { type Block, blockEvents, blockHitAt, blockPhase } from "./block";
@@ -69,11 +71,12 @@ import { OPEN_END, playable, type Playable } from "./playable";
 import { type Groove, grooveTick, hash32, NO_GROOVE, normalizeGroove } from "./groove";
 import { AUTO, type AutoParam, envelopeAt, setPoint } from "./automation";
 import { normalizeWarp, quantizeOnsets, tickAtSec, warpKey, warpPieces, type WarpMarkers } from "./warp";
+import { arrangementMap, setTempoPoint, splitHit, type TempoAuto, tempoCuts } from "./tempo";
 import { type LoopBrace, looping, passes, posOf } from "./loop";
 import { chain, launchTick, type LaunchSettings, normalizeLaunch, type PlaySetpoint, type PlayState, type Segment, segments } from "./session";
 import type { SourceRef } from "./source";
 import { quantizeTick, TC_DEFAULT } from "../clock/timingCorrect";
-import { serverMsAtTick, ticksPerBar } from "../clock/songClock";
+import { serverMsAtTick, type SongClockState, ticksPerBar } from "../clock/songClock";
 
 export interface StudioDeps {
   /** Room server time (ClockSync) — or performance.now() solo. The transport's time base. */
@@ -364,8 +367,62 @@ export class Studio {
   }
   setTempo(bpm: number): void {
     const now = this.d.nowServerMs();
-    // Re-anchored at now, so the playhead does not jump: only the rate from here on changes.
-    this.edit(this.anchorOps(this.stamp(), { playing: this.clock.playing, atMs: now, tick: this.posAt(now), bpm }));
+    const stamp = this.stamp();
+    // Re-anchored at now, so the playhead does not jump: only the rate from here on changes. A hand on
+    // the tempo OVERRIDES the arrangement's tempo points, for the room (Live's Re-Enable lights up).
+    this.edit([...this.anchorOps(stamp, { playing: this.clock.playing, atMs: now, tick: this.posAt(now), bpm }), ...(this.tempoAutomated ? [this.tempoOffOp(stamp, true)] : [])]);
+  }
+
+  // ── ARRANGEMENT TEMPO (tempo.ts): tempo points on bar lines, overridable like any automation ─────
+
+  /** The EXPORT's time axis: the arrangement's tempo points (unless overridden: then the tempo now),
+   *  never unrolled through the loop brace — the file is the arrangement, start to end. */
+  get exportClock(): Pick<SongClockState, "timeSig" | "tempoMap"> {
+    const c = this.clock;
+    const pts = this.tempoAutomated ? this.tempoPoints : null;
+    return { timeSig: c.timeSig, tempoMap: pts ? arrangementMap(pts, ticksPerBar(c.timeSig)) : [{ bar: 0, bpm: this.bpm }] };
+  }
+
+  /** The song's tempo points ([] = none: one tempo). */
+  get tempoPoints(): TempoAuto {
+    return tempoAutoOf(this.docState).points ?? [];
+  }
+  /** Whether the transport is following the tempo points now (they exist and nobody overrode them). */
+  get tempoAutomated(): boolean {
+    const a = tempoAutoOf(this.docState);
+    return !!a.points && !a.off;
+  }
+  /** Tempo points exist but a hand or a scene overrode them (Re-Enable lights up). */
+  get tempoOverridden(): boolean {
+    const a = tempoAutoOf(this.docState);
+    return !!a.points && a.off;
+  }
+
+  private tempoOffOp(stamp: Stamp, off: boolean): Op {
+    return { kind: "song", id: TRANSPORT_ID, field: "tempoAutoOff", value: off, stamp };
+  }
+
+  /**
+   * Set (or with null, remove) the tempo point on the bar at `tick`. The transport follows the points
+   * again, and is re-anchored where the music IS in the same op — editing the tempo curve while it
+   * plays never makes the playhead jump.
+   */
+  setTempoPoint(tick: number, bpm: number | null, gesture?: string): void {
+    this.writeTempo(setTempoPoint(this.tempoPoints, tick, bpm, ticksPerBar(this.clock.timeSig)), gesture);
+  }
+
+  /** Move the point on bar `from` to the bar at `tick`, at `bpm` — one edit. */
+  moveTempoPoint(from: number, tick: number, bpm: number, gesture?: string): void {
+    const tpb = ticksPerBar(this.clock.timeSig);
+    this.writeTempo(setTempoPoint(setTempoPoint(this.tempoPoints, from, null, tpb), tick, bpm, tpb), gesture);
+  }
+
+  private writeTempo(points: TempoAuto | undefined, gesture?: string): void {
+    const stamp = this.stamp();
+    const now = this.d.nowServerMs();
+    const ops: Op[] = [{ kind: "song", id: TRANSPORT_ID, field: "tempoAuto", value: points ?? null, stamp }, this.tempoOffOp(stamp, false)];
+    if (this.clock.playing) ops.push(...this.anchorOps(stamp, { playing: true, atMs: now, tick: this.posAt(now) }));
+    this.edit(ops, true, gesture);
   }
 
   /**
@@ -433,9 +490,12 @@ export class Studio {
   /** RE-ENABLE AUTOMATION (Ableton): the track follows its envelope again. */
   reEnableAutomation(id?: string): void {
     const stamp = this.stamp();
-    const ops = this.lanes
+    // The global Re-Enable brings the TEMPO points back too — re-anchored, so nothing jumps.
+    const tempo: Op[] = !id && this.tempoOverridden ? [this.tempoOffOp(stamp, false), ...(this.clock.playing ? this.anchorOps(stamp, { playing: true, atMs: this.d.nowServerMs(), tick: this.posAt(this.d.nowServerMs()) }) : [])] : [];
+    const ops: Op[] = this.lanes
       .filter((l) => id ? l.id === id : true)
       .flatMap((l) => [...(l.autoOff ? [{ kind: "lane" as const, id: l.id, field: "autoOff", value: false, stamp }] : []), ...(l.autoPanOff ? [{ kind: "lane" as const, id: l.id, field: "autoPanOff", value: false, stamp }] : [])]);
+    ops.push(...tempo);
     if (ops.length) this.edit(ops);
   }
 
@@ -1005,8 +1065,15 @@ export class Studio {
       const T = (lineT ?? c.anchor.tick + this.perfOffset) - this.perfOffset;
       const bar = Math.ceil(T / ticksPerBar(c.timeSig) - 1e-9);
       const stamp = ops[0]?.stamp ?? this.stamp();
-      if (bar <= Math.floor(tickAt(c, this.d.nowServerMs()) / ticksPerBar(c.timeSig))) ops.push(...this.anchorOps(stamp, { playing: c.playing, atMs: this.d.nowServerMs(), tick: this.positionTick, bpm }));
-      else ops.push({ kind: "song", id: TRANSPORT_ID, field: "nextBar", value: bar, stamp }, { kind: "song", id: TRANSPORT_ID, field: "nextBpm", value: bpm, stamp });
+      const now = this.d.nowServerMs();
+      if (bar <= Math.floor(tickAt(c, now) / ticksPerBar(c.timeSig))) ops.push(...this.anchorOps(stamp, { playing: c.playing, atMs: now, tick: this.positionTick, bpm }));
+      else {
+        // Following the tempo points? Hold the tempo NOW until the scene's bar (re-anchored, so nothing
+        // moves) — the scene's tempo overrides the points.
+        if (this.tempoAutomated) ops.push(...this.anchorOps(stamp, { playing: c.playing, atMs: now, tick: this.positionTick }).filter((o) => o.field !== "nextBar" && o.field !== "nextBpm"));
+        ops.push({ kind: "song", id: TRANSPORT_ID, field: "nextBar", value: bar, stamp }, { kind: "song", id: TRANSPORT_ID, field: "nextBpm", value: bpm, stamp });
+      }
+      if (this.tempoAutomated) ops.push(this.tempoOffOp(stamp, true));
     }
     this.edit(ops);
   }
@@ -1214,10 +1281,11 @@ export class Studio {
 
   private replay(ops: readonly Omit<Op, "stamp">[]): void {
     const stamp = this.stamp();
-    this.edit(
-      ops.map((o) => ({ ...o, stamp })),
-      false,
-    );
+    const now = this.d.nowServerMs();
+    // Undoing a tempo edit while playing re-anchors where the music IS, as the edit itself did.
+    // (Only the anchor: the hand's tempo underneath is not the undo's to change.)
+    const anchor = this.clock.playing && ops.some((o) => o.kind === "song" && o.field === "tempoAuto") ? this.anchorOps(stamp, { playing: true, atMs: now, tick: this.posAt(now) }).filter((o) => o.field !== "bpm") : [];
+    this.edit([...ops.map((o) => ({ ...o, stamp })), ...anchor], false);
   }
 
   // ── the room ───────────────────────────────────────────────────────────────────────────────────
@@ -1378,7 +1446,7 @@ export class Studio {
     const undo: Omit<Op, "stamp">[] = [];
     const seen = new Set<string>();
     for (const o of ops) {
-      if (o.kind === "song" || o.field === "play") continue; // the transport and the launcher are performance, not edits
+      if ((o.kind === "song" && !UNDOABLE_SONG.has(o.field)) || o.field === "play") continue; // the transport and the launcher are performance, not edits
       const ent = this.docState.entities[o.kind]?.[o.id];
       if (!ent) {
         const k = `${o.kind}/${o.id}/deleted`;
@@ -1394,7 +1462,7 @@ export class Studio {
     if (undo.length === 0) return;
     // Redo writes the ops again — and lifts the tombstone undo put on anything they CREATED.
     const created = undo.filter((u) => u.field === "deleted" && u.value === true && !ops.some((o) => o.kind === u.kind && o.id === u.id && o.field === "deleted"));
-    const redo = [...ops.filter((o) => o.kind !== "song" && o.field !== "play").map(({ kind, id, field, value }) => ({ kind, id, field, value })), ...created.map((u) => ({ ...u, value: false }))];
+    const redo = [...ops.filter((o) => (o.kind !== "song" || UNDOABLE_SONG.has(o.field)) && o.field !== "play").map(({ kind, id, field, value }) => ({ kind, id, field, value })), ...created.map((u) => ({ ...u, value: false }))];
     const last = this.undoStack[this.undoStack.length - 1];
     const now = this.d.stampMs();
     if (gesture && !this.batching && last?.key === gesture && now - (last.at ?? 0) < GESTURE_JOIN_MS) {
@@ -1425,7 +1493,20 @@ export class Studio {
     const to = tickAt(c, now + this.lookahead + (this.d.wakeMs ?? WAKE_MS) * 2);
     const pl = this.playableIn(from, to);
     const blocks = new Map(pl.regions.map((b) => [b.id, b]));
-    const region = blockEvents(pl.regions, from, to).map((e) => ({ id: this.hitId(e.blockId, e.tick), tick: e.tick, block: blocks.get(e.blockId)!, maxTicks: e.maxTicks, into: e.into }));
+    // A TEMPO CHANGE re-plans every audio voice sounding across it (its rate, its warp): each hit is cut
+    // there, and the piece after the cut is its own voice — also for a hit that began before the window.
+    const cuts = tempoCuts(c.tempoMap, ticksPerBar(c.timeSig), from - 1e9, to + 1e9);
+    const raw = blockEvents(pl.regions, from, to).map((e) => ({ tick: e.tick, block: blocks.get(e.blockId)!, maxTicks: e.maxTicks, into: e.into }));
+    for (const cut of cuts.filter((t) => t >= from && t < to))
+      for (const b of pl.regions) {
+        const h = blockHitAt(b, cut);
+        if (h && h.tick < cut) raw.push({ tick: h.tick, block: b, maxTicks: h.maxTicks, into: h.into });
+      }
+    const region = raw
+      .flatMap((h) => splitHit(h, cuts))
+      .filter((h) => h.tick >= from && h.tick < to)
+      .map((h) => ({ ...h, id: this.hitId(h.block.id, h.tick) }))
+      .filter((h, i, all) => all.findIndex((x) => x.id === h.id) === i); // a hit found both ways, once
     const pads = padClipHits(pl.pads, from, to).map((h) => ({ ...h, id: this.hitId(h.block.id, h.tick) }));
     return [...region, ...pads];
   }
@@ -1539,9 +1620,12 @@ export class Studio {
     // From the earliest moment that can still SOUND on time — not the audible "now", already past.
     now = Math.max(now, this.earliest());
     const nowTick = tickAt(c, now);
+    const cuts = tempoCuts(c.tempoMap, ticksPerBar(c.timeSig), -1e9, 1e12);
     for (const b of this.playableIn(nowTick, nowTick + 1).regions) {
-      const h = blockHitAt(b, nowTick);
-      if (!h) continue;
+      const whole = blockHitAt(b, nowTick);
+      if (!whole) continue;
+      // The piece of it sounding now (a hit is cut at each tempo change — hits() does the same).
+      const h = splitHit(whole, cuts).find((p) => nowTick >= p.tick && nowTick < p.tick + p.maxTicks) ?? whole;
       const id = this.hitId(b.id, h.tick);
       if (this.voices.has(id)) continue;
       this.voice({ id, tick: h.tick, block: b, maxTicks: h.maxTicks, into: h.into }, this.d.toCtxTime(now), now, nowTick - h.tick);
@@ -1606,6 +1690,9 @@ export function edgeFades(offsetSec: number, durSec: number, bufDuration: number
 export function naturalTicks(source: SourceRef, srcBpm: number): number {
   return Math.round(((source.end - source.start) * srcBpm * PPQ) / 60);
 }
+
+/** The song (transport) fields that are EDITS, not performance: undo takes them back. */
+const UNDOABLE_SONG = new Set(["tempoAuto"]);
 
 /** What a voice depends on. NOT the length: a clip that only gets shorter keeps its voice, cut at its new end. */
 const blockSig = (b: Block) => b.sig ?? JSON.stringify([b.startTick, b.loopTicks, b.offsetTicks, b.source, b.gain, b.srcBpm, warpKey(b.warp)]);

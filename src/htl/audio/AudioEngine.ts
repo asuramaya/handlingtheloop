@@ -26,7 +26,7 @@ import { audibleCtxTime } from "../clock/scheduler";
 import type { StemName } from "../stems";
 import type { TakeOp } from "../studio/takeWire";
 import { clockMoved } from "../clock/deckClock";
-import { bpmAt, type SongClockState, tickAt } from "../clock/songClock";
+import { bpmAt, msAtTick, type SongClockState, tickAt, ticksPerBar } from "../clock/songClock";
 import { MicInput, type MicRoute } from "./MicInput";
 import { Recorder, type RecordSource, type Take } from "./Recorder";
 import { SCRATCH_WORKLET_SRC } from "./scratchWorklet";
@@ -1306,33 +1306,38 @@ export class AudioEngine {
       const k = this.bakeKeys.get(JSON.stringify(src));
       return typeof k === "string" ? this.baker.voice(k) : null;
     };
-    // The file is what you hear — WARPED: wait for every audio clip's warp at this tempo first.
-    const bpm = this.studio.bpm;
+    // The ARRANGEMENT's time axis: its tempo points (or the one tempo in force), never the loop brace.
+    const clock = this.studio.exportClock;
+    const tpb = ticksPerBar(clock.timeSig);
+    const secAt = (tick: number) => msAtTick(clock, tick) / 1000;
+    // The file is what you hear — WARPED: wait for every audio clip's warp at every tempo it plays at.
     const warps = new Map<string, AudioBuffer | null>();
     for (const b of this.studio.blocks) {
       if (!b.srcBpm) continue;
-      const job = this.warpJob(b.source, b.srcBpm, bpm, b.warp);
-      if (job) warps.set(`${JSON.stringify(b.source)}|${b.srcBpm}|${warpKey(b.warp)}`, await this.warpFor(job.key, job.k, job.render).catch(() => null));
+      const tempos = new Set(clock.tempoMap.filter((p, i) => p.bar * tpb < b.startTick + b.lengthTicks && (i + 1 >= clock.tempoMap.length || clock.tempoMap[i + 1].bar * tpb > b.startTick)).map((p) => p.bpm));
+      for (const bpm of tempos) {
+        const job = this.warpJob(b.source, b.srcBpm, bpm, b.warp);
+        if (job) warps.set(`${JSON.stringify(b.source)}|${b.srcBpm}|${bpm}|${warpKey(b.warp)}`, await this.warpFor(job.key, job.k, job.render).catch(() => null));
+      }
     }
     const r = await renderSong({
       blocks: this.studio.blocks,
       patterns: this.studio.patterns,
-      clock: this.studio.clock,
-      bpm: this.studio.bpm,
+      clock,
       mix: laneLevels(this.studio.lanes),
       // Volume automation, as [seconds, level] breakpoints (the export renders them exactly).
       auto: new Map(
         this.studio.lanes
           .filter((l) => l.autoGain && !l.autoOff)
-          .map((l) => [l.id, l.autoGain!.map(([tick, v]) => [(tick * 60) / bpm / 960, v] as [number, number])]),
+          .map((l) => [l.id, l.autoGain!.map(([tick, v]) => [secAt(tick), v] as [number, number])]),
       ),
       autoPan: new Map(
         this.studio.lanes
           .filter((l) => l.autoPan && !l.autoPanOff)
-          .map((l) => [l.id, l.autoPan!.map(([tick, v]) => [(tick * 60) / bpm / 960, v] as [number, number])]),
+          .map((l) => [l.id, l.autoPan!.map(([tick, v]) => [secAt(tick), v] as [number, number])]),
       ),
       voiceOf,
-      warpedOf: (src, srcBpm, markers) => warps.get(`${JSON.stringify(src)}|${srcBpm}|${warpKey(markers)}`) ?? null,
+      warpedOf: (src, srcBpm, bpm, markers) => warps.get(`${JSON.stringify(src)}|${srcBpm}|${bpm}|${warpKey(markers)}`) ?? null,
       sampleRate: this.ctx.sampleRate,
       tailSec: 1,
       makeContext: (ch, len, sr) => new OfflineAudioContext(ch, len, sr),

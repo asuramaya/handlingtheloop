@@ -1037,3 +1037,53 @@
   pointer-events: none;
   opacity: 0.85;
 }
+
+/* THE TEMPO ROW (components/TempoRow.tsx): the arrangement's tempo points, a step per bar line. */
+.song-tempo {
+  position: relative;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 85%, transparent);
+  cursor: copy;
+}
+.song-tempo-head {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  background: var(--panel-2, var(--panel));
+  border-right: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--muted);
+  cursor: default;
+}
+.song-tempo-span {
+  position: absolute;
+  height: 2px;
+  background: #4fd1c5;
+  pointer-events: none;
+}
+.song-tempo-span.off,
+.song-tempo-pt.off {
+  opacity: 0.4;
+}
+.song-tempo-pt {
+  position: absolute;
+  top: 3px;
+  z-index: 2;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: #4fd1c5;
+  color: #062b28;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 16px;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}

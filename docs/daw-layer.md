@@ -950,6 +950,48 @@ clip, so they are an LWW setpoint: the room converges on one map, and copies car
 - `scripts/clocklab/warpeditaccept.mjs`, the real panel, 11 gestures: open, pin, snap-drag,
   Shift-drag, undo, the neighbour clamp, remove, clear, close.
 
+**Built (2026-12-01): ARRANGEMENT TEMPO** (`tempo.ts`, `TempoRow.tsx`; Live 12's song tempo automated
+on the master track). The song carries TEMPO POINTS, [tick, bpm] steps on bar lines, as ONE field of
+the transport. The clock's tempo map (`songClock.ts`, already piecewise) is built from them, so every
+board integrates the same curve and lands on the same beat with no message at a change.
+- The LOOP BRACE: song time runs straight on while the position wraps, and the tempo follows the
+  POSITION. The clock's map is the tempo curve UNROLLED through the passes, in song time; bars may
+  now be fractional, since a brace need not sit on bar lines. It is bounded at 2048 points, after
+  which the last tempo holds; a 1-bar brace with one change still runs about 1000 passes exactly.
+- OVERRIDE, Live's Re-Enable Automation: a hand on the tempo, or a scene's tempo, overrides the
+  points for the room (`tempoAutoOff`). The global Re-Enable (↺ on the tempo row) brings them back.
+  Writing a point, overriding and re-enabling all re-anchor in the same op, so the playhead never
+  jumps.
+- VOICES across a tempo change are cut there. The piece after the cut is its own voice, further into
+  its content, at the new rate and the new tempo's warp: hits() and the chase cut it the same way.
+  This also fixes scene tempo, where a voice crossing the scene's bar used to keep the old rate. The
+  cut costs a 4 ms edge fade at the change.
+- The EXPORT renders the tempo changes. It uses the arrangement's map, never unrolled (the file is
+  the arrangement from start to end), waits for each clip's warp at every tempo it plays at, and
+  places automation breakpoints through the map.
+- Tempo points are UNDOABLE, the one transport field that is: undo while playing re-anchors and
+  leaves the manual tempo underneath alone. The hand's tempo, the loop and the launcher stay
+  performance.
+- The tempo row sits under the ruler. Double-click adds a change on that bar; the first one also pins
+  today's tempo to bar 1, so nothing before it moves. Drag a point vertically for its tempo (3 px per
+  BPM, Shift for fine) and sideways to another bar; one drag is one undo. The wheel changes it by 1;
+  double-click removes it. The step line's height follows the tempo. The row owns its gestures, so it
+  never seeks. The toolbar's tempo reading updates per frame as the playhead crosses a change.
+
+*Verified.*
+- `tempo.test.ts` (11): normalisation, steps, unrolling round a brace (including one off the bar
+  lines), cuts and splits, a point written while playing (no jump, two boards agree, the map's
+  times), override and Re-Enable, a scene overriding, a voice re-planned at the change, the loop
+  following the position, the export's times, and undo while playing. Mutations of the re-anchor and
+  of the split are caught.
+- `scripts/clocklab/tempoaccept.mjs`, real engine: a 120 BPM click + 440 Hz tone across 6 bars, with
+  120 for bars 1–2 and 90 from bar 3. Every live click is within 6.7 ms of the grid through the
+  change; both tempos play at 440 Hz (warped per tempo); the export's clicks follow the map within
+  3.6 ms at 440 Hz.
+- `scripts/clocklab/tempoeditaccept.mjs`, the real panel, 9 checks: add (pinning bar 1), drag the
+  tempo, drag the bar, undo, hand override and ↺ (with no seek), wheel, remove.
+- Every other harness still passes.
+
 **Built (2026-12-01): GROOVE** (`groove.ts`; Live 12 §14.1.1 Groove Pool, plus the MPC's swing
 measure). A pure time-map applied at playback to pad clips; the recorded notes are never rewritten.
 - QUANTIZE pulls each hit toward its base line.
@@ -989,7 +1031,7 @@ It is a clip field, so it crosses the room. The controls are in the hit grid's b
 - Voices and warps use the tempo in force at their own tick.
 - A re-anchor settles the tempo in force and drops a pending change.
 - Voice signatures use the tempo in force now, so a press restarts nothing.
-- Known limit: the export renders one tempo.
+- (The export now renders tempo changes; see ARRANGEMENT TEMPO below.)
 
 **Built (2026-12-01): SESSION RECORD and PAN automation.**
 - Session record (Live 12 ch. 17). An armed track's empty slots offer ●. The take starts on the next

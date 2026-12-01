@@ -8,6 +8,7 @@ import { PPQ } from "@htl/clock/songClock";
 import { type LaneMix, MAX_LANE_GAIN } from "@htl/studio/arrangement";
 import { HitGrid } from "./HitGrid";
 import { WarpEditor } from "./WarpEditor";
+import { TempoRow } from "./TempoRow";
 import { warpPieces } from "@htl/studio/warp";
 import type { SourceRef } from "@htl/studio/source";
 import { AutomationLane } from "./AutomationLane";
@@ -219,12 +220,16 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     };
   }, [engine]);
 
+  const bpmEl = useRef<HTMLSpanElement>(null);
   // The playhead: read each frame, written to the DOM directly (no React render per frame).
   useEffect(() => {
     let raf = 0;
     const draw = () => {
       const bar = ticksPerBar(studio.clock.timeSig);
       if (head.current) head.current.style.transform = `translateX(${NAME_W + (Math.max(0, studio.positionTick) / bar) * ppbRef.current}px)`;
+      // The tempo NOW — it changes with no edit as the playhead crosses a tempo point or a scene's bar.
+      const bpmNow = String(Math.round(studio.bpm));
+      if (bpmEl.current && bpmEl.current.textContent !== bpmNow) bpmEl.current.textContent = bpmNow;
       const from = studio.recordingFrom;
       if (recClip.current && from !== null) {
         const start = Math.floor(from / bar) * bar;
@@ -739,7 +744,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
           <button onClick={() => (locked ? undefined : studio.setTempo(Math.round(studio.bpm) - 1))} aria-label="Slower">
             −
           </button>
-          <span>{Math.round(studio.bpm)}</span>
+          <span ref={bpmEl} title={studio.tempoAutomated ? "The tempo now — following the arrangement's tempo points" : undefined}>{Math.round(studio.bpm)}</span>
           <button onClick={() => (locked ? undefined : studio.setTempo(Math.round(studio.bpm) + 1))} aria-label="Faster">
             +
           </button>
@@ -934,6 +939,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
                 ) : null,
               )}
             </div>
+            <TempoRow studio={studio} locked={locked} nameW={NAME_W} width={NAME_W + songBars * ppb} x={x} tickAtX={tickAtX} bar={bar} />
             {lanes.map((l) => (
               <div
                 key={l.id}

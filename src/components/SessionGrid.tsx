@@ -179,9 +179,23 @@ export function SessionGrid({
                   </div>
                 );
               })}
-              <button className="sess-scene" title={`Launch scene ${row + 1}`} onClick={() => !locked && (studio.launchScene(row), onLaunched?.())}>
-                ▶ {row + 1}
-              </button>
+              <div className="sess-scenecell">
+                <button className="sess-scene" title={`Launch scene ${row + 1}${studio.session.tempos[row] ? ` — the song goes to ${studio.session.tempos[row]} BPM on its bar` : ""}`} onClick={() => !locked && (studio.launchScene(row), onLaunched?.())}>
+                  ▶ {row + 1}
+                </button>
+                <input
+                  className="sess-tempo"
+                  type="number"
+                  min={20}
+                  max={400}
+                  step={0.1}
+                  placeholder="bpm"
+                  title="Scene TEMPO: launching this scene brings the song to it (empty = keep the tempo)"
+                  value={studio.session.tempos[row] ?? ""}
+                  disabled={locked}
+                  onChange={(e) => !locked && studio.setSceneTempo(row, e.target.value === "" ? null : Number(e.target.value))}
+                />
+              </div>
             </Row>
           ))}
           {lanes.map((l) => (

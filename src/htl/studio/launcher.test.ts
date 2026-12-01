@@ -371,3 +371,39 @@ describe("scenes from the timeline, and from what is playing", () => {
   });
 });
 
+describe("★ scene TEMPO (Ableton): the song goes to it on the scene's bar — every board on the same downbeat", () => {
+  it("launching a scene with a tempo changes the tempo at its launch line, not at the press; nothing restarts", () => {
+    const r = rig(2, 40);
+    const [A, B] = r.boards;
+    const { b } = setup(A);
+    A.setSceneTempo(1, 100);
+    r.at(r.now + 100);
+    A.launch(b); // track 1 plays b (slot 1)
+    const t0 = r.now + PLAY_LEAD_MS; // bar 1
+    r.at(t0 + 700);
+    const before = r.voices[0].filter((v) => v.stopped !== null).length;
+    A.launchScene(1); // pressed in bar 1 → bar 2, at 100 BPM from there
+    r.at(r.now + 100);
+    expect(A.bpm).toBe(120); // not yet
+    expect(r.voices[0].filter((v) => v.stopped !== null && v.stopped <= r.now).length).toBe(before); // nothing restarted at the press
+    r.at(t0 + 2100);
+    expect([A.bpm, B.bpm]).toEqual([100, 100]); // both, from bar 2's downbeat
+    r.at(t0 + 2000 + 2400 + 100); // a 100-BPM bar is 2.4 s
+    // The clip's next pass starts exactly one 100-BPM bar after bar 2.
+    const bStarts = r.heard(0, t0).filter((v) => v[1] === 20).map((v) => v[0]);
+    expect(bStarts).toContain(2000);
+    expect(bStarts).toContain(4400);
+    expect(r.heard(1, t0).filter((v) => v[1] === 20).map((v) => v[0])).toEqual(bStarts.filter((t) => (t as number) <= 4400));
+  });
+
+  it("a scene without a tempo keeps the song's; clearing a scene's tempo works", () => {
+    const [s] = rig().boards;
+    setup(s);
+    s.setSceneTempo(0, 90);
+    s.setSceneTempo(0, null);
+    expect(s.session.tempos[0]).toBeUndefined();
+    s.launchScene(0);
+    expect(s.bpm).toBe(120);
+  });
+});
+

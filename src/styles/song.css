@@ -913,3 +913,23 @@
   border-color: #ff9d2e;
   color: #ff9d2e;
 }
+
+/* A scene's launch button and its TEMPO. */
+.sess-scenecell {
+  display: flex;
+  gap: 2px;
+}
+.sess-scenecell .sess-scene {
+  flex: 1;
+  min-width: 0;
+}
+.sess-tempo {
+  width: 40px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 4px;
+  font-size: 10px;
+  padding: 0 2px;
+}

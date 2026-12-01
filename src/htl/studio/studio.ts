@@ -45,6 +45,8 @@ import {
   laneLevels,
   putLanePlay,
   putSession,
+  putSceneTempo,
+  TRANSPORT_ID,
   putLoop,
   loopOf,
   perfOffsetOf,
@@ -250,8 +252,10 @@ export class Studio {
   get clock() {
     return transportOf(this.docState);
   }
+  /** The tempo NOW (a scene's tempo takes over at its line). */
   get bpm(): number {
-    return bpmAt(this.clock, 0);
+    const c = this.clock;
+    return bpmAt(c, Math.max(0, tickAt(c, this.d.nowServerMs())));
   }
   get lanes() {
     return this.view("lanes", () => lanes(this.docState));
@@ -865,10 +869,30 @@ export class Studio {
     this.edit(this.launchOps(this.lanes.map((l) => ({ lane: l.id, clip: null })), this.session.quantTicks));
   }
 
-  /** Launch SCENE `row`: every track plays its clip in that row; a track with an empty slot stops. */
+  /**
+   * Launch SCENE `row`: every track plays its clip in that row; a track with an empty slot stops. A
+   * scene with a TEMPO (Ableton) brings the song to it — from the bar its launch lands on, in the same
+   * op, so every board changes tempo on the same downbeat.
+   */
   launchScene(row: number): void {
     const byLane = new Map(this.sessionClips.filter((c) => c.slot === row).map((c) => [c.lane, c.id]));
-    this.edit(this.launchOps(this.lanes.map((l) => ({ lane: l.id, clip: byLane.get(l.id) ?? null })), this.session.quantTicks));
+    const ops = this.launchOps(this.lanes.map((l) => ({ lane: l.id, clip: byLane.get(l.id) ?? null })), this.session.quantTicks);
+    const bpm = this.session.tempos[row];
+    if (bpm) {
+      const c = this.clock;
+      const lineT = (ops.find((o) => o.field === "play")?.value as { at?: number } | undefined)?.at;
+      const T = (lineT ?? c.anchor.tick + this.perfOffset) - this.perfOffset;
+      const bar = Math.ceil(T / ticksPerBar(c.timeSig) - 1e-9);
+      const stamp = ops[0]?.stamp ?? this.stamp();
+      if (bar <= Math.floor(tickAt(c, this.d.nowServerMs()) / ticksPerBar(c.timeSig))) ops.push(...this.anchorOps(stamp, { playing: c.playing, atMs: this.d.nowServerMs(), tick: this.positionTick, bpm }));
+      else ops.push({ kind: "song", id: TRANSPORT_ID, field: "nextBar", value: bar, stamp }, { kind: "song", id: TRANSPORT_ID, field: "nextBpm", value: bpm, stamp });
+    }
+    this.edit(ops);
+  }
+
+  /** A scene's TEMPO (null clears it). */
+  setSceneTempo(row: number, bpm: number | null): void {
+    this.edit(putSceneTempo(this.stamp(), row, bpm && bpm >= 20 && bpm <= 400 ? Math.round(bpm * 10) / 10 : null));
   }
 
   /** BACK TO ARRANGEMENT: `lane` (or every overridden track) plays its timeline again, at once. */
@@ -1169,7 +1193,10 @@ export class Studio {
   /** A transport anchor: arrangement position `tick` at `atMs`, performance time kept CONTINUOUS. */
   private anchorOps(stamp: { t: number; author: string }, v: { playing: boolean; atMs: number; tick: number; bpm?: number }): Op[] {
     const c = this.clock;
-    return putTransport(stamp, { playing: v.playing, anchorServerMs: v.atMs, anchorTick: v.tick, bpm: v.bpm ?? this.bpm, num: c.timeSig.num, perfTick: this.perfAt(v.atMs) });
+    // The tempo in force at the anchor (a scene's tempo that has already arrived is settled into it;
+    // one still to come is dropped — the re-anchor moved the bar it was waiting for).
+    const bpm = v.bpm ?? bpmAt(c, Math.max(0, tickAt(c, v.atMs)));
+    return putTransport(stamp, { playing: v.playing, anchorServerMs: v.atMs, anchorTick: v.tick, bpm, num: c.timeSig.num, perfTick: this.perfAt(v.atMs), nextBar: -1, nextBpm: bpm });
   }
 
   private lastStampValue() {
@@ -1290,14 +1317,14 @@ export class Studio {
     // An AUDIO clip plays its warp — the song's tempo at its own pitch — once it is baked (a pad hit
     // keeps its varispeed: its pitch is part of its sound).
     if (block.srcBpm && !block.id.includes("~")) {
-      const w = this.d.warpedOf?.(block.source, block.srcBpm, this.bpm);
+      const w = this.d.warpedOf?.(block.source, block.srcBpm, bpmAt(this.clock, h.tick));
       if (w) {
         buf = w;
         block = { ...block, srcBpm: undefined };
       }
     }
     const base = h.into ?? 0; // where in the content this hit begins
-    const plan = voicePlan(block, base + h.maxTicks, base + intoTicks, this.bpm, buf.duration);
+    const plan = voicePlan(block, base + h.maxTicks, base + intoTicks, bpmAt(this.clock, h.tick), buf.duration); // the tempo in force where it sounds
     if (!plan) return;
     const { offsetSec, durSec, rate } = plan;
     const stop = this.d.playBuffer(buf, at, offsetSec, durSec, rate, block.gain ?? 1, block.lane);
@@ -1334,8 +1361,11 @@ export class Studio {
         if (JSON.stringify(h[h.length - 1]?.play ?? null) !== JSON.stringify(l.play)) h.push({ t: h.length ? t : this.arrRec.from, play: l.play });
       }
     }
-    const tsig = JSON.stringify([c.playing, c.anchor, c.tempoMap, this.loop]);
-    const rateSig = JSON.stringify([c.playing, c.tempoMap]);
+    // The tempo IN FORCE now — a scene tempo still waiting for its bar changes nothing that sounds yet
+    // (voices planned past that bar are re-planned by the reset below, at the new tempo).
+    const bpmNow = bpmAt(c, Math.max(0, tickAt(c, now)));
+    const tsig = JSON.stringify([c.playing, c.anchor, bpmNow, this.loop]);
+    const rateSig = JSON.stringify([c.playing, bpmNow]);
     for (const [id, v] of this.voices) if (v.endsAt <= now) this.voices.delete(id);
     if (tsig !== this.transportSig && rateSig !== this.rateSig) {
       // Started, stopped, or a new tempo: every voice is wrong now.

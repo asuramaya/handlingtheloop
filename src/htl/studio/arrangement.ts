@@ -249,6 +249,12 @@ export interface TransportFields {
    * arrangement is moved around under them. Absent (older docs) = the anchor tick.
    */
   perfTick?: number;
+  /**
+   * A tempo change still TO COME (a scene with a tempo, launched on a line ahead): from the start of
+   * bar `nextBar` the song runs at `nextBpm`. A re-anchor settles it (−1 = none pending).
+   */
+  nextBar?: number;
+  nextBpm?: number;
 }
 
 export const putTransport = (stamp: Stamp, v: TransportFields) => fields("song", TRANSPORT_ID, stamp, { ...v });
@@ -278,9 +284,13 @@ export function transportOf(doc: ArrangementDoc): SongClockState {
   const v = (f: string) => t?.[f]?.value;
   const bpm = typeof v("bpm") === "number" ? Math.min(MAX_BPM, Math.max(MIN_BPM, v("bpm") as number)) : 120;
   const num = typeof v("num") === "number" && (v("num") as number) >= 1 && (v("num") as number) <= 16 ? Math.round(v("num") as number) : 4;
+  const nb = v("nextBar");
+  const nbpm = v("nextBpm");
+  const next = typeof nb === "number" && nb > 0 && typeof nbpm === "number" ? Math.min(MAX_BPM, Math.max(MIN_BPM, nbpm)) : null;
   return {
     timeSig: { num, den: 4 },
-    tempoMap: [{ bar: 0, bpm }],
+    // The tempo now, and — if a scene's tempo is waiting for its line — the one from that bar on.
+    tempoMap: next !== null ? [{ bar: 0, bpm }, { bar: nb as number, bpm: next }] : [{ bar: 0, bpm }],
     playing: v("playing") === true,
     anchor: { serverMs: typeof v("anchorServerMs") === "number" ? (v("anchorServerMs") as number) : 0, tick: typeof v("anchorTick") === "number" ? (v("anchorTick") as number) : 0 },
   };
@@ -428,6 +438,8 @@ export const SESSION_ID = "session";
 export interface SessionSettings {
   rows: number;
   quant: number | null;
+  /** Scene TEMPOS (Ableton's scene tempo): row → BPM, adopted when that scene launches. */
+  tempos: Record<number, number>;
 }
 export const MAX_SCENES = 64;
 
@@ -435,9 +447,16 @@ export function sessionOf(doc: ArrangementDoc): SessionSettings {
   const e = doc.entities.song?.[SESSION_ID];
   const rows = e?.rows?.value;
   const quant = e?.quant?.value;
-  return { rows: typeof rows === "number" && rows >= 1 ? Math.min(MAX_SCENES, Math.round(rows)) : 8, quant: typeof quant === "number" && quant >= 0 ? Math.round(quant) : null };
+  const tempos: Record<number, number> = {};
+  for (const [f, c] of Object.entries(e ?? {})) {
+    const m = /^tempo(\d+)$/.exec(f);
+    if (m && typeof c.value === "number" && c.value >= MIN_BPM && c.value <= MAX_BPM) tempos[Number(m[1])] = c.value;
+  }
+  return { rows: typeof rows === "number" && rows >= 1 ? Math.min(MAX_SCENES, Math.round(rows)) : 8, quant: typeof quant === "number" && quant >= 0 ? Math.round(quant) : null, tempos };
 }
-export const putSession = (stamp: Stamp, v: Partial<SessionSettings>) => fields("song", SESSION_ID, stamp, v);
+export const putSession = (stamp: Stamp, v: Partial<Omit<SessionSettings, "tempos">>) => fields("song", SESSION_ID, stamp, v);
+/** A scene's tempo (null clears it). */
+export const putSceneTempo = (stamp: Stamp, row: number, bpm: number | null): Op[] => [{ kind: "song", id: SESSION_ID, field: `tempo${row}`, value: bpm ?? 0, stamp }];
 
 function normalizeKit(k: unknown): Record<number, KitPad> {
   const out: Record<number, KitPad> = {};

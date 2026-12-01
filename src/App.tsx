@@ -157,6 +157,7 @@ import {
   type AutoMixMirror,
   seedMicChain,
 } from "@htl";
+import { mergePacked } from "@htl/studio/arrangement";
 import { platterDrag } from "@htl/audio/JogEngine";
 import { loadOutputOffsetMs, onOutputOffsetChange } from "@htl/audio/outputOffset";
 import { beginGridDrag, deckGridEdit, describeGridEdit, dragGrid, editDeckGrid, endGridDrag, GRID_NUDGE_MS, gridDragging, gridEditIdle, isEdited, isGridEditing, loadDeckGridEdit, noteGridEdit, oneHereEdit, resetDeckGrid, setGridEditing, touchGridEditing, undoDeckGrid, type GridAction, type GridEdit } from "@htl/audio/gridShift";
@@ -2246,7 +2247,10 @@ function AppBody() {
       const json = JSON.stringify(snap);
       if (json === lastPersist.current) return; // unchanged → no write, no jank
       lastPersist.current = json;
-      saveSession(snap);
+      // The SONG is MERGED with what is already saved, never overwritten: another tab of the app (or
+      // an old one still open) saves to the same place, and its empty song must not erase this one.
+      const stored = loadSession()?.song;
+      saveSession(stored && snap.song ? { ...snap, song: mergePacked(stored, snap.song) } : snap);
     };
     if (immediate) {
       doSave();
@@ -3649,6 +3653,20 @@ function AppBody() {
   // pad-mode): 12 global pads + 8 region pads per deck.
   const sampler = useSampler(engine, loaded, me, emit);
   // The Song panel's shelf names a deck's material by its track (not "Deck A").
+  // The shelf's stem chips: the deck's own stem toggle, intents and all (the keyboard's path).
+  useEffect(() => {
+    engine.stemToggle = (id, name, solo) => {
+      const deck = engine.deck(id);
+      if (!deck.stemControlsReady) return;
+      if (solo) {
+        deck.soloStem(name);
+        (["drums", "bass", "vocals", "other"] as const).forEach((n) => emitRef.current({ kind: "stem", deck: id, stem: n, on: deck.stemActive(n) }));
+      } else {
+        deck.toggleStem(name);
+        emitRef.current({ kind: "stem", deck: id, stem: name, on: deck.stemActive(name) });
+      }
+    };
+  }, [engine]);
   useEffect(() => {
     engine.deckTitle = (id) => (meta[id].name ? displayTrack(meta[id].name, meta[id].artist).title || meta[id].name : null);
   }, [engine, meta]);

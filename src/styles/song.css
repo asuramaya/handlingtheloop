@@ -1289,3 +1289,41 @@
 .shelf-listen:hover {
   border-color: var(--line);
 }
+
+/* The shelf's deck groups: the record, its stems (chips), then its grabs. */
+.shelf-deck {
+  margin-bottom: 10px;
+}
+.shelf-deck-title {
+  margin: 0 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text);
+}
+.shelf-stems {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+  margin-bottom: 5px;
+}
+.shelf-stem {
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  opacity: 0.6;
+}
+.shelf-stem.on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 22%, var(--panel));
+  color: var(--text);
+  opacity: 1;
+}

@@ -9,6 +9,9 @@ import { type LaneMix, MAX_LANE_GAIN } from "@htl/studio/arrangement";
 import { HitGrid } from "./HitGrid";
 import { WarpEditor } from "./WarpEditor";
 import { SoundShelf } from "./SoundShelf";
+
+const STEMS = ["drums", "bass", "vocals", "other"] as const;
+const NO_STEMS: Record<"A" | "B", { name: (typeof STEMS)[number]; on: boolean }[] | null> = { A: null, B: null };
 import { FirstSteps } from "./FirstSteps";
 import { shelfClip, type ShelfItem, stemsPhrase } from "@htl/studio/shelf";
 import { TempoRow } from "./TempoRow";
@@ -176,7 +179,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   const [bracePreview, setBracePreview] = useState<{ start: number; end: number } | null>(null);
   // What can be dropped in: CAPTURE (the phrase just played) and each deck's take loop. Polled in the
   // frame loop (they change on every pad hit — no push needed, and none re-renders the app).
-  const [tray, setTray] = useState({ cap: 0, A: 0, B: 0, ov: "", arrRec: false, shelf: [] as ShelfItem[] });
+  const [tray, setTray] = useState({ cap: 0, A: 0, B: 0, ov: "", arrRec: false, shelf: [] as ShelfItem[], stems: NO_STEMS });
   const [shelfOpen, setShelfOpen] = useState(() => load("htl:songShelf", 1) !== 0);
   const shelfFrame = useRef(0);
   useEffect(() => save("htl:songShelf", shelfOpen ? 1 : 0), [shelfOpen]);
@@ -198,7 +201,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     save("htl:songView", v);
   };
   const trayKey = useRef("");
-  const trayRef = useRef<{ shelf: ShelfItem[] }>({ shelf: [] });
+  const trayRef = useRef<{ shelf: ShelfItem[]; stems: typeof NO_STEMS }>({ shelf: [], stems: NO_STEMS });
   const [dropLane, setDropLane] = useState<string | null>(null);
   // A fader being dragged shows its own value at once and reaches the song (and the room) at most every
   // 50 ms — a drag is dozens of moves, the room needs a handful. The last value always goes out.
@@ -260,8 +263,13 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
         .join(",");
       // The shelf's material (decks load, loops set, pads cut): read a few times a second, not per frame.
       const shelf = shelfFrame.current++ % 12 === 0 ? (engine.shelf?.() ?? []) : null;
-      const t = { cap: studio.captured, A: engine.takes.A.events.length, B: engine.takes.B.events.length, ov, arrRec: studio.arrangementRecording, shelf: shelf ?? trayRef.current.shelf };
-      const k = `${t.cap}|${t.A}|${t.B}|${t.ov}|${t.arrRec}|${t.shelf.map((i) => i.key + i.name).join(",")}`;
+      const stemsOf = (id: "A" | "B") => {
+        const d = engine.deck(id);
+        return d.stemControlsReady ? STEMS.map((name) => ({ name, on: d.stemActive(name) })) : null;
+      };
+      const stems = shelf ? { A: stemsOf("A"), B: stemsOf("B") } : trayRef.current.stems;
+      const t = { cap: studio.captured, A: engine.takes.A.events.length, B: engine.takes.B.events.length, ov, arrRec: studio.arrangementRecording, shelf: shelf ?? trayRef.current.shelf, stems };
+      const k = `${t.cap}|${t.A}|${t.B}|${t.ov}|${t.arrRec}|${t.shelf.map((i) => i.key + i.name).join(",")}|${JSON.stringify(stems)}`;
       if (k !== trayKey.current) {
         trayKey.current = k;
         trayRef.current = t;
@@ -928,7 +936,18 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
       </div>
       {guideOpen && <FirstSteps s={steps} onClose={() => setGuideOpen(false)} />}
       <div className="song-body">
-      {shelfOpen && <SoundShelf items={tray.shelf} captured={tray.cap} takes={{ A: tray.A, B: tray.B }} locked={locked} dragSrc={dragSrc} onPick={pick} />}
+      {shelfOpen && (
+        <SoundShelf
+          items={tray.shelf}
+          captured={tray.cap}
+          takes={{ A: tray.A, B: tray.B }}
+          locked={locked}
+          dragSrc={dragSrc}
+          onPick={pick}
+          stems={tray.stems}
+          onStem={(d, n, solo) => (engine.stemToggle?.(d, n, solo), (shelfFrame.current = 0))}
+        />
+      )}
       {view === "session" && lanes.length > 0 ? (
         <SessionGrid
           studio={studio}

@@ -355,6 +355,16 @@ export function packDoc(doc: ArrangementDoc): PackedDoc {
 }
 
 /** The packed doc as ops (malformed entries skipped, never thrown on). */
+/**
+ * Two saved copies of a song, MERGED — every cell by its stamp, so neither can wipe the other: a copy
+ * that simply lacks a clip adds nothing, while a delete (a newer tombstone) still wins. How the board
+ * saves the song to this device (App persistSession): two tabs of the app share one localStorage, and
+ * overwriting would let a tab whose song is empty erase the other's (operator's board, 2026-12-01).
+ */
+export function mergePacked(a: unknown, b: unknown): PackedDoc {
+  return packDoc(applyAll(emptyDoc(), [...unpackOps(a), ...unpackOps(b)]));
+}
+
 export function unpackOps(p: unknown): Op[] {
   const ops: Op[] = [];
   if (!p || typeof p !== "object") return ops;

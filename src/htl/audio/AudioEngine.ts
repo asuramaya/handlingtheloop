@@ -140,6 +140,9 @@ export class AudioEngine {
   shelf: (() => ShelfItem[]) | null = null;
   /** The title of the track on a deck (the app's deck metadata) — how the shelf and new tracks name it. */
   deckTitle: ((id: "A" | "B") => string | null) | null = null;
+  /** Toggle (or with `solo`, solo) a deck's stem AS THE DECK'S OWN BUTTON DOES — the intent reaches the
+   *  room. Set by the app (it owns the room's emit); the song panel's shelf uses it. */
+  stemToggle: ((id: "A" | "B", stem: "drums" | "bass" | "vocals" | "other", solo: boolean) => void) | null = null;
   /** Local song edits → the room (App emits them as a board intent). */
   onStudioOps: ((ops: Op[]) => void) | null = null;
   /** The song changed (local or remote) — the UI re-renders. */

@@ -13,6 +13,13 @@
   border-radius: 10px;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
   overflow: hidden;
+  --song-bar-line: color-mix(in srgb, var(--line) 75%, transparent);
+  --song-grid-line: color-mix(in srgb, var(--line) 30%, transparent);
+}
+/* The song has the keyboard (Space, ⌫, Ctrl+D…): its border says so. Click outside to give it back. */
+.song-panel.active {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55), 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
 }
 /* The resize handle: the sheet's top edge. */
 .song-grip {
@@ -96,7 +103,7 @@
 .song-ruler {
   position: sticky;
   top: 0;
-  z-index: 4;
+  z-index: 21;
   background: var(--panel);
   height: 18px;
   border-bottom: 1px solid var(--line);
@@ -118,7 +125,7 @@
   height: 18px !important;
   border: 0 !important;
   background: var(--panel);
-  z-index: 5;
+  z-index: 22;
 }
 .song-lane {
   position: relative;
@@ -131,10 +138,11 @@
 .song-lane-head {
   position: sticky;
   left: 0;
-  z-index: 3;
+  z-index: 20;
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
   height: 100%;
   box-sizing: border-box;
   padding: 0 8px;
@@ -202,7 +210,7 @@
   align-items: center;
   gap: 12px;
 }
-.song-block.pads {
+.song-block.song-pads {
   background: color-mix(in srgb, #b07cff 26%, var(--panel));
   border-color: color-mix(in srgb, #b07cff 70%, transparent);
 }
@@ -241,6 +249,7 @@
 }
 .song-head {
   position: absolute;
+  z-index: 19;
   top: 0;
   bottom: 0;
   left: 0;
@@ -255,4 +264,826 @@
 }
 .song-close {
   margin-left: 0;
+}
+
+/* CAPTURE + deck loops: what can be dropped onto the timeline. */
+.song-tray {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.song-bar .song-cap,
+.song-bar .song-chip {
+  height: 28px;
+  min-width: 30px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.song-bar .song-cap b {
+  margin-left: 4px;
+  font-size: 10px;
+  font-weight: 600;
+}
+.song-bar .song-cap.ready {
+  border-color: color-mix(in srgb, #b07cff 70%, transparent);
+  color: var(--text);
+  background: color-mix(in srgb, #b07cff 22%, var(--panel));
+  cursor: grab;
+}
+.song-bar .song-chip {
+  border-color: color-mix(in srgb, #b07cff 50%, transparent);
+  color: var(--text);
+  cursor: grab;
+}
+.song-bar .song-cap:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.song-lane.drop,
+.song-addrow.drop,
+.song-empty.drop {
+  box-shadow: 0 0 0 2px #b07cff inset;
+}
+
+/* EDITING: edges, moves, the drag box, the snap grid. */
+.song-edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: ew-resize;
+  z-index: 1;
+}
+.song-edge.l {
+  left: 0;
+}
+.song-edge.r {
+  right: 0;
+}
+.song-block.sel .song-edge {
+  background: color-mix(in srgb, #fff 18%, transparent);
+}
+.song-block.moving {
+  opacity: 0.35;
+}
+.song-block.ghost {
+  pointer-events: none;
+  opacity: 0.85;
+  border-style: dashed;
+  z-index: 18 !important;
+}
+.song-box {
+  position: absolute;
+  z-index: 25;
+  pointer-events: none;
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.song-clip-name {
+  position: absolute;
+  left: 6px;
+  bottom: 2px;
+  font-size: 10px;
+  color: color-mix(in srgb, #fff 75%, transparent);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.song-count {
+  align-self: center;
+  font-size: 11px;
+  color: var(--muted);
+}
+.song-snap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  margin-right: 4px;
+}
+.song-snap select {
+  height: 28px;
+  border: 1px solid var(--btn-border, var(--line));
+  background: var(--panel-2);
+  color: var(--text);
+  border-radius: 5px;
+  font-size: 11px;
+  padding: 0 4px;
+}
+.song-scroll {
+  user-select: none;
+}
+
+/* THE TRACK MIXER, in the header: arm · name · M · S · ✕ / level · pan. */
+.song-head-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.song-head-row .song-lane-name {
+  flex: 1;
+  min-width: 0;
+  cursor: text;
+}
+.song-rename {
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  font-size: 11px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  padding: 0 4px;
+}
+.song-ms,
+.song-del {
+  flex: none;
+  width: 20px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.song-ms.mute {
+  background: color-mix(in srgb, #ffb020 70%, var(--panel));
+  border-color: #ffb020;
+  color: #111;
+}
+.song-ms.solo {
+  background: color-mix(in srgb, #3aa0ff 70%, var(--panel));
+  border-color: #3aa0ff;
+  color: #fff;
+}
+.song-del {
+  border-color: transparent;
+  background: transparent;
+  opacity: 0;
+}
+.song-lane:hover .song-del {
+  opacity: 0.8;
+}
+.song-del:hover {
+  color: var(--danger, #ff6b6b);
+}
+.song-vol,
+.song-pan {
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.song-vol {
+  flex: 1;
+  min-width: 0;
+}
+.song-pan {
+  width: 48px;
+  flex: none;
+}
+
+/* An audio clip's waveform (from this board's bake). */
+.song-wave {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  color: color-mix(in srgb, #fff 55%, transparent);
+}
+
+/* THE HIT GRID (components/HitGrid.tsx): a pad clip's hits, one row per sound, one column per 1/16. */
+.hit-grid {
+  flex: none;
+  height: 190px;
+  display: flex;
+  flex-direction: column;
+  border-top: 2px solid color-mix(in srgb, #b07cff 60%, var(--line));
+  background: var(--panel);
+}
+.hit-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--text);
+}
+.hit-bar button,
+.hit-add {
+  height: 24px;
+  min-width: 28px;
+  border: 1px solid var(--btn-border, var(--line));
+  background: var(--panel-2);
+  color: var(--muted);
+  border-radius: 4px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.hit-bar button:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.hit-len {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+}
+.hit-hint {
+  color: var(--muted);
+  font-size: 11px;
+  margin-left: auto;
+}
+.hit-scroll {
+  flex: 1;
+  overflow: auto;
+}
+.hit-canvas {
+  position: relative;
+  padding: 4px 0;
+}
+.hit-row {
+  display: flex;
+  height: 24px;
+}
+.hit-label {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px;
+  box-sizing: border-box;
+  background: var(--panel-2, var(--panel));
+  border-right: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--text);
+}
+.hit-unpad {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  opacity: 0;
+  cursor: pointer;
+}
+.hit-row:hover .hit-unpad {
+  opacity: 0.8;
+}
+.hit-cell {
+  position: relative;
+  flex: none;
+  height: 22px;
+  margin: 1px 0;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  cursor: pointer;
+}
+/* Every other beat shaded, MPC-style, so a step's place in the bar reads at a glance. */
+.hit-cell.alt {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+.hit-cell.beat {
+  border-left-color: color-mix(in srgb, var(--line) 80%, transparent);
+}
+.hit-cell.bar {
+  border-left: 1px solid var(--muted);
+}
+.hit-cell:hover {
+  background: color-mix(in srgb, #b07cff 18%, var(--panel));
+}
+.hit-cell.on {
+  background: color-mix(in srgb, #b07cff calc(var(--vel) * 100%), var(--panel));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #fff 25%, transparent);
+}
+.hit-off {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  background: #fff;
+  opacity: 0.7;
+}
+.hit-head {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: #fff;
+  pointer-events: none;
+}
+.hit-empty {
+  padding: 16px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.song-sel button.on {
+  border-color: #b07cff;
+  color: var(--text);
+}
+
+/* ARRANGEMENT ⇄ SESSION, and the launcher's controls in the bar. */
+.song-views {
+  display: flex;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.song-bar .song-views button {
+  border: 0;
+  border-radius: 0;
+  font-size: 11px;
+  padding: 0 8px;
+}
+.song-bar .song-views button.on {
+  background: color-mix(in srgb, var(--accent) 24%, var(--panel));
+  color: var(--text);
+}
+.song-bar .song-back.on {
+  border-color: #ff9d2e;
+  color: #ff9d2e;
+  box-shadow: 0 0 0 1px #ff9d2e inset;
+}
+/* A track the launcher has taken over: its timeline is shown, but not heard. */
+.song-lane.overridden .song-block {
+  opacity: 0.35;
+  filter: grayscale(0.6);
+}
+
+/* THE SESSION VIEW (components/SessionGrid.tsx). */
+.sess {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sess-scroll {
+  flex: 1;
+  overflow: auto;
+  padding: 6px 8px;
+}
+.sess-grid {
+  display: grid;
+  gap: 3px;
+  align-items: stretch;
+}
+.sess-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 4px;
+  background: var(--panel-2, var(--panel));
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.sess-head.live {
+  box-shadow: inset 0 -2px 0 #3ddc84;
+}
+.sess-head.scene {
+  color: var(--muted);
+  justify-content: center;
+}
+.sess-back1 {
+  border: 1px solid #ff9d2e;
+  background: transparent;
+  color: #ff9d2e;
+  border-radius: 3px;
+  font-size: 10px;
+  height: 18px;
+  cursor: pointer;
+}
+.sess-slot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 4px;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.sess-slot.empty {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+  justify-content: center;
+}
+.sess-stop {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  background: transparent;
+  color: var(--muted);
+  font-size: 8px;
+  border-radius: 3px;
+  opacity: 0.55;
+  cursor: pointer;
+}
+.sess-slot.empty:hover .sess-stop {
+  opacity: 1;
+}
+.sess-slot.sess-clip {
+  padding-right: 6px;
+  border: 1px solid transparent;
+  cursor: grab;
+}
+.sess-slot.sess-clip.sess-audio {
+  background: color-mix(in srgb, var(--accent) 30%, var(--panel));
+}
+.sess-slot.sess-clip.sess-pads {
+  background: color-mix(in srgb, #b07cff 30%, var(--panel));
+}
+.sess-slot.sess-clip.sel {
+  border-color: #fff;
+}
+.sess-slot.sess-clip.playing {
+  box-shadow: inset 0 0 0 2px #3ddc84;
+}
+.sess-slot.sess-clip.queued {
+  animation: sess-blink 0.5s steps(2, jump-none) infinite;
+}
+@keyframes sess-blink {
+  from {
+    box-shadow: inset 0 0 0 2px #3ddc84;
+  }
+  to {
+    box-shadow: inset 0 0 0 2px transparent;
+  }
+}
+.sess-slot.drop {
+  box-shadow: inset 0 0 0 2px #b07cff;
+}
+.sess-launch {
+  flex: none;
+  width: 26px;
+  height: 100%;
+  border: 0;
+  border-right: 1px solid color-mix(in srgb, #000 30%, transparent);
+  background: color-mix(in srgb, #000 18%, transparent);
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+}
+.sess-slot.playing .sess-launch {
+  color: #3ddc84;
+}
+.sess-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sess-fa {
+  font-style: normal;
+  color: var(--muted);
+}
+.sess-bar {
+  position: absolute;
+  left: 26px;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: #3ddc84;
+  transform-origin: left;
+  transform: scaleX(0);
+}
+.sess-scene,
+.sess-stopall1 {
+  border: 1px solid var(--line);
+  background: var(--panel-2, var(--panel));
+  color: var(--muted);
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.sess-scene:hover,
+.sess-stopall1:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.sess-stopall1 {
+  height: 24px;
+}
+.sess-scene.add {
+  height: 24px;
+}
+.sess-insp {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 2px solid color-mix(in srgb, #3ddc84 50%, var(--line));
+  font-size: 11px;
+  color: var(--muted);
+}
+.sess-insp b {
+  color: var(--text);
+  font-size: 12px;
+}
+.sess-insp label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.sess-insp select,
+.sess-insp input[type="number"],
+.sess-insp button {
+  height: 22px;
+  border: 1px solid var(--btn-border, var(--line));
+  background: var(--panel-2);
+  color: var(--text);
+  border-radius: 4px;
+  font-size: 11px;
+}
+.sess-insp input[type="number"] {
+  width: 48px;
+  padding: 0 4px;
+}
+.sess-insp button {
+  cursor: pointer;
+  padding: 0 8px;
+}
+.sess-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--line);
+}
+
+/* THE LOOP BRACE on the ruler (Ableton's Arrangement Loop). */
+.song-brace {
+  position: absolute;
+  top: 1px;
+  height: 6px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--muted) 45%, transparent);
+  pointer-events: none;
+}
+.song-brace.on {
+  background: #ff9d2e;
+}
+.song-bar .song-loop.on {
+  border-color: #ff9d2e;
+  color: #ff9d2e;
+  box-shadow: 0 0 0 1px #ff9d2e inset;
+}
+
+/* The hit grid's GROOVE controls. */
+.hit-groove {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.hit-groove label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.hit-groove select {
+  height: 22px;
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 11px;
+}
+.hit-groove input[type="range"] {
+  width: 64px;
+  accent-color: #b07cff;
+}
+
+/* VOLUME AUTOMATION over a lane (components/AutomationLane.tsx): above the clips, under the header. */
+.song-auto {
+  position: absolute;
+  top: 0;
+  z-index: 16;
+  overflow: visible;
+  cursor: crosshair;
+}
+.song-auto path {
+  fill: none;
+  stroke: #ff5a5a;
+  stroke-width: 1.5;
+}
+.song-auto.off path {
+  stroke-dasharray: 4 3;
+  opacity: 0.6;
+}
+.song-auto circle {
+  fill: #ff5a5a;
+  stroke: #fff;
+  stroke-width: 1;
+  cursor: grab;
+}
+.song-ms.auto {
+  background: color-mix(in srgb, #ff5a5a 60%, var(--panel));
+  border-color: #ff5a5a;
+  color: #fff;
+}
+.song-ms.reenable {
+  border-color: #ff9d2e;
+  color: #ff9d2e;
+}
+
+/* A scene's launch button and its TEMPO. */
+.sess-scenecell {
+  display: flex;
+  gap: 2px;
+}
+.sess-scenecell .sess-scene {
+  flex: 1;
+  min-width: 0;
+}
+.sess-tempo {
+  width: 40px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 4px;
+  font-size: 10px;
+  padding: 0 2px;
+}
+
+/* SESSION RECORD: an armed track's empty slots offer ●; the slot being recorded blinks red. */
+.sess-rec {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--danger, #ff6b6b);
+  background: transparent;
+  color: var(--danger, #ff6b6b);
+  border-radius: 50%;
+  font-size: 10px;
+  cursor: pointer;
+}
+.sess-rec.on {
+  background: var(--danger, #ff6b6b);
+  color: #fff;
+}
+.sess-slot.recording {
+  animation: sess-rec-blink 0.6s steps(2, jump-none) infinite;
+}
+@keyframes sess-rec-blink {
+  from {
+    box-shadow: inset 0 0 0 2px var(--danger, #ff6b6b);
+  }
+  to {
+    box-shadow: inset 0 0 0 2px transparent;
+  }
+}
+
+.song-auto.pan path {
+  stroke: #3aa0ff;
+}
+.song-auto.pan circle {
+  fill: #3aa0ff;
+}
+
+/* THE WARP VIEW (components/WarpEditor.tsx): an audio clip on its own beat grid, with its warp markers. */
+.warp-view {
+  height: 200px;
+  border-top-color: color-mix(in srgb, #f5b942 60%, var(--line));
+}
+.warp-view .hit-bar select {
+  height: 24px;
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.warp-canvas {
+  position: relative;
+  margin: 8px 0;
+  cursor: crosshair;
+  user-select: none;
+  --grid: var(--muted);
+}
+.warp-wave {
+  display: block;
+  color: color-mix(in srgb, var(--text) 70%, transparent);
+}
+.warp-onset {
+  position: absolute;
+  top: 0;
+  height: 8px;
+  width: 1px;
+  background: var(--muted);
+  pointer-events: none;
+}
+.warp-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 11px;
+  margin-left: -5px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.warp-marker::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: #f5b942;
+}
+.warp-marker::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  border: 5px solid transparent;
+  border-top: 8px solid #f5b942;
+}
+.warp-marker:hover::before {
+  width: 2px;
+}
+.warp-bpm {
+  position: absolute;
+  bottom: 2px;
+  font-size: 10px;
+  color: #f5b942;
+  pointer-events: none;
+  opacity: 0.85;
+}
+
+/* THE TEMPO ROW (components/TempoRow.tsx): the arrangement's tempo points, a step per bar line. */
+.song-tempo {
+  position: relative;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 85%, transparent);
+  cursor: copy;
+}
+.song-tempo-head {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  background: var(--panel-2, var(--panel));
+  border-right: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--muted);
+  cursor: default;
+}
+.song-tempo-span {
+  position: absolute;
+  height: 2px;
+  background: #4fd1c5;
+  pointer-events: none;
+}
+.song-tempo-span.off,
+.song-tempo-pt.off {
+  opacity: 0.4;
+}
+.song-tempo-pt {
+  position: absolute;
+  top: 3px;
+  z-index: 2;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: #4fd1c5;
+  color: #062b28;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 16px;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
 }

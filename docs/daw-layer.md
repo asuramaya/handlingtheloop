@@ -660,7 +660,388 @@ Open:
   the song.
 - Switching from solo to a room changes the transport's time base (performance clock →
   server clock).
-- Still to come: takes → pattern blocks, and vocal recording.
+- Still to come: vocal recording.
+
+**Built (2026-12-01): record into an armed track** (operator ruling 680f383b, "arm a track first
+like ableton"). Arm ● a track, press record ●, and play the pads. Stop lays the take down as one
+**pad clip**: whole bars, Timing-Corrected to 1/16, carrying its own kit (each pad's slice, tempo,
+pitch and gain). Clips move, copy, repeat and export like audio blocks.
+
+**Built (2026-12-01): CAPTURE and deck loops into the song** (step 2 of the agreed order).
+- **The studio always listens.** Every pad this board plays (hand hits and its own note repeat;
+  never a remote board's) is kept in a local buffer, whether or not anything is recording.
+- **⟲ CAPTURE** in the song transport turns the *last phrase* into a clip. The phrase ends at a
+  pause longer than 4 s, and at most 16 bars are kept. Where the clip lands depends on what is
+  known about where the hits were played:
+  1. The song was running → exactly where you played it.
+  2. Every hit sat on one deck's running grid → the clip's bars are that deck's bars, laid at the
+     playhead's bar.
+  3. Neither → the first hit is the clip's "1", at the song tempo.
+- **Tempo seeding.** The first clip in an empty song sets the song to the tempo it was played at,
+  the way a sent region does.
+- **Deck loops.** A deck's take loop (SMP REC) appears as a chip next to ⟲. Click it to put it on
+  the armed track at the playhead, or drag it (or ⟲) onto any track and bar; a drop on "+ Track"
+  makes a new track. The SMP menu also has "→♪ loop to song".
+- **Where it goes.** The armed track by default; with nothing armed, a new track.
+- **Multiplayer.** A placed clip is an ordinary song edit, so it crosses the room and rides the
+  snapshot. The capture buffer is local, like arm.
+- **Verified.** `capture.test.ts` (13 tests, mutation-checked). `scripts/clocklab/captureaccept.mjs`
+  runs two real engines: pads played over a stopped song land on a deck's beats 2 and 4.5, are
+  captured as [960, 3360], and both boards then play the clip within 4.5 ms of the song grid.
+  With the deck grid removed, the harness fails by 250–500 ms.
+
+**Built (2026-12-01): clip editing like Ableton's arrangement** (step 3 of the agreed order).
+
+*Edges.*
+- The right edge sets a clip's length; a loop repeats to fill it.
+- The left edge trims in, or (for a loop) extends out, and the content stays where it was on the
+  grid. This needs a content offset, `Block.offsetTicks`: the first hit starts `into` its content.
+  The scheduler (`blockEvents`), the chase (`blockHitAt`), pad clips (`padClipHits`) and the export
+  all honor it.
+- A one-shot can't extend before the start of its content.
+
+*Snap.* The grid follows the zoom (AUTO: bar → beat → 1/8 → 1/16), or is fixed. Shift while
+dragging places freely. The snap step is drawn faintly under the bar lines.
+
+*Selection.*
+- Click selects; Shift or Ctrl/⌘-click adds or toggles; dragging on empty timeline draws a box.
+- Dragging a selection moves it, across tracks too; Ctrl/⌘-drag copies it. Not Alt: a bare Alt
+  toggles the Library dock in this app.
+- A click on empty timeline puts the playhead there while the song is stopped.
+
+*Keys.* They belong to the song only while it has focus. Click in the panel (its border lights) to
+take them; click outside to give them back, because Space is the deck's play key everywhere else.
+- Space: play/stop
+- ⌫: delete
+- Ctrl/⌘ D: duplicate by the selection's span
+- Ctrl/⌘ C / X / V: copy, cut, paste at the playhead
+- Ctrl/⌘ A: select all
+- Ctrl/⌘ Z: undo; Shift+Z or Y: redo
+- ← / →: nudge (Shift: by a bar)
+- Esc: deselect
+
+*Undo/redo* (`Studio.undo/redo/batch`). This board's own gestures only. An undo writes the previous
+values back as new setpoints, so it crosses the room like any edit and never reaches into another
+board's work. A multi-select gesture is one undo, and the transport isn't undoable.
+
+*Verified.*
+- `edit.test.ts`: 16 tests, covering offset playback live, by chase and by export; trims; copy/paste;
+  undo; two boards. Mutation-checked on all four offset paths.
+- `songEdit.test.ts`: 10 tests for snap, drag math, the box and the key map.
+- `scripts/clocklab/songeditaccept.mjs`: 9 real pointer and keyboard gestures on the running app,
+  with the song document checked after each, all PASS.
+
+Known gap: clips may overlap on a track and both sound. Ableton replaces the clip underneath.
+
+**Built (2026-12-01): track mixer, waveforms and the hit grid** (step 4).
+
+*Mixer.*
+- Each track has a level (0 to +3.5 dB), pan, mute and solo. These are lane fields in the song, one
+  field each, so two people on two faders never undo each other.
+- `laneLevels()` folds mute and solo into each track's effective level. Live, every voice plays
+  through its track's strip (gain → pan → song bus), so a change ramps smoothly and also moves
+  voices that are already sounding. The export builds the same strips and leaves silent tracks out.
+- A fader drag sends at most 20 updates per second and counts as one undo (gesture-keyed merging).
+- In the header: double-click the name to rename; ✕ deletes the track with its clips (one undo
+  restores both).
+
+*Waveforms.* Audio clips draw their source from this board's own bake (`peaks.ts`, cached with
+the buffer). Each repeat draws the slice it plays, so a trimmed clip shows only what it plays. A
+clip that isn't baked yet stays plain, because readiness never gates.
+
+*Hit grid* (`HitGrid.tsx`; double-click a pad clip, or ✎).
+- One row per sound, one column per 1/16, with MPC beat shading.
+- Click a step to add a hit; click a lit step to remove it. The wheel sets velocity, shown as
+  brightness.
+- Q is a destructive Timing Correct. ÷2 and ×2 change the loop length; ×2 is Ableton's "duplicate
+  loop", copying the hits into the new half. "+ pad" adds a sound to the clip from what that pad
+  plays now.
+- A new hit is its own `note` entity, so two people adding hits to one clip both keep theirs.
+  Removing a recorded hit rewrites the clip's packed notes, so two people deleting different
+  recorded hits at the same instant can lose one of the deletes.
+
+*Verified.*
+- `mixer.test.ts` (9), `hitgrid.test.ts` (6), `peaks.test.ts` (3).
+- `scripts/clocklab/mixaccept.mjs`, real engine: per-channel peaks live and in the decoded export
+  match level, pan and mute; a solo pressed mid-song silences the queued track. With live strip
+  updates removed, it fails.
+- `songeditaccept`: 11 real gestures, including the hit grid.
+
+**Built (2026-12-01): the SESSION, Ableton's clip launcher, as a function** (operator: "need some
+clever engineering based on ableton live's playlist/clip paradigm. research and implement").
+
+Research: Live 12 manual, ch. 7 "Session View" and ch. 16 "Launching Clips":
+- a track plays one clip at a time;
+- a launch waits for the launch quantization line (global or per clip);
+- Trigger / Gate / Toggle launch modes, and Legato;
+- follow actions (Stop, Again, Prev, Next, First, Last, Any, Other; chance A/B; linked or timed),
+  within the clip's group of adjacent filled slots;
+- scenes;
+- session clips override the arrangement until Back to Arrangement;
+- Arrangement Record.
+
+*The engineering* (`session.ts`, `playable.ts`). In Live the launcher is runtime state in one
+process. Here it has none: what every track plays at any tick is a pure function of one setpoint
+per track. The setpoint holds the last launch (clip, quantized tick, phase origin, a random seed),
+chained to what was in effect before it, so a press that lands on a later line leaves the old clip
+playing until then. Consequences:
+- A launch, a scene, a stop or Back to Arrangement is one op. A late joiner computes the exact
+  launcher state, mid-chain, from the snapshot.
+- Follow actions need no messages. The dice are a deterministic PRNG seeded by the launch, so every
+  board walks the same chain, random ones included.
+- Legato is arithmetic on the phase origin.
+- Arrangement Record keeps only the setpoints that arrived while recording. On stop it evaluates the
+  function over the span and writes the result as clips, follow actions included; one undo.
+- Everything that sounds reduces to plain blocks: a launched clip becomes a virtual block per stretch
+  it plays, with its phase folded into the content offset. The scheduler, chase and export did not
+  change.
+
+*Overlaps on the timeline are resolved, not destroyed.* The clip placed last (z = its placement
+stamp) wins where clips overlap, and covered parts become visible pieces. Moving the top clip away
+reveals the one underneath (Live overwrites it), and two people dropping clips on one spot converge
+by stamp. The export renders the resolved timeline.
+
+*Voices.* A voice's signature no longer includes its clip's length. A clip that only gets shorter
+(a launch line, a stop, a clip placed over it) keeps its voice, which is cut exactly at the new end
+(`stopAt`, `AudioBufferSourceNode.stop(when)`), with no restart and no click.
+
+*UI* (`SessionGrid.tsx`).
+- ☰ Arr / ▦ Session, and Tab switches between them.
+- The grid is tracks × scenes. ▶ launches a clip; a playing clip is lit with a loop bar, a queued
+  one blinks.
+- An empty slot's ■ stops its track; the bottom row and "■ all" do the same; a row's ▶ launches the
+  scene; "+ scene" adds a row.
+- The clip's Launch box sets mode, quant, legato and follow A/B with chance and time (× loop or bars).
+  Its other buttons are ✎ (edit hits), ⇤ arr (copy to the playhead) and ✕ (delete).
+- Clips get into slots via ⇥ on a timeline selection, ⟲ capture, or deck loops dropped on a slot.
+  Drag a slot to move it, Ctrl-drag to copy.
+- "↩ Arr" lights while any track is overridden; each track header also has its own ↩.
+- On the timeline, an overridden track shows its clips greyed.
+- In the Session view, ● is Arrangement Record.
+
+*Verified.*
+- `session.test.ts` (15) and `launcher.test.ts` (13). Mutation-checked: unseeded dice, ignored
+  legato origin, no cut at a shortened end, no override, and unresolved overlaps all fail.
+- `scripts/clocklab/launchaccept.mjs`, two real engines, one launch and then follow actions alone:
+  both boards played the same random chain (A B C B A C), within 4.1 ms of the grid. With the dice
+  from Math.random they diverge.
+- `scripts/clocklab/sessionaccept.mjs`: 8 real gestures in the app (⇥, Tab, ▶, queued then playing,
+  a follow action set in the Launch box, a scene, Back to Arrangement, Arrangement Record), all PASS.
+
+Known limits:
+- Follow-action chains are evaluated from their launch, capped at 4096 steps (over two hours of
+  1-bar loops), then silence until the next launch.
+- Scene tempo / time signature is not built: the transport has one tempo, and a tempo change at a
+  future launch line needs a tempo map.
+
+**Built (2026-12-01): click-free cuts, Repeat, the loop brace, and performance time.**
+
+*Click-free cuts* (`edgeFades`). Fades go only where the waveform is cut: entering mid-content fades
+in, and stopping before the slice ends fades out, both over 4 ms (Live's default). A slice played
+from its top keeps its transient. Every cut, including stopAt at a launch line, ramps on the voice's
+own cut gain node.
+- The first version ramped the level node with `cancelAndHoldAtTime`, and Chromium dropped the voice
+  the instant it was called.
+- `fadeaccept.mjs`: a pure sine through launch cuts, a legato entry, a chase and a stop. Worst step
+  0.0462 against the sine's own 0.0461; with hard cuts, 0.23.
+
+*Repeat* (Live: "triggered repeatedly at the clip quantization rate" while held).
+`PlayState.repeat` makes the press one setpoint that lays a retrigger on every line. Letting go is
+one more setpoint: the clip plays on from the last retrigger.
+
+*The loop brace* (`loop.ts`). Song time T stays linear; only the arrangement position wraps:
+`p = start + (T − start) mod length` once T passes the end.
+- `playable()` cuts each scheduler window into passes and plays the timeline per pass, shifted by
+  whole loop lengths.
+- A clip spanning the brace's start is cut there, so it re-enters mid-content on every pass.
+- No message is sent at a wrap.
+- A brace edit while playing re-anchors the transport in the same op, so the playhead doesn't jump.
+- Recording round the loop gives one clip of the brace's span, with each pass overdubbed into it and
+  a replayed hit kept once.
+- UI: drag on the ruler to set the brace, drag its ends to move them; ⟳ toggles it; Ctrl/⌘ L loops
+  the selection to the bar.
+
+*★ Performance time.* The launcher used to run on song time, so a seek or a loop re-anchor would have
+jumped every launched clip's phase. The transport setpoint now carries `perfTick`, a second,
+monotonic clock that seeks, wraps, stops and plays all keep continuous.
+- The launcher's setpoints, follow chains and hit ids live in performance time.
+- Launch lines are still taken on the song's bar grid.
+- A re-anchor at the same tempo stops only the arrangement's voices; launched clips play on
+  untouched.
+- Stop silences launched clips, and their tracks stay the launcher's until Back to Arrangement
+  (Live's behaviour).
+
+*Verified.*
+- `loop.test.ts` (4) and `loopbrace.test.ts` (7), mutation-checked on five mechanisms: the cut at the
+  brace start, the re-anchor, launcher hit ids, performance continuity, and overdub dedupe.
+- `loopaccept.mjs`, two real engines: A B C, then B C B C, on both boards, worst 2.2 ms off the grid.
+- `songeditaccept`: 13 real gestures, including drawing the brace, ⟳ and Ctrl+L.
+
+**Built (2026-12-01): WARP — clips at the song's tempo, at their own pitch** (`warp.ts`).
+
+Until now an audio clip played varispeed: a 111 BPM sample in a 100 BPM song also dropped about 10%
+in pitch. Live warps instead. Here each clip is baked once per tempo through htl's own stretch
+engine (`stretchWorklet.ts`, WSOLA, key-locked), offline, which is §5's "materialize at the
+arrangement's tempo".
+
+*Measured before building* (`scripts/clocklab/warplab.mjs`). A 120 BPM click train with a 440 Hz
+tone, warped to 90, 100, 140 and 160 BPM, keeps 440 Hz, and every click lands within 1–3 ms of the
+new grid. Two engine facts came out of it, both handled:
+- In an OfflineAudioContext, port messages reach the worklet only after the render has finished. So
+  the context is suspended at the first quantum, the messages are posted and allowed to land, and
+  then it resumes.
+- The output lags the source by a few milliseconds that depend on the ratio (−7 to +9 ms over
+  90–160 BPM), and the engine fades in at its start. So the source gets 100 ms of silence in front
+  (the fade happens in silence and the first transient survives). The lag is calibrated once per
+  ratio with an impulse render and trimmed off.
+
+*Behaviour.*
+- Asking for a clip's warp starts its bake. Until it is ready the clip plays varispeed, so readiness
+  never gates time.
+- Pad hits stay varispeed always, because a pad's pitch is part of its sound.
+- Live and export make the same substitution; the export waits for every audio clip's warp first.
+- Warps are cached in memory (LRU, 48).
+
+*Verified.*
+- `warp.test.ts` (3).
+- `scripts/clocklab/warpaccept.mjs`, real engine, a 120 BPM click + tone clip in a 100 BPM song:
+  - the first pass plays varispeed (368 Hz) while baking;
+  - after that it is warped at 441 Hz, every click within 2.9 ms of the 100 BPM grid;
+  - the export is 441 Hz with clicks every 600 ± 2 ms, the first at 1.1 ms;
+  - without the calibrated trim the export check fails.
+- `exportaccept` now places WSOLA transients within ±12 samples (measured 3–6); before warping it
+  was sample-exact.
+
+Warps persist in the bake store's IndexedDB under `warp:<WARP_FORMAT>:<bakeKey>|<ratio>`. After the
+in-memory copies are cleared, a warp comes back from the store in about 40 ms with no re-render.
+
+**Built (2026-12-01): WARP MARKERS** (`warp.ts`, `WarpEditor.tsx`; Live 12 ch. 9.2). A marker pins
+a moment of a clip's audio (seconds into the take) to a beat of its content (ticks). The map from
+audio to grid is piecewise-linear: through the start, through each marker, then on at the clip's own
+tempo. No markers means the straight line every clip played before. The markers are ONE field of the
+clip, so they are an LWW setpoint: the room converges on one map, and copies carry it.
+- Unbaked, a marker clip is still ONE voice. Its playbackRate steps at each marker on the audio
+  clock, so every pinned moment lands on its beat from the first pass, with no seams.
+- The key-locked bake stretches each straight piece at its own ratio. Each piece is fed the real
+  audio before it, its calibrated lag is trimmed, and the pieces are laid end to end. Seam positions
+  come from absolute ticks, so nothing accumulates. Pieces with equal ratios merge.
+- The cross-fade between pieces ENDS a 5 ms guard before each marker. A marker sits on a transient,
+  and the engine's lag wanders ±1–2 ms around its calibration. With the fade centred on the seam, a
+  click on a marker came out at 0.45 instead of 0.95 (measured); with the guard it is whole.
+- AUTO-WARP: the engine finds the take's transients (short-time energy rises, refined to the attack
+  sample). The studio pins each one near a grid line onto that line, walking in time order under the
+  map pinned so far, so drift that piles up over many beats still finds its beat. The result is
+  written as plain markers, so every board hears the same map.
+- The warp view: double-click an audio clip (or ✎). Double-click the waveform to pin the moment there,
+  where it already plays, snapping to a transient within 6 px. Drag a marker to move its beat (1/16
+  grid; Shift for off-grid); it never crosses a neighbour, and one drag is one undo. Double-click a
+  marker to remove it. Each stretch shows its tempo. The arrangement draws marker clips piece by piece.
+
+*Verified.*
+- `warpmarkers.test.ts` (12): the map, normalisation, the rate steps, the bake plan, the stitch guard,
+  onsets, the drifting-take walk, two boards converging and playing the bent map, the neighbour
+  clamp, copies and undo. Mutations of the clamp and of the rate steps are caught.
+- `scripts/clocklab/warpmarkaccept.mjs`, real engine: a "120 BPM" take drifting by up to 200 ms, in a
+  100 BPM song. Auto-warp finds all 7 transients and pins all 7 beats. Every live click is within
+  8.2 ms of the grid (the varispeed first pass drifts early by up to 8.2 ms; the baked passes are
+  within 5.7 ms). Once baked it plays at 440 Hz, and the export's clicks are within 2.4 ms of the
+  grid at 440 Hz. Without the incremental walk only 5 beats were found and clicks were up to 48 ms
+  off; with a straight warp they were up to 248 ms off.
+- `scripts/clocklab/warpeditaccept.mjs`, the real panel, 11 gestures: open, pin, snap-drag,
+  Shift-drag, undo, the neighbour clamp, remove, clear, close.
+
+**Built (2026-12-01): ARRANGEMENT TEMPO** (`tempo.ts`, `TempoRow.tsx`; Live 12's song tempo automated
+on the master track). The song carries TEMPO POINTS, [tick, bpm] steps on bar lines, as ONE field of
+the transport. The clock's tempo map (`songClock.ts`, already piecewise) is built from them, so every
+board integrates the same curve and lands on the same beat with no message at a change.
+- The LOOP BRACE: song time runs straight on while the position wraps, and the tempo follows the
+  POSITION. The clock's map is the tempo curve UNROLLED through the passes, in song time; bars may
+  now be fractional, since a brace need not sit on bar lines. It is bounded at 2048 points, after
+  which the last tempo holds; a 1-bar brace with one change still runs about 1000 passes exactly.
+- OVERRIDE, Live's Re-Enable Automation: a hand on the tempo, or a scene's tempo, overrides the
+  points for the room (`tempoAutoOff`). The global Re-Enable (↺ on the tempo row) brings them back.
+  Writing a point, overriding and re-enabling all re-anchor in the same op, so the playhead never
+  jumps.
+- VOICES across a tempo change are cut there. The piece after the cut is its own voice, further into
+  its content, at the new rate and the new tempo's warp: hits() and the chase cut it the same way.
+  This also fixes scene tempo, where a voice crossing the scene's bar used to keep the old rate. The
+  cut costs a 4 ms edge fade at the change.
+- The EXPORT renders the tempo changes. It uses the arrangement's map, never unrolled (the file is
+  the arrangement from start to end), waits for each clip's warp at every tempo it plays at, and
+  places automation breakpoints through the map.
+- Tempo points are UNDOABLE, the one transport field that is: undo while playing re-anchors and
+  leaves the manual tempo underneath alone. The hand's tempo, the loop and the launcher stay
+  performance.
+- The tempo row sits under the ruler. Double-click adds a change on that bar; the first one also pins
+  today's tempo to bar 1, so nothing before it moves. Drag a point vertically for its tempo (3 px per
+  BPM, Shift for fine) and sideways to another bar; one drag is one undo. The wheel changes it by 1;
+  double-click removes it. The step line's height follows the tempo. The row owns its gestures, so it
+  never seeks. The toolbar's tempo reading updates per frame as the playhead crosses a change.
+
+*Verified.*
+- `tempo.test.ts` (11): normalisation, steps, unrolling round a brace (including one off the bar
+  lines), cuts and splits, a point written while playing (no jump, two boards agree, the map's
+  times), override and Re-Enable, a scene overriding, a voice re-planned at the change, the loop
+  following the position, the export's times, and undo while playing. Mutations of the re-anchor and
+  of the split are caught.
+- `scripts/clocklab/tempoaccept.mjs`, real engine: a 120 BPM click + 440 Hz tone across 6 bars, with
+  120 for bars 1–2 and 90 from bar 3. Every live click is within 6.7 ms of the grid through the
+  change; both tempos play at 440 Hz (warped per tempo); the export's clicks follow the map within
+  3.6 ms at 440 Hz.
+- `scripts/clocklab/tempoeditaccept.mjs`, the real panel, 9 checks: add (pinning bar 1), drag the
+  tempo, drag the bar, undo, hand override and ↺ (with no seek), wheel, remove.
+- Every other harness still passes.
+
+**Built (2026-12-01): GROOVE** (`groove.ts`; Live 12 §14.1.1 Groove Pool, plus the MPC's swing
+measure). A pure time-map applied at playback to pad clips; the recorded notes are never rewritten.
+- QUANTIZE pulls each hit toward its base line.
+- SWING (50–75%) moves every second base step later, stretching the time between piecewise.
+- RANDOM nudges timing by up to ±½ a step. Its dice are seeded by (clip, hit, pass), so each loop
+  pass breathes differently and every board hears the same performance.
+
+It is a clip field, so it crosses the room. The controls are in the hit grid's bar.
+`groove.test.ts` (6).
+
+**Built (2026-12-01): scenes from the timeline and from what's playing.**
+- `rangeToScene`, Live's "Consolidate Time to New Scene": on each track, the clip heard at the span's
+  start becomes a new scene row, in phase.
+- `captureScene`, Live's "Capture and Insert Scene": what the launcher is playing now becomes a new
+  row.
+
+**Built (2026-12-01): track volume AUTOMATION** (`automation.ts`; Live 12 ch. 21). Envelopes are
+`[tick, level]` breakpoints with straight lines between them.
+- Live's override: a hand on an automated fader sets `autoOff` for the room, until ↺ re-enables it.
+  Drawing a point also re-enables.
+- The envelope is in arrangement position, so it loops with the brace.
+- Live playback: the engine rides each strip by appending the next window and ramping through its
+  breakpoints at their exact times. It never cancels a ramp in progress, because Web Audio reverts a
+  cancelled ramp to the event before it.
+- The export renders the breakpoints exactly.
+- UI: "A" in the header shows the envelope over the lane. Click to add a point, drag to move it,
+  double-click to remove it.
+- Verified: `automation.test.ts` (6). `autoaccept.mjs` puts 16 clicks under a 0.25→1.0 ramp, and
+  live and export both match exactly.
+- Harness lesson: count peaks per click onset, not per audio chunk. A click split across two chunks
+  once looked like a gain error.
+
+**Built (2026-12-01): scene TEMPO** (Live 12 §7.2.1). A scene can carry a tempo.
+- `launchScene` puts a pending tempo point on the transport (`nextBar`, `nextBpm`) in the same op as
+  the launch. The song clock's tempo map runs the new tempo from the bar the launch lands on, so every
+  board changes on the same downbeat with no message at the bar.
+- Voices and warps use the tempo in force at their own tick.
+- A re-anchor settles the tempo in force and drops a pending change.
+- Voice signatures use the tempo in force now, so a press restarts nothing.
+- (The export now renders tempo changes; see ARRANGEMENT TEMPO below.)
+
+**Built (2026-12-01): SESSION RECORD and PAN automation.**
+- Session record (Live 12 ch. 17). An armed track's empty slots offer ●. The take starts on the next
+  launch line, in song time. Stopping ends it on the next bar line, lays it in the slot as a whole-bar
+  loop, and launches it with its phase origin where the take started, so it loops on with no gap
+  (two boards tested).
+- Pan automation uses the same machinery as volume. `AUTO` describes each parameter's field, override
+  flag and range (gain 0–1.5, pan −1…+1). The pan knob overrides only the pan envelope. The engine
+  rides the StereoPanner per parameter, and the export renders the pan breakpoints. "A" cycles
+  Av → Ap → off.
 
 ### Then, and only then
 Stage 2 of §7 — blocks own their source, plus materialization. That is the next

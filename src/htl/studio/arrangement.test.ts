@@ -33,7 +33,7 @@ describe("Arrangement — the operator's worked example as a document", () => {
   it("melody on one lane, drums pattern on another, notes on the pattern", () => {
     const doc = applyAll(emptyDoc(), workedExample());
     expect(lanes(doc).map((l) => l.name)).toEqual(["Melody", "Drums"]);
-    expect(regionBlocks(doc)).toEqual([{ id: "m1", lane: "melody", startTick: 0, lengthTicks: 8 * BAR, loopTicks: 2 * BAR, source: terra, gain: undefined }]);
+    expect(regionBlocks(doc)).toMatchObject([{ id: "m1", lane: "melody", startTick: 0, lengthTicks: 8 * BAR, loopTicks: 2 * BAR, source: terra }]);
     const [p] = patterns(doc);
     expect(p.kit[0]).toEqual({ source: hard }); // a bare SourceRef (older docs) reads as a KitPad
     expect(p.notes.map((n) => n.tick)).toEqual([0, 2 * PPQ]);

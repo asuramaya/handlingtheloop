@@ -18,8 +18,13 @@
 // The document is control data only (I1): sources are SourceRefs, never audio.
 
 import type { Block } from "./block";
+import { type LaunchSettings, normalizeLaunch, normalizePlay, type PlaySetpoint } from "./session";
+import { type Groove, normalizeGroove } from "./groove";
+import { type Envelope, envelopeAt, normalizeEnvelope } from "./automation";
+import { normalizeWarp, type WarpMarkers } from "./warp";
+import { normalizeTempoAuto, type TempoAuto, unrolledMap } from "./tempo";
 import type { SourceRef } from "./source";
-import { MAX_BPM, MIN_BPM, type SongClockState } from "../clock/songClock";
+import { MAX_BPM, MIN_BPM, PPQ, type SongClockState } from "../clock/songClock";
 
 export interface Stamp {
   readonly t: number; // server ms (ClockSync), so stamps from different devices are comparable
@@ -82,8 +87,42 @@ const fields = (kind: Kind, id: string, stamp: Stamp, values: Record<string, unk
 
 export const putLane = (id: string, stamp: Stamp, v: { name: string; order: number }) => fields("lane", id, stamp, v);
 
-export const putRegionBlock = (id: string, stamp: Stamp, v: { lane: string; startTick: number; lengthTicks: number; loopTicks?: number; source: SourceRef; gain?: number; srcBpm?: number }) =>
-  fields("block", id, stamp, { type: "region", ...v });
+/** A track's MIXER: level (linear, 1 = unity), pan (−1 … +1), mute, solo. Song data — the room hears
+ *  the same mix — and each a separate field, so two people on two faders never undo each other. */
+export interface LaneMix {
+  gain: number;
+  pan: number;
+  mute: boolean;
+  solo: boolean;
+}
+export const MAX_LANE_GAIN = 1.5; // +3.5 dB
+export const putLaneMix = (id: string, stamp: Stamp, v: Partial<LaneMix>) => fields("lane", id, stamp, v);
+
+/**
+ * What each track actually sounds at: its level, unless it is MUTED or another track is SOLOED (and
+ * it is not) — then silent. Pure; live playback and the export both use it.
+ */
+export function laneLevels(ls: readonly LaneView[], atTick?: number): Map<string, { gain: number; pan: number }> {
+  const anySolo = ls.some((l) => l.solo);
+  return new Map(ls.map((l) => [l.id, { gain: l.mute || (anySolo && !l.solo) ? 0 : levelOf(l, atTick), pan: panOf(l, atTick) }]));
+}
+
+/** A track's level at arrangement tick `atTick`: its automation (if it has one and it is not
+ *  overridden), else its fader. */
+export function levelOf(l: Pick<LaneView, "gain" | "autoGain" | "autoOff">, atTick?: number): number {
+  return l.autoGain && !l.autoOff && atTick !== undefined ? envelopeAt(l.autoGain, atTick) : l.gain;
+}
+
+/** A track's pan at arrangement tick `atTick`: its pan automation, else its pan knob. */
+export function panOf(l: Pick<LaneView, "pan" | "autoPan" | "autoPanOff">, atTick?: number): number {
+  return l.autoPan && !l.autoPanOff && atTick !== undefined ? envelopeAt(l.autoPan, atTick) : l.pan;
+}
+
+/** Whether a track's level is being driven by its automation. */
+export const automated = (l: Pick<LaneView, "autoGain" | "autoOff">) => !!l.autoGain && !l.autoOff;
+
+export const putRegionBlock = (id: string, stamp: Stamp, v: { lane: string; startTick: number; lengthTicks: number; loopTicks?: number; offsetTicks?: number; source: SourceRef; gain?: number; srcBpm?: number; warp?: WarpMarkers }) =>
+  fields("block", id, stamp, { type: "region", ...v, warp: v.warp?.length ? v.warp : undefined });
 
 /** One pad of a pad clip's kit — what that pad SOUNDED like when the clip was recorded, so the clip
  *  owns its sounds and keeps playing after the deck moves on. A bare SourceRef is accepted (older docs). */
@@ -119,7 +158,7 @@ export function unpackNotes(s: unknown): { id: string; pad: number; tick: number
 export const putPatternBlock = (
   id: string,
   stamp: Stamp,
-  v: { lane: string; startTick: number; lengthTicks: number; loopTicks: number; kit: Record<number, KitPad | SourceRef>; notes?: string; name?: string },
+  v: { lane: string; startTick: number; lengthTicks: number; loopTicks: number; offsetTicks?: number; kit: Record<number, KitPad | SourceRef>; notes?: string; name?: string; groove?: Groove | null },
 ) => fields("block", id, stamp, { type: "pattern", ...v });
 
 export const putNote = (id: string, stamp: Stamp, v: { block: string; pad: number; tick: number; velocity: number }) => fields("note", id, stamp, v);
@@ -134,21 +173,46 @@ function live(doc: ArrangementDoc, kind: Kind): [string, Record<string, unknown>
     if (cells.deleted?.value === true) continue;
     const plain: Record<string, unknown> = {};
     for (const [f, c] of Object.entries(cells)) plain[f] = c.value;
+    // A placed clip's Z: when it was last PUT somewhere (placed, moved, trimmed from the left, moved to
+    // another track) — the clip placed last is on top (session.ts visiblePieces).
+    let z: Stamp | null = null;
+    for (const f of ["type", "startTick", "lane"]) {
+      const c = cells[f];
+      if (c && (!z || after(c.stamp, z))) z = c.stamp;
+    }
+    if (z) plain.__z = `${String(Math.max(0, Math.floor(z.t))).padStart(16, "0")}|${z.author}`;
     out.push([id, plain]);
   }
   return out.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-export interface LaneView {
+/** A SESSION clip (it sits in a slot of the launcher, not on the timeline). */
+const inSlot = (v: Record<string, unknown>) => typeof v.slot === "number" && Number.isInteger(v.slot) && v.slot >= 0;
+
+export interface LaneView extends LaneMix {
   id: string;
   name: string;
   order: number;
+  /** The track's launcher setpoint (session.ts): null = it plays its arrangement. */
+  play: PlaySetpoint | null;
+  /** Volume AUTOMATION (automation.ts), in arrangement ticks; null = none. */
+  autoGain: Envelope | null;
+  /** A hand on the fader overrode the automation (Ableton's LED) until it is re-enabled. */
+  autoOff: boolean;
+  /** PAN automation (−1 … +1), and its override. */
+  autoPan: Envelope | null;
+  autoPanOff: boolean;
 }
+
+/** A track's launcher setpoint — one op per launch (session.ts). */
+export const putLanePlay = (id: string, stamp: Stamp, play: PlaySetpoint) => fields("lane", id, stamp, { play });
+
+const num = (v: unknown, d: number, lo: number, hi: number) => (typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
 
 export function lanes(doc: ArrangementDoc): LaneView[] {
   return live(doc, "lane")
     .filter(([, v]) => typeof v.name === "string" && typeof v.order === "number")
-    .map(([id, v]) => ({ id, name: v.name as string, order: v.order as number }))
+    .map(([id, v]) => ({ id, name: v.name as string, order: v.order as number, gain: num(v.gain, 1, 0, MAX_LANE_GAIN), pan: num(v.pan, 0, -1, 1), mute: v.mute === true, solo: v.solo === true, play: normalizePlay(v.play), autoGain: normalizeEnvelope(v.autoGain, MAX_LANE_GAIN), autoOff: v.autoOff === true, autoPan: normalizeEnvelope(v.autoPan, 1, -1), autoPanOff: v.autoPanOff === true }))
     .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
 }
 
@@ -156,17 +220,24 @@ export function lanes(doc: ArrangementDoc): LaneView[] {
 export function regionBlocks(doc: ArrangementDoc): Block[] {
   const laneIds = new Set(lanes(doc).map((l) => l.id));
   return live(doc, "block")
-    .filter(([, v]) => v.type === "region" && laneIds.has(v.lane as string) && typeof v.startTick === "number" && (v.lengthTicks as number) > 0 && v.source)
-    .map(([id, v]) => ({
+    .filter(([, v]) => v.type === "region" && !inSlot(v) && laneIds.has(v.lane as string) && typeof v.startTick === "number" && (v.lengthTicks as number) > 0 && v.source)
+    .map(([id, v]) => regionOf(id, v));
+}
+
+function regionOf(id: string, v: Record<string, unknown>): Block {
+  return {
       id,
       lane: v.lane as string,
       startTick: v.startTick as number,
       lengthTicks: v.lengthTicks as number,
       loopTicks: v.loopTicks as number | undefined,
+      offsetTicks: offsetOf(v),
       source: v.source as SourceRef,
       gain: v.gain as number | undefined,
       srcBpm: typeof v.srcBpm === "number" && v.srcBpm > 0 ? v.srcBpm : undefined,
-    }));
+      warp: typeof v.srcBpm === "number" && v.srcBpm > 0 ? normalizeWarp(v.warp) : undefined,
+      z: v.__z as string | undefined,
+    };
 }
 
 // ── the song transport: one "song" entity, setpoints in server time ──────────────────────────────
@@ -183,9 +254,47 @@ export interface TransportFields {
   anchorTick: number;
   bpm: number;
   num: number; // beats per bar (den is 4)
+  /**
+   * PERFORMANCE time at the anchor (studio.ts): the launcher's clock. It never jumps — a seek, a loop
+   * wrap, a stop and a play all keep it continuous — so launched clips keep their phase while the
+   * arrangement is moved around under them. Absent (older docs) = the anchor tick.
+   */
+  perfTick?: number;
+  /**
+   * A tempo change still TO COME (a scene with a tempo, launched on a line ahead): from the start of
+   * bar `nextBar` the song runs at `nextBpm`. A re-anchor settles it (−1 = none pending).
+   */
+  nextBar?: number;
+  nextBpm?: number;
 }
 
 export const putTransport = (stamp: Stamp, v: TransportFields) => fields("song", TRANSPORT_ID, stamp, { ...v });
+
+/** The ARRANGEMENT LOOP (loop.ts): on/off and the brace, on the transport entity (its own fields). */
+export const putLoop = (stamp: Stamp, v: { on: boolean; start: number; end: number }) => fields("song", TRANSPORT_ID, stamp, { loopOn: v.on, loopStart: v.start, loopEnd: v.end });
+
+/** Performance time minus arrangement time at the anchor (constant between anchors). */
+export function perfOffsetOf(doc: ArrangementDoc): number {
+  const t = doc.entities.song?.[TRANSPORT_ID];
+  const p = t?.perfTick?.value;
+  const a = t?.anchorTick?.value;
+  return typeof p === "number" && typeof a === "number" ? p - a : 0;
+}
+
+export function loopOf(doc: ArrangementDoc): { on: boolean; start: number; end: number } | null {
+  const t = doc.entities.song?.[TRANSPORT_ID];
+  const st = t?.loopStart?.value;
+  const en = t?.loopEnd?.value;
+  if (typeof st !== "number" || typeof en !== "number" || !(en > st)) return null;
+  return { on: t?.loopOn?.value === true, start: st, end: en };
+}
+
+/** The song's TEMPO POINTS (tempo.ts) and whether they are overridden. */
+export function tempoAutoOf(doc: ArrangementDoc): { points: TempoAuto | undefined; off: boolean } {
+  const t = doc.entities.song?.[TRANSPORT_ID];
+  const num = typeof t?.num?.value === "number" && (t.num.value as number) >= 1 && (t.num.value as number) <= 16 ? Math.round(t.num.value as number) : 4;
+  return { points: normalizeTempoAuto(t?.tempoAuto?.value, num * PPQ), off: t?.tempoAutoOff?.value === true };
+}
 
 /** The song clock the document describes (stopped at bar 1, 120 BPM, when nobody has set one). */
 export function transportOf(doc: ArrangementDoc): SongClockState {
@@ -193,11 +302,23 @@ export function transportOf(doc: ArrangementDoc): SongClockState {
   const v = (f: string) => t?.[f]?.value;
   const bpm = typeof v("bpm") === "number" ? Math.min(MAX_BPM, Math.max(MIN_BPM, v("bpm") as number)) : 120;
   const num = typeof v("num") === "number" && (v("num") as number) >= 1 && (v("num") as number) <= 16 ? Math.round(v("num") as number) : 4;
+  const nb = v("nextBar");
+  const nbpm = v("nextBpm");
+  const next = typeof nb === "number" && nb > 0 && typeof nbpm === "number" ? Math.min(MAX_BPM, Math.max(MIN_BPM, nbpm)) : null;
+  const anchor = { serverMs: typeof v("anchorServerMs") === "number" ? (v("anchorServerMs") as number) : 0, tick: typeof v("anchorTick") === "number" ? (v("anchorTick") as number) : 0 };
+  const auto = tempoAutoOf(doc);
   return {
     timeSig: { num, den: 4 },
-    tempoMap: [{ bar: 0, bpm }],
+    // The ARRANGEMENT's tempo points, unrolled through the loop brace (tempo.ts) — unless overridden:
+    // then the tempo now, and — if a scene's tempo is waiting for its line — the one from that bar on.
+    tempoMap:
+      auto.points && !auto.off
+        ? unrolledMap(auto.points, num * PPQ, loopOf(doc), anchor.tick)
+        : next !== null
+          ? [{ bar: 0, bpm }, { bar: nb as number, bpm: next }]
+          : [{ bar: 0, bpm }],
     playing: v("playing") === true,
-    anchor: { serverMs: typeof v("anchorServerMs") === "number" ? (v("anchorServerMs") as number) : 0, tick: typeof v("anchorTick") === "number" ? (v("anchorTick") as number) : 0 },
+    anchor,
   };
 }
 
@@ -263,33 +384,105 @@ export interface PatternView {
   startTick: number;
   lengthTicks: number;
   loopTicks: number;
+  /** Where in its content the clip begins (a left-edge trim) — see Block.offsetTicks. */
+  offsetTicks?: number;
   kit: Record<number, KitPad>;
   notes: { id: string; pad: number; tick: number; velocity: number }[];
+  /** Placement order (the clip placed last is on top) — see session.ts visiblePieces. */
+  z?: string;
+  /** See Block.sig. */
+  sig?: string;
+  /** The clip's feel (groove.ts): applied at playback, the notes never rewritten. */
+  groove?: Groove | null;
 }
+
+const offsetOf = (v: Record<string, unknown>): number | undefined => (typeof v.offsetTicks === "number" && Number.isFinite(v.offsetTicks) && v.offsetTicks !== 0 ? v.offsetTicks : undefined);
 
 /** Pattern blocks with their live notes. A note whose block is gone is simply not shown. */
 export function patterns(doc: ArrangementDoc): PatternView[] {
   const laneIds = new Set(lanes(doc).map((l) => l.id));
+  const byBlock = notesByBlock(doc);
+  return live(doc, "block")
+    .filter(([, v]) => v.type === "pattern" && !inSlot(v) && laneIds.has(v.lane as string) && (v.loopTicks as number) > 0 && (v.lengthTicks as number) > 0)
+    .map(([id, v]) => patternOf(id, v, byBlock));
+}
+
+function notesByBlock(doc: ArrangementDoc): Map<string, PatternView["notes"]> {
   const byBlock = new Map<string, PatternView["notes"]>();
   for (const [id, v] of live(doc, "note")) {
     if (typeof v.block !== "string" || typeof v.tick !== "number" || typeof v.pad !== "number") continue;
     if (!byBlock.has(v.block)) byBlock.set(v.block, []);
     byBlock.get(v.block)!.push({ id, pad: v.pad, tick: v.tick, velocity: (v.velocity as number) ?? 100 });
   }
-  return live(doc, "block")
-    .filter(([, v]) => v.type === "pattern" && laneIds.has(v.lane as string) && (v.loopTicks as number) > 0 && (v.lengthTicks as number) > 0)
-    .map(([id, v]) => ({
+  return byBlock;
+}
+
+function patternOf(id: string, v: Record<string, unknown>, byBlock: Map<string, PatternView["notes"]>): PatternView {
+  return {
       id,
       lane: v.lane as string,
       startTick: v.startTick as number,
       lengthTicks: v.lengthTicks as number,
       loopTicks: v.loopTicks as number,
+      offsetTicks: offsetOf(v),
+      groove: normalizeGroove(v.groove),
       name: typeof v.name === "string" ? v.name : undefined,
       kit: normalizeKit(v.kit),
       // Packed notes (a recorded clip) plus any note entities (finer-grained edits), by id.
       notes: [...unpackNotes(v.notes), ...(byBlock.get(id) ?? [])].sort((a, b) => a.tick - b.tick || a.pad - b.pad || (a.id < b.id ? -1 : 1)),
-    }));
+      z: v.__z as string | undefined,
+    };
 }
+
+// ── the session: clips in slots, and the launcher's settings ──────────────────────────────────────
+
+/** A clip in the launcher: an audio clip or a pad clip, in `slot` (scene row) of its track. */
+export type SessionClipView = ((Block & { kind: "audio" }) | (PatternView & { kind: "pads" })) & { slot: number; launch: LaunchSettings; loopTicks: number };
+
+/** Every session clip on a live track. Two clips claiming one slot: the one placed last shows. */
+export function sessionClips(doc: ArrangementDoc): SessionClipView[] {
+  const laneIds = new Set(lanes(doc).map((l) => l.id));
+  const byBlock = notesByBlock(doc);
+  const out = new Map<string, SessionClipView>();
+  for (const [id, v] of live(doc, "block")) {
+    if (!inSlot(v) || !laneIds.has(v.lane as string) || !((v.loopTicks as number) > 0)) continue;
+    const base = { slot: v.slot as number, launch: normalizeLaunch(v.launch), loopTicks: v.loopTicks as number };
+    let c: SessionClipView | null = null;
+    if (v.type === "pattern") c = { ...patternOf(id, v, byBlock), kind: "pads", ...base };
+    else if (v.type === "region" && v.source) c = { ...regionOf(id, v), kind: "audio", ...base };
+    if (!c) continue;
+    const k = `${c.lane}#${c.slot}`;
+    const had = out.get(k);
+    if (!had || (c.z ?? "") > (had.z ?? "")) out.set(k, c);
+  }
+  return [...out.values()].sort((a, b) => (a.lane < b.lane ? -1 : a.lane > b.lane ? 1 : a.slot - b.slot));
+}
+
+export const SESSION_ID = "session";
+
+/** The launcher's settings: how many scenes (rows), and the global launch quantization (null = a bar). */
+export interface SessionSettings {
+  rows: number;
+  quant: number | null;
+  /** Scene TEMPOS (Ableton's scene tempo): row → BPM, adopted when that scene launches. */
+  tempos: Record<number, number>;
+}
+export const MAX_SCENES = 64;
+
+export function sessionOf(doc: ArrangementDoc): SessionSettings {
+  const e = doc.entities.song?.[SESSION_ID];
+  const rows = e?.rows?.value;
+  const quant = e?.quant?.value;
+  const tempos: Record<number, number> = {};
+  for (const [f, c] of Object.entries(e ?? {})) {
+    const m = /^tempo(\d+)$/.exec(f);
+    if (m && typeof c.value === "number" && c.value >= MIN_BPM && c.value <= MAX_BPM) tempos[Number(m[1])] = c.value;
+  }
+  return { rows: typeof rows === "number" && rows >= 1 ? Math.min(MAX_SCENES, Math.round(rows)) : 8, quant: typeof quant === "number" && quant >= 0 ? Math.round(quant) : null, tempos };
+}
+export const putSession = (stamp: Stamp, v: Partial<Omit<SessionSettings, "tempos">>) => fields("song", SESSION_ID, stamp, v);
+/** A scene's tempo (null clears it). */
+export const putSceneTempo = (stamp: Stamp, row: number, bpm: number | null): Op[] => [{ kind: "song", id: SESSION_ID, field: `tempo${row}`, value: bpm ?? 0, stamp }];
 
 function normalizeKit(k: unknown): Record<number, KitPad> {
   const out: Record<number, KitPad> = {};
@@ -304,5 +497,5 @@ function normalizeKit(k: unknown): Record<number, KitPad> {
 
 /** Deterministic fingerprint of the visible arrangement — two devices agree iff these are equal. */
 export function fingerprint(doc: ArrangementDoc): string {
-  return JSON.stringify({ lanes: lanes(doc), regions: regionBlocks(doc), patterns: patterns(doc) });
+  return JSON.stringify({ lanes: lanes(doc), regions: regionBlocks(doc), patterns: patterns(doc), session: sessionClips(doc), settings: sessionOf(doc), loop: loopOf(doc) });
 }

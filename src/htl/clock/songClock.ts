@@ -64,7 +64,8 @@ function checkTempoMap(map: readonly TempoPoint[]): void {
   if (map.length === 0 || map[0].bar !== 0) throw new RangeError("tempo map must start at bar 0");
   for (let i = 0; i < map.length; i++) {
     const p = map[i];
-    if (!Number.isInteger(p.bar) || p.bar < 0) throw new RangeError(`tempo point bar ${p.bar} must be a non-negative integer`);
+    // Fractional bars are allowed: the tempo map of a looped arrangement changes where the brace wraps.
+    if (!Number.isFinite(p.bar) || p.bar < 0) throw new RangeError(`tempo point bar ${p.bar} must be a non-negative number`);
     if (!(p.bpm >= MIN_BPM && p.bpm <= MAX_BPM)) throw new RangeError(`bpm ${p.bpm} outside ${MIN_BPM}..${MAX_BPM}`);
     if (i > 0 && p.bar <= map[i - 1].bar) throw new RangeError("tempo map bars must strictly increase");
   }

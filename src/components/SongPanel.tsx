@@ -8,6 +8,8 @@ import { PPQ } from "@htl/clock/songClock";
 import { type LaneMix, MAX_LANE_GAIN } from "@htl/studio/arrangement";
 import { HitGrid } from "./HitGrid";
 import { WarpEditor } from "./WarpEditor";
+import { SoundShelf } from "./SoundShelf";
+import { shelfClip, type ShelfItem } from "@htl/studio/shelf";
 import { TempoRow } from "./TempoRow";
 import { warpPieces } from "@htl/studio/warp";
 import type { SourceRef } from "@htl/studio/source";
@@ -173,7 +175,10 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   const [bracePreview, setBracePreview] = useState<{ start: number; end: number } | null>(null);
   // What can be dropped in: CAPTURE (the phrase just played) and each deck's take loop. Polled in the
   // frame loop (they change on every pad hit — no push needed, and none re-renders the app).
-  const [tray, setTray] = useState({ cap: 0, A: 0, B: 0, ov: "", arrRec: false });
+  const [tray, setTray] = useState({ cap: 0, A: 0, B: 0, ov: "", arrRec: false, shelf: [] as ShelfItem[] });
+  const [shelfOpen, setShelfOpen] = useState(() => load("htl:songShelf", 1) !== 0);
+  const shelfFrame = useRef(0);
+  useEffect(() => save("htl:songShelf", shelfOpen ? 1 : 0), [shelfOpen]);
   // ARRANGEMENT or SESSION (Ableton's two views; Tab switches while the song has the keys). This
   // device's view, not the song.
   const [view, setView] = useState<"arr" | "session">(() => {
@@ -188,6 +193,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     save("htl:songView", v);
   };
   const trayKey = useRef("");
+  const trayRef = useRef<{ shelf: ShelfItem[] }>({ shelf: [] });
   const [dropLane, setDropLane] = useState<string | null>(null);
   // A fader being dragged shows its own value at once and reaches the song (and the room) at most every
   // 50 ms — a drag is dozens of moves, the room needs a handful. The last value always goes out.
@@ -242,10 +248,13 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
         .filter((l) => l.play && !studio.trackState(l.id).arrangement)
         .map((l) => l.id)
         .join(",");
-      const t = { cap: studio.captured, A: engine.takes.A.events.length, B: engine.takes.B.events.length, ov, arrRec: studio.arrangementRecording };
-      const k = `${t.cap}|${t.A}|${t.B}|${t.ov}|${t.arrRec}`;
+      // The shelf's material (decks load, loops set, pads cut): read a few times a second, not per frame.
+      const shelf = shelfFrame.current++ % 12 === 0 ? (engine.shelf?.() ?? []) : null;
+      const t = { cap: studio.captured, A: engine.takes.A.events.length, B: engine.takes.B.events.length, ov, arrRec: studio.arrangementRecording, shelf: shelf ?? trayRef.current.shelf };
+      const k = `${t.cap}|${t.A}|${t.B}|${t.ov}|${t.arrRec}|${t.shelf.map((i) => i.key + i.name).join(",")}`;
       if (k !== trayKey.current) {
         trayKey.current = k;
+        trayRef.current = t;
         setTray(t);
       }
       raf = requestAnimationFrame(draw);
@@ -527,10 +536,37 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
 
   // ── dropping clips in: CAPTURE and deck loops ──
   /** Lay `src` down: on `at.lane`/`at.startTick`, else the armed track (or a new one) at the playhead. */
-  const drop = (src: string, at: { lane?: string; startTick?: number } = {}) => {
+  /** A shelf card's item, read NOW (a deck's "bars from here" is where its playhead is at the drop). */
+  const shelfItemOf = (src: string) => (src.startsWith("shelf:") ? ((engine.shelf?.() ?? []).find((i) => i.key === src.slice(6)) ?? null) : null);
+  /** The first sound of a song sets its tempo to the deck's, as you hear it. */
+  const tempoFrom = (item: ShelfItem) => {
+    if (studio.blocks.length || studio.patterns.length || studio.sessionClips.length) return;
+    studio.setTempo(Math.round(item.srcBpm * engine.deck(item.deck).rate * 10) / 10);
+  };
+  const drop = (src: string, at: { lane?: string; startTick?: number } = {}, minBars = 1) => {
     if (locked) return;
+    const item = shelfItemOf(src);
+    if (item) {
+      let id: string | null = null;
+      studio.batch(() => {
+        tempoFrom(item);
+        const lane = at.lane ?? studio.addLane(item.key.startsWith("pad:") ? item.name : `${item.label}`);
+        const startTick = at.startTick ?? 0;
+        id = studio.paste(shelfClip(item, { lane, startTick }, bar, minBars), { lane, startTick });
+      });
+      if (id) setSel([id]);
+      return;
+    }
     const id = src === "capture" ? studio.capture(at) : src === "A" || src === "B" ? engine.takeToSong(src, at) : null;
     if (id) setSel([id]);
+  };
+  /** A CLICK on a shelf card: start with it — a 4-bar loop on its own new track, at bar 1 of an empty
+   *  song, else at the bar the playhead is in. */
+  const pick = (src: string) => {
+    if (locked) return;
+    if (!src.startsWith("shelf:")) return drop(src);
+    const empty = !studio.blocks.length && !studio.patterns.length;
+    drop(src, { startTick: empty ? 0 : Math.floor(Math.max(0, studio.positionTick) / bar) * bar }, 4);
   };
   const dragSrc = (src: string) => (e: React.DragEvent) => {
     e.dataTransfer.setData(DND, src);
@@ -713,25 +749,6 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
             </button>
           </>
         )}
-        <div className="song-tray">
-          <button
-            className={`song-cap ${tray.cap ? "ready" : ""}`}
-            disabled={!tray.cap}
-            draggable={!!tray.cap && !locked}
-            onDragStart={dragSrc("capture")}
-            onClick={() => drop("capture")}
-            title={tray.cap ? `CAPTURE the ${tray.cap} hit${tray.cap > 1 ? "s" : ""} you just played — click: onto the armed track at the playhead · drag: onto any track and bar` : "CAPTURE: play some pads, then press this to keep what you played — no record needed"}
-          >
-            ⟲{tray.cap ? <b>{tray.cap}</b> : null}
-          </button>
-          {(["A", "B"] as const).map((d) =>
-            tray[d] ? (
-              <button key={d} className="song-chip" draggable={!locked} onDragStart={dragSrc(d)} onClick={() => !locked && drop(d)} title={`Deck ${d}'s loop (${tray[d]} hits) — click: onto the armed track at the playhead · drag: onto any track and bar`}>
-                {d}⟳
-              </button>
-            ) : null,
-          )}
-        </div>
         <button
           className={`song-loop ${studio.loop?.on ? "on" : ""}`}
           title="LOOP the arrangement between the brace (drag on the ruler to set it) · Ctrl/⌘ L: loop the selection"
@@ -739,6 +756,9 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
           onClick={() => !locked && studio.setLoopBrace({ on: !studio.loop?.on })}
         >
           ⟳
+        </button>
+        <button className={`song-shelf-btn ${shelfOpen ? "on" : ""}`} title="Show or hide the SOUNDS shelf — what you can drag into the song" aria-pressed={shelfOpen} onClick={() => setShelfOpen((o) => !o)}>
+          ♫{tray.cap ? <b>{tray.cap}</b> : null}
         </button>
         <div className="song-bpm">
           <button onClick={() => (locked ? undefined : studio.setTempo(Math.round(studio.bpm) - 1))} aria-label="Slower">
@@ -861,6 +881,8 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
           ✕
         </button>
       </div>
+      <div className="song-body">
+      {shelfOpen && <SoundShelf items={tray.shelf} captured={tray.cap} takes={{ A: tray.A, B: tray.B }} locked={locked} dragSrc={dragSrc} onPick={pick} />}
       {view === "session" && lanes.length > 0 ? (
         <SessionGrid
           studio={studio}
@@ -869,7 +891,9 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
           onEdit={(id) => setEditing(id)}
           onDropSource={(src, lane, slot) => {
             if (locked) return;
-            if (src === "capture") studio.capture({ lane, slot });
+            const item = shelfItemOf(src);
+            if (item) studio.batch(() => (tempoFrom(item), studio.paste(shelfClip(item, { lane, startTick: 0 }, bar), { lane, slot })));
+            else if (src === "capture") studio.capture({ lane, slot });
             else if (src === "A" || src === "B") engine.takeToSong(src, { lane, slot });
           }}
         />
@@ -878,7 +902,9 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
           <button className="song-add" onClick={addTrack} disabled={locked}>
             + Track
           </button>
-          <span>Arm it ●, press record, play the pads — or just play, then ⟲ capture it.</span>
+          <span>
+            {shelfOpen ? "← Drag a sound from the shelf onto here to start a track — or click one." : "Open ♫ Sounds to drag in what you are playing — or add a track and record into it."}
+          </span>
         </div>
       ) : (
         <div
@@ -1123,6 +1149,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
           </div>
         </div>
       )}
+      </div>
       {(() => {
         const clip = editing ? (studio.patterns.find((p) => p.id === editing) ?? studio.sessionClips.find((c): c is typeof c & { kind: "pads" } => c.id === editing && c.kind === "pads")) : null;
         if (clip) return <HitGrid studio={studio} clip={clip} locked={locked} padSource={(p) => engine.padSource?.(p) ?? null} onClose={() => setEditing(null)} />;

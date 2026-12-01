@@ -841,6 +841,51 @@ export class Studio {
     });
   }
 
+  /**
+   * CONSOLIDATE TIME TO NEW SCENE (Ableton, Create menu): the timeline over [start, end) becomes a new
+   * scene row — on each track, the clip HEARD at `start` (the one on top), as a session clip that
+   * starts from the same place in its content. One undo. Returns the row (null if nothing was there).
+   */
+  rangeToScene(start: number, end: number): number | null {
+    if (!(end > start)) return null;
+    const row = this.nextFreeRow();
+    const pl = playable({ regions: this.blocks, patterns: this.patterns, session: [], lanes: [] }, start, start + 1, { arrangementOnly: true });
+    const heard = new Map<string, string>(); // lane -> the clip heard at `start`
+    for (const b of [...pl.regions, ...pl.pads]) if (b.startTick <= start && !heard.has(b.lane)) heard.set(b.lane, b.id.split(/[#^]/)[0]);
+    if (heard.size === 0) return null;
+    this.batch(() => {
+      if (row >= this.session.rows) this.setSession({ rows: Math.min(64, row + 1) });
+      for (const [lane, id] of heard) {
+        const c = this.copyOf(id);
+        if (!c) continue;
+        const loop = c.loopTicks ?? c.lengthTicks;
+        const into = (c.offsetTicks ?? 0) + (start - c.startTick); // where `start` is in the clip's content
+        this.paste({ ...c, loopTicks: loop, offsetTicks: ((into % loop) + loop) % loop }, { lane, slot: row });
+      }
+    });
+    return row;
+  }
+
+  /** CAPTURE AND INSERT SCENE (Ableton): what the launcher is playing now, as a new scene row. */
+  captureScene(): number | null {
+    const playing = this.lanes.map((l) => [l.id, this.trackState(l.id).playing] as const).filter(([, c]) => c);
+    if (playing.length === 0) return null;
+    const row = this.nextFreeRow();
+    this.batch(() => {
+      if (row >= this.session.rows) this.setSession({ rows: Math.min(64, row + 1) });
+      for (const [lane, c] of playing) this.toSlot(c!, lane, row);
+    });
+    return row;
+  }
+
+  /** The first scene row with no clip on any track. */
+  private nextFreeRow(): number {
+    const used = new Set(this.sessionClips.map((c) => c.slot));
+    let r = 0;
+    while (used.has(r)) r++;
+    return r;
+  }
+
   /** Move a session clip to another slot (and track). Whatever was in that slot stays underneath. */
   moveSlot(id: string, lane: string, slot: number): void {
     const stamp = this.stamp();

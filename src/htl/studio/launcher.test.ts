@@ -338,3 +338,36 @@ describe("★ the arrangement's one-clip-per-track rule, resolved not enforced",
     expect(r.heard(1, t0).map((v) => v[1])).toEqual([20, 20]);
   });
 });
+
+describe("scenes from the timeline, and from what is playing", () => {
+  it("CONSOLIDATE TIME TO NEW SCENE: each track's clip heard at the span's start, in phase, in one new row", () => {
+    const r = rig();
+    const [s] = r.boards;
+    const t1 = s.addLane("one");
+    const t2 = s.addLane("two");
+    s.placeRegion(t1, 0, src(10), 120, 4); // 1-bar loop × 4
+    s.placeRegion(t2, 2 * BAR + 960, src(20), 120, 2); // starts mid-bar 3
+    const row = s.rangeToScene(2 * BAR, 4 * BAR)!;
+    expect(row).toBe(0);
+    const clips = s.sessionClips.map((c) => [c.lane, c.slot, c.kind === "audio" ? c.source.start : 0, c.offsetTicks ?? 0]);
+    expect(clips).toEqual([[t1, 0, 10, 0]]); // track 2 had nothing heard AT the span's start
+    s.undo();
+    expect(s.sessionClips).toHaveLength(0);
+  });
+
+  it("CAPTURE AND INSERT SCENE: the clips playing now, into the next free row", () => {
+    const r = rig();
+    const [s] = r.boards;
+    const { t1, t2, b, d } = setup(s);
+    s.launch(b);
+    s.launch(d);
+    r.at(r.now + 500);
+    const row = s.captureScene()!;
+    expect(row).toBe(3);
+    expect(s.sessionClips.filter((c) => c.slot === 3).map((c) => [c.lane, c.kind === "audio" ? c.source.start : 0]).sort()).toEqual([
+      [t1, 20],
+      [t2, 40],
+    ].sort());
+  });
+});
+

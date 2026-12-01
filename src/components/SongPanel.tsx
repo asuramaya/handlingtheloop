@@ -683,6 +683,9 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
             <button title="Stop all clips" onClick={() => !locked && studio.stopAllClips()}>
               ■ all
             </button>
+            <button title="CAPTURE AND INSERT SCENE: what is playing now becomes a new scene row" onClick={() => !locked && studio.captureScene()}>
+              ⊕▦
+            </button>
           </>
         )}
         <div className="song-tray">
@@ -737,6 +740,17 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
               }}
             >
               ⇥
+            </button>
+            <button
+              title="CONSOLIDATE TIME TO NEW SCENE: the selected span becomes a scene row (each track's clip there)"
+              onClick={() => {
+                if (locked) return;
+                const a = Math.min(...selBlocks.map((b) => b.startTick));
+                const z = Math.max(...selBlocks.map((b) => b.startTick + b.lengthTicks));
+                studio.rangeToScene(a, z);
+              }}
+            >
+              ⇥▦
             </button>
             <button title="Duplicate after itself (Ctrl/⌘ D)" onClick={duplicateSel}>
               ⧉

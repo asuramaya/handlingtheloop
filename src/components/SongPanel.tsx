@@ -7,6 +7,9 @@ import { peakColumns } from "@htl/studio/peaks";
 import { PPQ } from "@htl/clock/songClock";
 import { type LaneMix, MAX_LANE_GAIN } from "@htl/studio/arrangement";
 import { HitGrid } from "./HitGrid";
+import { WarpEditor } from "./WarpEditor";
+import { warpPieces } from "@htl/studio/warp";
+import type { SourceRef } from "@htl/studio/source";
 import { AutomationLane } from "./AutomationLane";
 import { QUANTS, SessionGrid } from "./SessionGrid";
 import { boxSelect, groupSpan, laneDelta, minLength, moveDelta, snap, SNAP_MODES, type SnapMode, snapTicks, songKey, trimLeft, trimRight } from "./songEdit";
@@ -190,7 +193,18 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   const [faders, setFaders] = useState<Record<string, number>>({});
   const faderSend = useRef(new Map<string, { at: number; timer: ReturnType<typeof setTimeout> | null }>());
   const [renaming, setRenaming] = useState<string | null>(null);
-  const [editing, setEditing] = useState<string | null>(null); // the pad clip open in the hit grid
+  const [editing, setEditing] = useState<string | null>(null); // the clip open in the hit grid / warp view
+  // A source's transients (the warp view's auto-warp), analysed once per source on this board.
+  const onsetCache = useRef(new Map<string, number[]>());
+  const onsetsOf = (src: SourceRef) => {
+    const k = JSON.stringify(src);
+    let o = onsetCache.current.get(k);
+    if (!o) {
+      const found = engine.clipOnsets(src);
+      if (found) onsetCache.current.set(k, (o = found));
+    }
+    return o ?? null;
+  };
   const [autoShown, setAutoShown] = useState<Map<string, "gain" | "pan">>(new Map()); // which envelope each track shows (this device's view)
 
   // Re-render on any song change, local or from the room.
@@ -574,7 +588,11 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
       if (base >= end) break;
       const a = Math.max(start, base);
       const z = Math.min(end, Number.isFinite(stp) ? base + stp : end);
-      if (z > a) segs.push({ x: x(a) - x(start), w: x(z) - x(a), from: (a - base) / span, to: (z - base) / span });
+      if (z > a && b.srcBpm && b.warp?.length) {
+        // Warp markers: the audio bends at each — drawn piece by piece, so the waveform shows what plays.
+        const dur = b.source.end - b.source.start;
+        for (const p of warpPieces(b.srcBpm, b.warp, a - base, z - base)) segs.push({ x: x(base + p.t0) - x(start), w: x(base + p.t1) - x(base + p.t0), from: p.s0 / dur, to: p.s1 / dur });
+      } else if (z > a) segs.push({ x: x(a) - x(start), w: x(z) - x(a), from: (a - base) / span, to: (z - base) / span });
       if (!Number.isFinite(stp)) break;
     }
     return <ClipWave peaks={peaks} width={Math.max(6, x(len) - NAME_W - 2)} height={heightPx} segs={segs} />;
@@ -757,8 +775,8 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
             <button title="Duplicate after itself (Ctrl/⌘ D)" onClick={duplicateSel}>
               ⧉
             </button>
-            {single?.kind === "pads" && (
-              <button title="Edit its hits (or double-click the clip)" className={editing === single.id ? "on" : ""} onClick={() => setEditing(editing === single.id ? null : single.id)}>
+            {(single?.kind === "pads" || (single?.kind === "audio" && single.srcBpm)) && (
+              <button title={single.kind === "pads" ? "Edit its hits (or double-click the clip)" : "Warp: pin its beats (or double-click the clip)"} className={editing === single.id ? "on" : ""} onClick={() => setEditing(editing === single.id ? null : single.id)}>
                 ✎
               </button>
             )}
@@ -1057,7 +1075,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
                           className={`${cls} ${moving && !preview!.copy ? "moving" : ""}`}
                           style={{ left: x(start), width: Math.max(6, x(len) - NAME_W - 2), zIndex: zRank.get(b.id) }}
                           onPointerDown={(e) => onBlockDown(e, b.id)}
-                          onDoubleClick={() => b.kind === "pads" && setEditing(b.id)}
+                          onDoubleClick={() => (b.kind === "pads" || (b.kind === "audio" && b.srcBpm)) && setEditing(b.id)}
                           title={b.kind === "pads" ? `${b.name ?? "Pad clip"} — drag to move (Ctrl/⌘-drag: copy) · edges trim` : "Drag to move (Ctrl/⌘-drag: copy) · edges trim"}
                         >
                           <span className="song-edge l" />
@@ -1101,7 +1119,9 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
       )}
       {(() => {
         const clip = editing ? (studio.patterns.find((p) => p.id === editing) ?? studio.sessionClips.find((c): c is typeof c & { kind: "pads" } => c.id === editing && c.kind === "pads")) : null;
-        return clip ? <HitGrid studio={studio} clip={clip} locked={locked} padSource={(p) => engine.padSource?.(p) ?? null} onClose={() => setEditing(null)} /> : null;
+        if (clip) return <HitGrid studio={studio} clip={clip} locked={locked} padSource={(p) => engine.padSource?.(p) ?? null} onClose={() => setEditing(null)} />;
+        const audio = editing ? (studio.blocks.find((b) => b.id === editing) ?? studio.sessionClips.find((c): c is typeof c & { kind: "audio" } => c.id === editing && c.kind === "audio")) : null;
+        return audio?.srcBpm ? <WarpEditor studio={studio} clip={audio as typeof audio & { srcBpm: number }} locked={locked} peaks={engine.clipPeaks(audio.source)} onsets={onsetsOf(audio.source)} onClose={() => setEditing(null)} /> : null;
       })()}
     </div>
   );

@@ -14,7 +14,8 @@ import { idbBakeKv } from "../studio/bakeStore";
 import { SourceAcquirer } from "../studio/acquire";
 import { renderSong } from "../studio/render";
 import { bufferPeaks } from "../studio/peaks";
-import { onsetIndex, WARP_CAL_AT_SEC, WARP_PAD_SEC, warpSpeed, warpStoreKey, warpTrim } from "../studio/warp";
+import { detectOnsets, onsetIndex, stitchPieces, WARP_CAL_AT_SEC, WARP_PAD_SEC, WARP_GUARD_SEC, WARP_XFADE, warpBakePlan, warpKey, type WarpMarkers, warpSpeed, warpStoreKey, warpTrim } from "../studio/warp";
+import { hash32 } from "../studio/groove";
 import { decode as decodeBake, encode as encodeBake } from "../studio/bake";
 import { ENGINE_RATE_MAX, ENGINE_RATE_MIN } from "./stretchWorklet";
 import type { SourceRef } from "../studio/source";
@@ -343,15 +344,17 @@ export class AudioEngine {
         if (!ts.contextTime || !ts.performanceTime) return performance.now() + off;
         return ts.performanceTime + (this.ctx.currentTime + 0.01 - ts.contextTime) * 1000 + off;
       },
-      playBuffer: (buf, at, offsetSec, durSec, rate, gain, lane) => {
+      playBuffer: (buf, at, offsetSec, durSec, rate, gain, lane, shape) => {
         const src = this.ctx.createBufferSource();
         src.buffer = buf;
         src.playbackRate.value = rate;
+        // Warp markers, unbaked: the rate steps at each marker, on the audio clock.
+        if (shape?.steps) for (const [s, r] of shape.steps) src.playbackRate.setValueAtTime(r, Math.max(at, this.ctx.currentTime) + s);
         const g = this.ctx.createGain(); // level + the edge fades of the slice
         const cut = this.ctx.createGain(); // a CUT's fade: its own node, so nothing has to be cancelled
         src.connect(g).connect(cut).connect(this.laneStrip(lane));
         const t0 = Math.max(at, this.ctx.currentTime);
-        const len = durSec / rate;
+        const len = shape?.lenSec ?? durSec / rate;
         const F = Math.min(FADE_SEC, len / 2);
         // Fade only where the waveform is CUT (studio.ts edgeFades): never soften a real transient.
         const f = edgeFades(offsetSec, durSec, buf.duration);
@@ -400,7 +403,7 @@ export class AudioEngine {
         const k = this.bakeKeys.get(JSON.stringify(source));
         return typeof k === "string" ? this.baker.voice(k) : null;
       },
-      warpedOf: (source, srcBpm, bpm) => this.warpedOf(source, srcBpm, bpm),
+      warpedOf: (source, srcBpm, bpm, markers) => this.warpedOf(source, srcBpm, bpm, markers),
       author,
       onOps: (ops) => this.onStudioOps?.(ops),
       padSource: (pad) => this.padSource?.(pad) ?? null,
@@ -1308,9 +1311,8 @@ export class AudioEngine {
     const warps = new Map<string, AudioBuffer | null>();
     for (const b of this.studio.blocks) {
       if (!b.srcBpm) continue;
-      const speed = warpSpeed(bpm, b.srcBpm, ENGINE_RATE_MIN, ENGINE_RATE_MAX);
-      const k = this.bakeKeys.get(JSON.stringify(b.source));
-      if (speed !== null && typeof k === "string") warps.set(`${JSON.stringify(b.source)}|${b.srcBpm}`, await this.warpFor(`${k}|${speed}`, k, speed).catch(() => null));
+      const job = this.warpJob(b.source, b.srcBpm, bpm, b.warp);
+      if (job) warps.set(`${JSON.stringify(b.source)}|${b.srcBpm}|${warpKey(b.warp)}`, await this.warpFor(job.key, job.k, job.render).catch(() => null));
     }
     const r = await renderSong({
       blocks: this.studio.blocks,
@@ -1330,7 +1332,7 @@ export class AudioEngine {
           .map((l) => [l.id, l.autoPan!.map(([tick, v]) => [(tick * 60) / bpm / 960, v] as [number, number])]),
       ),
       voiceOf,
-      warpedOf: (src, srcBpm) => warps.get(`${JSON.stringify(src)}|${srcBpm}`) ?? null,
+      warpedOf: (src, srcBpm, markers) => warps.get(`${JSON.stringify(src)}|${srcBpm}|${warpKey(markers)}`) ?? null,
       sampleRate: this.ctx.sampleRate,
       tailSec: 1,
       makeContext: (ch, len, sr) => new OfflineAudioContext(ch, len, sr),
@@ -1342,23 +1344,34 @@ export class AudioEngine {
 
   /** A clip's WARPED bake for the song's tempo — or null while it is being made (it plays varispeed
    *  meanwhile: readiness never gates time). Asking starts the bake. */
-  warpedOf(source: SourceRef, srcBpm: number, bpm: number): AudioBuffer | null {
-    const speed = warpSpeed(bpm, srcBpm, ENGINE_RATE_MIN, ENGINE_RATE_MAX);
-    const k = this.bakeKeys.get(JSON.stringify(source));
-    if (speed === null || typeof k !== "string") return null;
-    const key = `${k}|${speed}`;
-    const w = this.warps.get(key);
+  warpedOf(source: SourceRef, srcBpm: number, bpm: number, markers?: WarpMarkers): AudioBuffer | null {
+    const job = this.warpJob(source, srcBpm, bpm, markers);
+    if (!job) return null;
+    const w = this.warps.get(job.key);
     if (w instanceof AudioBuffer) {
-      this.warps.delete(key); // LRU: most recently used last
-      this.warps.set(key, w);
+      this.warps.delete(job.key); // LRU: most recently used last
+      this.warps.set(job.key, w);
       return w;
     }
-    if (w === undefined) void this.warpFor(key, k, speed);
+    if (w === undefined) void this.warpFor(job.key, job.k, job.render);
     return null;
   }
 
-  /** Bake (once) and return the warp for bake `k` at `speed`; renders are queued one at a time. */
-  private warpFor(key: string, k: string, speed: number): Promise<AudioBuffer | null> {
+  /** Which warp a clip needs at `bpm` — a straight one (one ratio) or a MARKER map (a ratio per piece):
+   *  its key (memory and the bake store) and how to render it from the raw bake. Null = none needed. */
+  private warpJob(source: SourceRef, srcBpm: number, bpm: number, markers?: WarpMarkers): { key: string; k: string; render: (raw: AudioBuffer) => Promise<AudioBuffer> } | null {
+    const k = this.bakeKeys.get(JSON.stringify(source));
+    if (typeof k !== "string") return null;
+    if (markers?.length) {
+      const mk = warpKey(markers);
+      return { key: `${k}|m:${bpm}:${srcBpm}:${hash32(mk).toString(36)}:${markers.length}`, k, render: (raw) => this.warpMarkedRender(raw, srcBpm, markers, bpm) };
+    }
+    const speed = warpSpeed(bpm, srcBpm, ENGINE_RATE_MIN, ENGINE_RATE_MAX);
+    return speed === null ? null : { key: `${k}|${speed}`, k, render: (raw) => this.warpRender(raw, speed) };
+  }
+
+  /** Bake (once) and return warp `key` of bake `k`; renders are queued one at a time. */
+  private warpFor(key: string, k: string, render: (raw: AudioBuffer) => Promise<AudioBuffer>): Promise<AudioBuffer | null> {
     const had = this.warpJobs.get(key);
     if (had) return had;
     this.warps.set(key, "pending");
@@ -1370,7 +1383,7 @@ export class AudioEngine {
       }
       try {
         // A warp made before (this session or an earlier one) is in the bake store: no re-render.
-        const sk = warpStoreKey(k, speed);
+        const sk = warpStoreKey(k, key.slice(k.length + 1));
         const stored = await idbBakeKv.get(sk).catch(() => null);
         const d = stored ? decodeBake(stored) : null;
         let out: AudioBuffer;
@@ -1378,7 +1391,7 @@ export class AudioEngine {
           out = this.ctx.createBuffer(d.channels.length, d.channels[0].length, d.sampleRate);
           d.channels.forEach((c, i) => out.copyToChannel(c as Float32Array<ArrayBuffer>, i));
         } else {
-          out = await this.warpRender(raw, speed);
+          out = await render(raw);
           this.warpRenders++;
           void idbBakeKv.put(sk, encodeBake(Array.from({ length: out.numberOfChannels }, (_, c) => out.getChannelData(c)), out.sampleRate)).catch(() => {}); // re-derivable
         }
@@ -1455,6 +1468,50 @@ export class AudioEngine {
     const res = this.ctx.createBuffer(chans.length, n, sr);
     for (let c = 0; c < chans.length; c++) res.copyToChannel(out.getChannelData(c).slice(start, start + n), c);
     return res;
+  }
+
+  /**
+   * A raw bake warped by a MARKER map at `bpm` (warp.ts warpBakePlan): every straight piece stretched
+   * at its own ratio — each fed the real audio before it (so the engine's fade-in and lag fall there),
+   * its calibrated lag trimmed — then laid end to end on the song grid with short cross-fades.
+   */
+  private async warpMarkedRender(raw: AudioBuffer, srcBpm: number, markers: WarpMarkers, bpm: number): Promise<AudioBuffer> {
+    const sr = raw.sampleRate;
+    const plan = warpBakePlan(srcBpm, markers, bpm, raw.duration, sr, ENGINE_RATE_MIN, ENGINE_RATE_MAX);
+    if (!plan) throw new Error("a warp piece is beyond the engine's range");
+    const pad = Math.round(WARP_PAD_SEC * sr);
+    const xf = WARP_XFADE;
+    const guard = Math.round(WARP_GUARD_SEC * sr);
+    const nch = Math.min(2, raw.numberOfChannels);
+    const src = Array.from({ length: nch }, (_, c) => raw.getChannelData(c));
+    const pieces: { outFrom: number; outTo: number; data: Float32Array[] }[] = [];
+    for (const p of plan) {
+      const lag = await this.warpLag(p.speed, sr);
+      const tail = Math.ceil((xf + 0.02 * sr) * p.speed);
+      const chans = src.map((x) => {
+        const seg = new Float32Array(pad + (p.srcTo - p.srcFrom) + tail);
+        const a = p.srcFrom - pad;
+        for (let i = 0; i < seg.length; i++) {
+          const j = a + i;
+          seg[i] = j >= 0 && j < x.length ? x[j] : 0;
+        }
+        return seg;
+      });
+      const len = p.outTo - p.outFrom;
+      const out = await this.renderStretch(chans, p.speed, sr, lag + len + Math.round(0.05 * sr));
+      pieces.push({ outFrom: p.outFrom, outTo: p.outTo, data: chans.map((_, c) => out.getChannelData(c).slice(lag - guard - xf, lag + len)) });
+    }
+    const n = plan[plan.length - 1].outTo;
+    const res = this.ctx.createBuffer(nch, n, sr);
+    for (let c = 0; c < nch; c++) res.copyToChannel(stitchPieces(pieces.map((p) => ({ outFrom: p.outFrom, outTo: p.outTo, data: p.data[c] })), n, xf, guard) as Float32Array<ArrayBuffer>, c);
+    return res;
+  }
+
+  /** A clip source's TRANSIENTS (s into it), from this board's bake — what auto-warp pins. Null until baked. */
+  clipOnsets(source: SourceRef): number[] | null {
+    const k = this.bakeKeys.get(JSON.stringify(source));
+    const buf = typeof k === "string" ? this.baker.voice(k) : null;
+    return buf ? detectOnsets(buf.getChannelData(0), buf.sampleRate) : null;
   }
 
   /** A clip source's waveform peaks, from THIS board's bake — null until it is baked here (drawing only). */

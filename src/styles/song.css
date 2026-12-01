@@ -968,3 +968,72 @@
 .song-auto.pan circle {
   fill: #3aa0ff;
 }
+
+/* THE WARP VIEW (components/WarpEditor.tsx): an audio clip on its own beat grid, with its warp markers. */
+.warp-view {
+  height: 200px;
+  border-top-color: color-mix(in srgb, #f5b942 60%, var(--line));
+}
+.warp-view .hit-bar select {
+  height: 24px;
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.warp-canvas {
+  position: relative;
+  margin: 8px 0;
+  cursor: crosshair;
+  user-select: none;
+  --grid: var(--muted);
+}
+.warp-wave {
+  display: block;
+  color: color-mix(in srgb, var(--text) 70%, transparent);
+}
+.warp-onset {
+  position: absolute;
+  top: 0;
+  height: 8px;
+  width: 1px;
+  background: var(--muted);
+  pointer-events: none;
+}
+.warp-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 11px;
+  margin-left: -5px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.warp-marker::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: #f5b942;
+}
+.warp-marker::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  border: 5px solid transparent;
+  border-top: 8px solid #f5b942;
+}
+.warp-marker:hover::before {
+  width: 2px;
+}
+.warp-bpm {
+  position: absolute;
+  bottom: 2px;
+  font-size: 10px;
+  color: #f5b942;
+  pointer-events: none;
+  opacity: 0.85;
+}

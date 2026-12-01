@@ -15,6 +15,7 @@ import type { SourceRef } from "./source";
 import { edgeFades, FADE_SEC, padClipHits, voicePlan } from "./studio";
 import type { PatternView } from "./arrangement";
 import { playable } from "./playable";
+import type { WarpMarkers } from "./warp";
 
 /** The slice of OfflineAudioContext this needs (structural, so tests can fake it). */
 export interface RenderContext {
@@ -40,7 +41,7 @@ export interface RenderInput {
   bpm: number;
   voiceOf: (source: SourceRef) => AudioBuffer | null;
   /** Audio clips' warps at this tempo (studio.ts voice does the same substitution live). */
-  warpedOf?: (source: SourceRef, srcBpm: number) => AudioBuffer | null;
+  warpedOf?: (source: SourceRef, srcBpm: number, markers?: WarpMarkers) => AudioBuffer | null;
   sampleRate?: number;
   /** Extra seconds after the last block (a tail for reverb / release). */
   tailSec?: number;
@@ -114,10 +115,10 @@ export async function renderSong(input: RenderInput): Promise<RenderResult> {
     if (input.mix && (input.mix.get(block.lane)?.gain ?? 1) === 0) continue; // muted / not soloed
     let buf = input.voiceOf(block.source)!;
     if (block.srcBpm && !block.id.includes("~")) {
-      const w = input.warpedOf?.(block.source, block.srcBpm);
+      const w = input.warpedOf?.(block.source, block.srcBpm, block.warp);
       if (w) {
         buf = w;
-        block = { ...block, srcBpm: undefined };
+        block = { ...block, srcBpm: undefined, warp: undefined };
       }
     }
     const into = e.into ?? 0; // a left-trimmed block's first hit starts into its content
@@ -126,10 +127,11 @@ export async function renderSong(input: RenderInput): Promise<RenderResult> {
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.playbackRate.value = plan.rate;
+    for (const [s, r] of plan.steps ?? []) src.playbackRate.setValueAtTime?.(r, e.tick * secPerTick + s);
     const g = ctx.createGain();
     const level = block.gain ?? 1;
     const t0 = e.tick * secPerTick;
-    const len = plan.durSec / plan.rate;
+    const len = plan.lenSec;
     const F = Math.min(FADE_SEC, len / 2);
     // The same edge fades live playback makes (studio.ts edgeFades): the file is what you hear.
     const f = edgeFades(plan.offsetSec, plan.durSec, buf.duration);

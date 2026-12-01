@@ -21,6 +21,7 @@ import type { Block } from "./block";
 import { type LaunchSettings, normalizeLaunch, normalizePlay, type PlaySetpoint } from "./session";
 import { type Groove, normalizeGroove } from "./groove";
 import { type Envelope, envelopeAt, normalizeEnvelope } from "./automation";
+import { normalizeWarp, type WarpMarkers } from "./warp";
 import type { SourceRef } from "./source";
 import { MAX_BPM, MIN_BPM, type SongClockState } from "../clock/songClock";
 
@@ -119,8 +120,8 @@ export function panOf(l: Pick<LaneView, "pan" | "autoPan" | "autoPanOff">, atTic
 /** Whether a track's level is being driven by its automation. */
 export const automated = (l: Pick<LaneView, "autoGain" | "autoOff">) => !!l.autoGain && !l.autoOff;
 
-export const putRegionBlock = (id: string, stamp: Stamp, v: { lane: string; startTick: number; lengthTicks: number; loopTicks?: number; offsetTicks?: number; source: SourceRef; gain?: number; srcBpm?: number }) =>
-  fields("block", id, stamp, { type: "region", ...v });
+export const putRegionBlock = (id: string, stamp: Stamp, v: { lane: string; startTick: number; lengthTicks: number; loopTicks?: number; offsetTicks?: number; source: SourceRef; gain?: number; srcBpm?: number; warp?: WarpMarkers }) =>
+  fields("block", id, stamp, { type: "region", ...v, warp: v.warp?.length ? v.warp : undefined });
 
 /** One pad of a pad clip's kit — what that pad SOUNDED like when the clip was recorded, so the clip
  *  owns its sounds and keeps playing after the deck moves on. A bare SourceRef is accepted (older docs). */
@@ -233,6 +234,7 @@ function regionOf(id: string, v: Record<string, unknown>): Block {
       source: v.source as SourceRef,
       gain: v.gain as number | undefined,
       srcBpm: typeof v.srcBpm === "number" && v.srcBpm > 0 ? v.srcBpm : undefined,
+      warp: typeof v.srcBpm === "number" && v.srcBpm > 0 ? normalizeWarp(v.warp) : undefined,
       z: v.__z as string | undefined,
     };
 }

@@ -10,6 +10,7 @@
 
 import type { ClockEvent } from "../clock/scheduler";
 import type { SourceRef } from "./source";
+import type { WarpMarkers } from "./warp";
 
 export interface Block {
   readonly id: string;
@@ -31,6 +32,9 @@ export interface Block {
   /** The SOURCE track's tempo where the region was taken. Played at songBpm / srcBpm (varispeed, the
    *  way region pads tempo-sync; BAKE_FORMAT 1 stores the raw region). Absent = play at original speed. */
   readonly srcBpm?: number;
+  /** WARP MARKERS (warp.ts): moments of the audio pinned to content ticks — the map from the audio to
+   *  the grid bends at each. Absent = a straight line at srcBpm. Only with srcBpm. */
+  readonly warp?: WarpMarkers;
   /** Placement order: the clip placed last is on top where clips overlap (session.ts visiblePieces). */
   readonly z?: string;
   /** A voice signature that overrides the computed one: a launched clip's is in PERFORMANCE time, so a

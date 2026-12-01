@@ -914,7 +914,41 @@ new grid. Two engine facts came out of it, both handled:
 
 Warps persist in the bake store's IndexedDB under `warp:<WARP_FORMAT>:<bakeKey>|<ratio>`. After the
 in-memory copies are cleared, a warp comes back from the store in about 40 ms with no re-render.
-Still open: warp markers, for a source whose tempo drifts.
+
+**Built (2026-12-01): WARP MARKERS** (`warp.ts`, `WarpEditor.tsx`; Live 12 ch. 9.2). A marker pins
+a moment of a clip's audio (seconds into the take) to a beat of its content (ticks). The map from
+audio to grid is piecewise-linear: through the start, through each marker, then on at the clip's own
+tempo. No markers means the straight line every clip played before. The markers are ONE field of the
+clip, so they are an LWW setpoint: the room converges on one map, and copies carry it.
+- Unbaked, a marker clip is still ONE voice. Its playbackRate steps at each marker on the audio
+  clock, so every pinned moment lands on its beat from the first pass, with no seams.
+- The key-locked bake stretches each straight piece at its own ratio. Each piece is fed the real
+  audio before it, its calibrated lag is trimmed, and the pieces are laid end to end. Seam positions
+  come from absolute ticks, so nothing accumulates. Pieces with equal ratios merge.
+- The cross-fade between pieces ENDS a 5 ms guard before each marker. A marker sits on a transient,
+  and the engine's lag wanders ±1–2 ms around its calibration. With the fade centred on the seam, a
+  click on a marker came out at 0.45 instead of 0.95 (measured); with the guard it is whole.
+- AUTO-WARP: the engine finds the take's transients (short-time energy rises, refined to the attack
+  sample). The studio pins each one near a grid line onto that line, walking in time order under the
+  map pinned so far, so drift that piles up over many beats still finds its beat. The result is
+  written as plain markers, so every board hears the same map.
+- The warp view: double-click an audio clip (or ✎). Double-click the waveform to pin the moment there,
+  where it already plays, snapping to a transient within 6 px. Drag a marker to move its beat (1/16
+  grid; Shift for off-grid); it never crosses a neighbour, and one drag is one undo. Double-click a
+  marker to remove it. Each stretch shows its tempo. The arrangement draws marker clips piece by piece.
+
+*Verified.*
+- `warpmarkers.test.ts` (12): the map, normalisation, the rate steps, the bake plan, the stitch guard,
+  onsets, the drifting-take walk, two boards converging and playing the bent map, the neighbour
+  clamp, copies and undo. Mutations of the clamp and of the rate steps are caught.
+- `scripts/clocklab/warpmarkaccept.mjs`, real engine: a "120 BPM" take drifting by up to 200 ms, in a
+  100 BPM song. Auto-warp finds all 7 transients and pins all 7 beats. Every live click is within
+  8.2 ms of the grid (the varispeed first pass drifts early by up to 8.2 ms; the baked passes are
+  within 5.7 ms). Once baked it plays at 440 Hz, and the export's clicks are within 2.4 ms of the
+  grid at 440 Hz. Without the incremental walk only 5 beats were found and clicks were up to 48 ms
+  off; with a straight warp they were up to 248 ms off.
+- `scripts/clocklab/warpeditaccept.mjs`, the real panel, 11 gestures: open, pin, snap-drag,
+  Shift-drag, undo, the neighbour clamp, remove, clear, close.
 
 **Built (2026-12-01): GROOVE** (`groove.ts`; Live 12 §14.1.1 Groove Pool, plus the MPC's swing
 measure). A pure time-map applied at playback to pad clips; the recorded notes are never rewritten.

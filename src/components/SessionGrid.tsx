@@ -171,7 +171,7 @@ export function SessionGrid({
                       e.dataTransfer.effectAllowed = "copyMove";
                     }}
                     onClick={() => setSel(c.id)}
-                    onDoubleClick={() => c.kind === "pads" && onEdit(c.id)}
+                    onDoubleClick={() => (c.kind === "pads" || (c.kind === "audio" && c.srcBpm)) && onEdit(c.id)}
                     {...drop(l.id, row)}
                   >
                     <button
@@ -305,8 +305,8 @@ function Inspector({ studio, clip, locked, onEdit, onClose }: { studio: Studio; 
         </button>
       )}
       <span className="sess-sep" />
-      {clip.kind === "pads" && (
-        <button title="Edit its hits" onClick={() => onEdit(clip.id)}>
+      {(clip.kind === "pads" || (clip.kind === "audio" && clip.srcBpm)) && (
+        <button title={clip.kind === "pads" ? "Edit its hits" : "Warp: pin its beats"} onClick={() => onEdit(clip.id)}>
           ✎
         </button>
       )}

@@ -68,6 +68,7 @@ import { type Block, blockEvents, blockHitAt, blockPhase } from "./block";
 import { OPEN_END, playable, type Playable } from "./playable";
 import { type Groove, grooveTick, hash32, NO_GROOVE, normalizeGroove } from "./groove";
 import { AUTO, type AutoParam, envelopeAt, setPoint } from "./automation";
+import { normalizeWarp, quantizeOnsets, tickAtSec, warpKey, warpPieces, type WarpMarkers } from "./warp";
 import { type LoopBrace, looping, passes, posOf } from "./loop";
 import { chain, launchTick, type LaunchSettings, normalizeLaunch, type PlaySetpoint, type PlayState, type Segment, segments } from "./session";
 import type { SourceRef } from "./source";
@@ -90,14 +91,14 @@ export interface StudioDeps {
   earliestServerMs?: () => number;
   /** Sound `buf` at ctx time `at`, from `offsetSec` into it, for `durSec` of buffer time, at `rate`,
    *  through track `lane`'s mixer strip (its level, pan, mute and solo apply there, live). */
-  playBuffer: (buf: AudioBuffer, at: number, offsetSec: number, durSec: number, rate: number, gain: number, lane: string) => ((atCtx?: number) => void) | void;
+  playBuffer: (buf: AudioBuffer, at: number, offsetSec: number, durSec: number, rate: number, gain: number, lane: string, shape?: Pick<VoicePlan, "lenSec" | "steps">) => ((atCtx?: number) => void) | void;
   /** The launcher's dice (a new seed per launch). Default Math.random; tests inject their own. */
   random?: () => number;
   /** This board's baked audio for a source, or null if not (yet) baked here. Synchronous. */
   voiceOf: (source: SourceRef) => AudioBuffer | null;
   /** The source WARPED from `srcBpm` to the song's `bpm` (warp.ts) — its own pitch at the song's
    *  tempo — or null while it is being made (the clip plays varispeed meanwhile). Synchronous. */
-  warpedOf?: (source: SourceRef, srcBpm: number, bpm: number) => AudioBuffer | null;
+  warpedOf?: (source: SourceRef, srcBpm: number, bpm: number, markers?: WarpMarkers) => AudioBuffer | null;
   /** Who edits — the stamp tie-breaker, and the prefix of every id this board mints. */
   author: string;
   /** LOCAL edits → the room. Never called for applied remote ops. */
@@ -164,7 +165,7 @@ export interface ClipSpec {
 
 /** A block lifted off the timeline — everything needed to lay it down again elsewhere. */
 export type BlockCopy =
-  | { kind: "audio"; lane: string; startTick: number; lengthTicks: number; loopTicks?: number; offsetTicks?: number; source: SourceRef; gain?: number; srcBpm?: number }
+  | { kind: "audio"; lane: string; startTick: number; lengthTicks: number; loopTicks?: number; offsetTicks?: number; source: SourceRef; gain?: number; srcBpm?: number; warp?: WarpMarkers }
   | { kind: "pads"; lane: string; startTick: number; lengthTicks: number; loopTicks: number; offsetTicks?: number; kit: Record<number, KitPad>; notes: string; name?: string; groove?: Groove | null };
 
 /** One undoable gesture: what to write to put it back, and what to write to do it again. */
@@ -558,7 +559,7 @@ export class Studio {
     const p = this.patterns.find((x) => x.id === id) ?? this.sessionClips.find((x): x is SessionClipView & PatternView => x.id === id && x.kind === "pads");
     if (p) return { kind: "pads", lane: p.lane, startTick: p.startTick, lengthTicks: p.lengthTicks, loopTicks: p.loopTicks, offsetTicks: p.offsetTicks, kit: p.kit, notes: packNotes(p.notes), name: p.name, groove: p.groove ?? undefined };
     const b = this.blocks.find((x) => x.id === id) ?? this.sessionClips.find((x): x is SessionClipView & Block => x.id === id && x.kind === "audio");
-    if (b) return { kind: "audio", lane: b.lane, startTick: b.startTick, lengthTicks: b.lengthTicks, loopTicks: b.loopTicks, offsetTicks: b.offsetTicks, source: b.source, gain: b.gain, srcBpm: b.srcBpm };
+    if (b) return { kind: "audio", lane: b.lane, startTick: b.startTick, lengthTicks: b.lengthTicks, loopTicks: b.loopTicks, offsetTicks: b.offsetTicks, source: b.source, gain: b.gain, srcBpm: b.srcBpm, warp: b.warp };
     return null;
   }
 
@@ -578,7 +579,7 @@ export class Studio {
       return id;
     }
     const id = this.mint("blk");
-    this.edit([...putRegionBlock(id, this.stamp(), { lane, startTick, lengthTicks, loopTicks, offsetTicks: c.offsetTicks, source: c.source, gain: c.gain, srcBpm: c.srcBpm }), ...this.slotOps(id, extra)]);
+    this.edit([...putRegionBlock(id, this.stamp(), { lane, startTick, lengthTicks, loopTicks, offsetTicks: c.offsetTicks, source: c.source, gain: c.gain, srcBpm: c.srcBpm, warp: c.warp }), ...this.slotOps(id, extra)]);
     return id;
   }
 
@@ -870,6 +871,58 @@ export class Studio {
     if (kp) kit[pad] = kp;
     else delete kit[pad];
     this.edit([{ kind: "block", id: clip, field: "kit", value: kit, stamp: this.stamp() }]);
+  }
+
+  // ── WARP MARKERS (warp.ts): moments of a clip's audio pinned to beats ──────────────────────────
+
+  /** An audio clip — in the arrangement or a session slot. */
+  private audioClip(id: string): Block | undefined {
+    return this.blocks.find((x) => x.id === id) ?? this.sessionClips.find((x): x is SessionClipView & Block => x.id === id && x.kind === "audio");
+  }
+
+  /** A clip's warp markers ([] = none: a straight line at its tempo). */
+  warpMarkers(id: string): WarpMarkers {
+    return this.audioClip(id)?.warp ?? [];
+  }
+
+  /** Set a clip's whole marker list (validated; empty clears it). Only a clip with a tempo warps. */
+  setWarpMarkers(id: string, markers: WarpMarkers, gesture?: string): void {
+    const c = this.audioClip(id);
+    if (!c?.srcBpm) return;
+    const m = normalizeWarp(markers);
+    if (warpKey(m) === warpKey(c.warp)) return;
+    this.edit([{ kind: "block", id, field: "warp", value: m ?? null, stamp: this.stamp() }], true, gesture);
+  }
+
+  /** Pin the audio's moment `sec` WHERE IT PLAYS NOW — adding a marker changes nothing you hear (Live). */
+  addWarpMarker(id: string, sec: number): void {
+    const c = this.audioClip(id);
+    if (!c?.srcBpm) return;
+    this.setWarpMarkers(id, [...(c.warp ?? []), [sec, tickAtSec(c.srcBpm, c.warp, sec)]]);
+  }
+
+  /** Move the marker pinning moment `sec` to content tick `tick` — kept between its neighbours; the
+   *  audio either side stretches to fit. */
+  moveWarpMarker(id: string, sec: number, tick: number, gesture?: string): void {
+    const m = [...this.warpMarkers(id)];
+    const i = m.findIndex(([s]) => Math.abs(s - sec) < 1e-4);
+    if (i < 0) return;
+    const lo = (i > 0 ? m[i - 1][1] : 0) + 1;
+    const hi = i + 1 < m.length ? m[i + 1][1] - 1 : Infinity;
+    m[i] = [m[i][0], Math.min(hi, Math.max(lo, Math.round(tick)))];
+    this.setWarpMarkers(id, m, gesture);
+  }
+
+  removeWarpMarker(id: string, sec: number): void {
+    this.setWarpMarkers(id, this.warpMarkers(id).filter(([s]) => Math.abs(s - sec) >= 1e-4));
+  }
+
+  /** AUTO-WARP: pin every transient (`onsets`, s — this board's analysis of the audio) that plays
+   *  near a `grid` line onto that line. Written as plain markers: every board hears the same map. */
+  quantizeWarp(id: string, onsets: readonly number[], grid = PPQ / 4): void {
+    const c = this.audioClip(id);
+    if (!c?.srcBpm) return;
+    this.setWarpMarkers(id, quantizeOnsets(c.srcBpm, c.warp, onsets, grid));
   }
 
   // ── the SESSION: Ableton's clip launcher (session.ts) ──────────────────────────────────────────
@@ -1385,18 +1438,18 @@ export class Studio {
     // An AUDIO clip plays its warp — the song's tempo at its own pitch — once it is baked (a pad hit
     // keeps its varispeed: its pitch is part of its sound).
     if (block.srcBpm && !block.id.includes("~")) {
-      const w = this.d.warpedOf?.(block.source, block.srcBpm, bpmAt(this.clock, h.tick));
+      const w = this.d.warpedOf?.(block.source, block.srcBpm, bpmAt(this.clock, h.tick), block.warp);
       if (w) {
         buf = w;
-        block = { ...block, srcBpm: undefined };
+        block = { ...block, srcBpm: undefined, warp: undefined };
       }
     }
     const base = h.into ?? 0; // where in the content this hit begins
     const plan = voicePlan(block, base + h.maxTicks, base + intoTicks, bpmAt(this.clock, h.tick), buf.duration); // the tempo in force where it sounds
     if (!plan) return;
     const { offsetSec, durSec, rate } = plan;
-    const stop = this.d.playBuffer(buf, at, offsetSec, durSec, rate, block.gain ?? 1, block.lane);
-    const endsAt = serverMs + (durSec / rate) * 1000;
+    const stop = this.d.playBuffer(buf, at, offsetSec, durSec, rate, block.gain ?? 1, block.lane, plan.steps && plan);
+    const endsAt = serverMs + plan.lenSec * 1000;
     const entry: Voice = { stop: () => stop?.(), stopAt: (ctx) => stop?.(ctx), endsAt, sig: h.sig ?? blockSig(h.block), end: h.tick + h.maxTicks };
     this.voices.set(h.id, entry);
     return () => {
@@ -1501,12 +1554,40 @@ export class Studio {
  * live playback and the offline RENDER (render.ts), so an exported file cannot drift from what plays.
  * `intoTicks` > 0 = starting mid-hit (a chase). Null when nothing would sound.
  */
-export function voicePlan(block: Block, maxTicks: number, intoTicks: number, bpm: number, bufDuration: number): { offsetSec: number; durSec: number; rate: number } | null {
-  const rate = block.srcBpm ? bpm / block.srcBpm : 1;
+export function voicePlan(block: Block, maxTicks: number, intoTicks: number, bpm: number, bufDuration: number): VoicePlan | null {
   const songSecPerTick = 60 / bpm / PPQ;
+  if (block.srcBpm && block.warp?.length) {
+    // WARP MARKERS, varispeed: one voice whose RATE steps at each marker (an AudioParam schedule), so
+    // every pinned moment lands on its beat with no seam — until the key-locked bake replaces it.
+    const steps: [number, number][] = [];
+    let lenSec = 0;
+    let durSec = 0;
+    const pieces = warpPieces(block.srcBpm, block.warp, intoTicks, maxTicks);
+    for (const p of pieces) {
+      if (p.s0 >= bufDuration) break;
+      const rate = (p.s1 - p.s0) / ((p.t1 - p.t0) * songSecPerTick);
+      const s1 = Math.min(p.s1, bufDuration);
+      steps.push([lenSec, rate]);
+      lenSec += (s1 - p.s0) / rate;
+      durSec += s1 - p.s0;
+    }
+    if (!(durSec > 0.001)) return null;
+    return { offsetSec: pieces[0].s0, durSec, rate: steps[0][1], lenSec, steps: steps.length > 1 ? steps : undefined };
+  }
+  const rate = block.srcBpm ? bpm / block.srcBpm : 1;
   const offsetSec = intoTicks * songSecPerTick * rate;
   const durSec = Math.min(bufDuration - offsetSec, (maxTicks - intoTicks) * songSecPerTick * rate);
-  return durSec > 0.001 ? { offsetSec, durSec, rate } : null;
+  return durSec > 0.001 ? { offsetSec, durSec, rate, lenSec: durSec / rate } : null;
+}
+
+/** How one voice plays: `durSec` of buffer from `offsetSec`, lasting `lenSec` of output; at `rate`, or
+ *  (warp markers, unbaked) stepping through `steps` — [output s from the voice's start, rate]. */
+export interface VoicePlan {
+  offsetSec: number;
+  durSec: number;
+  rate: number;
+  lenSec: number;
+  steps?: readonly (readonly [number, number])[];
 }
 
 /**
@@ -1527,7 +1608,7 @@ export function naturalTicks(source: SourceRef, srcBpm: number): number {
 }
 
 /** What a voice depends on. NOT the length: a clip that only gets shorter keeps its voice, cut at its new end. */
-const blockSig = (b: Block) => b.sig ?? JSON.stringify([b.startTick, b.loopTicks, b.offsetTicks, b.source, b.gain, b.srcBpm]);
+const blockSig = (b: Block) => b.sig ?? JSON.stringify([b.startTick, b.loopTicks, b.offsetTicks, b.source, b.gain, b.srcBpm, warpKey(b.warp)]);
 
 interface Voice {
   stop: () => void;

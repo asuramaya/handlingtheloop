@@ -10,6 +10,7 @@
 
 import type { LaneView, PatternView, SessionClipView } from "./arrangement";
 import type { Block } from "./block";
+import { warpKey } from "./warp";
 import { overrideWindows, type Placed, type Segment, segments, type SlotClip, visiblePieces } from "./session";
 import { type LoopBrace, looping, passes } from "./loop";
 
@@ -103,9 +104,9 @@ export function playable(inp: PlayableInput, from: number, to: number, opts: Pla
         loopTicks: c.loopTicks,
         offsetTicks: (c.offsetTicks ?? 0) + (s.start - s.origin),
         // In performance time: unchanged by a seek or a loop wrap of the arrangement.
-        sig: JSON.stringify(["s", c.id, s.start, s.origin, c.loopTicks, c.offsetTicks, c.kind === "audio" ? [c.source, c.gain, c.srcBpm] : c.kit]),
+        sig: JSON.stringify(["s", c.id, s.start, s.origin, c.loopTicks, c.offsetTicks, c.kind === "audio" ? [c.source, c.gain, c.srcBpm, warpKey(c.warp)] : c.kit]),
       };
-      if (c.kind === "audio") regions.push({ ...v, source: c.source, gain: c.gain, srcBpm: c.srcBpm });
+      if (c.kind === "audio") regions.push({ ...v, source: c.source, gain: c.gain, srcBpm: c.srcBpm, warp: c.warp });
       else pads.push({ ...v, kit: c.kit, notes: c.notes, name: c.name, groove: c.groove });
     }
   }

@@ -19,6 +19,7 @@ import {
 } from "@htl/media";
 import type { Me } from "@htl/account";
 import type { Division } from "@htl/clock/noteRepeat";
+import { deckGrab, type ShelfItem, shelfItem } from "../htl/studio/shelf";
 import { fromRegion } from "@htl/studio/source";
 import type { GlobalPadSnapshot, PadsSnapshot, RegionPadSnapshot } from "@htl/state/session";
 
@@ -480,6 +481,37 @@ export function useSampler(
       const src = vid && r ? fromRegion(vid, r) : null;
       const srcBpm = engine.deck(id).beatgrid?.bpm;
       return src && srcBpm ? { source: src, srcBpm, pitch: r?.pitch ?? 0, gain: r?.gain ?? 1 } : null;
+    };
+  }, [engine, regions, loaded.A, loaded.B]);
+  // The SOUNDS SHELF (studio/shelf.ts): the song panel's material, read when it is dragged or clicked
+  // (a deck's "bars from here" follows its playhead). Decks first, then the cut pads of each deck.
+  useEffect(() => {
+    engine.shelf = () => {
+      const out: ShelfItem[] = [];
+      for (const id of ["A", "B"] as const) {
+        const vid = id === "A" ? loaded.A : loaded.B;
+        const d = engine.deck(id);
+        const g = d.beatgrid;
+        if (!vid || !g || !d.hasLocalPcm) continue;
+        const loop = d.loop ? { start: d.loop.start, end: d.loop.end } : null;
+        const title = engine.deckTitle?.(id) || `Deck ${id}`;
+        const stems = regionStems({ stems: d.activeStems() as StemName[] });
+        if (loop) {
+          const span = deckGrab(g, d.position(), loop, d.duration, 1);
+          if (span) out.push(shelfItem(`${id}:loop`, id, title, `its loop · ${Math.round(((span.end - span.start) * g.bpm) / 60)} beats`, vid, span, g.bpm, stems));
+        } else
+          for (const bars of [1, 4]) {
+            const span = deckGrab(g, d.position(), null, d.duration, bars);
+            if (span) out.push(shelfItem(`${id}:bars:${bars}`, id, title, `${bars} bar${bars > 1 ? "s" : ""} from here`, vid, span, g.bpm, stems));
+          }
+        const rs = regions[vid] ?? [];
+        rs.forEach((r, slot) => {
+          if (!r) return;
+          const pad = deckPadBase(id) + slot;
+          out.push(shelfItem(`pad:${pad}:${vid}:${r.start}:${r.end}`, id, `${id}${slot + 1}`, r.name || `pad ${id}${slot + 1}`, vid, { start: r.start, end: r.end }, g.bpm, regionStems(r)));
+        });
+      }
+      return out;
     };
   }, [engine, regions, loaded.A, loaded.B]);
   useEffect(() => {

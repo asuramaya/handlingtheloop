@@ -1,0 +1,40 @@
+import { describe, expect, it } from "vitest";
+import { deckGrab, fitTempo, shelfClip, shelfItem } from "./shelf";
+import { Studio } from "./studio";
+
+const BAR = 3840;
+// A 120 BPM track whose first downbeat is at 0.25 s: bars at 0.25, 2.25, 4.25 …
+const grid = { bpm: 120, firstBeat: 0.25, interval: 0.5, beatsPerBar: 4, downbeat: 0, beats: Float32Array.from({ length: 64 }, (_, k) => 0.25 + k * 0.5) };
+
+describe("the sounds shelf", () => {
+  it("a deck's grab: its LOOP if it has one, else bars from the BAR the playhead is in (the track's own downbeats)", () => {
+    expect(deckGrab(grid, 3.1, { start: 1, end: 3 }, 60, 1)).toEqual({ start: 1, end: 3 });
+    expect(deckGrab(grid, 3.1, null, 60, 1)).toEqual({ start: 2.25, end: 4.25 }); // mid-bar 2 → bar 2
+    expect(deckGrab(grid, 3.1, null, 60, 4)).toEqual({ start: 2.25, end: 10.25 });
+    expect(deckGrab(grid, 3.1, null, 5, 4)).toEqual({ start: 2.25, end: 5 }); // the track ends first
+    // A deck at 0:00 — before its first downbeat (0.25 s): the first WHOLE bar, never a clamped short one.
+    const late = { ...grid, firstBeat: 0.25, downbeat: 0, beats: undefined };
+    expect(deckGrab(late, 0, null, 60, 1)).toEqual({ start: 0.25, end: 2.25 });
+  });
+
+  it("the tempo is FITTED so a slice is whole beats (it loops without creeping); a one-shot keeps the track's", () => {
+    expect(fitTempo(2.01, 120)).toBe(119.403); // a bar on a drifting grid: exactly 4 beats
+    expect(fitTempo(2, 120)).toBe(120);
+    expect(fitTempo(0.3, 120)).toBe(120); // 0.6 of a beat: not a loop
+  });
+
+  it("a clip from the shelf LOOPS its slice, filling at least the bars asked for, in whole repeats", () => {
+    const one = shelfItem("A:bars:1", "A", "Deck A", "1 bar", "v", { start: 2.25, end: 4.25 }, 120);
+    expect(shelfClip(one, { lane: "l", startTick: BAR }, BAR, 4)).toMatchObject({ kind: "audio", startTick: BAR, loopTicks: BAR, lengthTicks: 4 * BAR, srcBpm: 120 });
+    const three = shelfItem("A:loop", "A", "Deck A", "loop", "v", { start: 0, end: 1.5 }, 120); // 3 beats
+    expect(shelfClip(three, { lane: "l", startTick: 0 }, BAR, 1)).toMatchObject({ loopTicks: 2880, lengthTicks: 5760 }); // 2 repeats ≥ 1 bar
+  });
+
+  it("★ in the song, a dropped deck bar sits on the grid and loops — and the room gets it like any clip", () => {
+    const s = new Studio({ nowServerMs: () => 0, stampMs: () => 0, toCtxTime: (ms) => ms / 1000, playBuffer: () => {}, voiceOf: () => null, author: "a", setInterval: () => 0, clearInterval: () => {} });
+    const lane = s.addLane("t");
+    const item = shelfItem("A:bars:1", "A", "Deck A", "1 bar", "v", deckGrab(grid, 3.1, null, 60, 1)!, 120);
+    const id = s.paste(shelfClip(item, { lane, startTick: 0 }, BAR, 4), { lane, startTick: 0 })!;
+    expect(s.blocks.find((b) => b.id === id)).toMatchObject({ startTick: 0, lengthTicks: 4 * BAR, loopTicks: BAR, source: { videoId: "v", start: 2.25, end: 4.25 } });
+  });
+});

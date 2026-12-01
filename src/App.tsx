@@ -3638,6 +3638,10 @@ function AppBody() {
   // The sampler is lifted to App now (shared by the global strip AND each deck's SAMPLER
   // pad-mode): 12 global pads + 8 region pads per deck.
   const sampler = useSampler(engine, loaded, me, emit);
+  // The Song panel's shelf names a deck's material by its track (not "Deck A").
+  useEffect(() => {
+    engine.deckTitle = (id) => meta[id].name || null;
+  }, [engine, meta]);
   const samplerRef = useRef(sampler); // the board's pad lamps read it from a polled push
   samplerRef.current = sampler;
   // A co-DJ's `sample` intent reaches applyIntent (defined far above) through this ref.

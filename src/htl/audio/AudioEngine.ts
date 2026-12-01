@@ -16,6 +16,7 @@ import { renderSong } from "../studio/render";
 import { bufferPeaks } from "../studio/peaks";
 import { detectOnsets, onsetIndex, stitchPieces, WARP_CAL_AT_SEC, WARP_PAD_SEC, WARP_GUARD_SEC, WARP_XFADE, warpBakePlan, warpKey, type WarpMarkers, warpSpeed, warpStoreKey, warpTrim } from "../studio/warp";
 import { hash32 } from "../studio/groove";
+import type { ShelfItem } from "../studio/shelf";
 import { decode as decodeBake, encode as encodeBake } from "../studio/bake";
 import { ENGINE_RATE_MAX, ENGINE_RATE_MIN } from "./stretchWorklet";
 import type { SourceRef } from "../studio/source";
@@ -134,6 +135,11 @@ export class AudioEngine {
   deckForVideo: ((videoId: string) => "A" | "B" | null) | null = null;
   /** What a pad sounds like right now (useSampler knows the pads) — captured into recorded pad clips. */
   padSource: ((pad: number) => KitPad | null) | null = null;
+  /** The SOUNDS SHELF (studio/shelf.ts): what the song can be made from right now — each loaded deck's
+   *  loop / bars at its playhead, and every cut region pad. Set by the sampler (it knows the loads). */
+  shelf: (() => ShelfItem[]) | null = null;
+  /** The title of the track on a deck (the app's deck metadata) — how the shelf and new tracks name it. */
+  deckTitle: ((id: "A" | "B") => string | null) | null = null;
   /** Local song edits → the room (App emits them as a board intent). */
   onStudioOps: ((ops: Op[]) => void) | null = null;
   /** The song changed (local or remote) — the UI re-renders. */

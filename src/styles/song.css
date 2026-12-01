@@ -85,6 +85,14 @@
   gap: 4px;
   margin-left: 12px;
 }
+/* Words, not glyphs (operator, 2026-12-01: "alien and confusing"). */
+.song-bar .song-sel button {
+  width: auto;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
 .song-bar .danger:hover {
   border-color: var(--danger, #ff6b6b);
 }
@@ -1086,4 +1094,195 @@
   cursor: ns-resize;
   touch-action: none;
   user-select: none;
+}
+
+/* THE SOUNDS SHELF (components/SoundShelf.tsx): the panel's left column — what the song is made from. */
+.song-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.song-body > .song-scroll,
+.song-body > .song-empty,
+.song-body > .sess {
+  flex: 1;
+  min-width: 0;
+}
+.song-body > .song-empty {
+  align-items: flex-start;
+}
+.song-shelf {
+  flex: none;
+  width: 196px;
+  overflow-y: auto;
+  padding: 8px;
+  box-sizing: border-box;
+  border-right: 1px solid var(--line);
+  background: var(--panel-2, var(--panel));
+  font-size: 11px;
+  color: var(--muted);
+}
+.song-shelf h4 {
+  margin: 0 0 2px;
+  font-size: 12px;
+  color: var(--text);
+}
+.song-shelf h5 {
+  margin: 10px 0 4px;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.shelf-how {
+  margin: 0 0 4px;
+  line-height: 1.35;
+}
+.shelf-card {
+  display: block;
+  width: 100%;
+  margin: 0 0 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  text-align: left;
+  font-size: 11px;
+  cursor: grab;
+}
+.shelf-card:hover {
+  border-color: var(--accent);
+}
+.shelf-card:active {
+  cursor: grabbing;
+}
+.shelf-card b,
+.shelf-card span {
+  display: block;
+}
+.shelf-card b {
+  font-weight: 800;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shelf-card span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.shelf-card.song-cap {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
+}
+.shelf-start {
+  margin: 8px 0 0;
+  padding-left: 16px;
+  line-height: 1.45;
+}
+.shelf-start li {
+  margin-bottom: 6px;
+}
+.song-shelf-btn.on {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+/* FIRST STEPS (components/FirstSteps.tsx): a thin strip under the bar; each step ticks itself off. */
+.song-steps {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+  font-size: 12px;
+  color: var(--muted);
+}
+.song-steps ol {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  flex: 1;
+}
+.song-steps li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.song-steps li i {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 800;
+}
+.song-steps li.done {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+.song-steps li.done i {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.song-steps li.next {
+  color: var(--text);
+  font-weight: 700;
+}
+.song-steps li.next i {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--panel);
+}
+.steps-done {
+  flex: 1;
+  color: var(--text);
+}
+.steps-close {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+/* The shelf's listening light: idle, it glows faintly; each hit you play flashes it. */
+.shelf-beat {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+  vertical-align: middle;
+}
+.shelf-beat.hit {
+  animation: shelf-hit 0.6s ease-out;
+  background: var(--accent);
+}
+@keyframes shelf-hit {
+  from {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 80%, transparent);
+    transform: scale(1.6);
+  }
+  to {
+    box-shadow: 0 0 0 8px transparent;
+    transform: scale(1);
+  }
+}
+.shelf-listen {
+  cursor: default;
+  border-style: dashed;
+  background: transparent;
+}
+.shelf-listen:hover {
+  border-color: var(--line);
 }

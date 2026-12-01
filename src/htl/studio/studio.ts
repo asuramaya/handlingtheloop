@@ -121,6 +121,9 @@ type Hit = ClockEvent & { block: Block; maxTicks: number; into?: number; sig?: s
 interface Recording {
   lane: string;
   startTick: number;
+  /** Recording into a SESSION SLOT (Ableton's session record): ticks are SONG time (linear), and the
+   *  take becomes a looping clip in this slot, launched seamlessly as recording stops. */
+  slot?: number;
   notes: { n: number; pad: number; tick: number; velocity: number }[];
   kit: Record<number, KitPad>;
 }
@@ -616,7 +619,7 @@ export class Studio {
     if (this.heard.length > MAX_CLIP_NOTES) this.heard.splice(0, this.heard.length - MAX_CLIP_NOTES);
     const r = this.rec;
     if (r) {
-      const tick = quantizeTick(this.posAt(atServerMs), TC_DEFAULT);
+      const tick = quantizeTick(r.slot !== undefined ? tickAt(c, atServerMs) : this.posAt(atServerMs), TC_DEFAULT);
       // (earlier than this is the count-in, not the take; a hit already there — the loop came round
       // and you played it again — is an overdub of the same note, kept once)
       if (tick >= r.startTick - PPQ / 8 && !r.notes.some((x) => x.pad === pad && x.tick === Math.max(r.startTick, tick))) {
@@ -711,6 +714,7 @@ export class Studio {
    *  began, a whole number of bars long, looping over itself. Returns the clip id (null if empty). */
   stopRecording(): string | null {
     const r = this.rec;
+    if (r?.slot !== undefined) return this.stopSlotRecording();
     this.rec = null;
     if (!r || r.notes.length === 0 || blockCount(this.docState) >= MAX_BLOCKS) {
       this.d.onChange?.();
@@ -728,6 +732,58 @@ export class Studio {
     const notes = r.notes.map((x, i) => ({ id: `${i}`, pad: x.pad, tick: x.tick - start, velocity: x.velocity }));
     this.edit(putPatternBlock(id, this.stamp(), { lane: r.lane, startTick: start, lengthTicks: length, loopTicks: length, kit: r.kit, notes: packNotes(notes) }));
     return id;
+  }
+
+  // ── SESSION RECORD (Ableton): a take into an empty slot, looping the moment it ends ─────────────
+
+  /**
+   * Record into the empty SLOT `slot` of track `lane` (Ableton's session record: arm, press a slot's
+   * ●). Recording starts on the next launch line — with the song, if it is stopped. Every pad this board
+   * plays is taken (Timing-Corrected); stopping (the slot again, or stopRecording) ends the take on the
+   * next BAR line, lays it in the slot as a whole-bar loop, and LAUNCHES it there, its phase starting
+   * where the take started — so the loop carries straight on from what was just played, no gap.
+   */
+  recordSlot(lane: string, slot: number): boolean {
+    if (this.rec || !this.lanes.some((l) => l.id === lane)) return false;
+    let start: number;
+    if (!this.clock.playing) {
+      this.play();
+      start = this.clock.anchor.tick;
+    } else start = launchTick(tickAt(this.clock, this.earliest()), this.session.quantTicks);
+    this.rec = { lane, startTick: start, slot, notes: [], kit: {} };
+    this.d.onChange?.();
+    return true;
+  }
+
+  /** The slot being recorded into, if any. */
+  get recordingSlot(): { lane: string; slot: number } | null {
+    return this.rec?.slot !== undefined ? { lane: this.rec.lane, slot: this.rec.slot } : null;
+  }
+
+  private stopSlotRecording(): string | null {
+    const r = this.rec!;
+    this.rec = null;
+    const c = this.clock;
+    const bar = ticksPerBar(c.timeSig);
+    // The take ends on the next bar line (at least one bar long): the loop's length.
+    const endT = Math.max(r.startTick + bar, launchTick(tickAt(c, this.earliest()), bar));
+    if (r.notes.length === 0 || blockCount(this.docState) >= MAX_BLOCKS) {
+      this.d.onChange?.();
+      return null;
+    }
+    const length = Math.ceil((endT - r.startTick) / bar) * bar;
+    const notes = r.notes.map((x, i) => ({ id: `${i}`, pad: x.pad, tick: (((x.tick - r.startTick) % length) + length) % length, velocity: x.velocity }));
+    const id = this.mint("clip");
+    const D = this.perfOffset;
+    return this.batch(() => {
+      if (r.slot! >= this.session.rows) this.setSession({ rows: Math.min(64, r.slot! + 1) });
+      this.edit([...putPatternBlock(id, this.stamp(), { lane: r.lane, startTick: 0, lengthTicks: length, loopTicks: length, kit: r.kit, notes: packNotes(notes), name: "Take" }), ...this.slotOps(id, { slot: r.slot, launch: DEFAULT_LAUNCH_SETTINGS })]);
+      // …and it plays on from the end of the take, its loop's phase starting where the take started.
+      const l = this.lanes.find((x) => x.id === r.lane)!;
+      const next: PlayState = { clip: id, at: endT + D, origin: r.startTick + D, seed: Math.floor((this.d.random ?? Math.random)() * 4294967296) >>> 0 };
+      this.edit(putLanePlay(r.lane, this.stamp(), chain(next, l.play, this.perfAt(this.d.nowServerMs()))));
+      return id;
+    });
   }
 
   /** Copy a block to right after itself (the "copy/repeat" move), or to `at`. Returns the new id. */

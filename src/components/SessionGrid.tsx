@@ -133,14 +133,30 @@ export function SessionGrid({
                 const c = at.get(`${l.id}#${row}`);
                 const st = states[l.id];
                 const k = `${l.id}#${row}`;
-                if (!c)
+                if (!c) {
+                  const recHere = studio.recordingSlot?.lane === l.id && studio.recordingSlot.slot === row;
                   return (
-                    <div key={k} className={`sess-slot empty ${over === k ? "drop" : ""}`} style={{ height: ROW_H }} {...drop(l.id, row)}>
-                      <button className="sess-stop" title="Stop this track" onClick={() => !locked && studio.stopTrack(l.id)}>
-                        ■
-                      </button>
+                    <div key={k} className={`sess-slot empty ${over === k ? "drop" : ""} ${recHere ? "recording" : ""}`} style={{ height: ROW_H }} {...drop(l.id, row)}>
+                      {studio.armed === l.id || recHere ? (
+                        <button
+                          className={`sess-rec ${recHere ? "on" : ""}`}
+                          title={recHere ? "Stop: the take loops from here (on the bar)" : "SESSION RECORD into this slot (starts on the next line)"}
+                          onClick={() => {
+                            if (locked) return;
+                            if (recHere) studio.stopRecording();
+                            else studio.recordSlot(l.id, row);
+                          }}
+                        >
+                          ●
+                        </button>
+                      ) : (
+                        <button className="sess-stop" title="Stop this track" onClick={() => !locked && studio.stopTrack(l.id)}>
+                          ■
+                        </button>
+                      )}
                     </div>
                   );
+                }
                 const playing = st?.playing === c.id;
                 const queued = st?.queued === c.id;
                 return (

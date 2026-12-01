@@ -407,3 +407,33 @@ describe("★ scene TEMPO (Ableton): the song goes to it on the scene's bar — 
   });
 });
 
+describe("★ SESSION RECORD (Ableton): a take into a slot, looping the moment it ends", () => {
+  it("starts on the line, ends on a bar, becomes a whole-bar loop in the slot — and plays on with no gap", () => {
+    const r = rig(2, 40);
+    const [A, B] = r.boards;
+    const t = A.addLane("drums");
+    A.arm(t);
+    A.play(0);
+    const t0 = r.now + PLAY_LEAD_MS;
+    r.at(t0 + 300); // in bar 1
+    A.recordSlot(t, 2); // starts on bar 2
+    expect(A.recordingSlot).toEqual({ lane: t, slot: 2 });
+    r.at(t0 + 2005);
+    A.recordHit(9); // bar 2, beat 1
+    r.at(t0 + 2505);
+    A.recordHit(9); // beat 2
+    r.at(t0 + 3200);
+    const id = A.stopRecording()!; // in bar 2 → ends on bar 3
+    const clip = A.sessionClips.find((c) => c.id === id)!;
+    expect([clip.slot, clip.loopTicks]).toEqual([2, BAR]);
+    expect(clip.kind === "pads" && clip.notes.map((n) => n.tick)).toEqual([0, 960]);
+    r.at(t0 + 6100);
+    // From bar 3 on, the take loops: its hits at 4000, 4500, 6000, 6500 (no gap after the take).
+    const take = (i: number) => r.voices[i].filter((v) => v.lane === t && v.at - t0 >= 3500).map((v) => v.at - t0);
+    expect(take(0).filter((x) => x < 6600)).toEqual([4000, 4500, 6000, 6500]);
+    expect(take(1).filter((x) => x < 6600)).toEqual([4000, 4500, 6000, 6500]); // and on the other board
+    expect(A.trackState(t).playing).toBe(id);
+    void B;
+  });
+});
+

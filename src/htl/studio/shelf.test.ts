@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deckGrab, fitTempo, shelfClip, shelfItem } from "./shelf";
+import { deckGrab, fitTempo, shelfClip, shelfItem, stemsPhrase } from "./shelf";
 import { Studio } from "./studio";
 
 const BAR = 3840;
@@ -17,6 +17,10 @@ describe("the sounds shelf", () => {
     // A deck at 0:00 — before its first downbeat (0.25 s): the first WHOLE bar, never a clamped short one.
     const late = { ...grid, firstBeat: 0.25, downbeat: 0, beats: undefined };
     expect(deckGrab(late, 0, null, 60, 1)).toEqual({ start: 0.25, end: 2.25 });
+  });
+
+  it("stems, in words — the card and the track name say the same", () => {
+    expect([stemsPhrase(undefined), stemsPhrase(["drums"]), stemsPhrase(["bass", "vocals", "other"]), stemsPhrase(["drums", "bass"])]).toEqual(["", "drums only", "no drums", "drums+bass"]);
   });
 
   it("the tempo is FITTED so a slice is whole beats (it loops without creeping); a one-shot keeps the track's", () => {

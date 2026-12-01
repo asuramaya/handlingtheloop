@@ -66,6 +66,16 @@ export function shelfItem(key: string, deck: "A" | "B", label: string, name: str
   return { key, deck, label, name, source: normalizeSource({ videoId, start: span.start, end: span.end, stems }), srcBpm: fitTempo(span.end - span.start, bpm) };
 }
 
+const ALL_STEMS = ["drums", "bass", "vocals", "other"] as const;
+/** What a slice's stems ARE, in a word or two — the card and the track name say the same thing:
+ *  "drums only", "no vocals", "drums+bass"; "" for the full mix. */
+export function stemsPhrase(stems: SourceRef["stems"]): string {
+  if (!stems?.length || stems.length >= ALL_STEMS.length) return "";
+  if (stems.length === 1) return `${stems[0]} only`;
+  const missing = ALL_STEMS.filter((n) => !stems.includes(n));
+  return missing.length === 1 ? `no ${missing[0]}` : stems.join("+");
+}
+
 /** An item as a clip at `at`: it LOOPS, filling at least `minBars` bars (whole repeats). */
 export function shelfClip(item: ShelfItem, at: { lane: string; startTick: number }, barTicks: number, minBars = 1): BlockCopy {
   const unit = Math.max(1, Math.round(((item.source.end - item.source.start) * item.srcBpm * PPQ) / 60));

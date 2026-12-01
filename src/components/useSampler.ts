@@ -19,7 +19,7 @@ import {
 } from "@htl/media";
 import type { Me } from "@htl/account";
 import type { Division } from "@htl/clock/noteRepeat";
-import { deckGrab, type ShelfItem, shelfItem } from "../htl/studio/shelf";
+import { deckGrab, type ShelfItem, shelfItem, stemsPhrase } from "../htl/studio/shelf";
 import { fromRegion } from "@htl/studio/source";
 import type { GlobalPadSnapshot, PadsSnapshot, RegionPadSnapshot } from "@htl/state/session";
 
@@ -497,7 +497,8 @@ export function useSampler(
         const title = engine.deckTitle?.(id) || `Deck ${id}`;
         const stems = regionStems({ stems: d.activeStems() as StemName[] });
         // What the grab will hold, said on the card: "· drums only", "· no vocals" (stems are what you hear).
-        const what = !stems ? "" : stems.length === 1 ? ` · ${stems[0]} only` : STEM_NAMES.length - stems.length === 1 ? ` · no ${STEM_NAMES.find((n) => !stems.includes(n))}` : ` · ${stems.join("+")}`;
+        const phrase = stemsPhrase(stems);
+        const what = phrase ? ` · ${phrase}` : "";
         if (loop) {
           const span = deckGrab(g, d.position(), loop, d.duration, 1);
           if (span) out.push(shelfItem(`${id}:loop`, id, title, `its loop · ${Math.round(((span.end - span.start) * g.bpm) / 60)} beats${what}`, vid, span, g.bpm, stems));

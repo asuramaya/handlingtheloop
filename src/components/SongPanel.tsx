@@ -10,7 +10,7 @@ import { HitGrid } from "./HitGrid";
 import { WarpEditor } from "./WarpEditor";
 import { SoundShelf } from "./SoundShelf";
 import { FirstSteps } from "./FirstSteps";
-import { shelfClip, type ShelfItem } from "@htl/studio/shelf";
+import { shelfClip, type ShelfItem, stemsPhrase } from "@htl/studio/shelf";
 import { TempoRow } from "./TempoRow";
 import { warpPieces } from "@htl/studio/warp";
 import type { SourceRef } from "@htl/studio/source";
@@ -554,7 +554,8 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   /** A new track is named by its sound: the record (or the pad), and which stems — "SICKO MODE · drums". */
   const trackName = (item: ShelfItem) => {
     const base = item.key.startsWith("pad:") ? item.name : item.label;
-    return item.source.stems?.length ? `${base} · ${item.source.stems.join("+")}` : base;
+    const what = stemsPhrase(item.source.stems);
+    return what ? `${base} · ${what}` : base;
   };
   /**
    * Where a CLICKED (or "+ Track"-dropped) sound goes, so layers STACK (found making a beat: a click

@@ -2893,6 +2893,15 @@ function AppBody() {
     setCrossfade(snap.crossfade);
     engine.setCrossfade(snap.crossfade);
     setZoom(snap.zoom);
+    // ★ THE SONG COMES BACK TOO. The board saved it (buildSnapshot → song) but only a ROOM follower
+    // ever applied it, so a reload emptied your song (found making a beat in Chrome, 2026-12-01: three
+    // tracks, F5, nothing). Not for a visitor (an invite / a room): they are about to be given the
+    // host's song, and their own old one would be merged into the view of it.
+    const visitingNow = roomRef.current?.attachment.to === "rig" || !!roomRef.current?.enabled || new URLSearchParams(location.search).has("join");
+    if (snap.song && !visitingNow) {
+      engine.studio.applySnapshot(snap.song);
+      if (engine.studio.clock.playing) engine.studio.stop(); // a reload comes back STOPPED, where it was
+    }
     (["A", "B"] as DeckId[]).forEach((id) => {
       const d = snap.decks[id];
       // The deck's load sequence as the restore left it: if it has moved by the time the worklets

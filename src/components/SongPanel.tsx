@@ -5,11 +5,56 @@ import { ticksPerBar } from "@htl/clock/songClock";
 // THE SONG PANEL — studio mode's timeline (docs/daw-layer.md §3.2). Lanes of blocks on a bar grid, a
 // transport, a playhead. Everything it changes goes through engine.studio's edit methods, which are
 // what put the edit on the wire (studio/songWire.ts): this panel has no state of its own beyond what is
-// selected, so every board in the room shows the same song. It only READS the clock (§3.0): the
-// playhead is drawn from the song position each frame, never pushed into anything.
+// selected and how it is VIEWED, so every board in the room shows the same song. It only READS the
+// clock (§3.0): the playhead is drawn from the song position each frame, never pushed into anything.
+//
+// ★ ROOM TO WORK (operator, 2026-12-01: "there is not enough space to work a song inside the little
+// pop up"). The sheet RESIZES from its top edge (a thin strip up to nearly the whole screen, the decks
+// still reachable above it, since their pads are what you slice and send), MAXIMIZES with one press, and
+// ZOOMS horizontally (whole-song overview ↔ a few bars in detail; also Ctrl/⌘ + wheel). Size and zoom
+// are this device's view, not the song, so they live in localStorage and never cross the room.
 
-const PX_PER_BAR = 56;
-const LANE_H = 40;
+const NAME_W = 120; // the lane-name column, pinned while the timeline scrolls under it
+const LANE_H = 56;
+const ZOOM_MIN = 12; // px per bar: a long song at a glance
+const ZOOM_MAX = 320; // a few bars, beat-level detail
+const H_MIN = 140;
+const GAP = 8;
+
+/**
+ * Where the sheet may live: the viewport minus the CHIN bar, which sits at the TOP on a desk and at the
+ * BOTTOM on a phone. Measured, not assumed — a sheet that assumed a bottom chin slid its own transport
+ * under the desk's top bar when maximized.
+ */
+function dockArea(): { top: number; bottom: number } {
+  if (typeof window === "undefined") return { top: GAP, bottom: GAP };
+  const chin = document.querySelector(".chin")?.getBoundingClientRect();
+  const vh = window.innerHeight;
+  if (!chin || chin.height === 0) return { top: GAP, bottom: GAP };
+  const atTop = chin.top + chin.height / 2 < vh / 2;
+  return atTop ? { top: chin.bottom + GAP, bottom: GAP } : { top: GAP, bottom: vh - chin.top + GAP };
+}
+
+const load = (k: string, d: number) => {
+  try {
+    const v = Number(localStorage.getItem(k));
+    return Number.isFinite(v) && v > 0 ? v : d;
+  } catch {
+    return d;
+  }
+};
+const save = (k: string, v: number) => {
+  try {
+    localStorage.setItem(k, String(Math.round(v)));
+  } catch {
+    /* private mode: the view just isn't remembered */
+  }
+};
+const maxH = () => {
+  if (typeof window === "undefined") return 800;
+  const d = dockArea();
+  return window.innerHeight - d.top - d.bottom;
+};
 
 // ★ WATCH-ONLY BOARDS CANNOT EDIT. Song edits cross as deck-A gestures (songWire.ts), which the room
 // drops from a board without control — but a dropped edit would still have applied HERE, and its newer
@@ -20,8 +65,21 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [sel, setSel] = useState<string | null>(null);
   const [exporting, setExporting] = useState<string | null>(null); // null = idle; else a short status
+  const [ppb, setPpb] = useState(() => load("htl:songZoom", 72)); // px per bar
+  const [height, setHeight] = useState(() => Math.min(maxH(), load("htl:songH", Math.round((typeof window === "undefined" ? 800 : window.innerHeight) * 0.6))));
+  const [full, setFull] = useState(false);
+  const [dock, setDock] = useState(dockArea);
+  useEffect(() => {
+    const on = () => setDock(dockArea());
+    window.addEventListener("resize", on);
+    on();
+    return () => window.removeEventListener("resize", on);
+  }, []);
   const head = useRef<HTMLDivElement>(null);
+  const ppbRef = useRef(ppb);
+  ppbRef.current = ppb;
   const drag = useRef<{ id: string; x0: number; tick0: number; moved: boolean } | null>(null);
+  const grip = useRef<{ y0: number; h0: number } | null>(null);
 
   // Re-render on any song change, local or from the room.
   useEffect(() => {
@@ -40,20 +98,29 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     let raf = 0;
     const draw = () => {
       const bar = ticksPerBar(studio.clock.timeSig);
-      if (head.current) head.current.style.transform = `translateX(${(Math.max(0, studio.positionTick) / bar) * PX_PER_BAR}px)`;
+      if (head.current) head.current.style.transform = `translateX(${NAME_W + (Math.max(0, studio.positionTick) / bar) * ppbRef.current}px)`;
       raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
   }, [studio]);
 
+  const zoom = (f: number) =>
+    setPpb((p) => {
+      const n = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, p * f));
+      save("htl:songZoom", n);
+      return n;
+    });
+
   const clock = studio.clock;
   const bar = ticksPerBar(clock.timeSig);
   const lanes = studio.lanes;
   const blocks = studio.blocks;
-  const songBars = Math.max(16, Math.ceil(blocks.reduce((m, b) => Math.max(m, b.startTick + b.lengthTicks), 0) / bar) + 4);
+  const songBars = Math.max(32, Math.ceil(blocks.reduce((m, b) => Math.max(m, b.startTick + b.lengthTicks), 0) / bar) + 8);
   const selected = blocks.find((b) => b.id === sel) ?? null;
-  const toBars = (ticks: number) => ticks / bar;
+  const x = (ticks: number) => NAME_W + (ticks / bar) * ppb;
+  // Ruler labels thin out when zoomed far out, so numbers never collide.
+  const labelEvery = ppb >= 40 ? 1 : ppb >= 20 ? 2 : 4;
 
   const onBlockDown = (e: React.PointerEvent, id: string, startTick: number) => {
     e.stopPropagation();
@@ -76,17 +143,39 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     drag.current = null;
     if (locked || !d?.moved) return;
     // Snap to the bar: a block lands where the music's "1" is.
-    const bars = Math.round((d.tick0 + ((e.clientX - d.x0) / PX_PER_BAR) * bar) / bar);
+    const bars = Math.round((d.tick0 + ((e.clientX - d.x0) / ppb) * bar) / bar);
     studio.moveBlock(d.id, Math.max(0, bars) * bar);
   };
   const seekTo = (e: React.MouseEvent<HTMLDivElement>) => {
     if (locked) return;
     const r = e.currentTarget.getBoundingClientRect();
-    studio.seek(Math.max(0, Math.floor((e.clientX - r.left) / PX_PER_BAR)) * bar);
+    studio.seek(Math.max(0, Math.floor((e.clientX - r.left - NAME_W) / ppb)) * bar);
+  };
+
+  // Resize from the top edge.
+  const onGripDown = (e: React.PointerEvent) => {
+    try {
+      (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+    } catch {
+      /* synthetic */
+    }
+    grip.current = { y0: e.clientY, h0: full ? maxH() : height };
+    setFull(false);
+  };
+  const onGripMove = (e: React.PointerEvent) => {
+    const g = grip.current;
+    if (!g) return;
+    setHeight(Math.min(maxH(), Math.max(H_MIN, g.h0 + (g.y0 - e.clientY))));
+  };
+  const onGripUp = () => {
+    if (!grip.current) return;
+    grip.current = null;
+    save("htl:songH", height);
   };
 
   return (
-    <div className="song-panel" role="dialog" aria-label="Song">
+    <div className="song-panel" role="dialog" aria-label="Song" style={{ bottom: dock.bottom, height: Math.min(full ? maxH() : height, maxH()) }}>
+      <div className="song-grip" onPointerDown={onGripDown} onPointerMove={onGripMove} onPointerUp={onGripUp} title="Drag to resize" />
       <div className="song-bar">
         <button className={`song-play ${clock.playing ? "on" : ""}`} onClick={() => (locked ? undefined : clock.playing ? studio.stop() : studio.play())} aria-label={clock.playing ? "Stop" : "Play"}>
           {clock.playing ? "■" : "▶"}
@@ -131,6 +220,14 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
             </button>
           </div>
         )}
+        <div className="song-zoom">
+          <button title="Zoom out (Ctrl/⌘ + wheel)" onClick={() => zoom(1 / 1.5)} disabled={ppb <= ZOOM_MIN}>
+            ⊖
+          </button>
+          <button title="Zoom in (Ctrl/⌘ + wheel)" onClick={() => zoom(1.5)} disabled={ppb >= ZOOM_MAX}>
+            ⊕
+          </button>
+        </div>
         <button
           className="song-export"
           title="Export the song as a WAV file"
@@ -154,6 +251,9 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
           ⤓
         </button>
         {exporting && exporting !== "…" && <span className="song-msg">{exporting}</span>}
+        <button title={full ? "Restore" : "Maximize"} onClick={() => setFull((f) => !f)} aria-pressed={full}>
+          {full ? "⤡" : "⤢"}
+        </button>
         <button className="song-close" onClick={onClose} aria-label="Close">
           ✕
         </button>
@@ -161,31 +261,46 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
       {lanes.length === 0 ? (
         <div className="song-empty">A sample pad's menu sends it here: → SONG.</div>
       ) : (
-        <div className="song-scroll" onPointerMove={onMove} onPointerUp={onUp} onClick={() => setSel(null)}>
-          <div className="song-canvas" style={{ width: songBars * PX_PER_BAR }}>
+        <div
+          className="song-scroll"
+          onPointerMove={onMove}
+          onPointerUp={onUp}
+          onClick={() => setSel(null)}
+          onWheel={(e) => {
+            if (!(e.ctrlKey || e.metaKey)) return;
+            e.preventDefault();
+            zoom(e.deltaY < 0 ? 1.15 : 1 / 1.15);
+          }}
+        >
+          <div className="song-canvas" style={{ width: NAME_W + songBars * ppb }}>
             <div className="song-ruler" onClick={(e) => (e.stopPropagation(), seekTo(e))}>
-              {Array.from({ length: songBars }, (_, i) => (
-                <span key={i} style={{ left: i * PX_PER_BAR }}>
-                  {i + 1}
-                </span>
-              ))}
+              <span className="song-ruler-pad" style={{ width: NAME_W }} />
+              {Array.from({ length: songBars }, (_, i) =>
+                i % labelEvery === 0 ? (
+                  <span key={i} style={{ left: NAME_W + i * ppb }}>
+                    {i + 1}
+                  </span>
+                ) : null,
+              )}
             </div>
             {lanes.map((l) => (
-              <div key={l.id} className="song-lane" style={{ height: LANE_H }}>
-                <span className="song-lane-name">{l.name}</span>
+              <div key={l.id} className="song-lane" style={{ height: LANE_H, backgroundSize: `${ppb}px 100%`, backgroundPosition: `${NAME_W}px 0` }}>
+                <span className="song-lane-name" style={{ width: NAME_W }} title={l.name}>
+                  {l.name}
+                </span>
                 {blocks
                   .filter((b) => b.lane === l.id)
                   .map((b) => (
                     <div
                       key={b.id}
                       className={`song-block ${b.id === sel ? "sel" : ""}`}
-                      style={{ left: toBars(b.startTick) * PX_PER_BAR, width: Math.max(6, toBars(b.lengthTicks) * PX_PER_BAR - 2) }}
+                      style={{ left: x(b.startTick), width: Math.max(6, x(b.lengthTicks) - NAME_W - 2) }}
                       onPointerDown={(e) => onBlockDown(e, b.id, b.startTick)}
                       onClick={(e) => e.stopPropagation()}
                     >
                       {b.loopTicks && b.loopTicks < b.lengthTicks
                         ? Array.from({ length: Math.floor(b.lengthTicks / b.loopTicks) - 1 }, (_, k) => (
-                            <i key={k} className="song-rep" style={{ left: toBars(b.loopTicks! * (k + 1)) * PX_PER_BAR }} />
+                            <i key={k} className="song-rep" style={{ left: x(b.loopTicks! * (k + 1)) - NAME_W }} />
                           ))
                         : null}
                     </div>
@@ -199,4 +314,3 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     </div>
   );
 }
-

@@ -27,7 +27,7 @@ import { REPEAT_ACTION, encodeRepeat } from "@htl/studio/takeWire";
 
 const REPEAT_DIVS = ["1/4", "1/8", "1/16", "1/32"] as const;
 const TAKE_BARS = [1, 2, 4, 8];
-const TAKE_REC_LABEL: Record<LooperPhase, string> = { empty: "REC", armed: "ARM", recording: "REC", overdub: "OVR", playing: "OVR" };
+const TAKE_REC_GLYPH: Record<LooperPhase, string> = { empty: "●", armed: "◌", recording: "■", overdub: "■", playing: "⊕" };
 const TAKE_REC_TITLE: Record<LooperPhase, string> = {
   empty: "Record a loop of pad hits, starting on the next bar",
   armed: "Waiting for the bar line — tap to cancel recording",
@@ -276,6 +276,11 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
   const [takeBars, setTakeBars] = useState<number>(2);
   // REC: empty → lay a loop and record; while recording/armed → punch out (it keeps playing);
   // a playing loop → overdub onto it. SHIFT+REC = undo the last take.
+  // The SMP OPTIONS menu (note repeat + loop recording) opens from the SMP mode button —
+  // right-click, or long-press on touch. It replaced a row of buttons under the pads (operator,
+  // 2026-12-01: "doesn't work for the ui, needs to be removed and reworked elsewhere").
+  const [smpOpts, setSmpOpts] = useState<{ x: number; y: number } | null>(null);
+  const smpOptsLong = useLongPress<null>((_v, x, y) => { if (!locked) setSmpOpts({ x, y }); });
   const takeRecPress = () => {
     if (locked || !take) return;
     if (shift) take.undo();
@@ -536,16 +541,20 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             const reserved = showPeer && PAD_MODE_RESERVED.has(peer); // a labelled-but-unwired peer
             const lbl = showPeer ? shiftLabel : label;
             const on = showPeer ? activeIsPeer : activeIsBase; // highlight tracks the ACTUAL active mode
+            const isSmp = base === "sampler";
+            const smpRec = isSmp && (takePhase === "recording" || takePhase === "overdub" || takePhase === "armed");
             return (
               <button
                 key={base}
                 data-hw={hw(id, `padMode${base[0].toUpperCase()}${base.slice(1)}`)}
                 disabled={reserved}
-                className={`${on ? "on" : ""} ${showPeer ? "alt" : ""} ${reserved ? "reserved" : ""}`}
-                title={reserved ? `${shiftLabel} — coming soon` : activeIsPeer ? `In ${shiftLabel} (shifted) mode` : undefined}
+                className={`${on ? "on" : ""} ${showPeer ? "alt" : ""} ${reserved ? "reserved" : ""} ${smpRec ? "smp-rec" : ""}`}
+                title={reserved ? `${shiftLabel} — coming soon` : activeIsPeer ? `In ${shiftLabel} (shifted) mode` : isSmp ? "Right-click / long-press: note repeat & loop recording" : undefined}
                 onClick={() => { if (!reserved) changePadMode(eff); }}
+                {...(isSmp ? { onContextMenu: (e: React.MouseEvent) => { e.preventDefault(); if (!locked) setSmpOpts({ x: e.clientX, y: e.clientY }); }, ...smpOptsLong.bind(null) } : {})}
               >
                 {lbl}<span className="kbd">{kbd}</span>
+                {isSmp && repeatDiv && <span className="pad-mode-badge">{repeatDiv}{repeatTriplet ? "T" : ""}</span>}
               </button>
             );
           })}
@@ -632,44 +641,6 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
 
         {/* SMP — the deck's LOCAL sample pads: 8 slices you grabbed from THIS track, routed through
             its channel. Empty = ＋ (slice the active loop / 4 bars); filled = tap to play. */}
-        {/* NOTE REPEAT row: a division arms repeat (tap it again = off); T = triplets. */}
-        {deck.padMode === "sampler" && sampler && (
-        <div className="pad-mode repeat-row">
-          {REPEAT_DIVS.map((d) => (
-            <button
-              key={d}
-              className={repeatDiv === d ? "on" : ""}
-              title={`Note repeat ${d}${repeatTriplet ? "T" : ""} — hold a pad to repeat it on deck ${id}'s grid`}
-              onClick={() => { if (locked) return; setRepeatDiv(repeatDiv === d ? null : d); }}
-            >
-              {d}
-            </button>
-          ))}
-          <button className={repeatTriplet ? "on" : ""} title="Triplet divisions" onClick={() => { if (locked) return; setRepeatTriplet(!repeatTriplet); }}>
-            T
-          </button>
-          {/* LOOP THE PERFORMANCE: LEN sets the loop's bars; REC lays it on the next bar line and
-              records pad hits (repeats included), flipping to OVERDUB on the first wrap. */}
-          <button
-            className="take-len"
-            disabled={takePhase !== "empty"}
-            title="Loop length for the next REC"
-            onClick={() => { if (locked) return; setTakeBars(TAKE_BARS[(TAKE_BARS.indexOf(takeBars) + 1) % TAKE_BARS.length]); }}
-          >
-            {takeBars}BAR
-          </button>
-          <button
-            className={`take-rec ${takePhase === "recording" || takePhase === "overdub" || takePhase === "armed" ? "rec" : ""}`}
-            title={shift ? "Undo the last take" : TAKE_REC_TITLE[takePhase]}
-            onClick={takeRecPress}
-          >
-            {shift ? "UNDO" : take?.full && takePhase !== "playing" ? "FULL" : TAKE_REC_LABEL[takePhase]}
-          </button>
-          <button disabled={takePhase === "empty"} title="Clear this deck's loop" onClick={() => { if (locked) return; take?.clear(); refresh(); }}>
-            CLR
-          </button>
-        </div>
-        )}
         {deck.padMode === "sampler" && sampler && (
         <div className="hotcues smp-bank">
           {smpPads.map((pad, i) => (
@@ -785,6 +756,45 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
         </div>
         )}
 
+        {smpOpts && sampler && (
+          <Menu
+            x={smpOpts.x}
+            y={smpOpts.y}
+            head={`SMP ${id}`}
+            wide
+            onClose={() => setSmpOpts(null)}
+            acts={[
+              { glyph: shift ? "↶" : TAKE_REC_GLYPH[takePhase], title: shift ? "Undo the last take" : TAKE_REC_TITLE[takePhase], onClick: () => { takeRecPress(); setSmpOpts(null); } },
+              { glyph: "↶", title: "Undo the last take", onClick: () => { if (locked || !take) return; take.undo(); refresh(); } },
+              { glyph: "✕", title: "Clear this deck's loop", danger: true, onClick: () => { if (locked || !take) return; take.clear(); refresh(); setSmpOpts(null); } },
+            ]}
+          >
+            {/* NOTE REPEAT: hold a pad and it repeats on this deck's grid. */}
+            <div className="ctx-label">Repeat</div>
+            <div className="smp-modes">
+              <button className={repeatDiv === null ? "active" : ""} title="Off" onClick={() => { if (locked) return; setRepeatDiv(null); }}>
+                OFF
+              </button>
+              {REPEAT_DIVS.map((d) => (
+                <button key={d} className={repeatDiv === d ? "active" : ""} title={`Note repeat ${d}${repeatTriplet ? "T" : ""}`} onClick={() => { if (locked) return; setRepeatDiv(d); }}>
+                  {d}
+                </button>
+              ))}
+              <button className={repeatTriplet ? "active" : ""} title="Triplets" onClick={() => { if (locked) return; setRepeatTriplet(!repeatTriplet); }}>
+                T
+              </button>
+            </div>
+            {/* LOOP: the length REC lays on the next bar line. */}
+            <div className="ctx-label">Loop</div>
+            <div className="smp-modes">
+              {TAKE_BARS.map((n) => (
+                <button key={n} className={takeBars === n ? "active" : ""} disabled={takePhase !== "empty"} title={`${n} bar${n > 1 ? "s" : ""}`} onClick={() => { if (locked) return; setTakeBars(n); }}>
+                  {n}
+                </button>
+              ))}
+            </div>
+          </Menu>
+        )}
         {smpMenu && sampler && (
           <Menu
             // On a phone the pad's menu takes over this deck's controls, as the effect menus do

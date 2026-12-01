@@ -3,9 +3,9 @@
   position: fixed;
   left: 12px;
   right: 12px;
-  bottom: 64px;
+  bottom: 8px; /* set by the panel from where the chin actually is */
   z-index: 40;
-  max-height: 46vh;
+  min-height: 140px; /* the height itself is set by the panel (resizable, maximizable) */
   display: flex;
   flex-direction: column;
   background: var(--panel);
@@ -13,6 +13,23 @@
   border-radius: 10px;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
   overflow: hidden;
+}
+/* The resize handle: the sheet's top edge. */
+.song-grip {
+  height: 8px;
+  flex: none;
+  cursor: ns-resize;
+  touch-action: none;
+  background: linear-gradient(var(--line), var(--line)) center / 40px 3px no-repeat;
+  opacity: 0.8;
+}
+.song-grip:hover {
+  background-color: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.song-zoom {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
 }
 .song-bar {
   display: flex;
@@ -64,9 +81,6 @@
 .song-bar .danger:hover {
   border-color: var(--danger, #ff6b6b);
 }
-.song-close {
-  margin-left: auto;
-}
 .song-empty {
   padding: 18px;
   color: var(--muted);
@@ -80,7 +94,10 @@
   padding-bottom: 6px;
 }
 .song-ruler {
-  position: relative;
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--panel);
   height: 18px;
   border-bottom: 1px solid var(--line);
   cursor: pointer;
@@ -94,25 +111,45 @@
   border-left: 1px solid var(--line);
   height: 14px;
 }
+.song-ruler-pad {
+  position: sticky !important;
+  left: 0;
+  top: 0;
+  height: 18px !important;
+  border: 0 !important;
+  background: var(--panel);
+  z-index: 5;
+}
 .song-lane {
   position: relative;
   border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  /* faint bar lines under the blocks (size/offset set by the panel to match the zoom) */
+  background-image: linear-gradient(to right, color-mix(in srgb, var(--line) 70%, transparent) 1px, transparent 1px);
+  background-repeat: repeat-x;
 }
+/* The lane-name column: pinned left, solid, above the blocks scrolling under it. */
 .song-lane-name {
   position: sticky;
   left: 0;
-  z-index: 2;
-  display: inline-block;
-  line-height: 14px;
-  font-size: 10px;
-  color: var(--muted);
-  padding: 2px 4px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 0 8px;
+  font-size: 11px;
+  color: var(--text);
+  background: var(--panel-2, var(--panel));
+  border-right: 1px solid var(--line);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   pointer-events: none;
 }
 .song-block {
   position: absolute;
-  top: 15px; /* below the lane's name line, so both read */
-  bottom: 3px;
+  top: 5px;
+  bottom: 5px;
   border-radius: 4px;
   background: color-mix(in srgb, var(--accent) 30%, var(--panel));
   border: 1px solid color-mix(in srgb, var(--accent) 70%, transparent);
@@ -143,10 +180,6 @@
   font-size: 11px;
   color: var(--danger, #ff6b6b);
 }
-.song-export {
-  margin-left: auto;
-}
-.song-export + .song-msg + .song-close,
-.song-export + .song-close {
+.song-close {
   margin-left: 0;
 }

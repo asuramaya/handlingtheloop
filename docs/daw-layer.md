@@ -912,9 +912,19 @@ new grid. Two engine facts came out of it, both handled:
 - `exportaccept` now places WSOLA transients within ±12 samples (measured 3–6); before warping it
   was sample-exact.
 
-Next for warp:
-- Persist warps (IndexedDB, keyed by bake key + ratio) so a reload does not re-bake.
-- Warp markers: a source with a drifting tempo.
+Warps persist in the bake store's IndexedDB under `warp:<WARP_FORMAT>:<bakeKey>|<ratio>`. After the
+in-memory copies are cleared, a warp comes back from the store in about 40 ms with no re-render.
+Still open: warp markers, for a source whose tempo drifts.
+
+**Built (2026-12-01): GROOVE** (`groove.ts`; Live 12 §14.1.1 Groove Pool, plus the MPC's swing
+measure). A pure time-map applied at playback to pad clips; the recorded notes are never rewritten.
+- QUANTIZE pulls each hit toward its base line.
+- SWING (50–75%) moves every second base step later, stretching the time between piecewise.
+- RANDOM nudges timing by up to ±½ a step. Its dice are seeded by (clip, hit, pass), so each loop
+  pass breathes differently and every board hears the same performance.
+
+It is a clip field, so it crosses the room. The controls are in the hit grid's bar.
+`groove.test.ts` (6).
 
 ### Then, and only then
 Stage 2 of §7 — blocks own their source, plus materialization. That is the next

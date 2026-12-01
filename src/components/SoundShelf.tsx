@@ -32,18 +32,26 @@ export function SoundShelf({
       <span>{name}</span>
     </button>
   );
-  const just = captured > 0 || takes.A > 0 || takes.B > 0;
+  const takesThere = takes.A > 0 || takes.B > 0;
   return (
     <aside className="song-shelf" onPointerDown={(e) => e.stopPropagation()}>
       <h4>Sounds</h4>
       <p className="shelf-how">Drag one onto a track — or click it to start a loop.</p>
-      {just && (
-        <section>
-          <h5>Just played</h5>
-          {captured > 0 && card("capture", "⟲ Keep", `the ${captured} hit${captured > 1 ? "s" : ""} you just played`, "What you just played on the pads — kept without recording. Drag it onto a track, or click to start with it.", "song-cap ready")}
-          {(["A", "B"] as const).map((d) => (takes[d] ? card(d, `${d} ⟳`, `deck ${d}'s take loop (${takes[d]} hits)`, `Deck ${d}'s recorded pad loop`, "song-chip") : null))}
-        </section>
-      )}
+      {/* KEEP WHAT YOU PLAY (Live's Capture): always here, always listening — no record button first. */}
+      <section>
+        <h5>
+          Just played <i key={captured} className={`shelf-beat ${captured ? "hit" : ""}`} title="Lights with every hit you play — it is listening" aria-hidden />
+        </h5>
+        {captured > 0 ? (
+          card("capture", "⟲ Keep it", `the ${captured} hit${captured > 1 ? "s" : ""} you just played`, "What you just played on the pads — kept without recording. Drag it onto a track, or click to start with it.", "song-cap ready")
+        ) : (
+          <div className="shelf-card shelf-listen" title="Everything you play on the pads is kept here — no need to press record first.">
+            <b>⟲ Keep</b>
+            <span>play the pads — it listens</span>
+          </div>
+        )}
+        {takesThere && (["A", "B"] as const).map((d) => (takes[d] ? card(d, `${d} ⟳`, `deck ${d}'s take loop (${takes[d]} hits)`, `Deck ${d}'s recorded pad loop`, "song-chip") : null))}
+      </section>
       {decks.length > 0 && (
         <section>
           <h5>Decks</h5>
@@ -56,7 +64,7 @@ export function SoundShelf({
           {pads.map((i) => card(`shelf:${i.key}`, i.label, i.name, `Pad ${i.label}: ${i.name}`))}
         </section>
       )}
-      {!decks.length && !pads.length && !just && (
+      {!decks.length && !pads.length && !takesThere && (
         <ol className="shelf-start">
           <li>
             Load a record on <b>Deck A</b> or <b>B</b> (Library).

@@ -9,6 +9,7 @@ import { type LaneMix, MAX_LANE_GAIN } from "@htl/studio/arrangement";
 import { HitGrid } from "./HitGrid";
 import { WarpEditor } from "./WarpEditor";
 import { SoundShelf } from "./SoundShelf";
+import { FirstSteps } from "./FirstSteps";
 import { shelfClip, type ShelfItem } from "@htl/studio/shelf";
 import { TempoRow } from "./TempoRow";
 import { warpPieces } from "@htl/studio/warp";
@@ -179,6 +180,10 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   const [shelfOpen, setShelfOpen] = useState(() => load("htl:songShelf", 1) !== 0);
   const shelfFrame = useRef(0);
   useEffect(() => save("htl:songShelf", shelfOpen ? 1 : 0), [shelfOpen]);
+  // FIRST STEPS (FirstSteps.tsx): open until closed, on this device.
+  const [guideOpen, setGuideOpen] = useState(() => load("htl:songGuide", 1) !== 0);
+  useEffect(() => save("htl:songGuide", guideOpen ? 1 : 0), [guideOpen]);
+  const [played, setPlayed] = useState(false);
   // ARRANGEMENT or SESSION (Ableton's two views; Tab switches while the song has the keys). This
   // device's view, not the song.
   const [view, setView] = useState<"arr" | "session">(() => {
@@ -227,12 +232,17 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   }, [engine]);
 
   const bpmEl = useRef<HTMLSpanElement>(null);
+  const playedRef = useRef(false);
   // The playhead: read each frame, written to the DOM directly (no React render per frame).
   useEffect(() => {
     let raf = 0;
     const draw = () => {
       const bar = ticksPerBar(studio.clock.timeSig);
       if (head.current) head.current.style.transform = `translateX(${NAME_W + (Math.max(0, studio.positionTick) / bar) * ppbRef.current}px)`;
+      if (studio.clock.playing && !playedRef.current) {
+        playedRef.current = true;
+        setPlayed(true);
+      }
       // The tempo NOW — it changes with no edit as the playhead crosses a tempo point or a scene's bar.
       const bpmNow = String(Math.round(studio.bpm));
       if (bpmEl.current && bpmEl.current.textContent !== bpmNow) bpmEl.current.textContent = bpmNow;
@@ -296,6 +306,9 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     if (!armed) studio.arm(id); // a new track is ready to record into
   };
   const single = selBlocks.length === 1 ? selBlocks[0] : null;
+  // The first steps' state: each ticks itself off when it has happened.
+  const allClips = [...studio.blocks, ...studio.patterns, ...studio.sessionClips];
+  const steps = { deck: tray.shelf.some((i) => !i.key.startsWith("pad:")), clip: allClips.length > 0, played, layered: new Set(allClips.map((c) => c.lane)).size >= 2 };
   const braceShown = bracePreview ? { on: true, ...bracePreview } : studio.loop;
   // Where clips overlap, the one placed last is on top — drawn on top, and the only one heard there.
   const zRank = new Map([...blocks].sort((a, b) => ((a.z ?? "") < (b.z ?? "") ? -1 : 1)).map((b, i) => [b.id, 1 + Math.min(14, i)]));
@@ -881,6 +894,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
           ✕
         </button>
       </div>
+      {guideOpen && <FirstSteps s={steps} onClose={() => setGuideOpen(false)} />}
       <div className="song-body">
       {shelfOpen && <SoundShelf items={tray.shelf} captured={tray.cap} takes={{ A: tray.A, B: tray.B }} locked={locked} dragSrc={dragSrc} onPick={pick} />}
       {view === "session" && lanes.length > 0 ? (

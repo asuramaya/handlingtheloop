@@ -35,6 +35,8 @@ export interface RenderInput {
   clock: Pick<SongClockState, "timeSig" | "tempoMap">;
   bpm: number;
   voiceOf: (source: SourceRef) => AudioBuffer | null;
+  /** Audio clips' warps at this tempo (studio.ts voice does the same substitution live). */
+  warpedOf?: (source: SourceRef, srcBpm: number) => AudioBuffer | null;
   sampleRate?: number;
   /** Extra seconds after the last block (a tail for reverb / release). */
   tailSec?: number;
@@ -93,9 +95,16 @@ export async function renderSong(input: RenderInput): Promise<RenderResult> {
     return s;
   };
   for (const e of hits) {
-    const block = e.block;
+    let block = e.block;
     if (input.mix && (input.mix.get(block.lane)?.gain ?? 1) === 0) continue; // muted / not soloed
-    const buf = input.voiceOf(block.source)!;
+    let buf = input.voiceOf(block.source)!;
+    if (block.srcBpm && !block.id.includes("~")) {
+      const w = input.warpedOf?.(block.source, block.srcBpm);
+      if (w) {
+        buf = w;
+        block = { ...block, srcBpm: undefined };
+      }
+    }
     const into = e.into ?? 0; // a left-trimmed block's first hit starts into its content
     const plan = voicePlan(block, into + e.maxTicks, into, bpm, buf.duration);
     if (!plan) continue;

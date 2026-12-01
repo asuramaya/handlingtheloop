@@ -14,6 +14,8 @@ import { idbBakeKv } from "../studio/bakeStore";
 import { SourceAcquirer } from "../studio/acquire";
 import { renderSong } from "../studio/render";
 import { bufferPeaks } from "../studio/peaks";
+import { onsetIndex, WARP_CAL_AT_SEC, WARP_PAD_SEC, warpSpeed, warpTrim } from "../studio/warp";
+import { ENGINE_RATE_MAX, ENGINE_RATE_MIN } from "./stretchWorklet";
 import type { SourceRef } from "../studio/source";
 import { getCachedTrack } from "./trackCache";
 import { decodeAudio } from "./decode";
@@ -137,6 +139,12 @@ export class AudioEngine {
   /** The song's output bus (into the master) — public as a TAP point, like sampler.taps. */
   readonly studioBus: GainNode;
   private readonly bakeKeys = new Map<string, string | Promise<string>>();
+  /** Warped bakes (studio/warp.ts), by `${bakeKey}|${speed}`: a buffer, or a job's state. LRU, capped. */
+  private readonly warps = new Map<string, AudioBuffer | "pending" | "failed">();
+  private readonly warpJobs = new Map<string, Promise<AudioBuffer | null>>();
+  private readonly warpLags = new Map<string, Promise<number>>();
+  private warpQueue: Promise<unknown> = Promise.resolve();
+  private warpUrl: string | null = null;
   /** Each song track's mixer strip: level → pan → studioBus. */
   private readonly laneStrips = new Map<string, { gain: GainNode; pan: StereoPannerNode }>();
   /** Sound `pad` at ctx time `when` (0 = now). Null until the sampler hook binds it. */
@@ -387,6 +395,7 @@ export class AudioEngine {
         const k = this.bakeKeys.get(JSON.stringify(source));
         return typeof k === "string" ? this.baker.voice(k) : null;
       },
+      warpedOf: (source, srcBpm, bpm) => this.warpedOf(source, srcBpm, bpm),
       author,
       onOps: (ops) => this.onStudioOps?.(ops),
       padSource: (pad) => this.padSource?.(pad) ?? null,
@@ -1288,6 +1297,15 @@ export class AudioEngine {
       const k = this.bakeKeys.get(JSON.stringify(src));
       return typeof k === "string" ? this.baker.voice(k) : null;
     };
+    // The file is what you hear — WARPED: wait for every audio clip's warp at this tempo first.
+    const bpm = this.studio.bpm;
+    const warps = new Map<string, AudioBuffer | null>();
+    for (const b of this.studio.blocks) {
+      if (!b.srcBpm) continue;
+      const speed = warpSpeed(bpm, b.srcBpm, ENGINE_RATE_MIN, ENGINE_RATE_MAX);
+      const k = this.bakeKeys.get(JSON.stringify(b.source));
+      if (speed !== null && typeof k === "string") warps.set(`${JSON.stringify(b.source)}|${b.srcBpm}`, await this.warpFor(`${k}|${speed}`, k, speed).catch(() => null));
+    }
     const r = await renderSong({
       blocks: this.studio.blocks,
       patterns: this.studio.patterns,
@@ -1295,11 +1313,119 @@ export class AudioEngine {
       bpm: this.studio.bpm,
       mix: laneLevels(this.studio.lanes),
       voiceOf,
+      warpedOf: (src, srcBpm) => warps.get(`${JSON.stringify(src)}|${srcBpm}`) ?? null,
       sampleRate: this.ctx.sampleRate,
       tailSec: 1,
       makeContext: (ch, len, sr) => new OfflineAudioContext(ch, len, sr),
     });
     return r.ok ? { ok: true, wav: bufferToWav(r.buffer), seconds: r.seconds } : r;
+  }
+
+  // ── WARP (studio/warp.ts): audio clips at the song's tempo, at their own pitch ─────────────────
+
+  /** A clip's WARPED bake for the song's tempo — or null while it is being made (it plays varispeed
+   *  meanwhile: readiness never gates time). Asking starts the bake. */
+  warpedOf(source: SourceRef, srcBpm: number, bpm: number): AudioBuffer | null {
+    const speed = warpSpeed(bpm, srcBpm, ENGINE_RATE_MIN, ENGINE_RATE_MAX);
+    const k = this.bakeKeys.get(JSON.stringify(source));
+    if (speed === null || typeof k !== "string") return null;
+    const key = `${k}|${speed}`;
+    const w = this.warps.get(key);
+    if (w instanceof AudioBuffer) {
+      this.warps.delete(key); // LRU: most recently used last
+      this.warps.set(key, w);
+      return w;
+    }
+    if (w === undefined) void this.warpFor(key, k, speed);
+    return null;
+  }
+
+  /** Bake (once) and return the warp for bake `k` at `speed`; renders are queued one at a time. */
+  private warpFor(key: string, k: string, speed: number): Promise<AudioBuffer | null> {
+    const had = this.warpJobs.get(key);
+    if (had) return had;
+    this.warps.set(key, "pending");
+    const job: Promise<AudioBuffer | null> = this.warpQueue.then(async () => {
+      const raw = this.baker.voice(k);
+      if (!raw) {
+        this.warps.delete(key); // not baked yet: ask again later
+        return null;
+      }
+      try {
+        const out = await this.warpRender(raw, speed);
+        this.warps.set(key, out);
+        while (this.warps.size > 48) this.warps.delete(this.warps.keys().next().value as string);
+        return out;
+      } catch (e) {
+        console.warn("[htl] warp failed (the clip stays varispeed):", e);
+        this.warps.set(key, "failed");
+        return null;
+      } finally {
+        this.warpJobs.delete(key);
+      }
+    });
+    this.warpQueue = job;
+    this.warpJobs.set(key, job);
+    return job;
+  }
+
+  /** Render `channels` through the stretch engine at `speed`, key-locked, offline. */
+  private async renderStretch(channels: Float32Array[], speed: number, sr: number, outLen: number): Promise<AudioBuffer> {
+    const ctx = new OfflineAudioContext(2, outLen, sr);
+    this.warpUrl ??= URL.createObjectURL(new Blob([STRETCH_WORKLET_SRC], { type: "application/javascript" }));
+    await ctx.audioWorklet.addModule(this.warpUrl);
+    const node = new AudioWorkletNode(ctx, "stretch", { numberOfOutputs: 5, outputChannelCount: [2, 2, 2, 2, 2], processorOptions: { deckId: "warp" } });
+    watchProcessor(node, "stretch", "an offline WARP bake — the clip stays varispeed");
+    node.connect(ctx.destination);
+    const L = channels[0];
+    const R = channels[1] ?? channels[0];
+    // Messages reach an offline worklet only between render quanta: suspend at the first one, post,
+    // let them land, resume (measured: posted before rendering, they arrive after it has finished).
+    void ctx.suspend(128 / sr).then(async () => {
+      node.port.postMessage({ type: "loadPcm", gL: [L], gR: [R], length: L.length, int16: false }, [L.buffer, R.buffer].filter((b, i, a) => a.indexOf(b) === i));
+      node.port.postMessage({ type: "speed", value: speed });
+      node.port.postMessage({ type: "pitch", value: 1 });
+      node.port.postMessage({ type: "start", offset: 0 });
+      await new Promise((r) => setTimeout(r, 60));
+      await ctx.resume();
+    });
+    return ctx.startRendering();
+  }
+
+  /** The output sample where a (padded) source's start lands at `speed` — calibrated once per ratio. */
+  private warpLag(speed: number, sr: number): Promise<number> {
+    const k = `${speed}@${sr}`;
+    let p = this.warpLags.get(k);
+    if (!p) {
+      const pad = Math.round(WARP_PAD_SEC * sr);
+      const at = pad + Math.round(WARP_CAL_AT_SEC * sr);
+      const x = new Float32Array(at + Math.round(0.3 * sr));
+      for (let i = 0; i < 32; i++) x[at + i] = 0.8;
+      p = this.renderStretch([x, x.slice()], speed, sr, Math.ceil(x.length / speed) + sr).then((b) => {
+        const on = onsetIndex(b.getChannelData(0));
+        if (on < 0) throw new Error("warp calibration: no impulse");
+        return warpTrim(on, speed, sr); // where the source's post-pad start lands in the output
+      });
+      this.warpLags.set(k, p);
+    }
+    return p;
+  }
+
+  /** A raw bake, warped to `speed`: padded, stretched, the measured lag trimmed off. */
+  private async warpRender(raw: AudioBuffer, speed: number): Promise<AudioBuffer> {
+    const sr = raw.sampleRate;
+    const pad = Math.round(WARP_PAD_SEC * sr);
+    const start = await this.warpLag(speed, sr);
+    const chans = Array.from({ length: Math.min(2, raw.numberOfChannels) }, (_, c) => {
+      const x = new Float32Array(pad + raw.length);
+      x.set(raw.getChannelData(c), pad);
+      return x;
+    });
+    const n = Math.round(raw.length / speed);
+    const out = await this.renderStretch(chans, speed, sr, start + n + Math.round(0.05 * sr));
+    const res = this.ctx.createBuffer(chans.length, n, sr);
+    for (let c = 0; c < chans.length; c++) res.copyToChannel(out.getChannelData(c).slice(start, start + n), c);
+    return res;
   }
 
   /** A clip source's waveform peaks, from THIS board's bake — null until it is baked here (drawing only). */

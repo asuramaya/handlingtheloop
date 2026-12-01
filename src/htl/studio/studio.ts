@@ -90,6 +90,9 @@ export interface StudioDeps {
   random?: () => number;
   /** This board's baked audio for a source, or null if not (yet) baked here. Synchronous. */
   voiceOf: (source: SourceRef) => AudioBuffer | null;
+  /** The source WARPED from `srcBpm` to the song's `bpm` (warp.ts) — its own pitch at the song's
+   *  tempo — or null while it is being made (the clip plays varispeed meanwhile). Synchronous. */
+  warpedOf?: (source: SourceRef, srcBpm: number, bpm: number) => AudioBuffer | null;
   /** Who edits — the stamp tie-breaker, and the prefix of every id this board mints. */
   author: string;
   /** LOCAL edits → the room. Never called for applied remote ops. */
@@ -1155,13 +1158,23 @@ export class Studio {
 
   /** Sound one hit at ctx time `at`, `intoTicks` into it (a chase starts a voice mid-block). */
   private voice(h: Hit, at: number, serverMs: number, intoTicks: number): (() => void) | void {
-    const buf = this.d.voiceOf(h.block.source);
+    let buf = this.d.voiceOf(h.block.source);
     if (!buf) return; // not baked here yet: silent this pass, never late (I4)
+    let block = h.block;
+    // An AUDIO clip plays its warp — the song's tempo at its own pitch — once it is baked (a pad hit
+    // keeps its varispeed: its pitch is part of its sound).
+    if (block.srcBpm && !block.id.includes("~")) {
+      const w = this.d.warpedOf?.(block.source, block.srcBpm, this.bpm);
+      if (w) {
+        buf = w;
+        block = { ...block, srcBpm: undefined };
+      }
+    }
     const base = h.into ?? 0; // where in the content this hit begins
-    const plan = voicePlan(h.block, base + h.maxTicks, base + intoTicks, this.bpm, buf.duration);
+    const plan = voicePlan(block, base + h.maxTicks, base + intoTicks, this.bpm, buf.duration);
     if (!plan) return;
     const { offsetSec, durSec, rate } = plan;
-    const stop = this.d.playBuffer(buf, at, offsetSec, durSec, rate, h.block.gain ?? 1, h.block.lane);
+    const stop = this.d.playBuffer(buf, at, offsetSec, durSec, rate, block.gain ?? 1, block.lane);
     const endsAt = serverMs + (durSec / rate) * 1000;
     const entry: Voice = { stop: () => stop?.(), stopAt: (ctx) => stop?.(ctx), endsAt, sig: h.sig ?? blockSig(h.block), end: h.tick + h.maxTicks };
     this.voices.set(h.id, entry);

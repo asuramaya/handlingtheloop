@@ -877,6 +877,45 @@ monotonic clock that seeks, wraps, stops and plays all keep continuous.
 - `loopaccept.mjs`, two real engines: A B C, then B C B C, on both boards, worst 2.2 ms off the grid.
 - `songeditaccept`: 13 real gestures, including drawing the brace, ⟳ and Ctrl+L.
 
+**Built (2026-12-01): WARP — clips at the song's tempo, at their own pitch** (`warp.ts`).
+
+Until now an audio clip played varispeed: a 111 BPM sample in a 100 BPM song also dropped about 10%
+in pitch. Live warps instead. Here each clip is baked once per tempo through htl's own stretch
+engine (`stretchWorklet.ts`, WSOLA, key-locked), offline, which is §5's "materialize at the
+arrangement's tempo".
+
+*Measured before building* (`scripts/clocklab/warplab.mjs`). A 120 BPM click train with a 440 Hz
+tone, warped to 90, 100, 140 and 160 BPM, keeps 440 Hz, and every click lands within 1–3 ms of the
+new grid. Two engine facts came out of it, both handled:
+- In an OfflineAudioContext, port messages reach the worklet only after the render has finished. So
+  the context is suspended at the first quantum, the messages are posted and allowed to land, and
+  then it resumes.
+- The output lags the source by a few milliseconds that depend on the ratio (−7 to +9 ms over
+  90–160 BPM), and the engine fades in at its start. So the source gets 100 ms of silence in front
+  (the fade happens in silence and the first transient survives). The lag is calibrated once per
+  ratio with an impulse render and trimmed off.
+
+*Behaviour.*
+- Asking for a clip's warp starts its bake. Until it is ready the clip plays varispeed, so readiness
+  never gates time.
+- Pad hits stay varispeed always, because a pad's pitch is part of its sound.
+- Live and export make the same substitution; the export waits for every audio clip's warp first.
+- Warps are cached in memory (LRU, 48).
+
+*Verified.*
+- `warp.test.ts` (3).
+- `scripts/clocklab/warpaccept.mjs`, real engine, a 120 BPM click + tone clip in a 100 BPM song:
+  - the first pass plays varispeed (368 Hz) while baking;
+  - after that it is warped at 441 Hz, every click within 2.9 ms of the 100 BPM grid;
+  - the export is 441 Hz with clicks every 600 ± 2 ms, the first at 1.1 ms;
+  - without the calibrated trim the export check fails.
+- `exportaccept` now places WSOLA transients within ±12 samples (measured 3–6); before warping it
+  was sample-exact.
+
+Next for warp:
+- Persist warps (IndexedDB, keyed by bake key + ratio) so a reload does not re-bake.
+- Warp markers: a source with a drifting tempo.
+
 ### Then, and only then
 Stage 2 of §7 — blocks own their source, plus materialization. That is the next
 structural piece, and it is where the phone becomes real.

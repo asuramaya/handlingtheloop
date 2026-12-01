@@ -112,7 +112,8 @@ check("ctrl-drag copies onto another track", copies.length === 2 && copies.some(
 
 // 5. The DRAG BOX over both tracks from bar 1 to bar 3.5 selects the two pad clips (not the audio block, which starts later).
 const lane1 = await page.locator(".song-lane").nth(0).boundingBox();
-const x = (tick) => lane1.x + 150 + (tick / BAR) * ppb;
+const headW = (await page.locator(".song-lane-head").first().boundingBox()).width;
+const x = (tick) => lane1.x + headW + (tick / BAR) * ppb;
 await dragBy(x(0.1 * BAR), lane1.y + 4, x(2.4 * BAR) - x(0.1 * BAR), 100);
 const selN = await page.locator(".song-block.sel:not(.ghost)").count();
 check("the drag box selects what it touches (2 clips)", selN === 2, selN);

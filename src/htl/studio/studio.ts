@@ -37,8 +37,11 @@ import {
   packNotes,
   patterns,
   type KitPad,
+  type LaneMix,
+  MAX_LANE_GAIN,
   type PatternView,
   putLane,
+  putLaneMix,
   putPatternBlock,
   putRegionBlock,
   putTransport,
@@ -66,8 +69,9 @@ export interface StudioDeps {
    * headless Chromium; Bluetooth is far worse). Default: nowServerMs (tests, with no output latency).
    */
   earliestServerMs?: () => number;
-  /** Sound `buf` at ctx time `at`, from `offsetSec` into it, for `durSec` of buffer time, at `rate`. */
-  playBuffer: (buf: AudioBuffer, at: number, offsetSec: number, durSec: number, rate: number, gain: number) => (() => void) | void;
+  /** Sound `buf` at ctx time `at`, from `offsetSec` into it, for `durSec` of buffer time, at `rate`,
+   *  through track `lane`'s mixer strip (its level, pan, mute and solo apply there, live). */
+  playBuffer: (buf: AudioBuffer, at: number, offsetSec: number, durSec: number, rate: number, gain: number, lane: string) => (() => void) | void;
   /** This board's baked audio for a source, or null if not (yet) baked here. Synchronous. */
   voiceOf: (source: SourceRef) => AudioBuffer | null;
   /** Who edits — the stamp tie-breaker, and the prefix of every id this board mints. */
@@ -140,7 +144,13 @@ export type BlockCopy =
 interface UndoEntry {
   undo: Omit<Op, "stamp">[];
   redo: Omit<Op, "stamp">[];
+  /** A continuous gesture (a fader drag): later edits with the same key join this entry. */
+  key?: string;
+  at?: number;
 }
+
+/** How long a paused gesture still joins its undo entry (ms). */
+const GESTURE_JOIN_MS = 1500;
 
 /** How many gestures undo remembers. */
 export const UNDO_DEPTH = 100;
@@ -275,6 +285,34 @@ export class Studio {
   }
 
   // ── editing (local) ────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Set a track's mixer (any of level, pan, mute, solo). A fader drag sends many of these: pass the
+   * same `gesture` key for the whole drag and it is ONE undo.
+   */
+  setLaneMix(id: string, v: Partial<LaneMix>, gesture?: string): void {
+    if (!this.lanes.some((l) => l.id === id)) return;
+    const clean: Partial<LaneMix> = {};
+    if (typeof v.gain === "number") clean.gain = Math.min(MAX_LANE_GAIN, Math.max(0, v.gain));
+    if (typeof v.pan === "number") clean.pan = Math.min(1, Math.max(-1, v.pan));
+    if (typeof v.mute === "boolean") clean.mute = v.mute;
+    if (typeof v.solo === "boolean") clean.solo = v.solo;
+    this.edit(putLaneMix(id, this.stamp(), clean), true, gesture);
+  }
+
+  renameLane(id: string, name: string): void {
+    const n = name.trim().slice(0, 40);
+    if (n && this.lanes.some((l) => l.id === id)) this.edit([{ kind: "lane", id, field: "name", value: n, stamp: this.stamp() }]);
+  }
+
+  /** Delete a track and everything on it — one undo brings it all back. */
+  removeLane(id: string): void {
+    const stamp = this.stamp();
+    const ops = [...remove("lane", id, stamp)];
+    for (const b of [...this.blocks, ...this.patterns]) if (b.lane === id) ops.push(...remove("block", b.id, stamp));
+    if (this.armedLane === id) this.armedLane = null;
+    this.edit(ops);
+  }
 
   addLane(name: string): string {
     const id = this.mint("lane");
@@ -633,8 +671,8 @@ export class Studio {
     return `${this.d.author}:${kind}${this.seq++}`;
   }
 
-  private edit(ops: Op[], record = true): void {
-    if (record) this.remember(ops);
+  private edit(ops: Op[], record = true, gesture?: string): void {
+    if (record) this.remember(ops, gesture);
     this.docState = applyAll(this.docState, ops);
     this.d.onOps?.(ops);
     this.changed();
@@ -645,7 +683,7 @@ export class Studio {
    * not an edit to the song). An entity that did not exist comes back as deleted; a field that had no
    * value comes back as null (every view ignores a null) — never as "missing", which LWW cannot express.
    */
-  private remember(ops: readonly Op[]): void {
+  private remember(ops: readonly Op[], gesture?: string): void {
     const undo: Omit<Op, "stamp">[] = [];
     const seen = new Set<string>();
     for (const o of ops) {
@@ -666,6 +704,15 @@ export class Studio {
     // Redo writes the ops again — and lifts the tombstone undo put on anything they CREATED.
     const created = undo.filter((u) => u.field === "deleted" && u.value === true && !ops.some((o) => o.kind === u.kind && o.id === u.id && o.field === "deleted"));
     const redo = [...ops.filter((o) => o.kind !== "song").map(({ kind, id, field, value }) => ({ kind, id, field, value })), ...created.map((u) => ({ ...u, value: false }))];
+    const last = this.undoStack[this.undoStack.length - 1];
+    const now = this.d.stampMs();
+    if (gesture && !this.batching && last?.key === gesture && now - (last.at ?? 0) < GESTURE_JOIN_MS) {
+      // The same drag, still going: keep the values from before it began; redo goes to where it is now.
+      last.redo.push(...redo);
+      last.at = now;
+      this.redoStack = [];
+      return;
+    }
     if (this.batching) {
       // Earlier ops in the batch already hold the ORIGINAL values: keep theirs.
       const have = new Set(this.batching.undo.map((u) => `${u.kind}/${u.id}/${u.field}`));
@@ -673,7 +720,7 @@ export class Studio {
       this.batching.redo.push(...redo);
       return;
     }
-    this.undoStack.push({ undo, redo });
+    this.undoStack.push({ undo, redo, key: gesture, at: now });
     if (this.undoStack.length > UNDO_DEPTH) this.undoStack.shift();
     this.redoStack = [];
   }
@@ -698,7 +745,7 @@ export class Studio {
     const plan = voicePlan(h.block, base + h.maxTicks, base + intoTicks, this.bpm, buf.duration);
     if (!plan) return;
     const { offsetSec, durSec, rate } = plan;
-    const stop = this.d.playBuffer(buf, at, offsetSec, durSec, rate, h.block.gain ?? 1);
+    const stop = this.d.playBuffer(buf, at, offsetSec, durSec, rate, h.block.gain ?? 1, h.block.lane);
     const endsAt = serverMs + (durSec / rate) * 1000;
     const entry = { stop: () => stop?.(), endsAt, sig: h.sig ?? blockSig(h.block) };
     this.voices.set(h.id, entry);

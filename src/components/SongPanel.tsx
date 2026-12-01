@@ -3,6 +3,7 @@ import type { AudioEngine } from "@htl";
 import { ticksPerBar } from "@htl/clock/songClock";
 import { blockPhase } from "@htl/studio/block";
 import type { BlockCopy } from "@htl/studio/studio";
+import { type LaneMix, MAX_LANE_GAIN } from "@htl/studio/arrangement";
 import { boxSelect, groupSpan, laneDelta, minLength, moveDelta, snap, SNAP_MODES, type SnapMode, snapTicks, songKey, trimLeft, trimRight } from "./songEdit";
 
 // THE SONG PANEL — studio mode's timeline (docs/daw-layer.md §3.2). Lanes of blocks on a bar grid, a
@@ -29,7 +30,7 @@ import { boxSelect, groupSpan, laneDelta, minLength, moveDelta, snap, SNAP_MODES
 // panel takes the keyboard when you click in it (its border lights) and gives it back when you click
 // anywhere outside — so the decks never lose a key to a sheet you are not using.
 
-const NAME_W = 150; // the track-header column (name + arm), pinned while the timeline scrolls under it
+const NAME_W = 196; // the track header (arm, name, mute/solo, level, pan), pinned while the timeline scrolls under it
 const LANE_H = 56;
 const ZOOM_MIN = 12; // px per bar: a long song at a glance
 const ZOOM_MAX = 320; // a few bars, beat-level detail
@@ -133,6 +134,11 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   const [tray, setTray] = useState({ cap: 0, A: 0, B: 0 });
   const trayKey = useRef("");
   const [dropLane, setDropLane] = useState<string | null>(null);
+  // A fader being dragged shows its own value at once and reaches the song (and the room) at most every
+  // 50 ms — a drag is dozens of moves, the room needs a handful. The last value always goes out.
+  const [faders, setFaders] = useState<Record<string, number>>({});
+  const faderSend = useRef(new Map<string, { at: number; timer: ReturnType<typeof setTimeout> | null }>());
+  const [renaming, setRenaming] = useState<string | null>(null);
 
   // Re-render on any song change, local or from the room.
   useEffect(() => {
@@ -214,6 +220,26 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     return rows.length - 1;
   };
 
+  // ── the track mixer ──
+  const setFader = (lane: string, field: "gain" | "pan", v: number, final = false) => {
+    if (locked) return;
+    const key = `${lane}:${field}`;
+    setFaders((f) => ({ ...f, [key]: v }));
+    const st = faderSend.current.get(key) ?? { at: 0, timer: null };
+    faderSend.current.set(key, st);
+    const send = () => {
+      st.at = performance.now();
+      st.timer = null;
+      studio.setLaneMix(lane, { [field]: v } as Partial<LaneMix>, `mix:${key}`);
+      if (final) setFaders((f) => Object.fromEntries(Object.entries(f).filter(([k]) => k !== key)));
+    };
+    if (st.timer) clearTimeout(st.timer);
+    if (final || performance.now() - st.at >= 50) send();
+    else st.timer = setTimeout(send, 50);
+  };
+  const fader = (lane: string, field: "gain" | "pan", v: number) => faders[`${lane}:${field}`] ?? v;
+  const toDb = (g: number) => (g <= 0.0001 ? "−∞" : `${(20 * Math.log10(g)).toFixed(1)} dB`);
+
   // ── edits on the selection ──
   const duplicateSel = () => {
     if (locked || selBlocks.length === 0) return;
@@ -252,6 +278,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     if (!active) return;
     const t = e.target as HTMLElement | null;
     if (t && (t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable || (t.tagName === "INPUT" && !["range", "checkbox", "button"].includes((t as HTMLInputElement).type)))) return;
+    if (t?.tagName === "INPUT" && e.key.startsWith("Arrow")) return; // a focused fader takes its arrows
     const k = songKey(e);
     if (!k) return;
     e.preventDefault();
@@ -670,22 +697,80 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
                 }}
                 {...laneDrop(l.id)}
               >
-                <div className="song-lane-head" style={{ width: NAME_W }}>
-                  <button
-                    className={`song-arm ${armed === l.id ? "on" : ""}`}
-                    title={armed === l.id ? "Armed — record goes here (click to disarm)" : "Arm this track for recording"}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (locked) return;
-                      studio.arm(armed === l.id ? null : l.id);
-                    }}
-                  >
-                    ●
-                  </button>
-                  <span className="song-lane-name" title={l.name}>
-                    {l.name}
-                  </span>
+                <div className="song-lane-head" style={{ width: NAME_W }} onPointerDown={(e) => e.stopPropagation()}>
+                  <div className="song-head-row">
+                    <button
+                      className={`song-arm ${armed === l.id ? "on" : ""}`}
+                      title={armed === l.id ? "Armed — record goes here (click to disarm)" : "Arm this track for recording"}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (locked) return;
+                        studio.arm(armed === l.id ? null : l.id);
+                      }}
+                    >
+                      ●
+                    </button>
+                    {renaming === l.id ? (
+                      <input
+                        className="song-rename"
+                        autoFocus
+                        defaultValue={l.name}
+                        maxLength={40}
+                        onBlur={(e) => {
+                          if (!locked) studio.renameLane(l.id, e.target.value);
+                          setRenaming(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                          if (e.key === "Escape") setRenaming(null);
+                        }}
+                      />
+                    ) : (
+                      <span className="song-lane-name" title={`${l.name} — double-click to rename`} onDoubleClick={() => !locked && setRenaming(l.id)}>
+                        {l.name}
+                      </span>
+                    )}
+                    <button className={`song-ms ${l.mute ? "mute" : ""}`} title={l.mute ? "Unmute" : "Mute"} aria-pressed={l.mute} onClick={() => !locked && studio.setLaneMix(l.id, { mute: !l.mute })}>
+                      M
+                    </button>
+                    <button className={`song-ms ${l.solo ? "solo" : ""}`} title={l.solo ? "Unsolo" : "Solo"} aria-pressed={l.solo} onClick={() => !locked && studio.setLaneMix(l.id, { solo: !l.solo })}>
+                      S
+                    </button>
+                    <button className="song-del" title="Delete this track and its clips (undo brings them back)" onClick={() => !locked && studio.removeLane(l.id)}>
+                      ✕
+                    </button>
+                  </div>
+                  <div className="song-head-row">
+                    <input
+                      type="range"
+                      className="song-vol"
+                      min={0}
+                      max={MAX_LANE_GAIN}
+                      step={0.01}
+                      value={fader(l.id, "gain", l.gain)}
+                      disabled={locked}
+                      title={`Level ${toDb(fader(l.id, "gain", l.gain))} — double-click: 0 dB`}
+                      onChange={(e) => setFader(l.id, "gain", Number(e.target.value))}
+                      onPointerUp={(e) => setFader(l.id, "gain", Number((e.target as HTMLInputElement).value), true)}
+                      onDoubleClick={() => setFader(l.id, "gain", 1, true)}
+                    />
+                    <input
+                      type="range"
+                      className="song-pan"
+                      min={-1}
+                      max={1}
+                      step={0.02}
+                      value={fader(l.id, "pan", l.pan)}
+                      disabled={locked}
+                      title={`Pan ${(() => {
+                        const p = fader(l.id, "pan", l.pan);
+                        return Math.abs(p) < 0.01 ? "C" : `${Math.round(Math.abs(p) * 50)}${p < 0 ? "L" : "R"}`;
+                      })()} — double-click: centre`}
+                      onChange={(e) => setFader(l.id, "pan", Number(e.target.value))}
+                      onPointerUp={(e) => setFader(l.id, "pan", Number((e.target as HTMLInputElement).value), true)}
+                      onDoubleClick={() => setFader(l.id, "pan", 0, true)}
+                    />
+                  </div>
                 </div>
                 {recording && armed === l.id && <div className="song-block song-recclip" ref={recClip} />}
                 {blocks

@@ -140,8 +140,9 @@
   left: 0;
   z-index: 3;
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
   height: 100%;
   box-sizing: border-box;
   padding: 0 8px;
@@ -375,4 +376,77 @@
 }
 .song-scroll {
   user-select: none;
+}
+
+/* THE TRACK MIXER, in the header: arm · name · M · S · ✕ / level · pan. */
+.song-head-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.song-head-row .song-lane-name {
+  flex: 1;
+  min-width: 0;
+  cursor: text;
+}
+.song-rename {
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  font-size: 11px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  padding: 0 4px;
+}
+.song-ms,
+.song-del {
+  flex: none;
+  width: 20px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.song-ms.mute {
+  background: color-mix(in srgb, #ffb020 70%, var(--panel));
+  border-color: #ffb020;
+  color: #111;
+}
+.song-ms.solo {
+  background: color-mix(in srgb, #3aa0ff 70%, var(--panel));
+  border-color: #3aa0ff;
+  color: #fff;
+}
+.song-del {
+  border-color: transparent;
+  background: transparent;
+  opacity: 0;
+}
+.song-lane:hover .song-del {
+  opacity: 0.8;
+}
+.song-del:hover {
+  color: var(--danger, #ff6b6b);
+}
+.song-vol,
+.song-pan {
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.song-vol {
+  flex: 1;
+  min-width: 0;
+}
+.song-pan {
+  width: 48px;
+  flex: none;
 }

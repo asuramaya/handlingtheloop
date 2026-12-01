@@ -16,7 +16,7 @@ import { renderSong } from "../studio/render";
 import type { SourceRef } from "../studio/source";
 import { getCachedTrack } from "./trackCache";
 import { decodeAudio } from "./decode";
-import type { KitPad, Op } from "../studio/arrangement";
+import { type KitPad, laneLevels, type Op } from "../studio/arrangement";
 import { audibleCtxTime } from "../clock/scheduler";
 import type { StemName } from "../stems";
 import type { TakeOp } from "../studio/takeWire";
@@ -136,6 +136,8 @@ export class AudioEngine {
   /** The song's output bus (into the master) — public as a TAP point, like sampler.taps. */
   readonly studioBus: GainNode;
   private readonly bakeKeys = new Map<string, string | Promise<string>>();
+  /** Each song track's mixer strip: level → pan → studioBus. */
+  private readonly laneStrips = new Map<string, { gain: GainNode; pan: StereoPannerNode }>();
   /** Sound `pad` at ctx time `when` (0 = now). Null until the sampler hook binds it. */
   padVoice: ((pad: number, when: number) => (() => void) | void) | null = null;
   private padClockA: SongClockState | null = null;
@@ -327,13 +329,13 @@ export class AudioEngine {
         if (!ts.contextTime || !ts.performanceTime) return performance.now() + off;
         return ts.performanceTime + (this.ctx.currentTime + 0.01 - ts.contextTime) * 1000 + off;
       },
-      playBuffer: (buf, at, offsetSec, durSec, rate, gain) => {
+      playBuffer: (buf, at, offsetSec, durSec, rate, gain, lane) => {
         const src = this.ctx.createBufferSource();
         src.buffer = buf;
         src.playbackRate.value = rate;
         const g = this.ctx.createGain();
         g.gain.value = gain;
-        src.connect(g).connect(this.studioBus);
+        src.connect(g).connect(this.laneStrip(lane));
         src.start(Math.max(at, this.ctx.currentTime), offsetSec, durSec);
         return () => {
           try {
@@ -353,6 +355,7 @@ export class AudioEngine {
       padSource: (pad) => this.padSource?.(pad) ?? null,
       onChange: () => {
         this.warmStudio();
+        this.mixLanes();
         this.onStudioChange?.();
       },
     });
@@ -1253,12 +1256,46 @@ export class AudioEngine {
       patterns: this.studio.patterns,
       clock: this.studio.clock,
       bpm: this.studio.bpm,
+      mix: laneLevels(this.studio.lanes),
       voiceOf,
       sampleRate: this.ctx.sampleRate,
       tailSec: 1,
       makeContext: (ch, len, sr) => new OfflineAudioContext(ch, len, sr),
     });
     return r.ok ? { ok: true, wav: bufferToWav(r.buffer), seconds: r.seconds } : r;
+  }
+
+  /** Track `lane`'s mixer strip (level → pan → the song bus), made on first use. */
+  private laneStrip(lane: string): AudioNode {
+    let s = this.laneStrips.get(lane);
+    if (!s) {
+      const gain = this.ctx.createGain();
+      const pan = this.ctx.createStereoPanner();
+      gain.connect(pan).connect(this.studioBus);
+      const m = laneLevels(this.studio.lanes).get(lane);
+      gain.gain.value = m?.gain ?? 1;
+      pan.pan.value = m?.pan ?? 0;
+      this.laneStrips.set(lane, (s = { gain, pan }));
+    }
+    return s.gain;
+  }
+
+  /** The song's mix changed (or a track went): move every strip to its level — smoothly, so a fader
+   *  or a mute never clicks — and let go of strips whose track is gone. Sounding voices follow. */
+  private mixLanes(): void {
+    const levels = laneLevels(this.studio.lanes);
+    const t = this.ctx.currentTime;
+    for (const [id, s] of this.laneStrips) {
+      const m = levels.get(id);
+      if (!m) {
+        s.gain.disconnect();
+        s.pan.disconnect();
+        this.laneStrips.delete(id);
+        continue;
+      }
+      s.gain.gain.setTargetAtTime(m.gain, t, 0.012);
+      s.pan.pan.setTargetAtTime(m.pan, t, 0.012);
+    }
   }
 
   warmStudio(): void {

@@ -82,6 +82,26 @@ const fields = (kind: Kind, id: string, stamp: Stamp, values: Record<string, unk
 
 export const putLane = (id: string, stamp: Stamp, v: { name: string; order: number }) => fields("lane", id, stamp, v);
 
+/** A track's MIXER: level (linear, 1 = unity), pan (−1 … +1), mute, solo. Song data — the room hears
+ *  the same mix — and each a separate field, so two people on two faders never undo each other. */
+export interface LaneMix {
+  gain: number;
+  pan: number;
+  mute: boolean;
+  solo: boolean;
+}
+export const MAX_LANE_GAIN = 1.5; // +3.5 dB
+export const putLaneMix = (id: string, stamp: Stamp, v: Partial<LaneMix>) => fields("lane", id, stamp, v);
+
+/**
+ * What each track actually sounds at: its level, unless it is MUTED or another track is SOLOED (and
+ * it is not) — then silent. Pure; live playback and the export both use it.
+ */
+export function laneLevels(ls: readonly LaneView[]): Map<string, { gain: number; pan: number }> {
+  const anySolo = ls.some((l) => l.solo);
+  return new Map(ls.map((l) => [l.id, { gain: l.mute || (anySolo && !l.solo) ? 0 : l.gain, pan: l.pan }]));
+}
+
 export const putRegionBlock = (id: string, stamp: Stamp, v: { lane: string; startTick: number; lengthTicks: number; loopTicks?: number; offsetTicks?: number; source: SourceRef; gain?: number; srcBpm?: number }) =>
   fields("block", id, stamp, { type: "region", ...v });
 
@@ -139,16 +159,18 @@ function live(doc: ArrangementDoc, kind: Kind): [string, Record<string, unknown>
   return out.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-export interface LaneView {
+export interface LaneView extends LaneMix {
   id: string;
   name: string;
   order: number;
 }
 
+const num = (v: unknown, d: number, lo: number, hi: number) => (typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
+
 export function lanes(doc: ArrangementDoc): LaneView[] {
   return live(doc, "lane")
     .filter(([, v]) => typeof v.name === "string" && typeof v.order === "number")
-    .map(([id, v]) => ({ id, name: v.name as string, order: v.order as number }))
+    .map(([id, v]) => ({ id, name: v.name as string, order: v.order as number, gain: num(v.gain, 1, 0, MAX_LANE_GAIN), pan: num(v.pan, 0, -1, 1), mute: v.mute === true, solo: v.solo === true }))
     .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
 }
 

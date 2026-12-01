@@ -20,6 +20,8 @@ export interface RenderContext {
   readonly destination: AudioNode;
   createBufferSource(): AudioBufferSourceNode;
   createGain(): GainNode;
+  /** Optional (a fake may omit it): without it, pan is not rendered. */
+  createStereoPanner?(): StereoPannerNode;
   startRendering(): Promise<AudioBuffer>;
 }
 
@@ -27,6 +29,8 @@ export interface RenderInput {
   blocks: readonly Block[];
   /** Pad clips (recorded performances), placed by the SAME padClipHits live playback uses. */
   patterns?: readonly PatternView[];
+  /** Each track's effective mix (laneLevels: mute and solo folded in). Absent = unity, centre. */
+  mix?: ReadonlyMap<string, { gain: number; pan: number }>;
   clock: Pick<SongClockState, "timeSig" | "tempoMap">;
   bpm: number;
   voiceOf: (source: SourceRef) => AudioBuffer | null;
@@ -66,8 +70,26 @@ export async function renderSong(input: RenderInput): Promise<RenderResult> {
     ...blockEvents(blocks, 0, endTick).map((e) => ({ tick: e.tick, maxTicks: e.maxTicks, into: e.into, block: blocks.find((b) => b.id === e.blockId)! })),
     ...padClipHits(input.patterns ?? [], 0, endTick),
   ];
+  // One strip per track, as live playback has: level, then pan, into the mix.
+  const strips = new Map<string, AudioNode>();
+  const stripOf = (lane: string): AudioNode => {
+    let s = strips.get(lane);
+    if (!s) {
+      const m = input.mix?.get(lane) ?? { gain: 1, pan: 0 };
+      const g = ctx.createGain();
+      g.gain.value = m.gain;
+      const p = ctx.createStereoPanner?.();
+      if (p) {
+        p.pan.value = m.pan;
+        g.connect(p).connect(ctx.destination);
+      } else g.connect(ctx.destination);
+      strips.set(lane, (s = g));
+    }
+    return s;
+  };
   for (const e of hits) {
     const block = e.block;
+    if (input.mix && (input.mix.get(block.lane)?.gain ?? 1) === 0) continue; // muted / not soloed
     const buf = input.voiceOf(block.source)!;
     const into = e.into ?? 0; // a left-trimmed block's first hit starts into its content
     const plan = voicePlan(block, into + e.maxTicks, into, bpm, buf.duration);
@@ -77,7 +99,7 @@ export async function renderSong(input: RenderInput): Promise<RenderResult> {
     src.playbackRate.value = plan.rate;
     const g = ctx.createGain();
     g.gain.value = block.gain ?? 1;
-    src.connect(g).connect(ctx.destination);
+    src.connect(g).connect(stripOf(block.lane));
     src.start(e.tick * secPerTick, plan.offsetSec, plan.durSec);
   }
   return { ok: true, buffer: await ctx.startRendering(), seconds };

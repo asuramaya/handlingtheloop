@@ -7,6 +7,7 @@ import { peakColumns } from "@htl/studio/peaks";
 import { PPQ } from "@htl/clock/songClock";
 import { type LaneMix, MAX_LANE_GAIN } from "@htl/studio/arrangement";
 import { HitGrid } from "./HitGrid";
+import { QUANTS, SessionGrid } from "./SessionGrid";
 import { boxSelect, groupSpan, laneDelta, minLength, moveDelta, snap, SNAP_MODES, type SnapMode, snapTicks, songKey, trimLeft, trimRight } from "./songEdit";
 
 // THE SONG PANEL — studio mode's timeline (docs/daw-layer.md §3.2). Lanes of blocks on a bar grid, a
@@ -165,7 +166,20 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   const grip = useRef<{ y0: number; h0: number } | null>(null);
   // What can be dropped in: CAPTURE (the phrase just played) and each deck's take loop. Polled in the
   // frame loop (they change on every pad hit — no push needed, and none re-renders the app).
-  const [tray, setTray] = useState({ cap: 0, A: 0, B: 0 });
+  const [tray, setTray] = useState({ cap: 0, A: 0, B: 0, ov: "", arrRec: false });
+  // ARRANGEMENT or SESSION (Ableton's two views; Tab switches while the song has the keys). This
+  // device's view, not the song.
+  const [view, setView] = useState<"arr" | "session">(() => {
+    try {
+      return localStorage.getItem("htl:songView") === "session" ? "session" : "arr";
+    } catch {
+      return "arr";
+    }
+  });
+  const switchView = (v: "arr" | "session") => {
+    setView(v);
+    save("htl:songView", v);
+  };
   const trayKey = useRef("");
   const [dropLane, setDropLane] = useState<string | null>(null);
   // A fader being dragged shows its own value at once and reaches the song (and the room) at most every
@@ -199,8 +213,14 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
         recClip.current.style.left = `${NAME_W + (start / bar) * ppbRef.current}px`;
         recClip.current.style.width = `${Math.max(4, ((Math.max(start, studio.positionTick) - start) / bar) * ppbRef.current)}px`;
       }
-      const t = { cap: studio.captured, A: engine.takes.A.events.length, B: engine.takes.B.events.length };
-      const k = `${t.cap}|${t.A}|${t.B}`;
+      // …and which tracks the launcher has taken over from the arrangement (a launch line passing, a
+      // follow action firing, change this with no edit to re-render on).
+      const ov = studio.lanes
+        .filter((l) => l.play && !studio.trackState(l.id).arrangement)
+        .map((l) => l.id)
+        .join(",");
+      const t = { cap: studio.captured, A: engine.takes.A.events.length, B: engine.takes.B.events.length, ov, arrRec: studio.arrangementRecording };
+      const k = `${t.cap}|${t.A}|${t.B}|${t.ov}|${t.arrRec}`;
       if (k !== trayKey.current) {
         trayKey.current = k;
         setTray(t);
@@ -244,6 +264,8 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     if (!armed) studio.arm(id); // a new track is ready to record into
   };
   const single = selBlocks.length === 1 ? selBlocks[0] : null;
+  // Where clips overlap, the one placed last is on top — drawn on top, and the only one heard there.
+  const zRank = new Map([...blocks].sort((a, b) => ((a.z ?? "") < (b.z ?? "") ? -1 : 1)).map((b, i) => [b.id, 1 + Math.min(14, i)]));
   const x = (ticks: number) => NAME_W + (ticks / bar) * ppb;
   const tickAtX = (clientX: number) => ((clientX - (canvas.current?.getBoundingClientRect().left ?? 0) - NAME_W) / ppb) * bar;
   // Ruler labels thin out when zoomed far out, so numbers never collide.
@@ -319,6 +341,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     e.preventDefault();
     e.stopPropagation();
     if (k === "deselect") return editing ? setEditing(null) : setSel([]);
+    if (k === "view") return switchView(view === "arr" ? "session" : "arr");
     if (k === "selectAll") return setSel(blocks.map((b) => b.id));
     if (k === "copy") return copySel();
     if (locked) return;
@@ -583,18 +606,72 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
         <button onClick={() => (locked ? undefined : studio.seek(0))} aria-label="Back to the start">
           ⏮
         </button>
+        <div className="song-views" role="tablist" title="Arrangement / Session (Tab, while the song has the keys)">
+          <button role="tab" aria-selected={view === "arr"} className={view === "arr" ? "on" : ""} onClick={() => switchView("arr")}>
+            ☰ Arr
+          </button>
+          <button role="tab" aria-selected={view === "session"} className={view === "session" ? "on" : ""} onClick={() => switchView("session")}>
+            ▦ Session
+          </button>
+        </div>
+        {view === "arr" ? (
+          <button
+            className={`song-rec ${recording ? "on" : ""}`}
+            disabled={!armed && !recording}
+            title={recording ? "Stop recording (keeps playing)" : armed ? "Record into the armed track" : "Arm a track (●) to record into it"}
+            onClick={() => {
+              if (locked) return;
+              if (recording) studio.stopRecording();
+              else studio.record();
+            }}
+          >
+            ●
+          </button>
+        ) : (
+          <button
+            className={`song-rec ${tray.arrRec ? "on" : ""}`}
+            title={tray.arrRec ? "Stop ARRANGEMENT RECORD — what was launched becomes clips on the timeline" : "ARRANGEMENT RECORD: launch clips and scenes; it is all written onto the timeline"}
+            onClick={() => {
+              if (locked) return;
+              if (tray.arrRec) studio.stopArrangementRecord();
+              else studio.startArrangementRecord();
+            }}
+          >
+            ●
+          </button>
+        )}
         <button
-          className={`song-rec ${recording ? "on" : ""}`}
-          disabled={!armed && !recording}
-          title={recording ? "Stop recording (keeps playing)" : armed ? "Record into the armed track" : "Arm a track (●) to record into it"}
-          onClick={() => {
-            if (locked) return;
-            if (recording) studio.stopRecording();
-            else studio.record();
-          }}
+          className={`song-back ${tray.ov ? "on" : ""}`}
+          disabled={!tray.ov}
+          title="Back to Arrangement — every track the launcher took over plays its timeline again"
+          onClick={() => !locked && studio.backToArrangement()}
         >
-          ●
+          ↩ Arr
         </button>
+        {view === "session" && (
+          <>
+            <label className="song-snap" title="Global launch quantization — when a launched clip starts">
+              ⏱
+              <select
+                value={String(studio.session.quant ?? bar)}
+                disabled={locked}
+                onChange={(e) => {
+                  if (!locked) studio.setSession({ quant: Number(e.target.value) });
+                  e.target.blur();
+                }}
+              >
+                {QUANTS.map((q) => (
+                  <option key={q.label} value={q.ticks(bar)}>
+                    {q.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button title="Stop all clips" onClick={() => !locked && studio.stopAllClips()}>
+              ■ all
+            </button>
+          </>
+        )}
         <div className="song-tray">
           <button
             className={`song-cap ${tray.cap ? "ready" : ""}`}
@@ -631,6 +708,15 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
         </button>
         {selBlocks.length > 0 && (
           <div className="song-sel">
+            <button
+              title="Into the SESSION: a copy in each clip's track's first free slot"
+              onClick={() => {
+                if (locked) return;
+                studio.batch(() => selBlocks.forEach((b) => studio.toSlot(b.id)));
+              }}
+            >
+              ⇥
+            </button>
             <button title="Duplicate after itself (Ctrl/⌘ D)" onClick={duplicateSel}>
               ⧉
             </button>
@@ -715,7 +801,19 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
           ✕
         </button>
       </div>
-      {lanes.length === 0 ? (
+      {view === "session" && lanes.length > 0 ? (
+        <SessionGrid
+          studio={studio}
+          locked={locked}
+          dndType={DND}
+          onEdit={(id) => setEditing(id)}
+          onDropSource={(src, lane, slot) => {
+            if (locked) return;
+            if (src === "capture") studio.capture({ lane, slot });
+            else if (src === "A" || src === "B") engine.takeToSong(src, { lane, slot });
+          }}
+        />
+      ) : lanes.length === 0 ? (
         <div className={`song-empty ${dropLane === "+" ? "drop" : ""}`} {...laneDrop(null)}>
           <button className="song-add" onClick={addTrack} disabled={locked}>
             + Track
@@ -750,7 +848,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
               <div
                 key={l.id}
                 data-lane={l.id}
-                className={`song-lane ${dropLane === l.id ? "drop" : ""}`}
+                className={`song-lane ${dropLane === l.id ? "drop" : ""} ${tray.ov.split(",").includes(l.id) ? "overridden" : ""}`}
                 style={{
                   height: LANE_H,
                   // Grid lines: bars strong, the snap step faint (only when it is wide enough to see).
@@ -843,13 +941,13 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
                     const trim = isSel ? preview?.trims?.[b.id] : undefined;
                     const [start, len] = trim ?? [b.startTick, b.lengthTicks];
                     const moving = isSel && preview && (preview.dTicks || preview.dLane) && !preview.trims;
-                    const cls = `song-block ${b.kind === "pads" ? "pads" : ""} ${isSel ? "sel" : ""}`;
+                    const cls = `song-block ${b.kind === "pads" ? "song-pads" : ""} ${isSel ? "sel" : ""}`;
                     return (
                       <div key={b.id} style={{ display: "contents" }}>
                         <div
                           data-id={b.id}
                           className={`${cls} ${moving && !preview!.copy ? "moving" : ""}`}
-                          style={{ left: x(start), width: Math.max(6, x(len) - NAME_W - 2) }}
+                          style={{ left: x(start), width: Math.max(6, x(len) - NAME_W - 2), zIndex: zRank.get(b.id) }}
                           onPointerDown={(e) => onBlockDown(e, b.id)}
                           onDoubleClick={() => b.kind === "pads" && setEditing(b.id)}
                           title={b.kind === "pads" ? `${b.name ?? "Pad clip"} — drag to move (Ctrl/⌘-drag: copy) · edges trim` : "Drag to move (Ctrl/⌘-drag: copy) · edges trim"}
@@ -894,7 +992,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
         </div>
       )}
       {(() => {
-        const clip = editing ? studio.patterns.find((p) => p.id === editing) : null;
+        const clip = editing ? (studio.patterns.find((p) => p.id === editing) ?? studio.sessionClips.find((c): c is typeof c & { kind: "pads" } => c.id === editing && c.kind === "pads")) : null;
         return clip ? <HitGrid studio={studio} clip={clip} locked={locked} padSource={(p) => engine.padSource?.(p) ?? null} onClose={() => setEditing(null)} /> : null;
       })()}
     </div>

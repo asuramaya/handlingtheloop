@@ -103,7 +103,7 @@
 .song-ruler {
   position: sticky;
   top: 0;
-  z-index: 4;
+  z-index: 21;
   background: var(--panel);
   height: 18px;
   border-bottom: 1px solid var(--line);
@@ -125,7 +125,7 @@
   height: 18px !important;
   border: 0 !important;
   background: var(--panel);
-  z-index: 5;
+  z-index: 22;
 }
 .song-lane {
   position: relative;
@@ -138,7 +138,7 @@
 .song-lane-head {
   position: sticky;
   left: 0;
-  z-index: 3;
+  z-index: 20;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -210,7 +210,7 @@
   align-items: center;
   gap: 12px;
 }
-.song-block.pads {
+.song-block.song-pads {
   background: color-mix(in srgb, #b07cff 26%, var(--panel));
   border-color: color-mix(in srgb, #b07cff 70%, transparent);
 }
@@ -249,6 +249,7 @@
 }
 .song-head {
   position: absolute;
+  z-index: 19;
   top: 0;
   bottom: 0;
   left: 0;
@@ -334,11 +335,11 @@
   pointer-events: none;
   opacity: 0.85;
   border-style: dashed;
-  z-index: 2;
+  z-index: 18 !important;
 }
 .song-box {
   position: absolute;
-  z-index: 3;
+  z-index: 25;
   pointer-events: none;
   border: 1px solid var(--accent);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
@@ -597,4 +598,241 @@
 .song-sel button.on {
   border-color: #b07cff;
   color: var(--text);
+}
+
+/* ARRANGEMENT ⇄ SESSION, and the launcher's controls in the bar. */
+.song-views {
+  display: flex;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.song-bar .song-views button {
+  border: 0;
+  border-radius: 0;
+  font-size: 11px;
+  padding: 0 8px;
+}
+.song-bar .song-views button.on {
+  background: color-mix(in srgb, var(--accent) 24%, var(--panel));
+  color: var(--text);
+}
+.song-bar .song-back.on {
+  border-color: #ff9d2e;
+  color: #ff9d2e;
+  box-shadow: 0 0 0 1px #ff9d2e inset;
+}
+/* A track the launcher has taken over: its timeline is shown, but not heard. */
+.song-lane.overridden .song-block {
+  opacity: 0.35;
+  filter: grayscale(0.6);
+}
+
+/* THE SESSION VIEW (components/SessionGrid.tsx). */
+.sess {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sess-scroll {
+  flex: 1;
+  overflow: auto;
+  padding: 6px 8px;
+}
+.sess-grid {
+  display: grid;
+  gap: 3px;
+  align-items: stretch;
+}
+.sess-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 4px;
+  background: var(--panel-2, var(--panel));
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.sess-head.live {
+  box-shadow: inset 0 -2px 0 #3ddc84;
+}
+.sess-head.scene {
+  color: var(--muted);
+  justify-content: center;
+}
+.sess-back1 {
+  border: 1px solid #ff9d2e;
+  background: transparent;
+  color: #ff9d2e;
+  border-radius: 3px;
+  font-size: 10px;
+  height: 18px;
+  cursor: pointer;
+}
+.sess-slot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 4px;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.sess-slot.empty {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+  justify-content: center;
+}
+.sess-stop {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  background: transparent;
+  color: var(--muted);
+  font-size: 8px;
+  border-radius: 3px;
+  opacity: 0.55;
+  cursor: pointer;
+}
+.sess-slot.empty:hover .sess-stop {
+  opacity: 1;
+}
+.sess-slot.sess-clip {
+  padding-right: 6px;
+  border: 1px solid transparent;
+  cursor: grab;
+}
+.sess-slot.sess-clip.sess-audio {
+  background: color-mix(in srgb, var(--accent) 30%, var(--panel));
+}
+.sess-slot.sess-clip.sess-pads {
+  background: color-mix(in srgb, #b07cff 30%, var(--panel));
+}
+.sess-slot.sess-clip.sel {
+  border-color: #fff;
+}
+.sess-slot.sess-clip.playing {
+  box-shadow: inset 0 0 0 2px #3ddc84;
+}
+.sess-slot.sess-clip.queued {
+  animation: sess-blink 0.5s steps(2, jump-none) infinite;
+}
+@keyframes sess-blink {
+  from {
+    box-shadow: inset 0 0 0 2px #3ddc84;
+  }
+  to {
+    box-shadow: inset 0 0 0 2px transparent;
+  }
+}
+.sess-slot.drop {
+  box-shadow: inset 0 0 0 2px #b07cff;
+}
+.sess-launch {
+  flex: none;
+  width: 26px;
+  height: 100%;
+  border: 0;
+  border-right: 1px solid color-mix(in srgb, #000 30%, transparent);
+  background: color-mix(in srgb, #000 18%, transparent);
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+}
+.sess-slot.playing .sess-launch {
+  color: #3ddc84;
+}
+.sess-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sess-fa {
+  font-style: normal;
+  color: var(--muted);
+}
+.sess-bar {
+  position: absolute;
+  left: 26px;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: #3ddc84;
+  transform-origin: left;
+  transform: scaleX(0);
+}
+.sess-scene,
+.sess-stopall1 {
+  border: 1px solid var(--line);
+  background: var(--panel-2, var(--panel));
+  color: var(--muted);
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.sess-scene:hover,
+.sess-stopall1:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.sess-stopall1 {
+  height: 24px;
+}
+.sess-scene.add {
+  height: 24px;
+}
+.sess-insp {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 2px solid color-mix(in srgb, #3ddc84 50%, var(--line));
+  font-size: 11px;
+  color: var(--muted);
+}
+.sess-insp b {
+  color: var(--text);
+  font-size: 12px;
+}
+.sess-insp label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.sess-insp select,
+.sess-insp input[type="number"],
+.sess-insp button {
+  height: 22px;
+  border: 1px solid var(--btn-border, var(--line));
+  background: var(--panel-2);
+  color: var(--text);
+  border-radius: 4px;
+  font-size: 11px;
+}
+.sess-insp input[type="number"] {
+  width: 48px;
+  padding: 0 4px;
+}
+.sess-insp button {
+  cursor: pointer;
+  padding: 0 8px;
+}
+.sess-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--line);
 }

@@ -80,12 +80,13 @@ const audId = d0.clips.find((c) => !c.pads).id;
 const shot = async (n) => SHOTS && page.screenshot({ path: `${SHOTS}/${n}.png`, clip: { x: 0, y: 330, width: 1400, height: 260 } });
 await shot("0-start");
 
-// 1. MOVE the pad clip right by ~1.3 bars → snaps (auto at this zoom = a beat) to the nearest beat.
+// 1. MOVE the pad clip right by ~0.85 bars → snaps (auto at this zoom = a beat) to the nearest beat. (Not
+//    so far it overlaps the audio clip: the clip moved last is on TOP, and would cover that clip's edge.)
 let b = await boxOf(padId);
-await dragBy(b.x + b.width / 2, b.y + b.height / 2, ppb * 1.3, 0);
+await dragBy(b.x + b.width / 2, b.y + b.height / 2, ppb * 0.85, 0);
 let d = await doc();
 let pad = d.clips.find((c) => c.id === padId);
-check("move snaps to the grid (1.3 bars → 5 beats on)", pad.start === 5 * 960, pad);
+check("move snaps to the grid (0.85 bars → 3 beats on)", pad.start === 3 * 960, pad);
 
 // 2. RIGHT edge: drag the audio block's end out by ~1 bar → 2 bars long, a looping repeat drawn.
 b = await boxOf(audId);
@@ -108,7 +109,7 @@ b = await boxOf(padId);
 await dragBy(b.x + b.width / 2, b.y + b.height / 2, 0, 58, ["Control"]);
 d = await doc();
 const copies = d.clips.filter((c) => c.pads);
-check("ctrl-drag copies onto another track", copies.length === 2 && copies.some((c) => c.lane === L2 && c.start === 5 * 960) && copies.some((c) => c.id === padId && c.lane === L1), copies);
+check("ctrl-drag copies onto another track", copies.length === 2 && copies.some((c) => c.lane === L2 && c.start === 3 * 960) && copies.some((c) => c.id === padId && c.lane === L1), copies);
 
 // 5. The DRAG BOX over both tracks from bar 1 to bar 3.5 selects the two pad clips (not the audio block, which starts later).
 const lane1 = await page.locator(".song-lane").nth(0).boundingBox();
@@ -123,7 +124,7 @@ await page.keyboard.press("Control+KeyD");
 await page.waitForTimeout(150);
 d = await doc();
 const pads = d.clips.filter((c) => c.pads);
-check("Ctrl+D duplicates the selection after itself", pads.length === 4 && pads.filter((c) => c.start === 5 * 960 + BAR).length === 2, pads);
+check("Ctrl+D duplicates the selection after itself", pads.length === 4 && pads.filter((c) => c.start === 3 * 960 + BAR).length === 2, pads);
 await shot("2-duplicated");
 
 // 7. Delete removes the (new) selection; Ctrl+Z brings it back; Ctrl+Shift+Z deletes again.

@@ -75,11 +75,12 @@ export function groupSpan(blocks: readonly { startTick: number; lengthTicks: num
 }
 
 /** What a key does on the timeline. Null = not ours (it goes to the decks). */
-export type SongKey = "play" | "delete" | "duplicate" | "copy" | "cut" | "paste" | "selectAll" | "deselect" | "undo" | "redo" | "nudgeLeft" | "nudgeRight" | "nudgeLeftBar" | "nudgeRightBar";
+export type SongKey = "view" | "play" | "delete" | "duplicate" | "copy" | "cut" | "paste" | "selectAll" | "deselect" | "undo" | "redo" | "nudgeLeft" | "nudgeRight" | "nudgeLeftBar" | "nudgeRightBar";
 
 export function songKey(e: { key: string; code: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean }): SongKey | null {
   const mod = e.ctrlKey || e.metaKey;
   if (e.code === "Space" && !mod && !e.altKey) return "play";
+  if (e.code === "Tab" && !mod && !e.altKey && !e.shiftKey) return "view"; // Ableton: Tab = Arrangement ⇄ Session
   if (mod && !e.altKey) {
     switch (e.code) {
       case "KeyD":

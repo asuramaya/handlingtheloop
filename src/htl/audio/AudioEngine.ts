@@ -338,13 +338,16 @@ export class AudioEngine {
         g.gain.value = gain;
         src.connect(g).connect(this.laneStrip(lane));
         src.start(Math.max(at, this.ctx.currentTime), offsetSec, durSec);
-        return () => {
+        src.onended = () => src.disconnect();
+        // Stop now, or AT a ctx time: a launch line (or a clip placed over it) cuts a sounding voice
+        // exactly where its clip now ends. A stop already scheduled earlier wins (stop() moves it).
+        return (atCtx?: number) => {
           try {
-            src.stop();
+            src.stop(atCtx !== undefined ? Math.max(atCtx, this.ctx.currentTime) : 0);
           } catch {
             /* already ended */
           }
-          src.disconnect();
+          if (atCtx === undefined) src.disconnect();
         };
       },
       voiceOf: (source) => {

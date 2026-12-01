@@ -767,6 +767,73 @@ clip that isn't baked yet stays plain, because readiness never gates.
   updates removed, it fails.
 - `songeditaccept`: 11 real gestures, including the hit grid.
 
+**Built (2026-12-01): the SESSION, Ableton's clip launcher, as a function** (operator: "need some
+clever engineering based on ableton live's playlist/clip paradigm. research and implement").
+
+Research: Live 12 manual, ch. 7 "Session View" and ch. 16 "Launching Clips":
+- a track plays one clip at a time;
+- a launch waits for the launch quantization line (global or per clip);
+- Trigger / Gate / Toggle launch modes, and Legato;
+- follow actions (Stop, Again, Prev, Next, First, Last, Any, Other; chance A/B; linked or timed),
+  within the clip's group of adjacent filled slots;
+- scenes;
+- session clips override the arrangement until Back to Arrangement;
+- Arrangement Record.
+
+*The engineering* (`session.ts`, `playable.ts`). In Live the launcher is runtime state in one
+process. Here it has none: what every track plays at any tick is a pure function of one setpoint
+per track. The setpoint holds the last launch (clip, quantized tick, phase origin, a random seed),
+chained to what was in effect before it, so a press that lands on a later line leaves the old clip
+playing until then. Consequences:
+- A launch, a scene, a stop or Back to Arrangement is one op. A late joiner computes the exact
+  launcher state, mid-chain, from the snapshot.
+- Follow actions need no messages. The dice are a deterministic PRNG seeded by the launch, so every
+  board walks the same chain, random ones included.
+- Legato is arithmetic on the phase origin.
+- Arrangement Record keeps only the setpoints that arrived while recording. On stop it evaluates the
+  function over the span and writes the result as clips, follow actions included; one undo.
+- Everything that sounds reduces to plain blocks: a launched clip becomes a virtual block per stretch
+  it plays, with its phase folded into the content offset. The scheduler, chase and export did not
+  change.
+
+*Overlaps on the timeline are resolved, not destroyed.* The clip placed last (z = its placement
+stamp) wins where clips overlap, and covered parts become visible pieces. Moving the top clip away
+reveals the one underneath (Live overwrites it), and two people dropping clips on one spot converge
+by stamp. The export renders the resolved timeline.
+
+*Voices.* A voice's signature no longer includes its clip's length. A clip that only gets shorter
+(a launch line, a stop, a clip placed over it) keeps its voice, which is cut exactly at the new end
+(`stopAt`, `AudioBufferSourceNode.stop(when)`), with no restart and no click.
+
+*UI* (`SessionGrid.tsx`).
+- ☰ Arr / ▦ Session, and Tab switches between them.
+- The grid is tracks × scenes. ▶ launches a clip; a playing clip is lit with a loop bar, a queued
+  one blinks.
+- An empty slot's ■ stops its track; the bottom row and "■ all" do the same; a row's ▶ launches the
+  scene; "+ scene" adds a row.
+- The clip's Launch box sets mode, quant, legato and follow A/B with chance and time (× loop or bars).
+  Its other buttons are ✎ (edit hits), ⇤ arr (copy to the playhead) and ✕ (delete).
+- Clips get into slots via ⇥ on a timeline selection, ⟲ capture, or deck loops dropped on a slot.
+  Drag a slot to move it, Ctrl-drag to copy.
+- "↩ Arr" lights while any track is overridden; each track header also has its own ↩.
+- On the timeline, an overridden track shows its clips greyed.
+- In the Session view, ● is Arrangement Record.
+
+*Verified.*
+- `session.test.ts` (15) and `launcher.test.ts` (13). Mutation-checked: unseeded dice, ignored
+  legato origin, no cut at a shortened end, no override, and unresolved overlaps all fail.
+- `scripts/clocklab/launchaccept.mjs`, two real engines, one launch and then follow actions alone:
+  both boards played the same random chain (A B C B A C), within 4.1 ms of the grid. With the dice
+  from Math.random they diverge.
+- `scripts/clocklab/sessionaccept.mjs`: 8 real gestures in the app (⇥, Tab, ▶, queued then playing,
+  a follow action set in the Launch box, a scene, Back to Arrangement, Arrangement Record), all PASS.
+
+Known limits:
+- Follow-action chains are evaluated from their launch, capped at 4096 steps (over two hours of
+  1-bar loops), then silence until the next launch.
+- Launch mode Repeat is not built.
+- Scene tempo / time signature is not built.
+
 ### Then, and only then
 Stage 2 of §7 — blocks own their source, plus materialization. That is the next
 structural piece, and it is where the phone becomes real.

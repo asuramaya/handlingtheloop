@@ -67,7 +67,7 @@ import {
 import { type Block, blockEvents, blockHitAt, blockPhase } from "./block";
 import { OPEN_END, playable, type Playable } from "./playable";
 import { type Groove, grooveTick, hash32, NO_GROOVE, normalizeGroove } from "./groove";
-import { envelopeAt, setPoint } from "./automation";
+import { AUTO, type AutoParam, envelopeAt, setPoint } from "./automation";
 import { type LoopBrace, looping, passes, posOf } from "./loop";
 import { chain, launchTick, type LaunchSettings, normalizeLaunch, type PlaySetpoint, type PlayState, type Segment, segments } from "./session";
 import type { SourceRef } from "./source";
@@ -401,18 +401,20 @@ export class Studio {
     // A hand on an AUTOMATED fader overrides the automation (Ableton's LED) — for the room: it is the
     // song's level that moved.
     if (clean.gain !== undefined && lane.autoGain && !lane.autoOff) ops.push({ kind: "lane", id, field: "autoOff", value: true, stamp });
+    if (clean.pan !== undefined && lane.autoPan && !lane.autoPanOff) ops.push({ kind: "lane", id, field: "autoPanOff", value: true, stamp });
     this.edit(ops, true, gesture);
   }
 
   /** Set (or with null, remove) a track's volume AUTOMATION point at arrangement `tick`. */
-  setAutoPoint(id: string, tick: number, level: number | null, gesture?: string): void {
+  setAutoPoint(id: string, tick: number, level: number | null, gesture?: string, param: AutoParam = "gain"): void {
     const lane = this.lanes.find((l) => l.id === id);
     if (!lane) return;
+    const P = AUTO[param];
     const stamp = this.stamp();
     this.edit(
       [
-        { kind: "lane", id, field: "autoGain", value: setPoint(lane.autoGain, tick, level === null ? null : Math.min(MAX_LANE_GAIN, Math.max(0, level))), stamp },
-        ...(lane.autoOff ? [{ kind: "lane" as const, id, field: "autoOff", value: false, stamp }] : []),
+        { kind: "lane", id, field: P.field, value: setPoint(lane[P.field], tick, level === null ? null : Math.min(P.max, Math.max(P.min, level)), P.min, P.max), stamp },
+        ...(lane[P.off] ? [{ kind: "lane" as const, id, field: P.off, value: false, stamp }] : []),
       ],
       true,
       gesture,
@@ -420,16 +422,19 @@ export class Studio {
   }
 
   /** Move a point: off `from`, onto `tick` at `level` — one edit. */
-  moveAutoPoint(id: string, from: number, tick: number, level: number, gesture?: string): void {
+  moveAutoPoint(id: string, from: number, tick: number, level: number, gesture?: string, param: AutoParam = "gain"): void {
     const lane = this.lanes.find((l) => l.id === id);
     if (!lane) return;
-    this.edit([{ kind: "lane", id, field: "autoGain", value: setPoint(setPoint(lane.autoGain, from, null), tick, Math.min(MAX_LANE_GAIN, Math.max(0, level))), stamp: this.stamp() }], true, gesture);
+    const P = AUTO[param];
+    this.edit([{ kind: "lane", id, field: P.field, value: setPoint(setPoint(lane[P.field], from, null, P.min, P.max), tick, Math.min(P.max, Math.max(P.min, level)), P.min, P.max), stamp: this.stamp() }], true, gesture);
   }
 
   /** RE-ENABLE AUTOMATION (Ableton): the track follows its envelope again. */
   reEnableAutomation(id?: string): void {
     const stamp = this.stamp();
-    const ops = this.lanes.filter((l) => (id ? l.id === id : true) && l.autoOff).map((l) => ({ kind: "lane" as const, id: l.id, field: "autoOff", value: false, stamp }));
+    const ops = this.lanes
+      .filter((l) => id ? l.id === id : true)
+      .flatMap((l) => [...(l.autoOff ? [{ kind: "lane" as const, id: l.id, field: "autoOff", value: false, stamp }] : []), ...(l.autoPanOff ? [{ kind: "lane" as const, id: l.id, field: "autoPanOff", value: false, stamp }] : [])]);
     if (ops.length) this.edit(ops);
   }
 
@@ -438,12 +443,14 @@ export class Studio {
    * engine can ramp its strip through the corners exactly (round the loop brace too: at a wrap the level
    * jumps from the brace's end to its start). Empty when the track is not automated, or is silenced.
    */
-  laneAutoEvents(id: string, fromMs: number, toMs: number): [number, number][] {
-    const l = this.lanes.find((x) => x.id === id);
+  laneAutoEvents(id: string, fromMs: number, toMs: number, param: AutoParam = "gain"): [number, number][] {
+    const lane = this.lanes.find((x) => x.id === id);
     const c = this.clock;
-    if (!l?.autoGain || l.autoOff || !c.playing) return [];
+    const env = lane?.[AUTO[param].field];
+    if (!lane || !env || lane[AUTO[param].off] || !c.playing) return [];
     const anySolo = this.lanes.some((x) => x.solo);
-    if (l.mute || (anySolo && !l.solo)) return [];
+    if (param === "gain" && (lane.mute || (anySolo && !lane.solo))) return [];
+    const l = { autoGain: env };
     const out: [number, number][] = [];
     const lp = this.loop;
     for (const ps of passes(tickAt(c, fromMs), tickAt(c, toMs), lp, c.anchor.tick)) {
@@ -459,6 +466,11 @@ export class Studio {
       }
     }
     return out.sort((a, b) => a[0] - b[0]);
+  }
+
+  /** A track's pan at server time `ms` — its pan automation where it rides one. */
+  lanePanAt(id: string, ms: number): number | null {
+    return this.lanes.some((l) => l.id === id) ? (laneLevels(this.lanes, this.posAt(ms)).get(id)?.pan ?? null) : null;
   }
 
   /** A track's level at server time `ms` — its automation where it rides one — for the engine's strip. */

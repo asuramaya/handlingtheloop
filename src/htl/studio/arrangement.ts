@@ -102,13 +102,18 @@ export const putLaneMix = (id: string, stamp: Stamp, v: Partial<LaneMix>) => fie
  */
 export function laneLevels(ls: readonly LaneView[], atTick?: number): Map<string, { gain: number; pan: number }> {
   const anySolo = ls.some((l) => l.solo);
-  return new Map(ls.map((l) => [l.id, { gain: l.mute || (anySolo && !l.solo) ? 0 : levelOf(l, atTick), pan: l.pan }]));
+  return new Map(ls.map((l) => [l.id, { gain: l.mute || (anySolo && !l.solo) ? 0 : levelOf(l, atTick), pan: panOf(l, atTick) }]));
 }
 
 /** A track's level at arrangement tick `atTick`: its automation (if it has one and it is not
  *  overridden), else its fader. */
 export function levelOf(l: Pick<LaneView, "gain" | "autoGain" | "autoOff">, atTick?: number): number {
   return l.autoGain && !l.autoOff && atTick !== undefined ? envelopeAt(l.autoGain, atTick) : l.gain;
+}
+
+/** A track's pan at arrangement tick `atTick`: its pan automation, else its pan knob. */
+export function panOf(l: Pick<LaneView, "pan" | "autoPan" | "autoPanOff">, atTick?: number): number {
+  return l.autoPan && !l.autoPanOff && atTick !== undefined ? envelopeAt(l.autoPan, atTick) : l.pan;
 }
 
 /** Whether a track's level is being driven by its automation. */
@@ -192,6 +197,9 @@ export interface LaneView extends LaneMix {
   autoGain: Envelope | null;
   /** A hand on the fader overrode the automation (Ableton's LED) until it is re-enabled. */
   autoOff: boolean;
+  /** PAN automation (−1 … +1), and its override. */
+  autoPan: Envelope | null;
+  autoPanOff: boolean;
 }
 
 /** A track's launcher setpoint — one op per launch (session.ts). */
@@ -202,7 +210,7 @@ const num = (v: unknown, d: number, lo: number, hi: number) => (typeof v === "nu
 export function lanes(doc: ArrangementDoc): LaneView[] {
   return live(doc, "lane")
     .filter(([, v]) => typeof v.name === "string" && typeof v.order === "number")
-    .map(([id, v]) => ({ id, name: v.name as string, order: v.order as number, gain: num(v.gain, 1, 0, MAX_LANE_GAIN), pan: num(v.pan, 0, -1, 1), mute: v.mute === true, solo: v.solo === true, play: normalizePlay(v.play), autoGain: normalizeEnvelope(v.autoGain, MAX_LANE_GAIN), autoOff: v.autoOff === true }))
+    .map(([id, v]) => ({ id, name: v.name as string, order: v.order as number, gain: num(v.gain, 1, 0, MAX_LANE_GAIN), pan: num(v.pan, 0, -1, 1), mute: v.mute === true, solo: v.solo === true, play: normalizePlay(v.play), autoGain: normalizeEnvelope(v.autoGain, MAX_LANE_GAIN), autoOff: v.autoOff === true, autoPan: normalizeEnvelope(v.autoPan, 1, -1), autoPanOff: v.autoPanOff === true }))
     .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
 }
 

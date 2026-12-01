@@ -137,3 +137,59 @@ describe("track volume automation", () => {
     ]);
   });
 });
+
+describe("track PAN automation (the same machinery)", () => {
+  it("left of centre survives (−1 … +1); the pan knob overrides only the PAN envelope", () => {
+    const [s] = rig().boards;
+    const id = s.addLane("t");
+    s.setAutoPoint(id, 0, -1, undefined, "pan");
+    s.setAutoPoint(id, BAR, 1, undefined, "pan");
+    s.setAutoPoint(id, 0, 0.5); // a volume point too
+    expect(s.lanes[0].autoPan).toEqual([[0, -1], [BAR, 1]]);
+    expect(laneLevels(s.lanes, BAR / 2).get(id)).toEqual({ gain: 0.5, pan: 0 });
+    s.setLaneMix(id, { pan: 0.3 });
+    expect([s.lanes[0].autoPanOff, s.lanes[0].autoOff]).toEqual([true, false]);
+    expect(laneLevels(s.lanes, 0).get(id)!.pan).toBe(0.3);
+    s.reEnableAutomation(id);
+    expect(laneLevels(s.lanes, 0).get(id)!.pan).toBe(-1);
+  });
+
+  it("the export rides the pan envelope too", async () => {
+    const [s] = rig().boards;
+    const id = s.addLane("t");
+    s.placeRegion(id, 0, { videoId: "v", start: 0, end: 2 }, 120);
+    s.setAutoPoint(id, 0, -1, undefined, "pan");
+    s.setAutoPoint(id, BAR, 1, undefined, "pan");
+    const pans: [string, number, number][] = [];
+    const node = (extra: object) => ({ connect: (x: unknown) => x, ...extra });
+    const ctx: RenderContext = {
+      destination: {} as AudioNode,
+      createGain: () => node({ gain: { value: 1, setValueAtTime: () => {}, linearRampToValueAtTime: () => {} } }) as unknown as GainNode,
+      createStereoPanner: () =>
+        node({
+          pan: {
+            value: 0,
+            setValueAtTime: (v: number, t: number) => void pans.push(["set", v, t]),
+            linearRampToValueAtTime: (v: number, t: number) => void pans.push(["ramp", v, t]),
+          },
+        }) as unknown as StereoPannerNode,
+      createBufferSource: () => node({ buffer: null, playbackRate: { value: 1 }, start: () => {} }) as unknown as AudioBufferSourceNode,
+      startRendering: async () => ({}) as AudioBuffer,
+    };
+    await renderSong({
+      blocks: s.blocks,
+      clock: s.clock,
+      bpm: 120,
+      mix: laneLevels(s.lanes),
+      autoPan: new Map([[id, s.lanes[0].autoPan!.map(([t, v]) => [(t * 60) / 120 / 960, v] as [number, number])]]),
+      voiceOf: (src) => ({ duration: src.end - src.start }) as unknown as AudioBuffer,
+      makeContext: () => ctx,
+    });
+    expect(pans).toEqual([
+      ["set", -1, 0],
+      ["ramp", -1, 0],
+      ["ramp", 1, 2],
+    ]);
+  });
+});
+

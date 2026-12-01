@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import type { LaneView } from "@htl/studio/arrangement";
-import { MAX_LANE_GAIN } from "@htl/studio/arrangement";
+import { AUTO, type AutoParam } from "@htl/studio/automation";
 import type { Studio } from "@htl/studio/studio";
 
 // A track's VOLUME AUTOMATION, drawn over its lane (Ableton's envelopes, studio/automation.ts). Click to
@@ -18,7 +18,10 @@ export function AutomationLane({
   width,
   height,
   left,
+  param = "gain",
 }: {
+  /** Which envelope: the track's volume or its pan. */
+  param?: AutoParam;
   studio: Studio;
   lane: LaneView;
   locked: boolean;
@@ -34,18 +37,20 @@ export function AutomationLane({
   const svg = useRef<SVGSVGElement>(null);
   const drag = useRef<{ from: number } | null>(null);
   const [hover, setHover] = useState<number | null>(null);
-  const pts = lane.autoGain ?? [];
-  const y = (v: number) => 4 + (1 - v / MAX_LANE_GAIN) * (height - 8);
+  const P = AUTO[param];
+  const pts = lane[P.field] ?? [];
+  const off = lane[P.off];
+  const y = (v: number) => 4 + (1 - (v - P.min) / (P.max - P.min)) * (height - 8);
   const levelAtY = (clientY: number) => {
     const r = svg.current!.getBoundingClientRect();
-    return Math.max(0, Math.min(MAX_LANE_GAIN, (1 - (clientY - r.top - 4) / (height - 8)) * MAX_LANE_GAIN));
+    return Math.max(P.min, Math.min(P.max, P.min + (1 - (clientY - r.top - 4) / (height - 8)) * (P.max - P.min)));
   };
   const path = pts.length ? [`M ${left} ${y(pts[0][1])}`, ...pts.map(([t, v]) => `L ${x(t)} ${y(v)}`), `L ${left + width} ${y(pts[pts.length - 1][1])}`].join(" ") : "";
-  const key = `auto:${lane.id}`;
+  const key = `auto:${lane.id}:${param}`;
   return (
     <svg
       ref={svg}
-      className={`song-auto ${lane.autoOff ? "off" : ""}`}
+      className={`song-auto ${param} ${off ? "off" : ""}`}
       style={{ left: 0, width: left + width, height }}
       onPointerDown={(e) => {
         e.stopPropagation();
@@ -53,14 +58,14 @@ export function AutomationLane({
         if (e.button !== 0 || (e.target as Element).tagName === "circle") return;
         (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
         const t = snap(tickAtX(e.clientX));
-        studio.setAutoPoint(lane.id, t, levelAtY(e.clientY), key);
+        studio.setAutoPoint(lane.id, t, levelAtY(e.clientY), key, param);
         drag.current = { from: t };
       }}
       onPointerMove={(e) => {
         const d = drag.current;
         if (!d || locked) return;
         const t = snap(tickAtX(e.clientX));
-        studio.moveAutoPoint(lane.id, d.from, t, levelAtY(e.clientY), key);
+        studio.moveAutoPoint(lane.id, d.from, t, levelAtY(e.clientY), key, param);
         d.from = t;
       }}
       onPointerUp={() => void (drag.current = null)}
@@ -82,10 +87,10 @@ export function AutomationLane({
           }}
           onDoubleClick={(e) => {
             e.stopPropagation();
-            if (!locked) studio.setAutoPoint(lane.id, t, null);
+            if (!locked) studio.setAutoPoint(lane.id, t, null, undefined, param);
           }}
         >
-          <title>{`${(20 * Math.log10(Math.max(1e-4, v))).toFixed(1)} dB — drag to move · double-click to remove`}</title>
+          <title>{`${param === "gain" ? `${(20 * Math.log10(Math.max(1e-4, v))).toFixed(1)} dB` : Math.abs(v) < 0.01 ? "C" : `${Math.round(Math.abs(v) * 50)}${v < 0 ? "L" : "R"}`} — drag to move · double-click to remove`}</title>
         </circle>
       ))}
     </svg>

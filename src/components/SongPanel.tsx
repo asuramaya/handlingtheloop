@@ -191,7 +191,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   const faderSend = useRef(new Map<string, { at: number; timer: ReturnType<typeof setTimeout> | null }>());
   const [renaming, setRenaming] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null); // the pad clip open in the hit grid
-  const [autoShown, setAutoShown] = useState<Set<string>>(new Set()); // tracks showing their automation (this device's view)
+  const [autoShown, setAutoShown] = useState<Map<string, "gain" | "pan">>(new Map()); // which envelope each track shows (this device's view)
 
   // Re-render on any song change, local or from the room.
   useEffect(() => {
@@ -971,13 +971,22 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
                     </button>
                     <button
                       className={`song-ms ${autoShown.has(l.id) ? "auto" : ""}`}
-                      title="Show / draw this track's volume AUTOMATION"
+                      title="AUTOMATION: show and draw this track's volume → pan → off"
                       aria-pressed={autoShown.has(l.id)}
-                      onClick={() => setAutoShown((v) => (v.has(l.id) ? new Set([...v].filter((x) => x !== l.id)) : new Set([...v, l.id])))}
+                      onClick={() =>
+                        setAutoShown((v) => {
+                          const m = new Map(v);
+                          const cur = m.get(l.id);
+                          if (!cur) m.set(l.id, "gain");
+                          else if (cur === "gain") m.set(l.id, "pan");
+                          else m.delete(l.id);
+                          return m;
+                        })
+                      }
                     >
-                      A
+                      {autoShown.get(l.id) === "pan" ? "Ap" : autoShown.get(l.id) === "gain" ? "Av" : "A"}
                     </button>
-                    {l.autoGain && l.autoOff && (
+                    {((l.autoGain && l.autoOff) || (l.autoPan && l.autoPanOff)) && (
                       <button className="song-ms reenable" title="Re-enable automation (a hand on the fader overrode it)" onClick={() => !locked && studio.reEnableAutomation(l.id)}>
                         ↺
                       </button>
@@ -1021,6 +1030,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
                 {recording && armed === l.id && <div className="song-block song-recclip" ref={recClip} />}
                 {autoShown.has(l.id) && (
                   <AutomationLane
+                    param={autoShown.get(l.id)}
                     studio={studio}
                     lane={l}
                     locked={locked}

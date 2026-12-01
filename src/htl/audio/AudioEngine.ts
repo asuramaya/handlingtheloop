@@ -1324,6 +1324,11 @@ export class AudioEngine {
           .filter((l) => l.autoGain && !l.autoOff)
           .map((l) => [l.id, l.autoGain!.map(([tick, v]) => [(tick * 60) / bpm / 960, v] as [number, number])]),
       ),
+      autoPan: new Map(
+        this.studio.lanes
+          .filter((l) => l.autoPan && !l.autoPanOff)
+          .map((l) => [l.id, l.autoPan!.map(([tick, v]) => [(tick * 60) / bpm / 960, v] as [number, number])]),
+      ),
       voiceOf,
       warpedOf: (src, srcBpm) => warps.get(`${JSON.stringify(src)}|${srcBpm}`) ?? null,
       sampleRate: this.ctx.sampleRate,
@@ -1498,26 +1503,30 @@ export class AudioEngine {
     const t1 = this.ctx.currentTime + 0.25;
     const ms1 = this.serverAtCtx(t1);
     for (const l of this.studio.lanes) {
-      if (!l.autoGain || l.autoOff) continue;
       const s = this.laneStrips.get(l.id);
       if (!s) continue;
-      const g = s.gain.gain;
-      let t0 = this.autoUntil.get(l.id) ?? 0;
-      if (t0 < this.ctx.currentTime + 0.01) {
-        // Nothing planned ahead: start the plan from here, at the envelope's level.
-        t0 = this.ctx.currentTime + 0.02;
-        const v0 = this.studio.laneLevelAt(l.id, this.serverAtCtx(t0));
-        if (v0 === null) continue;
-        g.cancelScheduledValues(t0);
-        g.setValueAtTime(v0, t0);
+      for (const param of ["gain", "pan"] as const) {
+        if (param === "gain" ? !l.autoGain || l.autoOff : !l.autoPan || l.autoPanOff) continue;
+        const g = param === "gain" ? s.gain.gain : s.pan.pan;
+        const at = (ms: number) => (param === "gain" ? this.studio.laneLevelAt(l.id, ms) : this.studio.lanePanAt(l.id, ms));
+        const key = `${l.id}:${param}`;
+        let t0 = this.autoUntil.get(key) ?? 0;
+        if (t0 < this.ctx.currentTime + 0.01) {
+          // Nothing planned ahead: start the plan from here, at the envelope's value.
+          t0 = this.ctx.currentTime + 0.02;
+          const v0 = at(this.serverAtCtx(t0));
+          if (v0 === null) continue;
+          g.cancelScheduledValues(t0);
+          g.setValueAtTime(v0, t0);
+        }
+        if (t0 >= t1) continue;
+        const ms0 = this.serverAtCtx(t0);
+        const v1 = at(ms1);
+        if (v1 === null) continue;
+        for (const [ms, v] of this.studio.laneAutoEvents(l.id, ms0, ms1, param)) if (ms > ms0) g.linearRampToValueAtTime(v, t0 + (ms - ms0) / 1000);
+        g.linearRampToValueAtTime(v1, t1);
+        this.autoUntil.set(key, t1);
       }
-      if (t0 >= t1) continue;
-      const ms0 = this.serverAtCtx(t0);
-      const v1 = this.studio.laneLevelAt(l.id, ms1);
-      if (v1 === null) continue;
-      for (const [ms, v] of this.studio.laneAutoEvents(l.id, ms0, ms1)) if (ms > ms0) g.linearRampToValueAtTime(v, t0 + (ms - ms0) / 1000);
-      g.linearRampToValueAtTime(v1, t1);
-      this.autoUntil.set(l.id, t1);
     }
   }
 
@@ -1525,7 +1534,7 @@ export class AudioEngine {
     this.autoUntil.clear(); // the song changed: the automation plan starts afresh on the next tick
     const t = this.ctx.currentTime;
     const ms = this.serverAtCtx(t);
-    const levels = new Map(this.studio.lanes.map((l) => [l.id, { gain: this.studio.laneLevelAt(l.id, ms) ?? 0, pan: l.pan }]));
+    const levels = new Map(this.studio.lanes.map((l) => [l.id, { gain: this.studio.laneLevelAt(l.id, ms) ?? 0, pan: this.studio.lanePanAt(l.id, ms) ?? l.pan }]));
     for (const [id, s] of this.laneStrips) {
       const m = levels.get(id);
       if (!m) {

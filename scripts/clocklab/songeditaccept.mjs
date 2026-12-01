@@ -203,7 +203,7 @@ check("⟳ turns the loop off; Ctrl+L loops the selection (to the bar)", off ===
 
 // 11. AUTOMATION: "A" on track 1 shows its envelope; two clicks draw two points; a hand on the fader
 //     overrides it (↺ appears); ↺ re-enables it.
-await page.locator(".song-lane").first().locator(".song-ms:has-text('A')").click();
+await page.locator(".song-lane").first().locator(".song-ms[title^='AUTOMATION']").click(); // A → Av (volume)
 const lane1b = await page.locator(".song-lane").first().boundingBox();
 await page.mouse.click(lane1b.x + headW + 0.02 * ppb, lane1b.y + 6); // bar 1, near the top
 await page.mouse.click(lane1b.x + headW + 2 * ppb, lane1b.y + lane1b.height - 8); // bar 3, near the bottom

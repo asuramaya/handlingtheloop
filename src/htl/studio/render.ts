@@ -34,6 +34,8 @@ export interface RenderInput {
   mix?: ReadonlyMap<string, { gain: number; pan: number }>;
   /** Volume AUTOMATION per track: [seconds, level] breakpoints, ridden by the track's strip. */
   auto?: ReadonlyMap<string, readonly [number, number][]>;
+  /** PAN automation per track: [seconds, pan] breakpoints. */
+  autoPan?: ReadonlyMap<string, readonly [number, number][]>;
   clock: Pick<SongClockState, "timeSig" | "tempoMap">;
   bpm: number;
   voiceOf: (source: SourceRef) => AudioBuffer | null;
@@ -96,6 +98,11 @@ export async function renderSong(input: RenderInput): Promise<RenderResult> {
       const p = ctx.createStereoPanner?.();
       if (p) {
         p.pan.value = m.pan;
+        const pe = input.autoPan?.get(lane);
+        if (pe?.length) {
+          p.pan.setValueAtTime(pe[0][1], 0);
+          for (const [sec, v] of pe) p.pan.linearRampToValueAtTime(v, sec);
+        }
         g.connect(p).connect(ctx.destination);
       } else g.connect(ctx.destination);
       strips.set(lane, (s = g));

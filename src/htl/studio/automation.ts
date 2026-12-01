@@ -13,12 +13,19 @@ export type Envelope = [number, number][];
 
 export const MAX_POINTS = 256;
 
-export function normalizeEnvelope(v: unknown, max = 1.5): Envelope | null {
+/** What can be automated on a track, its document fields, and its range. */
+export type AutoParam = "gain" | "pan";
+export const AUTO: Record<AutoParam, { field: "autoGain" | "autoPan"; off: "autoOff" | "autoPanOff"; min: number; max: number }> = {
+  gain: { field: "autoGain", off: "autoOff", min: 0, max: 1.5 },
+  pan: { field: "autoPan", off: "autoPanOff", min: -1, max: 1 },
+};
+
+export function normalizeEnvelope(v: unknown, max = 1.5, min = 0): Envelope | null {
   if (!Array.isArray(v)) return null;
   const out: Envelope = [];
   for (const p of v) {
     if (!Array.isArray(p) || typeof p[0] !== "number" || typeof p[1] !== "number" || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
-    out.push([Math.max(0, Math.round(p[0])), Math.min(max, Math.max(0, p[1]))]);
+    out.push([Math.max(0, Math.round(p[0])), Math.min(max, Math.max(min, p[1]))]);
   }
   out.sort((a, b) => a[0] - b[0]);
   return out.length ? out.slice(0, MAX_POINTS) : null;
@@ -42,9 +49,9 @@ export function envelopeAt(e: Envelope, tick: number): number {
 }
 
 /** Insert or move a point (one per tick); remove with `level === null`. */
-export function setPoint(e: Envelope | null, tick: number, level: number | null): Envelope | null {
+export function setPoint(e: Envelope | null, tick: number, level: number | null, min = 0, max = 1.5): Envelope | null {
   const t = Math.max(0, Math.round(tick));
   const rest = (e ?? []).filter(([x]) => x !== t);
   if (level !== null) rest.push([t, level]);
-  return normalizeEnvelope(rest);
+  return normalizeEnvelope(rest, max, min);
 }

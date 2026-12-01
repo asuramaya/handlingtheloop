@@ -146,6 +146,8 @@ export class AudioEngine {
   private readonly warpLags = new Map<string, Promise<number>>();
   private warpQueue: Promise<unknown> = Promise.resolve();
   private warpUrl: string | null = null;
+  /** How far ahead each track's automation is planned on its strip (ctx time). */
+  private readonly autoUntil = new Map<string, number>();
   /** How many warps were RENDERED (not loaded from the store) — for the acceptance harness. */
   private warpRenders = 0;
   /** Each song track's mixer strip: level → pan → studioBus. */
@@ -461,6 +463,7 @@ export class AudioEngine {
         this.deckA.pushTempoGrid();
         this.deckB.pushTempoGrid();
         this.pushPadClocks();
+        this.rideAutomation(); // the song's tracks follow their volume automation (pushed, §3.0)
       }, AudioEngine.SYNC_TICK_MS);
     }
 
@@ -1315,6 +1318,12 @@ export class AudioEngine {
       clock: this.studio.clock,
       bpm: this.studio.bpm,
       mix: laneLevels(this.studio.lanes),
+      // Volume automation, as [seconds, level] breakpoints (the export renders them exactly).
+      auto: new Map(
+        this.studio.lanes
+          .filter((l) => l.autoGain && !l.autoOff)
+          .map((l) => [l.id, l.autoGain!.map(([tick, v]) => [(tick * 60) / bpm / 960, v] as [number, number])]),
+      ),
       voiceOf,
       warpedOf: (src, srcBpm) => warps.get(`${JSON.stringify(src)}|${srcBpm}`) ?? null,
       sampleRate: this.ctx.sampleRate,
@@ -1458,7 +1467,7 @@ export class AudioEngine {
       const pan = this.ctx.createStereoPanner();
       gain.connect(pan).connect(this.studioBus);
       const m = laneLevels(this.studio.lanes).get(lane);
-      gain.gain.value = m?.gain ?? 1;
+      gain.gain.value = this.studio.laneLevelAt(lane, this.serverAtCtx(this.ctx.currentTime)) ?? m?.gain ?? 1;
       pan.pan.value = m?.pan ?? 0;
       this.laneStrips.set(lane, (s = { gain, pan }));
     }
@@ -1467,9 +1476,56 @@ export class AudioEngine {
 
   /** The song's mix changed (or a track went): move every strip to its level — smoothly, so a fader
    *  or a mute never clicks — and let go of strips whose track is gone. Sounding voices follow. */
+  /** The server time heard at ctx time `t` (the inverse of the song's toCtxTime, via the output timestamp). */
+  private serverAtCtx(t: number): number {
+    const off = this.serverOffset?.() ?? 0;
+    const ts = this.ctx.getOutputTimestamp();
+    if (!ts.contextTime || !ts.performanceTime) return performance.now() + off + (t - this.ctx.currentTime) * 1000;
+    return ts.performanceTime + (t - ts.contextTime) * 1000 + off;
+  }
+
+  /**
+   * AUTOMATION (studio/automation.ts): every tick, ramp each automated track's strip to where its
+   * envelope will be a little ahead — the envelope's straight lines, followed within one tick. The
+   * export renders the breakpoints exactly (render.ts).
+   */
+  private rideAutomation(): void {
+    if (!this.studio.clock.playing) return;
+    // APPEND the next stretch of the envelope after what is already planned — never cancel a ramp in
+    // progress (Web Audio reverts a cancelled ramp to the event BEFORE it: measured as dips at the
+    // corners). Each window ramps through its breakpoints at their exact times and ends at the level at
+    // t1. A song edit (mixLanes) clears the plan, and the next tick starts afresh.
+    const t1 = this.ctx.currentTime + 0.25;
+    const ms1 = this.serverAtCtx(t1);
+    for (const l of this.studio.lanes) {
+      if (!l.autoGain || l.autoOff) continue;
+      const s = this.laneStrips.get(l.id);
+      if (!s) continue;
+      const g = s.gain.gain;
+      let t0 = this.autoUntil.get(l.id) ?? 0;
+      if (t0 < this.ctx.currentTime + 0.01) {
+        // Nothing planned ahead: start the plan from here, at the envelope's level.
+        t0 = this.ctx.currentTime + 0.02;
+        const v0 = this.studio.laneLevelAt(l.id, this.serverAtCtx(t0));
+        if (v0 === null) continue;
+        g.cancelScheduledValues(t0);
+        g.setValueAtTime(v0, t0);
+      }
+      if (t0 >= t1) continue;
+      const ms0 = this.serverAtCtx(t0);
+      const v1 = this.studio.laneLevelAt(l.id, ms1);
+      if (v1 === null) continue;
+      for (const [ms, v] of this.studio.laneAutoEvents(l.id, ms0, ms1)) if (ms > ms0) g.linearRampToValueAtTime(v, t0 + (ms - ms0) / 1000);
+      g.linearRampToValueAtTime(v1, t1);
+      this.autoUntil.set(l.id, t1);
+    }
+  }
+
   private mixLanes(): void {
-    const levels = laneLevels(this.studio.lanes);
+    this.autoUntil.clear(); // the song changed: the automation plan starts afresh on the next tick
     const t = this.ctx.currentTime;
+    const ms = this.serverAtCtx(t);
+    const levels = new Map(this.studio.lanes.map((l) => [l.id, { gain: this.studio.laneLevelAt(l.id, ms) ?? 0, pan: l.pan }]));
     for (const [id, s] of this.laneStrips) {
       const m = levels.get(id);
       if (!m) {

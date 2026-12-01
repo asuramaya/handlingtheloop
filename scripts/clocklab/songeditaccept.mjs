@@ -201,6 +201,25 @@ const sel = await S((id) => {
 }, padId);
 check("⟳ turns the loop off; Ctrl+L loops the selection (to the bar)", off === false && sel.loop.on && sel.loop.start === Math.floor(sel.start / BAR) * BAR && sel.loop.end === Math.ceil(sel.end / BAR) * BAR, { off, sel });
 
+// 11. AUTOMATION: "A" on track 1 shows its envelope; two clicks draw two points; a hand on the fader
+//     overrides it (↺ appears); ↺ re-enables it.
+await page.locator(".song-lane").first().locator(".song-ms:has-text('A')").click();
+const lane1b = await page.locator(".song-lane").first().boundingBox();
+await page.mouse.click(lane1b.x + headW + 0.02 * ppb, lane1b.y + 6); // bar 1, near the top
+await page.mouse.click(lane1b.x + headW + 2 * ppb, lane1b.y + lane1b.height - 8); // bar 3, near the bottom
+const env = await S(() => window.__studio.lanes[0].autoGain);
+const fader = page.locator(".song-lane").first().locator(".song-vol");
+await fader.fill("0.5");
+const overridden = await S(() => window.__studio.lanes[0].autoOff);
+const reBtn = await page.locator(".song-ms.reenable").count();
+await page.locator(".song-ms.reenable").first().click();
+const back = await S(() => window.__studio.lanes[0].autoOff);
+check(
+  "automation: drawn points ride the lane; a hand on the fader overrides; ↺ re-enables",
+  env?.length === 2 && env[0][1] > 1.2 && env[1][1] < 0.2 && env[1][0] === 2 * BAR && overridden === true && reBtn === 1 && back === false,
+  { env, overridden, reBtn, back },
+);
+
 const ok = checks.every(Boolean);
 console.log(ok ? `PASS — ${checks.length} gestures on the real panel did what Ableton's would` : "FAIL");
 await browser.close();

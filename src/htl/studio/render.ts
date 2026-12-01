@@ -32,6 +32,8 @@ export interface RenderInput {
   patterns?: readonly PatternView[];
   /** Each track's effective mix (laneLevels: mute and solo folded in). Absent = unity, centre. */
   mix?: ReadonlyMap<string, { gain: number; pan: number }>;
+  /** Volume AUTOMATION per track: [seconds, level] breakpoints, ridden by the track's strip. */
+  auto?: ReadonlyMap<string, readonly [number, number][]>;
   clock: Pick<SongClockState, "timeSig" | "tempoMap">;
   bpm: number;
   voiceOf: (source: SourceRef) => AudioBuffer | null;
@@ -85,6 +87,12 @@ export async function renderSong(input: RenderInput): Promise<RenderResult> {
       const m = input.mix?.get(lane) ?? { gain: 1, pan: 0 };
       const g = ctx.createGain();
       g.gain.value = m.gain;
+      const env = input.auto?.get(lane);
+      if (env?.length && m.gain > 0) {
+        // The envelope's breakpoints, exactly: flat before the first, straight lines between.
+        g.gain.setValueAtTime(env[0][1], 0);
+        for (const [sec, v] of env) g.gain.linearRampToValueAtTime(v, sec);
+      }
       const p = ctx.createStereoPanner?.();
       if (p) {
         p.pan.value = m.pan;

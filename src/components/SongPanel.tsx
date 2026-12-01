@@ -7,6 +7,7 @@ import { peakColumns } from "@htl/studio/peaks";
 import { PPQ } from "@htl/clock/songClock";
 import { type LaneMix, MAX_LANE_GAIN } from "@htl/studio/arrangement";
 import { HitGrid } from "./HitGrid";
+import { AutomationLane } from "./AutomationLane";
 import { QUANTS, SessionGrid } from "./SessionGrid";
 import { boxSelect, groupSpan, laneDelta, minLength, moveDelta, snap, SNAP_MODES, type SnapMode, snapTicks, songKey, trimLeft, trimRight } from "./songEdit";
 
@@ -190,6 +191,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   const faderSend = useRef(new Map<string, { at: number; timer: ReturnType<typeof setTimeout> | null }>());
   const [renaming, setRenaming] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null); // the pad clip open in the hit grid
+  const [autoShown, setAutoShown] = useState<Set<string>>(new Set()); // tracks showing their automation (this device's view)
 
   // Re-render on any song change, local or from the room.
   useEffect(() => {
@@ -967,6 +969,19 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
                     <button className={`song-ms ${l.solo ? "solo" : ""}`} title={l.solo ? "Unsolo" : "Solo"} aria-pressed={l.solo} onClick={() => !locked && studio.setLaneMix(l.id, { solo: !l.solo })}>
                       S
                     </button>
+                    <button
+                      className={`song-ms ${autoShown.has(l.id) ? "auto" : ""}`}
+                      title="Show / draw this track's volume AUTOMATION"
+                      aria-pressed={autoShown.has(l.id)}
+                      onClick={() => setAutoShown((v) => (v.has(l.id) ? new Set([...v].filter((x) => x !== l.id)) : new Set([...v, l.id])))}
+                    >
+                      A
+                    </button>
+                    {l.autoGain && l.autoOff && (
+                      <button className="song-ms reenable" title="Re-enable automation (a hand on the fader overrode it)" onClick={() => !locked && studio.reEnableAutomation(l.id)}>
+                        ↺
+                      </button>
+                    )}
                     <button className="song-del" title="Delete this track and its clips (undo brings them back)" onClick={() => !locked && studio.removeLane(l.id)}>
                       ✕
                     </button>
@@ -1004,6 +1019,19 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
                   </div>
                 </div>
                 {recording && armed === l.id && <div className="song-block song-recclip" ref={recClip} />}
+                {autoShown.has(l.id) && (
+                  <AutomationLane
+                    studio={studio}
+                    lane={l}
+                    locked={locked}
+                    x={x}
+                    tickAtX={tickAtX}
+                    snap={(t) => Math.max(0, snap(t, unit))}
+                    width={songBars * ppb}
+                    height={LANE_H}
+                    left={NAME_W}
+                  />
+                )}
                 {blocks
                   .filter((b) => b.lane === l.id)
                   .map((b) => {

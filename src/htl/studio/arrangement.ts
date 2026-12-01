@@ -20,6 +20,7 @@
 import type { Block } from "./block";
 import { type LaunchSettings, normalizeLaunch, normalizePlay, type PlaySetpoint } from "./session";
 import { type Groove, normalizeGroove } from "./groove";
+import { type Envelope, envelopeAt, normalizeEnvelope } from "./automation";
 import type { SourceRef } from "./source";
 import { MAX_BPM, MIN_BPM, type SongClockState } from "../clock/songClock";
 
@@ -99,10 +100,19 @@ export const putLaneMix = (id: string, stamp: Stamp, v: Partial<LaneMix>) => fie
  * What each track actually sounds at: its level, unless it is MUTED or another track is SOLOED (and
  * it is not) — then silent. Pure; live playback and the export both use it.
  */
-export function laneLevels(ls: readonly LaneView[]): Map<string, { gain: number; pan: number }> {
+export function laneLevels(ls: readonly LaneView[], atTick?: number): Map<string, { gain: number; pan: number }> {
   const anySolo = ls.some((l) => l.solo);
-  return new Map(ls.map((l) => [l.id, { gain: l.mute || (anySolo && !l.solo) ? 0 : l.gain, pan: l.pan }]));
+  return new Map(ls.map((l) => [l.id, { gain: l.mute || (anySolo && !l.solo) ? 0 : levelOf(l, atTick), pan: l.pan }]));
 }
+
+/** A track's level at arrangement tick `atTick`: its automation (if it has one and it is not
+ *  overridden), else its fader. */
+export function levelOf(l: Pick<LaneView, "gain" | "autoGain" | "autoOff">, atTick?: number): number {
+  return l.autoGain && !l.autoOff && atTick !== undefined ? envelopeAt(l.autoGain, atTick) : l.gain;
+}
+
+/** Whether a track's level is being driven by its automation. */
+export const automated = (l: Pick<LaneView, "autoGain" | "autoOff">) => !!l.autoGain && !l.autoOff;
 
 export const putRegionBlock = (id: string, stamp: Stamp, v: { lane: string; startTick: number; lengthTicks: number; loopTicks?: number; offsetTicks?: number; source: SourceRef; gain?: number; srcBpm?: number }) =>
   fields("block", id, stamp, { type: "region", ...v });
@@ -178,6 +188,10 @@ export interface LaneView extends LaneMix {
   order: number;
   /** The track's launcher setpoint (session.ts): null = it plays its arrangement. */
   play: PlaySetpoint | null;
+  /** Volume AUTOMATION (automation.ts), in arrangement ticks; null = none. */
+  autoGain: Envelope | null;
+  /** A hand on the fader overrode the automation (Ableton's LED) until it is re-enabled. */
+  autoOff: boolean;
 }
 
 /** A track's launcher setpoint — one op per launch (session.ts). */
@@ -188,7 +202,7 @@ const num = (v: unknown, d: number, lo: number, hi: number) => (typeof v === "nu
 export function lanes(doc: ArrangementDoc): LaneView[] {
   return live(doc, "lane")
     .filter(([, v]) => typeof v.name === "string" && typeof v.order === "number")
-    .map(([id, v]) => ({ id, name: v.name as string, order: v.order as number, gain: num(v.gain, 1, 0, MAX_LANE_GAIN), pan: num(v.pan, 0, -1, 1), mute: v.mute === true, solo: v.solo === true, play: normalizePlay(v.play) }))
+    .map(([id, v]) => ({ id, name: v.name as string, order: v.order as number, gain: num(v.gain, 1, 0, MAX_LANE_GAIN), pan: num(v.pan, 0, -1, 1), mute: v.mute === true, solo: v.solo === true, play: normalizePlay(v.play), autoGain: normalizeEnvelope(v.autoGain, MAX_LANE_GAIN), autoOff: v.autoOff === true }))
     .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
 }
 

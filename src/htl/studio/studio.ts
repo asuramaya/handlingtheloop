@@ -42,6 +42,7 @@ import {
   type PatternView,
   putLane,
   putLaneMix,
+  laneLevels,
   putLanePlay,
   putSession,
   putLoop,
@@ -64,6 +65,7 @@ import {
 import { type Block, blockEvents, blockHitAt, blockPhase } from "./block";
 import { OPEN_END, playable, type Playable } from "./playable";
 import { type Groove, grooveTick, hash32, NO_GROOVE, normalizeGroove } from "./groove";
+import { envelopeAt, setPoint } from "./automation";
 import { type LoopBrace, looping, passes, posOf } from "./loop";
 import { chain, launchTick, type LaunchSettings, normalizeLaunch, type PlaySetpoint, type PlayState, type Segment, segments } from "./session";
 import type { SourceRef } from "./source";
@@ -380,13 +382,83 @@ export class Studio {
    * same `gesture` key for the whole drag and it is ONE undo.
    */
   setLaneMix(id: string, v: Partial<LaneMix>, gesture?: string): void {
-    if (!this.lanes.some((l) => l.id === id)) return;
+    const lane = this.lanes.find((l) => l.id === id);
+    if (!lane) return;
     const clean: Partial<LaneMix> = {};
     if (typeof v.gain === "number") clean.gain = Math.min(MAX_LANE_GAIN, Math.max(0, v.gain));
     if (typeof v.pan === "number") clean.pan = Math.min(1, Math.max(-1, v.pan));
     if (typeof v.mute === "boolean") clean.mute = v.mute;
     if (typeof v.solo === "boolean") clean.solo = v.solo;
-    this.edit(putLaneMix(id, this.stamp(), clean), true, gesture);
+    const stamp = this.stamp();
+    const ops = putLaneMix(id, stamp, clean);
+    // A hand on an AUTOMATED fader overrides the automation (Ableton's LED) — for the room: it is the
+    // song's level that moved.
+    if (clean.gain !== undefined && lane.autoGain && !lane.autoOff) ops.push({ kind: "lane", id, field: "autoOff", value: true, stamp });
+    this.edit(ops, true, gesture);
+  }
+
+  /** Set (or with null, remove) a track's volume AUTOMATION point at arrangement `tick`. */
+  setAutoPoint(id: string, tick: number, level: number | null, gesture?: string): void {
+    const lane = this.lanes.find((l) => l.id === id);
+    if (!lane) return;
+    const stamp = this.stamp();
+    this.edit(
+      [
+        { kind: "lane", id, field: "autoGain", value: setPoint(lane.autoGain, tick, level === null ? null : Math.min(MAX_LANE_GAIN, Math.max(0, level))), stamp },
+        ...(lane.autoOff ? [{ kind: "lane" as const, id, field: "autoOff", value: false, stamp }] : []),
+      ],
+      true,
+      gesture,
+    );
+  }
+
+  /** Move a point: off `from`, onto `tick` at `level` — one edit. */
+  moveAutoPoint(id: string, from: number, tick: number, level: number, gesture?: string): void {
+    const lane = this.lanes.find((l) => l.id === id);
+    if (!lane) return;
+    this.edit([{ kind: "lane", id, field: "autoGain", value: setPoint(setPoint(lane.autoGain, from, null), tick, Math.min(MAX_LANE_GAIN, Math.max(0, level))), stamp: this.stamp() }], true, gesture);
+  }
+
+  /** RE-ENABLE AUTOMATION (Ableton): the track follows its envelope again. */
+  reEnableAutomation(id?: string): void {
+    const stamp = this.stamp();
+    const ops = this.lanes.filter((l) => (id ? l.id === id : true) && l.autoOff).map((l) => ({ kind: "lane" as const, id: l.id, field: "autoOff", value: false, stamp }));
+    if (ops.length) this.edit(ops);
+  }
+
+  /**
+   * A track's automation BREAKPOINTS heard in server time [fromMs, toMs) — each [ms, level] — so the
+   * engine can ramp its strip through the corners exactly (round the loop brace too: at a wrap the level
+   * jumps from the brace's end to its start). Empty when the track is not automated, or is silenced.
+   */
+  laneAutoEvents(id: string, fromMs: number, toMs: number): [number, number][] {
+    const l = this.lanes.find((x) => x.id === id);
+    const c = this.clock;
+    if (!l?.autoGain || l.autoOff || !c.playing) return [];
+    const anySolo = this.lanes.some((x) => x.solo);
+    if (l.mute || (anySolo && !l.solo)) return [];
+    const out: [number, number][] = [];
+    const lp = this.loop;
+    for (const ps of passes(tickAt(c, fromMs), tickAt(c, toMs), lp, c.anchor.tick)) {
+      if (ps.shift > 0 && lp) {
+        const ms = serverMsAtTick(c, ps.t0);
+        if (ms !== null && ms >= fromMs) out.push([ms - 0.5, envelopeAt(l.autoGain, lp.end)], [ms, envelopeAt(l.autoGain, lp.start)]);
+      }
+      for (const [tick, v] of l.autoGain) {
+        const t = tick + ps.shift;
+        if (t < ps.t0 || t >= ps.t1) continue;
+        const ms = serverMsAtTick(c, t);
+        if (ms !== null) out.push([ms, v]);
+      }
+    }
+    return out.sort((a, b) => a[0] - b[0]);
+  }
+
+  /** A track's level at server time `ms` — its automation where it rides one — for the engine's strip. */
+  laneLevelAt(id: string, ms: number): number | null {
+    const l = this.lanes.find((x) => x.id === id);
+    if (!l) return null;
+    return laneLevels(this.lanes, this.posAt(ms)).get(id)?.gain ?? null;
   }
 
   renameLane(id: string, name: string): void {

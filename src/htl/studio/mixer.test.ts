@@ -54,7 +54,7 @@ function rig(n = 1, latency = 40) {
   };
 }
 
-const lane = (id: string, v: Partial<LaneView> = {}): LaneView => ({ id, name: id, order: 0, gain: 1, pan: 0, mute: false, solo: false, play: null, ...v });
+const lane = (id: string, v: Partial<LaneView> = {}): LaneView => ({ id, name: id, order: 0, gain: 1, pan: 0, mute: false, solo: false, play: null, autoGain: null, autoOff: false, ...v });
 
 describe("laneLevels — what each track actually sounds at", () => {
   it("level and pan as set; MUTE silences", () => {

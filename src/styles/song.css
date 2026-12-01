@@ -880,3 +880,36 @@
   width: 64px;
   accent-color: #b07cff;
 }
+
+/* VOLUME AUTOMATION over a lane (components/AutomationLane.tsx): above the clips, under the header. */
+.song-auto {
+  position: absolute;
+  top: 0;
+  z-index: 16;
+  overflow: visible;
+  cursor: crosshair;
+}
+.song-auto path {
+  fill: none;
+  stroke: #ff5a5a;
+  stroke-width: 1.5;
+}
+.song-auto.off path {
+  stroke-dasharray: 4 3;
+  opacity: 0.6;
+}
+.song-auto circle {
+  fill: #ff5a5a;
+  stroke: #fff;
+  stroke-width: 1;
+  cursor: grab;
+}
+.song-ms.auto {
+  background: color-mix(in srgb, #ff5a5a 60%, var(--panel));
+  border-color: #ff5a5a;
+  color: #fff;
+}
+.song-ms.reenable {
+  border-color: #ff9d2e;
+  color: #ff9d2e;
+}

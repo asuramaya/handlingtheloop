@@ -42,6 +42,8 @@ import {
   type PatternView,
   putLane,
   putLaneMix,
+  putNote,
+  unpackNotes,
   putPatternBlock,
   putRegionBlock,
   putTransport,
@@ -558,6 +560,62 @@ export class Studio {
     this.edit(remove("block", id, this.stamp()));
   }
 
+  // ── inside a pad clip: the hit grid ────────────────────────────────────────────────────────────
+  //
+  // ★ A NEW HIT IS ITS OWN ENTITY (a `note`), not a rewrite of the clip's packed notes: two people
+  // adding hits to one clip at once BOTH keep theirs (arrangement.ts). Removing a recorded (packed) hit
+  // rewrites the packed field — last writer wins on that field, so two people deleting different
+  // recorded hits of one clip at the same instant can lose one delete; adds never conflict.
+
+  /** Add a hit to pad clip `clip`: `pad` (it must be in the clip's kit) at loop tick `tick`. */
+  addNote(clip: string, pad: number, tick: number, velocity = 100): string | null {
+    const p = this.patterns.find((x) => x.id === clip);
+    if (!p || !p.kit[pad] || p.notes.length >= MAX_CLIP_NOTES) return null;
+    const id = this.mint("note");
+    this.edit(putNote(id, this.stamp(), { block: clip, pad, tick: Math.max(0, Math.min(p.loopTicks - 1, Math.round(tick))), velocity: clampVel(velocity) }));
+    return id;
+  }
+
+  removeNote(clip: string, noteId: string): void {
+    if (this.docState.entities.note[noteId]) return this.edit(remove("note", noteId, this.stamp()));
+    const packed = unpackNotes(this.docState.entities.block[clip]?.notes?.value);
+    if (packed.some((n) => n.id === noteId)) this.edit([{ kind: "block", id: clip, field: "notes", value: packNotes(packed.filter((n) => n.id !== noteId)), stamp: this.stamp() }]);
+  }
+
+  setNoteVelocity(clip: string, noteId: string, velocity: number, gesture?: string): void {
+    const v = clampVel(velocity);
+    if (this.docState.entities.note[noteId]) return this.edit([{ kind: "note", id: noteId, field: "velocity", value: v, stamp: this.stamp() }], true, gesture);
+    const packed = unpackNotes(this.docState.entities.block[clip]?.notes?.value);
+    if (packed.some((n) => n.id === noteId))
+      this.edit([{ kind: "block", id: clip, field: "notes", value: packNotes(packed.map((n) => (n.id === noteId ? { ...n, velocity: v } : n))), stamp: this.stamp() }], true, gesture);
+  }
+
+  /** Timing Correct a whole clip (the MPC's destructive TC apply): every hit onto the grid, as one edit. */
+  quantizeClip(clip: string, tc = TC_DEFAULT): void {
+    const p = this.patterns.find((x) => x.id === clip);
+    if (!p) return;
+    const stamp = this.stamp();
+    const notes = p.notes.map((n, i) => ({ id: `${i}`, pad: n.pad, tick: ((quantizeTick(n.tick, tc) % p.loopTicks) + p.loopTicks) % p.loopTicks, velocity: n.velocity }));
+    const ops: Op[] = [{ kind: "block", id: clip, field: "notes", value: packNotes(notes), stamp }];
+    for (const n of p.notes) if (this.docState.entities.note[n.id]) ops.push(...remove("note", n.id, stamp));
+    this.edit(ops);
+  }
+
+  /** A clip's loop length (its notes past it are kept, silent, until the loop grows again). */
+  setLoop(id: string, loopTicks: number): void {
+    if (loopTicks > 0) this.edit([{ kind: "block", id, field: "loopTicks", value: Math.round(loopTicks), stamp: this.stamp() }]);
+  }
+
+  /** Give a pad clip's kit a sound for `pad` (null takes it out — its hits go silent, and stay). */
+  setKitPad(clip: string, pad: number, kp: KitPad | null): void {
+    const p = this.patterns.find((x) => x.id === clip);
+    if (!p) return;
+    const kit = { ...p.kit };
+    if (kp) kit[pad] = kp;
+    else delete kit[pad];
+    this.edit([{ kind: "block", id: clip, field: "kit", value: kit, stamp: this.stamp() }]);
+  }
+
   /** Run several edits as ONE undoable gesture (a multi-select move, a group duplicate). */
   batch<T>(fn: () => T): T {
     if (this.batching) return fn();
@@ -876,3 +934,5 @@ export function clipFromTake(loopTicks: number, events: readonly { pad: number; 
   }
   return notes.length && loopTicks > 0 ? { lengthTicks: loopTicks, loopTicks, notes: notes.sort((a, b) => a.tick - b.tick), kit, name } : null;
 }
+
+const clampVel = (v: number) => Math.max(1, Math.min(127, Math.round(v)));

@@ -13,6 +13,7 @@ import { Baker } from "../studio/bake";
 import { idbBakeKv } from "../studio/bakeStore";
 import { SourceAcquirer } from "../studio/acquire";
 import { renderSong } from "../studio/render";
+import { bufferPeaks } from "../studio/peaks";
 import type { SourceRef } from "../studio/source";
 import { getCachedTrack } from "./trackCache";
 import { decodeAudio } from "./decode";
@@ -1263,6 +1264,13 @@ export class AudioEngine {
       makeContext: (ch, len, sr) => new OfflineAudioContext(ch, len, sr),
     });
     return r.ok ? { ok: true, wav: bufferToWav(r.buffer), seconds: r.seconds } : r;
+  }
+
+  /** A clip source's waveform peaks, from THIS board's bake — null until it is baked here (drawing only). */
+  clipPeaks(source: SourceRef): Float32Array | null {
+    const k = this.bakeKeys.get(JSON.stringify(source));
+    const buf = typeof k === "string" ? this.baker.voice(k) : null;
+    return buf ? bufferPeaks(buf) : null;
   }
 
   /** Track `lane`'s mixer strip (level → pan → the song bus), made on first use. */

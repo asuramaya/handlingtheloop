@@ -153,6 +153,31 @@ await page.waitForTimeout(250);
 const notSong = !(await page.evaluate(() => window.__studio.clock.playing));
 check("clicking outside gives the keyboard back (Space no longer plays the song)", notSong, notSong);
 
+// 9. THE HIT GRID: double-click the pad clip → its grid; click step 2 → a hit there; again → gone;
+//    ×2 → the loop doubles with its hits copied; Esc closes it.
+b = await boxOf(padId);
+await page.mouse.dblclick(b.x + b.width / 2, b.y + b.height / 2);
+await page.waitForTimeout(200);
+const rows = await page.locator(".hit-row").count();
+const hits = () => page.evaluate((id) => window.__studio.patterns.find((p) => p.id === id).notes.map((n) => n.tick), padId);
+await page.locator(".hit-row").first().locator(".hit-cell").nth(1).click();
+await page.waitForTimeout(100);
+const added = await hits();
+await page.locator(".hit-row").first().locator(".hit-cell").nth(1).click();
+await page.waitForTimeout(100);
+const removed = await hits();
+check("hit grid opens on double-click; a step click adds a hit, another removes it", rows === 1 && added.includes(240) && !removed.includes(240), { rows, added, removed });
+await page.locator(".hit-bar button:has-text('×2')").click();
+await page.waitForTimeout(100);
+const loop = await page.evaluate((id) => window.__studio.patterns.find((p) => p.id === id).loopTicks, padId);
+const doubled = await hits();
+if (SHOTS) await page.screenshot({ path: `${SHOTS}/3-grid.png`, clip: { x: 0, y: 330, width: 1400, height: 570 } });
+await page.keyboard.press("Escape");
+await page.waitForTimeout(100);
+const closed = (await page.locator(".hit-grid").count()) === 0;
+check("×2 doubles the loop with its hits; Esc closes the grid", loop === 2 * BAR && doubled.length === 8 && closed, { loop, doubled, closed });
+await shot("3-final");
+
 const ok = checks.every(Boolean);
 console.log(ok ? `PASS — ${checks.length} gestures on the real panel did what Ableton's would` : "FAIL");
 await browser.close();

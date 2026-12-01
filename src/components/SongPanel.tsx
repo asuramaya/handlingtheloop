@@ -2,8 +2,11 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import type { AudioEngine } from "@htl";
 import { ticksPerBar } from "@htl/clock/songClock";
 import { blockPhase } from "@htl/studio/block";
-import type { BlockCopy } from "@htl/studio/studio";
+import { type BlockCopy, naturalTicks } from "@htl/studio/studio";
+import { peakColumns } from "@htl/studio/peaks";
+import { PPQ } from "@htl/clock/songClock";
 import { type LaneMix, MAX_LANE_GAIN } from "@htl/studio/arrangement";
+import { HitGrid } from "./HitGrid";
 import { boxSelect, groupSpan, laneDelta, minLength, moveDelta, snap, SNAP_MODES, type SnapMode, snapTicks, songKey, trimLeft, trimRight } from "./songEdit";
 
 // THE SONG PANEL — studio mode's timeline (docs/daw-layer.md §3.2). Lanes of blocks on a bar grid, a
@@ -98,6 +101,37 @@ interface Preview {
   box?: { x0: number; y0: number; x1: number; y1: number };
 }
 
+/**
+ * An audio clip's waveform: one canvas across the clip, each repeat drawing the slice of the source it
+ * plays (a trimmed clip draws only what it plays). Peaks come from this board's bake; none = no drawing.
+ */
+function ClipWave({ peaks, width, height, segs }: { peaks: Float32Array; width: number; height: number; segs: { x: number; w: number; from: number; to: number }[] }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const key = JSON.stringify(segs);
+  useEffect(() => {
+    const c = ref.current;
+    if (!c) return;
+    const dpr = window.devicePixelRatio || 1;
+    c.width = Math.max(1, Math.round(width * dpr));
+    c.height = Math.max(1, Math.round(height * dpr));
+    const g = c.getContext("2d");
+    if (!g) return;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, width, height);
+    g.fillStyle = getComputedStyle(c).color;
+    const mid = height / 2;
+    for (const s of segs) {
+      const n = Math.max(1, Math.round(s.w));
+      const cols = peakColumns(peaks, s.from, s.to, n);
+      for (let i = 0; i < n; i++) {
+        const h = Math.max(0.5, Math.min(1, cols[i]) * (height / 2 - 1));
+        g.fillRect(s.x + (i * s.w) / n, mid - h, Math.max(1, s.w / n), h * 2);
+      }
+    }
+  }, [peaks, width, height, key]);
+  return <canvas ref={ref} className="song-wave" style={{ width, height }} />;
+}
+
 // ★ WATCH-ONLY BOARDS CANNOT EDIT. Song edits cross as deck-A gestures (songWire.ts), which the room
 // drops from a board without control — but a dropped edit would still have applied HERE, and its newer
 // stamp would then outrank every snapshot: that listener's song would stay diverged for good. So every
@@ -139,6 +173,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   const [faders, setFaders] = useState<Record<string, number>>({});
   const faderSend = useRef(new Map<string, { at: number; timer: ReturnType<typeof setTimeout> | null }>());
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [editing, setEditing] = useState<string | null>(null); // the pad clip open in the hit grid
 
   // Re-render on any song change, local or from the room.
   useEffect(() => {
@@ -283,7 +318,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     if (!k) return;
     e.preventDefault();
     e.stopPropagation();
-    if (k === "deselect") return setSel([]);
+    if (k === "deselect") return editing ? setEditing(null) : setSel([]);
     if (k === "selectAll") return setSel(blocks.map((b) => b.id));
     if (k === "copy") return copySel();
     if (locked) return;
@@ -484,6 +519,29 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     save("htl:songH", height);
   };
 
+  /** An audio clip's waveform segments: per repeat, where it sits in the clip and what slice it plays. */
+  const wave = (b: (typeof blocks)[number], start: number, len: number, shift: number, heightPx: number) => {
+    if (b.kind !== "audio") return null;
+    const peaks = engine.clipPeaks(b.source);
+    if (!peaks) return null;
+    const { step, offset } = blockPhase(b);
+    const span = b.srcBpm ? naturalTicks(b.source, b.srcBpm) : Math.round(((b.source.end - b.source.start) * studio.bpm * PPQ) / 60);
+    if (!(span > 0)) return null;
+    const cs = b.startTick - offset + shift;
+    const end = start + len;
+    const segs: { x: number; w: number; from: number; to: number }[] = [];
+    const stp = Number.isFinite(step) ? step : Infinity;
+    for (let k = Number.isFinite(stp) ? Math.floor((start - cs) / stp) : 0; ; k++) {
+      const base = Number.isFinite(stp) ? cs + k * stp : cs;
+      if (base >= end) break;
+      const a = Math.max(start, base);
+      const z = Math.min(end, Number.isFinite(stp) ? base + stp : end);
+      if (z > a) segs.push({ x: x(a) - x(start), w: x(z) - x(a), from: (a - base) / span, to: (z - base) / span });
+      if (!Number.isFinite(stp)) break;
+    }
+    return <ClipWave peaks={peaks} width={Math.max(6, x(len) - NAME_W - 2)} height={heightPx} segs={segs} />;
+  };
+
   /** A clip's inside: repeat lines and (for pad clips) its notes, from where its CONTENT sits on the grid. */
   const contents = (b: (typeof blocks)[number], start: number, len: number, shift: number) => {
     const { step, offset } = blockPhase(b);
@@ -576,6 +634,11 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
             <button title="Duplicate after itself (Ctrl/⌘ D)" onClick={duplicateSel}>
               ⧉
             </button>
+            {single?.kind === "pads" && (
+              <button title="Edit its hits (or double-click the clip)" className={editing === single.id ? "on" : ""} onClick={() => setEditing(editing === single.id ? null : single.id)}>
+                ✎
+              </button>
+            )}
             {single && (
               <>
                 <button title="One more repeat" onClick={() => (locked ? undefined : studio.resizeBlock(single.id, single.lengthTicks + (single.loopTicks ?? single.lengthTicks)))}>
@@ -788,9 +851,11 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
                           className={`${cls} ${moving && !preview!.copy ? "moving" : ""}`}
                           style={{ left: x(start), width: Math.max(6, x(len) - NAME_W - 2) }}
                           onPointerDown={(e) => onBlockDown(e, b.id)}
+                          onDoubleClick={() => b.kind === "pads" && setEditing(b.id)}
                           title={b.kind === "pads" ? `${b.name ?? "Pad clip"} — drag to move (Ctrl/⌘-drag: copy) · edges trim` : "Drag to move (Ctrl/⌘-drag: copy) · edges trim"}
                         >
                           <span className="song-edge l" />
+                          {wave(b, start, len, 0, LANE_H - 12)}
                           {contents(b, start, len, 0)}
                           {b.kind === "pads" && b.name && ppb >= 40 && <span className="song-clip-name">{b.name}</span>}
                           <span className="song-edge r" />
@@ -828,6 +893,10 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
           </div>
         </div>
       )}
+      {(() => {
+        const clip = editing ? studio.patterns.find((p) => p.id === editing) : null;
+        return clip ? <HitGrid studio={studio} clip={clip} locked={locked} padSource={(p) => engine.padSource?.(p) ?? null} onClose={() => setEditing(null)} /> : null;
+      })()}
     </div>
   );
 }

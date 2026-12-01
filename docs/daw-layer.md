@@ -733,6 +733,40 @@ board's work. A multi-select gesture is one undo, and the transport isn't undoab
 
 Known gap: clips may overlap on a track and both sound. Ableton replaces the clip underneath.
 
+**Built (2026-12-01): track mixer, waveforms and the hit grid** (step 4).
+
+*Mixer.*
+- Each track has a level (0 to +3.5 dB), pan, mute and solo. These are lane fields in the song, one
+  field each, so two people on two faders never undo each other.
+- `laneLevels()` folds mute and solo into each track's effective level. Live, every voice plays
+  through its track's strip (gain → pan → song bus), so a change ramps smoothly and also moves
+  voices that are already sounding. The export builds the same strips and leaves silent tracks out.
+- A fader drag sends at most 20 updates per second and counts as one undo (gesture-keyed merging).
+- In the header: double-click the name to rename; ✕ deletes the track with its clips (one undo
+  restores both).
+
+*Waveforms.* Audio clips draw their source from this board's own bake (`peaks.ts`, cached with
+the buffer). Each repeat draws the slice it plays, so a trimmed clip shows only what it plays. A
+clip that isn't baked yet stays plain, because readiness never gates.
+
+*Hit grid* (`HitGrid.tsx`; double-click a pad clip, or ✎).
+- One row per sound, one column per 1/16, with MPC beat shading.
+- Click a step to add a hit; click a lit step to remove it. The wheel sets velocity, shown as
+  brightness.
+- Q is a destructive Timing Correct. ÷2 and ×2 change the loop length; ×2 is Ableton's "duplicate
+  loop", copying the hits into the new half. "+ pad" adds a sound to the clip from what that pad
+  plays now.
+- A new hit is its own `note` entity, so two people adding hits to one clip both keep theirs.
+  Removing a recorded hit rewrites the clip's packed notes, so two people deleting different
+  recorded hits at the same instant can lose one of the deletes.
+
+*Verified.*
+- `mixer.test.ts` (9), `hitgrid.test.ts` (6), `peaks.test.ts` (3).
+- `scripts/clocklab/mixaccept.mjs`, real engine: per-channel peaks live and in the decoded export
+  match level, pan and mute; a solo pressed mid-song silences the queued track. With live strip
+  updates removed, it fails.
+- `songeditaccept`: 11 real gestures, including the hit grid.
+
 ### Then, and only then
 Stage 2 of §7 — blocks own their source, plus materialization. That is the next
 structural piece, and it is where the phone becomes real.

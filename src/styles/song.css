@@ -450,3 +450,151 @@
   width: 48px;
   flex: none;
 }
+
+/* An audio clip's waveform (from this board's bake). */
+.song-wave {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  color: color-mix(in srgb, #fff 55%, transparent);
+}
+
+/* THE HIT GRID (components/HitGrid.tsx): a pad clip's hits, one row per sound, one column per 1/16. */
+.hit-grid {
+  flex: none;
+  height: 190px;
+  display: flex;
+  flex-direction: column;
+  border-top: 2px solid color-mix(in srgb, #b07cff 60%, var(--line));
+  background: var(--panel);
+}
+.hit-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--text);
+}
+.hit-bar button,
+.hit-add {
+  height: 24px;
+  min-width: 28px;
+  border: 1px solid var(--btn-border, var(--line));
+  background: var(--panel-2);
+  color: var(--muted);
+  border-radius: 4px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.hit-bar button:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.hit-len {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+}
+.hit-hint {
+  color: var(--muted);
+  font-size: 11px;
+  margin-left: auto;
+}
+.hit-scroll {
+  flex: 1;
+  overflow: auto;
+}
+.hit-canvas {
+  position: relative;
+  padding: 4px 0;
+}
+.hit-row {
+  display: flex;
+  height: 24px;
+}
+.hit-label {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px;
+  box-sizing: border-box;
+  background: var(--panel-2, var(--panel));
+  border-right: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--text);
+}
+.hit-unpad {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  opacity: 0;
+  cursor: pointer;
+}
+.hit-row:hover .hit-unpad {
+  opacity: 0.8;
+}
+.hit-cell {
+  position: relative;
+  flex: none;
+  height: 22px;
+  margin: 1px 0;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  cursor: pointer;
+}
+/* Every other beat shaded, MPC-style, so a step's place in the bar reads at a glance. */
+.hit-cell.alt {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+.hit-cell.beat {
+  border-left-color: color-mix(in srgb, var(--line) 80%, transparent);
+}
+.hit-cell.bar {
+  border-left: 1px solid var(--muted);
+}
+.hit-cell:hover {
+  background: color-mix(in srgb, #b07cff 18%, var(--panel));
+}
+.hit-cell.on {
+  background: color-mix(in srgb, #b07cff calc(var(--vel) * 100%), var(--panel));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #fff 25%, transparent);
+}
+.hit-off {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  background: #fff;
+  opacity: 0.7;
+}
+.hit-head {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: #fff;
+  pointer-events: none;
+}
+.hit-empty {
+  padding: 16px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.song-sel button.on {
+  border-color: #b07cff;
+  color: var(--text);
+}

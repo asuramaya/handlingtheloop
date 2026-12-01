@@ -948,6 +948,15 @@ It is a clip field, so it crosses the room. The controls are in the hit grid's b
 - Harness lesson: count peaks per click onset, not per audio chunk. A click split across two chunks
   once looked like a gain error.
 
+**Built (2026-12-01): scene TEMPO** (Live 12 §7.2.1). A scene can carry a tempo.
+- `launchScene` puts a pending tempo point on the transport (`nextBar`, `nextBpm`) in the same op as
+  the launch. The song clock's tempo map runs the new tempo from the bar the launch lands on, so every
+  board changes on the same downbeat with no message at the bar.
+- Voices and warps use the tempo in force at their own tick.
+- A re-anchor settles the tempo in force and drops a pending change.
+- Voice signatures use the tempo in force now, so a press restarts nothing.
+- Known limit: the export renders one tempo.
+
 ### Then, and only then
 Stage 2 of §7 — blocks own their source, plus materialization. That is the next
 structural piece, and it is where the phone becomes real.

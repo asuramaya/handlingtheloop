@@ -28,6 +28,7 @@ import {
   type Op,
   type PackedDoc,
   MAX_BLOCKS,
+  MAX_CLIP_NOTES,
   applyAll,
   blockCount,
   emptyDoc,
@@ -94,6 +95,46 @@ interface Recording {
   kit: Record<number, KitPad>;
 }
 
+/** One pad hit this device played, kept for CAPTURE whether or not anything was recording. */
+interface Heard {
+  n: number;
+  pad: number;
+  atMs: number;
+  /** Where the SONG was when it sounded (null: the song was stopped). */
+  songTick: number | null;
+  /** Where it sat on the grid it was played against — its deck's bars (null: no running grid). */
+  grid: PlayedGrid | null;
+  velocity: number;
+  kit: KitPad;
+}
+
+/** Where a hit sat on the grid it was played against: whose grid, the tick on it, and its tempo then. */
+export interface PlayedGrid {
+  key: string;
+  tick: number;
+  bpm?: number;
+}
+
+/** A pause this long ends a phrase: CAPTURE takes the phrase you played last, not the whole session. */
+export const CAPTURE_GAP_MS = 4000;
+/** The longest phrase CAPTURE keeps (its LAST bars, if you played longer). */
+export const CAPTURE_MAX_BARS = 16;
+
+/** What a clip is made of, before it lands on a track. Ticks are clip-relative. */
+export interface ClipSpec {
+  lengthTicks: number;
+  loopTicks: number;
+  notes: { pad: number; tick: number; velocity: number }[];
+  kit: Record<number, KitPad>;
+  name?: string;
+}
+
+/** Where a new clip lands. Defaults: the ARMED track (else a new one), at the playhead's bar. */
+export interface ClipTarget {
+  lane?: string;
+  startTick?: number;
+}
+
 /** How far ahead PLAY anchors the song: every board whose message arrives within this starts
  *  sample-aligned, with nothing to chase. Covers output latency plus a typical room round trip. */
 export const PLAY_LEAD_MS = 150;
@@ -110,6 +151,7 @@ export class Studio {
   private armedLane: string | null = null;
   private rec: Recording | null = null;
   private recSeq = 0;
+  private heard: Heard[] = [];
 
   constructor(private readonly d: StudioDeps) {
     this.lookahead = d.lookaheadMs ?? LANE_LOOKAHEAD_MS;
@@ -159,6 +201,14 @@ export class Studio {
   /** Where the recording started (for drawing the clip growing), or null. */
   get recordingFrom(): number | null {
     return this.rec?.startTick ?? null;
+  }
+  /** No blocks and no clips yet. */
+  get isEmpty(): boolean {
+    return this.blocks.length === 0 && this.patterns.length === 0;
+  }
+  /** How many hits CAPTURE would take now (the last phrase you played) — 0 = nothing to capture. */
+  get captured(): number {
+    return this.phrase().length;
   }
   /** The song position now, in ticks. */
   get positionTick(): number {
@@ -263,23 +313,112 @@ export class Studio {
     return true;
   }
 
-  /** A pad sounded at `atServerMs` (default now). Recorded if a take is running. Returns a handle for
-   *  unrecordHit (a note-repeat hit is recorded when planned and withdrawn if its voice is). */
-  recordHit(pad: number, atServerMs = this.d.nowServerMs(), velocity = 100): number | null {
-    const r = this.rec;
-    if (!r) return null;
+  /**
+   * This device played `pad` at `atServerMs` (default now). It is ALWAYS heard — kept for CAPTURE
+   * (Ableton's Capture MIDI: you never have to have pressed record) — and recorded into the take if one
+   * is running. `grid` is where the hit sat on the grid it was played against (its deck's bars), so a
+   * capture made while the song is stopped still lands on the beat you played it on. Returns a handle
+   * for unrecordHit (a note-repeat hit is kept when planned and withdrawn if its voice is), or null
+   * when this pad cannot be recorded.
+   */
+  recordHit(pad: number, atServerMs = this.d.nowServerMs(), opts: { velocity?: number; grid?: PlayedGrid | null } = {}): number | null {
     const kp = this.d.padSource?.(pad);
     if (!kp) return null;
-    const tick = quantizeTick(tickAt(this.clock, atServerMs), TC_DEFAULT);
-    if (tick < r.startTick - PPQ / 8) return null; // the count-in, not the take
-    r.kit[pad] ??= kp;
+    const velocity = opts.velocity ?? 100;
     const n = this.recSeq++;
-    r.notes.push({ n, pad, tick: Math.max(r.startTick, tick), velocity });
+    const c = this.clock;
+    const songTick = c.playing && atServerMs >= c.anchor.serverMs ? tickAt(c, atServerMs) : null;
+    const wasEmpty = this.heard.length === 0;
+    this.heard.push({ n, pad, atMs: atServerMs, songTick, grid: opts.grid ?? null, velocity, kit: kp });
+    if (this.heard.length > MAX_CLIP_NOTES) this.heard.splice(0, this.heard.length - MAX_CLIP_NOTES);
+    const r = this.rec;
+    if (r) {
+      const tick = quantizeTick(tickAt(c, atServerMs), TC_DEFAULT);
+      // (earlier than this is the count-in, not the take)
+      if (tick >= r.startTick - PPQ / 8) {
+        r.kit[pad] ??= kp;
+        r.notes.push({ n, pad, tick: Math.max(r.startTick, tick), velocity });
+      }
+    }
+    if (wasEmpty) this.d.onChange?.(); // CAPTURE just became possible
     return n;
   }
 
   unrecordHit(handle: number): void {
+    this.heard = this.heard.filter((x) => x.n !== handle);
     if (this.rec) this.rec.notes = this.rec.notes.filter((x) => x.n !== handle);
+  }
+
+  // ── capture + placing clips ────────────────────────────────────────────────────────────────────
+
+  /**
+   * CAPTURE: turn the phrase you just played into a pad clip — no record button needed (Ableton's
+   * Capture MIDI). Placement, by what is known about WHERE you played it:
+   *  1. the song was running under every hit → the clip lands exactly where you played it;
+   *  2. every hit sat on one deck's running grid → the clip's bars are that deck's bars (a hit on the
+   *     deck's "1" is on the clip's "1"), landing at the playhead's bar;
+   *  3. otherwise → the first hit is the clip's "1", at the song's tempo, at the playhead's bar.
+   * `at` overrides the track and/or the bar (a drop onto the timeline). Hits are Timing-Corrected to
+   * 1/16; the clip is whole bars and loops over itself; the phrase is consumed. Null if nothing was
+   * played or the song is full.
+   */
+  capture(at: ClipTarget = {}): string | null {
+    const ph = this.phrase();
+    if (ph.length === 0) return null;
+    const bar = ticksPerBar(this.clock.timeSig);
+    let ticks: number[];
+    let natural: number | undefined;
+    if (ph.every((h) => h.songTick !== null)) {
+      ticks = ph.map((h) => quantizeTick(h.songTick!, TC_DEFAULT));
+    } else if (ph.every((h) => h.grid && h.grid.key === ph[0].grid?.key)) {
+      ticks = ph.map((h) => quantizeTick(h.grid!.tick, TC_DEFAULT));
+      natural = this.playheadBar();
+      // The first thing in an empty song takes the tempo it was played at (as a sent region does).
+      const bpm = ph[ph.length - 1].grid!.bpm;
+      if (this.isEmpty && bpm && !this.clock.playing) this.setTempo(Math.round(bpm * 10) / 10);
+    } else {
+      const beatMs = 60000 / this.bpm;
+      ticks = ph.map((h) => quantizeTick(((h.atMs - ph[0].atMs) / beatMs) * PPQ, TC_DEFAULT));
+      natural = this.playheadBar();
+    }
+    // A long phrase keeps its LAST CAPTURE_MAX_BARS.
+    const last = Math.max(...ticks);
+    const keep = ph.map((_, i) => i).filter((i) => ticks[i] > last - CAPTURE_MAX_BARS * bar);
+    const base = Math.floor(Math.min(...keep.map((i) => ticks[i])) / bar) * bar;
+    const notes = keep.map((i) => ({ pad: ph[i].pad, tick: ticks[i] - base, velocity: ph[i].velocity }));
+    const kit: Record<number, KitPad> = {};
+    for (const i of keep) kit[ph[i].pad] ??= ph[i].kit;
+    const length = Math.max(bar, Math.ceil((Math.max(...notes.map((x) => x.tick)) + 1) / bar) * bar);
+    const id = this.placeClip({ lengthTicks: length, loopTicks: length, notes, kit, name: "Capture" }, { startTick: at.startTick ?? natural ?? base, lane: at.lane });
+    if (id) {
+      this.heard = [];
+      this.d.onChange?.();
+    }
+    return id;
+  }
+
+  /**
+   * Lay a clip on a track: `at.lane` (else the ARMED track, else a new one) at `at.startTick` (else the
+   * playhead's bar). How clips are born outside a recording — CAPTURE, a deck's loop dragged in. An
+   * ordinary song edit, so it crosses the room like any other. Null when the song is full.
+   */
+  placeClip(spec: ClipSpec, at: ClipTarget = {}): string | null {
+    if (spec.notes.length === 0 || blockCount(this.docState) >= MAX_BLOCKS) return null;
+    const lane = at.lane ?? this.armed ?? this.addLane(spec.name ?? `Track ${this.lanes.length + 1}`);
+    const id = this.mint("clip");
+    const notes = spec.notes.slice(-MAX_CLIP_NOTES).map((x, i) => ({ id: `${i}`, pad: x.pad, tick: Math.max(0, Math.round(x.tick)), velocity: x.velocity }));
+    this.edit(
+      putPatternBlock(id, this.stamp(), {
+        lane,
+        startTick: Math.max(0, Math.round(at.startTick ?? this.playheadBar())),
+        lengthTicks: Math.max(1, Math.round(spec.lengthTicks)),
+        loopTicks: Math.max(1, Math.round(spec.loopTicks)),
+        kit: spec.kit,
+        notes: packNotes(notes),
+        name: spec.name,
+      }),
+    );
+    return id;
   }
 
   /** End the take: lay it down as one pad clip on the armed track, starting on the bar where the take
@@ -347,6 +486,20 @@ export class Studio {
   }
 
   // ── internals ──────────────────────────────────────────────────────────────────────────────────
+
+  /** The bar the playhead is in, as a tick. */
+  private playheadBar(): number {
+    const bar = ticksPerBar(this.clock.timeSig);
+    return Math.floor(Math.max(0, this.positionTick) / bar) * bar;
+  }
+
+  /** The last phrase this device played: back from the newest hit to the first CAPTURE_GAP_MS pause. */
+  private phrase(): Heard[] {
+    const h = this.heard;
+    let i = h.length - 1;
+    while (i > 0 && h[i].atMs - h[i - 1].atMs <= CAPTURE_GAP_MS) i--;
+    return h.slice(Math.max(0, i));
+  }
 
   private earliest(): number {
     return Math.max(this.d.nowServerMs(), this.d.earliestServerMs?.() ?? -Infinity);
@@ -502,3 +655,20 @@ export function padClipHits(pats: readonly PatternView[], from: number, to: numb
 }
 
 const noteSig = (p: PatternView, n: { pad: number; tick: number; velocity: number }) => JSON.stringify([p.startTick, p.lengthTicks, p.loopTicks, p.kit[n.pad], n.tick, n.velocity]);
+
+/**
+ * A deck's take loop as a clip: its events (loop-relative ticks on the deck's grid, which shares the
+ * song's PPQ) over its loop length, each pad sounding what `kitOf` says it sounds like now. Pads that
+ * cannot be recorded (kitOf → null) are left out; null if nothing is left.
+ */
+export function clipFromTake(loopTicks: number, events: readonly { pad: number; tick: number; velocity: number }[], kitOf: (pad: number) => KitPad | null, name?: string): ClipSpec | null {
+  const kit: Record<number, KitPad> = {};
+  const notes: ClipSpec["notes"] = [];
+  for (const e of events) {
+    const kp = kit[e.pad] ?? kitOf(e.pad);
+    if (!kp || !(e.tick >= 0 && e.tick < loopTicks)) continue;
+    kit[e.pad] = kp;
+    notes.push({ pad: e.pad, tick: e.tick, velocity: e.velocity });
+  }
+  return notes.length && loopTicks > 0 ? { lengthTicks: loopTicks, loopTicks, notes: notes.sort((a, b) => a.tick - b.tick), kit, name } : null;
+}

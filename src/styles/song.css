@@ -256,3 +256,47 @@
 .song-close {
   margin-left: 0;
 }
+
+/* CAPTURE + deck loops: what can be dropped onto the timeline. */
+.song-tray {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.song-bar .song-cap,
+.song-bar .song-chip {
+  height: 28px;
+  min-width: 30px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.song-bar .song-cap b {
+  margin-left: 4px;
+  font-size: 10px;
+  font-weight: 600;
+}
+.song-bar .song-cap.ready {
+  border-color: color-mix(in srgb, #b07cff 70%, transparent);
+  color: var(--text);
+  background: color-mix(in srgb, #b07cff 22%, var(--panel));
+  cursor: grab;
+}
+.song-bar .song-chip {
+  border-color: color-mix(in srgb, #b07cff 50%, transparent);
+  color: var(--text);
+  cursor: grab;
+}
+.song-bar .song-cap:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.song-lane.drop,
+.song-addrow.drop,
+.song-empty.drop {
+  box-shadow: 0 0 0 2px #b07cff inset;
+}

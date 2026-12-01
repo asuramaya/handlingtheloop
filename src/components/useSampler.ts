@@ -377,7 +377,7 @@ export function useSampler(
         const rate = d.rate * pitchRate(r.pitch); // tempo-sync to the deck, then varispeed-repitch
         playRegion(i, id, r, rate); // slices the live buffer, or pulls it out of the worklet on mobile+stems
         engine.takes[id].strike(i); // a recording take on this deck keeps the hit (quantized; it already sounded)
-        engine.studio.recordHit(i); // …and so does a song recording into an armed track
+        engine.notePad(i, id); // …and the song hears it (an armed recording, and CAPTURE)
         // Carry the slice — the guest plays it off ITS OWN copy of the deck's track (no audio on the wire).
         emit?.({ kind: "sample", pad: i, route, action: "trigger", region: { start: r.start, end: r.end, mode: r.mode, gain: r.gain, rate, stems: regionStems(r) } });
       }
@@ -919,7 +919,10 @@ export function useSampler(
   );
   applyRemoteRef.current = applyRemote;
 
-  return { pads, error, clearError: () => setError(null), trigger, release, stop, holdRepeat, releaseRepeat, sendToSong, takes: engine.takes, applyRemote, snapshotPads, applyPadsSnapshot, assignRegion, assignFile, captureToGlobal, clearPad, setMode, setGain, setStems, setPitch };
+  /** Drop deck `id`'s take loop into the song (armed track, at the playhead's bar). */
+  const loopToSong = useCallback((id: "A" | "B") => engine.takeToSong(id) !== null, [engine]);
+
+  return { pads, error, clearError: () => setError(null), trigger, release, stop, holdRepeat, releaseRepeat, sendToSong, loopToSong, takes: engine.takes, applyRemote, snapshotPads, applyPadsSnapshot, assignRegion, assignFile, captureToGlobal, clearPad, setMode, setGain, setStems, setPitch };
 }
 
 export type SamplerApi = ReturnType<typeof useSampler>;

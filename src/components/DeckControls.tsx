@@ -766,6 +766,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             acts={[
               { glyph: shift ? "↶" : TAKE_REC_GLYPH[takePhase], title: shift ? "Undo the last take" : TAKE_REC_TITLE[takePhase], onClick: () => { takeRecPress(); setSmpOpts(null); } },
               { glyph: "↶", title: "Undo the last take", onClick: () => { if (locked || !take) return; take.undo(); refresh(); } },
+              { glyph: "→♪", title: "Drop this loop into the SONG (armed track, at the playhead)", onClick: () => { if (locked || !take) return; sampler.loopToSong(id); setSmpOpts(null); } },
               { glyph: "✕", title: "Clear this deck's loop", danger: true, onClick: () => { if (locked || !take) return; take.clear(); refresh(); setSmpOpts(null); } },
             ]}
           >

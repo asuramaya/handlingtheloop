@@ -660,7 +660,35 @@ Open:
   the song.
 - Switching from solo to a room changes the transport's time base (performance clock →
   server clock).
-- Still to come: takes → pattern blocks, and vocal recording.
+- Still to come: vocal recording.
+
+**Built (2026-12-01): record into an armed track** (operator ruling 680f383b, "arm a track first
+like ableton"). Arm ● a track, press record ●, and play the pads. Stop lays the take down as one
+**pad clip**: whole bars, Timing-Corrected to 1/16, carrying its own kit (each pad's slice, tempo,
+pitch and gain). Clips move, copy, repeat and export like audio blocks.
+
+**Built (2026-12-01): CAPTURE and deck loops into the song** (step 2 of the agreed order).
+- **The studio always listens.** Every pad this board plays (hand hits and its own note repeat;
+  never a remote board's) is kept in a local buffer, whether or not anything is recording.
+- **⟲ CAPTURE** in the song transport turns the *last phrase* into a clip. The phrase ends at a
+  pause longer than 4 s, and at most 16 bars are kept. Where the clip lands depends on what is
+  known about where the hits were played:
+  1. The song was running → exactly where you played it.
+  2. Every hit sat on one deck's running grid → the clip's bars are that deck's bars, laid at the
+     playhead's bar.
+  3. Neither → the first hit is the clip's "1", at the song tempo.
+- **Tempo seeding.** The first clip in an empty song sets the song to the tempo it was played at,
+  the way a sent region does.
+- **Deck loops.** A deck's take loop (SMP REC) appears as a chip next to ⟲. Click it to put it on
+  the armed track at the playhead, or drag it (or ⟲) onto any track and bar; a drop on "+ Track"
+  makes a new track. The SMP menu also has "→♪ loop to song".
+- **Where it goes.** The armed track by default; with nothing armed, a new track.
+- **Multiplayer.** A placed clip is an ordinary song edit, so it crosses the room and rides the
+  snapshot. The capture buffer is local, like arm.
+- **Verified.** `capture.test.ts` (13 tests, mutation-checked). `scripts/clocklab/captureaccept.mjs`
+  runs two real engines: pads played over a stopped song land on a deck's beats 2 and 4.5, are
+  captured as [960, 3360], and both boards then play the clip within 4.5 ms of the song grid.
+  With the deck grid removed, the harness fails by 250–500 ms.
 
 ### Then, and only then
 Stage 2 of §7 — blocks own their source, plus materialization. That is the next

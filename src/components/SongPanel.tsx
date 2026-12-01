@@ -20,6 +20,8 @@ const ZOOM_MIN = 12; // px per bar: a long song at a glance
 const ZOOM_MAX = 320; // a few bars, beat-level detail
 const H_MIN = 140;
 const GAP = 8;
+/** Drag payload: what is being dropped onto the timeline ("capture" | "A" | "B" = that deck's loop). */
+const DND = "application/x-htl-clip";
 
 /**
  * Where the sheet may live: the viewport minus the CHIN bar, which sits at the TOP on a desk and at the
@@ -81,6 +83,11 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   ppbRef.current = ppb;
   const drag = useRef<{ id: string; x0: number; tick0: number; moved: boolean } | null>(null);
   const grip = useRef<{ y0: number; h0: number } | null>(null);
+  // What can be dropped in: CAPTURE (the phrase just played) and each deck's take loop. Polled in the
+  // frame loop (they change on every pad hit — no push needed, and none re-renders the app).
+  const [tray, setTray] = useState({ cap: 0, A: 0, B: 0 });
+  const trayKey = useRef("");
+  const [dropLane, setDropLane] = useState<string | null>(null);
 
   // Re-render on any song change, local or from the room.
   useEffect(() => {
@@ -106,11 +113,17 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
         recClip.current.style.left = `${NAME_W + (start / bar) * ppbRef.current}px`;
         recClip.current.style.width = `${Math.max(4, ((Math.max(start, studio.positionTick) - start) / bar) * ppbRef.current)}px`;
       }
+      const t = { cap: studio.captured, A: engine.takes.A.events.length, B: engine.takes.B.events.length };
+      const k = `${t.cap}|${t.A}|${t.B}`;
+      if (k !== trayKey.current) {
+        trayKey.current = k;
+        setTray(t);
+      }
       raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [studio]);
+  }, [studio, engine]);
 
   const zoom = (f: number) =>
     setPpb((p) => {
@@ -163,6 +176,36 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     const bars = Math.round((d.tick0 + ((e.clientX - d.x0) / ppb) * bar) / bar);
     studio.moveBlock(d.id, Math.max(0, bars) * bar);
   };
+  // ── dropping clips in: CAPTURE and deck loops ──
+  /** Lay `src` down: on `at.lane`/`at.startTick`, else the armed track (or a new one) at the playhead. */
+  const drop = (src: string, at: { lane?: string; startTick?: number } = {}) => {
+    if (locked) return;
+    const id = src === "capture" ? studio.capture(at) : src === "A" || src === "B" ? engine.takeToSong(src, at) : null;
+    if (id) setSel(id);
+  };
+  const dragSrc = (src: string) => (e: React.DragEvent) => {
+    e.dataTransfer.setData(DND, src);
+    e.dataTransfer.effectAllowed = "copy";
+  };
+  const laneDrop = (lane: string | null) => ({
+    onDragOver: (e: React.DragEvent) => {
+      if (locked || !e.dataTransfer.types.includes(DND)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      if (dropLane !== (lane ?? "+")) setDropLane(lane ?? "+");
+    },
+    onDragLeave: () => setDropLane(null),
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault();
+      setDropLane(null);
+      const src = e.dataTransfer.getData(DND);
+      if (!src || locked) return;
+      if (lane === null) return drop(src, { lane: studio.addLane(`Track ${lanes.length + 1}`) }); // onto "+ Track": a new one
+      const r = e.currentTarget.getBoundingClientRect();
+      drop(src, { lane, startTick: Math.max(0, Math.floor((e.clientX - r.left - NAME_W) / ppb)) * bar });
+    },
+  });
+
   const seekTo = (e: React.MouseEvent<HTMLDivElement>) => {
     if (locked) return;
     const r = e.currentTarget.getBoundingClientRect();
@@ -212,6 +255,25 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
         >
           ●
         </button>
+        <div className="song-tray">
+          <button
+            className={`song-cap ${tray.cap ? "ready" : ""}`}
+            disabled={!tray.cap}
+            draggable={!!tray.cap && !locked}
+            onDragStart={dragSrc("capture")}
+            onClick={() => drop("capture")}
+            title={tray.cap ? `CAPTURE the ${tray.cap} hit${tray.cap > 1 ? "s" : ""} you just played — click: onto the armed track at the playhead · drag: onto any track and bar` : "CAPTURE: play some pads, then press this to keep what you played — no record needed"}
+          >
+            ⟲{tray.cap ? <b>{tray.cap}</b> : null}
+          </button>
+          {(["A", "B"] as const).map((d) =>
+            tray[d] ? (
+              <button key={d} className="song-chip" draggable={!locked} onDragStart={dragSrc(d)} onClick={() => drop(d)} title={`Deck ${d}'s loop (${tray[d]} hits) — click: onto the armed track at the playhead · drag: onto any track and bar`}>
+                {d}⟳
+              </button>
+            ) : null,
+          )}
+        </div>
         <div className="song-bpm">
           <button onClick={() => (locked ? undefined : studio.setTempo(Math.round(studio.bpm) - 1))} aria-label="Slower">
             −
@@ -288,11 +350,11 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
         </button>
       </div>
       {lanes.length === 0 ? (
-        <div className="song-empty">
+        <div className={`song-empty ${dropLane === "+" ? "drop" : ""}`} {...laneDrop(null)}>
           <button className="song-add" onClick={addTrack} disabled={locked}>
             + Track
           </button>
-          <span>Arm it ●, press record, play the pads.</span>
+          <span>Arm it ●, press record, play the pads — or just play, then ⟲ capture it.</span>
         </div>
       ) : (
         <div
@@ -318,7 +380,12 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
               )}
             </div>
             {lanes.map((l) => (
-              <div key={l.id} className="song-lane" style={{ height: LANE_H, backgroundSize: `${ppb}px 100%`, backgroundPosition: `${NAME_W}px 0` }}>
+              <div
+                key={l.id}
+                className={`song-lane ${dropLane === l.id ? "drop" : ""}`}
+                style={{ height: LANE_H, backgroundSize: `${ppb}px 100%`, backgroundPosition: `${NAME_W}px 0` }}
+                {...laneDrop(l.id)}
+              >
                 <div className="song-lane-head" style={{ width: NAME_W }}>
                   <button
                     className={`song-arm ${armed === l.id ? "on" : ""}`}
@@ -364,7 +431,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
                   ))}
               </div>
             ))}
-            <div className="song-addrow" style={{ width: NAME_W }}>
+            <div className={`song-addrow ${dropLane === "+" ? "drop" : ""}`} style={{ width: NAME_W }} {...laneDrop(null)}>
               <button className="song-add" onClick={addTrack} disabled={locked}>
                 + Track
               </button>

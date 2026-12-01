@@ -8,7 +8,7 @@ import { cachedBytes } from "./trackCache";
 import { Sampler } from "./Sampler";
 import { PadPerformer } from "../studio/padPerformer";
 import { TakeLooper } from "../studio/takeLooper";
-import { Studio } from "../studio/studio";
+import { type ClipTarget, clipFromTake, Studio } from "../studio/studio";
 import { Baker } from "../studio/bake";
 import { idbBakeKv } from "../studio/bakeStore";
 import { SourceAcquirer } from "../studio/acquire";
@@ -21,7 +21,7 @@ import { audibleCtxTime } from "../clock/scheduler";
 import type { StemName } from "../stems";
 import type { TakeOp } from "../studio/takeWire";
 import { clockMoved } from "../clock/deckClock";
-import type { SongClockState } from "../clock/songClock";
+import { bpmAt, type SongClockState, tickAt } from "../clock/songClock";
 import { MicInput, type MicRoute } from "./MicInput";
 import { Recorder, type RecordSource, type Take } from "./Recorder";
 import { SCRATCH_WORKLET_SRC } from "./scratchWorklet";
@@ -265,9 +265,8 @@ export class AudioEngine {
         // recording is withdrawn with it: a take keeps only hits that were heard.
         const take = this.takes[deck];
         const id = record ? take.strike(pad, 100, when > 0 ? when * 1000 : this.ctx.currentTime * 1000) : null;
-        // …and a song recording (an armed track) keeps it too, at the server time it will sound.
-        const songMs = performance.now() + (this.serverOffset?.() ?? 0) + Math.max(0, when - this.ctx.currentTime) * 1000;
-        const songHit = record ? this.studio.recordHit(pad, songMs) : null;
+        // …and the song hears it too (a recording into an armed track, and CAPTURE), at the moment it sounds.
+        const songHit = record ? this.notePad(pad, deck, when) : null;
         const stop = this.padVoice?.(pad, when);
         if (!id && songHit === null) return stop;
         return () => {
@@ -1274,6 +1273,37 @@ export class AudioEngine {
       this.bakeKeys.set(id, p);
     }
     void this.baker.warm(sources).then(() => this.onStudioChange?.());
+  }
+
+  /**
+   * This board played `pad` (on `deck`'s grid) at ctx time `when` (0 = now): tell the song, which keeps
+   * it for an armed recording and for CAPTURE. Carries where the hit sat on the deck's own bars, so a
+   * capture made with the song stopped still lands on the beat it was played on. Returns the song's
+   * handle (for unrecordHit), or null if the pad cannot be recorded.
+   */
+  notePad(pad: number, deck: "A" | "B", when = 0): number | null {
+    const at = Math.max(when, this.ctx.currentTime);
+    const serverMs = performance.now() + (this.serverOffset?.() ?? 0) + (at - this.ctx.currentTime) * 1000;
+    const c = deck === "A" ? this.padClockA : this.padClockB;
+    const tick = c?.playing ? tickAt(c, at * 1000) : null;
+    const grid = c && tick !== null ? { key: deck, tick, bpm: bpmAt(c, tick) } : null;
+    return this.studio.recordHit(pad, serverMs, { grid });
+  }
+
+  /**
+   * Drop `deck`'s take loop into the song as a pad clip (on `at.lane`/`at.startTick`, else the armed
+   * track at the playhead's bar). Each pad keeps the sound it has NOW. Null when the deck has no take.
+   */
+  takeToSong(deck: "A" | "B", at: ClipTarget = {}): string | null {
+    const t = this.takes[deck];
+    const loop = t.loop;
+    if (!loop) return null;
+    const spec = clipFromTake(loop.loopTicks, t.events, (pad) => this.padSource?.(pad) ?? null, `Deck ${deck} loop`);
+    if (!spec) return null;
+    // The first thing in an empty song takes the tempo the loop was played at.
+    const c = deck === "A" ? this.padClockA : this.padClockB;
+    if (c && this.studio.isEmpty && !this.studio.clock.playing) this.studio.setTempo(Math.round(bpmAt(c, loop.startTick) * 10) / 10);
+    return this.studio.placeClip(spec, at);
   }
 
   pushPadClocks(): void {

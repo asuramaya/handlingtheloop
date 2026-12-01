@@ -377,6 +377,7 @@ export function useSampler(
         const rate = d.rate * pitchRate(r.pitch); // tempo-sync to the deck, then varispeed-repitch
         playRegion(i, id, r, rate); // slices the live buffer, or pulls it out of the worklet on mobile+stems
         engine.takes[id].strike(i); // a recording take on this deck keeps the hit (quantized; it already sounded)
+        engine.studio.recordHit(i); // …and so does a song recording into an armed track
         // Carry the slice — the guest plays it off ITS OWN copy of the deck's track (no audio on the wire).
         emit?.({ kind: "sample", pad: i, route, action: "trigger", region: { start: r.start, end: r.end, mode: r.mode, gain: r.gain, rate, stems: regionStems(r) } });
       }
@@ -468,6 +469,19 @@ export function useSampler(
 
   // A take's ticks belong to the track it was played over: a deck loading another track drops its
   // take. Every board sees the same load, so this needs no message (and must not send one).
+  // What each pad sounds like NOW — a recorded pad clip captures it, so the clip owns its sounds
+  // (its slice of the track, the track's tempo, the pad's pitch and level).
+  useEffect(() => {
+    engine.padSource = (i) => {
+      if (routeOf(i) === "master") return null; // global pads are uploaded clips, not track slices (not yet recordable)
+      const id = regionDeck(i);
+      const vid = id === "A" ? loaded.A : loaded.B;
+      const r = vid ? regions[vid]?.[regionSlot(i)] : null;
+      const src = vid && r ? fromRegion(vid, r) : null;
+      const srcBpm = engine.deck(id).beatgrid?.bpm;
+      return src && srcBpm ? { source: src, srcBpm, pitch: r?.pitch ?? 0, gain: r?.gain ?? 1 } : null;
+    };
+  }, [engine, regions, loaded.A, loaded.B]);
   useEffect(() => {
     engine.takes.A.setTrack(loaded.A);
     engine.takes.B.setTrack(loaded.B);

@@ -14,7 +14,7 @@ import { ticksPerBar } from "@htl/clock/songClock";
 // ZOOMS horizontally (whole-song overview ↔ a few bars in detail; also Ctrl/⌘ + wheel). Size and zoom
 // are this device's view, not the song, so they live in localStorage and never cross the room.
 
-const NAME_W = 120; // the lane-name column, pinned while the timeline scrolls under it
+const NAME_W = 150; // the track-header column (name + arm), pinned while the timeline scrolls under it
 const LANE_H = 56;
 const ZOOM_MIN = 12; // px per bar: a long song at a glance
 const ZOOM_MAX = 320; // a few bars, beat-level detail
@@ -76,6 +76,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     return () => window.removeEventListener("resize", on);
   }, []);
   const head = useRef<HTMLDivElement>(null);
+  const recClip = useRef<HTMLDivElement>(null); // the clip growing while a take records
   const ppbRef = useRef(ppb);
   ppbRef.current = ppb;
   const drag = useRef<{ id: string; x0: number; tick0: number; moved: boolean } | null>(null);
@@ -99,6 +100,12 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     const draw = () => {
       const bar = ticksPerBar(studio.clock.timeSig);
       if (head.current) head.current.style.transform = `translateX(${NAME_W + (Math.max(0, studio.positionTick) / bar) * ppbRef.current}px)`;
+      const from = studio.recordingFrom;
+      if (recClip.current && from !== null) {
+        const start = Math.floor(from / bar) * bar;
+        recClip.current.style.left = `${NAME_W + (start / bar) * ppbRef.current}px`;
+        recClip.current.style.width = `${Math.max(4, ((Math.max(start, studio.positionTick) - start) / bar) * ppbRef.current)}px`;
+      }
       raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
@@ -115,8 +122,18 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   const clock = studio.clock;
   const bar = ticksPerBar(clock.timeSig);
   const lanes = studio.lanes;
-  const blocks = studio.blocks;
+  const regionBlocks = studio.blocks;
+  const clips = studio.patterns;
+  // Audio blocks and pad clips share the timeline's moves (select, drag, copy, repeat, delete).
+  const blocks = [...regionBlocks.map((b) => ({ ...b, kind: "audio" as const })), ...clips.map((c) => ({ ...c, kind: "pads" as const }))];
+  const armed = studio.armed;
+  const recording = studio.recording;
   const songBars = Math.max(32, Math.ceil(blocks.reduce((m, b) => Math.max(m, b.startTick + b.lengthTicks), 0) / bar) + 8);
+  const addTrack = () => {
+    if (locked) return;
+    const id = studio.addLane(`Track ${lanes.length + 1}`);
+    if (!armed) studio.arm(id); // a new track is ready to record into
+  };
   const selected = blocks.find((b) => b.id === sel) ?? null;
   const x = (ticks: number) => NAME_W + (ticks / bar) * ppb;
   // Ruler labels thin out when zoomed far out, so numbers never collide.
@@ -182,6 +199,18 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
         </button>
         <button onClick={() => (locked ? undefined : studio.seek(0))} aria-label="Back to the start">
           ⏮
+        </button>
+        <button
+          className={`song-rec ${recording ? "on" : ""}`}
+          disabled={!armed && !recording}
+          title={recording ? "Stop recording (keeps playing)" : armed ? "Record into the armed track" : "Arm a track (●) to record into it"}
+          onClick={() => {
+            if (locked) return;
+            if (recording) studio.stopRecording();
+            else studio.record();
+          }}
+        >
+          ●
         </button>
         <div className="song-bpm">
           <button onClick={() => (locked ? undefined : studio.setTempo(Math.round(studio.bpm) - 1))} aria-label="Slower">
@@ -259,7 +288,12 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
         </button>
       </div>
       {lanes.length === 0 ? (
-        <div className="song-empty">A sample pad's menu sends it here: → SONG.</div>
+        <div className="song-empty">
+          <button className="song-add" onClick={addTrack} disabled={locked}>
+            + Track
+          </button>
+          <span>Arm it ●, press record, play the pads.</span>
+        </div>
       ) : (
         <div
           className="song-scroll"
@@ -285,15 +319,29 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
             </div>
             {lanes.map((l) => (
               <div key={l.id} className="song-lane" style={{ height: LANE_H, backgroundSize: `${ppb}px 100%`, backgroundPosition: `${NAME_W}px 0` }}>
-                <span className="song-lane-name" style={{ width: NAME_W }} title={l.name}>
-                  {l.name}
-                </span>
+                <div className="song-lane-head" style={{ width: NAME_W }}>
+                  <button
+                    className={`song-arm ${armed === l.id ? "on" : ""}`}
+                    title={armed === l.id ? "Armed — record goes here (click to disarm)" : "Arm this track for recording"}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (locked) return;
+                      studio.arm(armed === l.id ? null : l.id);
+                    }}
+                  >
+                    ●
+                  </button>
+                  <span className="song-lane-name" title={l.name}>
+                    {l.name}
+                  </span>
+                </div>
+                {recording && armed === l.id && <div className="song-block song-recclip" ref={recClip} />}
                 {blocks
                   .filter((b) => b.lane === l.id)
                   .map((b) => (
                     <div
                       key={b.id}
-                      className={`song-block ${b.id === sel ? "sel" : ""}`}
+                      className={`song-block ${b.kind === "pads" ? "pads" : ""} ${b.id === sel ? "sel" : ""}`}
                       style={{ left: x(b.startTick), width: Math.max(6, x(b.lengthTicks) - NAME_W - 2) }}
                       onPointerDown={(e) => onBlockDown(e, b.id, b.startTick)}
                       onClick={(e) => e.stopPropagation()}
@@ -303,10 +351,24 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
                             <i key={k} className="song-rep" style={{ left: x(b.loopTicks! * (k + 1)) - NAME_W }} />
                           ))
                         : null}
+                      {b.kind === "pads"
+                        ? Array.from({ length: Math.max(1, Math.ceil(b.lengthTicks / b.loopTicks)) }, (_, k) =>
+                            b.notes
+                              .filter((n) => k * b.loopTicks + n.tick < b.lengthTicks)
+                              .map((n) => (
+                                <i key={`${k}:${n.id}`} className="song-note" style={{ left: x(k * b.loopTicks + n.tick) - NAME_W, top: `${8 + ((n.pad * 7) % 70)}%` }} />
+                              )),
+                          )
+                        : null}
                     </div>
                   ))}
               </div>
             ))}
+            <div className="song-addrow" style={{ width: NAME_W }}>
+              <button className="song-add" onClick={addTrack} disabled={locked}>
+                + Track
+              </button>
+            </div>
             <div className="song-head" ref={head} />
           </div>
         </div>

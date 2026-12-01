@@ -33,7 +33,12 @@ import {
   emptyDoc,
   lanes,
   packDoc,
+  packNotes,
+  patterns,
+  type KitPad,
+  type PatternView,
   putLane,
+  putPatternBlock,
   putRegionBlock,
   putTransport,
   regionBlocks,
@@ -43,6 +48,8 @@ import {
 } from "./arrangement";
 import { type Block, blockEvents } from "./block";
 import type { SourceRef } from "./source";
+import { quantizeTick, TC_DEFAULT } from "../clock/timingCorrect";
+import { ticksPerBar } from "../clock/songClock";
 
 export interface StudioDeps {
   /** Room server time (ClockSync) — or performance.now() solo. The transport's time base. */
@@ -68,13 +75,24 @@ export interface StudioDeps {
   onOps?: (ops: Op[]) => void;
   /** The document changed (local or remote) — the UI re-renders. */
   onChange?: () => void;
+  /** What pad `pad` sounds like right now (its slice, tempo, pitch, gain) — captured into a pad clip's
+   *  kit when the pad is recorded, so the clip owns its sounds. Null = this pad cannot be recorded. */
+  padSource?: (pad: number) => KitPad | null;
   lookaheadMs?: number;
   wakeMs?: number;
   setInterval?: (fn: () => void, ms: number) => unknown;
   clearInterval?: (h: unknown) => void;
 }
 
-type Hit = ClockEvent & { block: Block; maxTicks: number };
+type Hit = ClockEvent & { block: Block; maxTicks: number; sig?: string };
+
+/** A recording in progress (this device's: arm and record are LOCAL state, like Ableton's arm). */
+interface Recording {
+  lane: string;
+  startTick: number;
+  notes: { n: number; pad: number; tick: number; velocity: number }[];
+  kit: Record<number, KitPad>;
+}
 
 /** How far ahead PLAY anchors the song: every board whose message arrives within this starts
  *  sample-aligned, with nothing to chase. Covers output latency plus a typical room round trip. */
@@ -89,6 +107,9 @@ export class Studio {
   /** Voices sounding or queued, by hit id: so a re-plan neither doubles nor strands them. */
   private readonly voices = new Map<string, { stop: () => void; endsAt: number; sig: string }>();
   private transportSig = "";
+  private armedLane: string | null = null;
+  private rec: Recording | null = null;
+  private recSeq = 0;
 
   constructor(private readonly d: StudioDeps) {
     this.lookahead = d.lookaheadMs ?? LANE_LOOKAHEAD_MS;
@@ -124,6 +145,21 @@ export class Studio {
   get blocks(): Block[] {
     return regionBlocks(this.docState);
   }
+  /** Pad clips (pattern blocks) with their notes and kits. */
+  get patterns(): PatternView[] {
+    return patterns(this.docState);
+  }
+  /** The track this device records into (Ableton's arm; local, not song data). */
+  get armed(): string | null {
+    return this.armedLane && this.lanes.some((l) => l.id === this.armedLane) ? this.armedLane : null;
+  }
+  get recording(): boolean {
+    return this.rec !== null;
+  }
+  /** Where the recording started (for drawing the clip growing), or null. */
+  get recordingFrom(): number | null {
+    return this.rec?.startTick ?? null;
+  }
   /** The song position now, in ticks. */
   get positionTick(): number {
     return tickAt(this.clock, this.d.nowServerMs());
@@ -132,10 +168,12 @@ export class Studio {
   get sources(): SourceRef[] {
     const seen = new Set<string>();
     const out: SourceRef[] = [];
-    for (const b of this.blocks) {
-      const k = JSON.stringify(b.source);
-      if (!seen.has(k)) (seen.add(k), out.push(b.source));
-    }
+    const add = (src: SourceRef) => {
+      const k = JSON.stringify(src);
+      if (!seen.has(k)) (seen.add(k), out.push(src));
+    };
+    for (const b of this.blocks) add(b.source);
+    for (const p of this.patterns) for (const kp of Object.values(p.kit)) add(kp.source);
     return out;
   }
 
@@ -147,6 +185,7 @@ export class Studio {
     this.edit(putTransport(this.stamp(), { playing: true, anchorServerMs: at, anchorTick: fromTick ?? tickAt(c, this.d.nowServerMs()), bpm: this.bpm, num: c.timeSig.num }));
   }
   stop(): void {
+    if (this.rec) this.stopRecording();
     const c = this.clock;
     const now = this.d.nowServerMs();
     this.edit(putTransport(this.stamp(), { playing: false, anchorServerMs: now, anchorTick: tickAt(c, now), bpm: this.bpm, num: c.timeSig.num }));
@@ -200,8 +239,77 @@ export class Studio {
     this.edit([{ kind: "block", id, field: "lengthTicks", value: Math.round(lengthTicks), stamp: this.stamp() }]);
   }
 
+  // ── recording (Ableton's arm + record) ─────────────────────────────────────────────────────────
+
+  /** Arm `lane` (or disarm with null): where this device's next recording goes. */
+  arm(lane: string | null): void {
+    this.armedLane = lane;
+    this.d.onChange?.();
+  }
+
+  /**
+   * RECORD into the armed track. Starts the song if it is stopped (from the playhead). Every pad this
+   * device plays — hand hits and note repeat — is captured (Timing-Corrected to 1/16) until STOP or
+   * stopRecording(), which lays it down as one PAD CLIP. The clip is written when the take ends, so
+   * nothing doubles while you play (everyone in the room already heard it live). False if nothing is armed.
+   */
+  record(): boolean {
+    const lane = this.armed;
+    if (!lane || this.rec) return false;
+    if (!this.clock.playing) this.play();
+    const c = this.clock;
+    this.rec = { lane, startTick: Math.max(0, tickAt(c, Math.max(this.d.nowServerMs(), c.anchor.serverMs))), notes: [], kit: {} };
+    this.d.onChange?.();
+    return true;
+  }
+
+  /** A pad sounded at `atServerMs` (default now). Recorded if a take is running. Returns a handle for
+   *  unrecordHit (a note-repeat hit is recorded when planned and withdrawn if its voice is). */
+  recordHit(pad: number, atServerMs = this.d.nowServerMs(), velocity = 100): number | null {
+    const r = this.rec;
+    if (!r) return null;
+    const kp = this.d.padSource?.(pad);
+    if (!kp) return null;
+    const tick = quantizeTick(tickAt(this.clock, atServerMs), TC_DEFAULT);
+    if (tick < r.startTick - PPQ / 8) return null; // the count-in, not the take
+    r.kit[pad] ??= kp;
+    const n = this.recSeq++;
+    r.notes.push({ n, pad, tick: Math.max(r.startTick, tick), velocity });
+    return n;
+  }
+
+  unrecordHit(handle: number): void {
+    if (this.rec) this.rec.notes = this.rec.notes.filter((x) => x.n !== handle);
+  }
+
+  /** End the take: lay it down as one pad clip on the armed track, starting on the bar where the take
+   *  began, a whole number of bars long, looping over itself. Returns the clip id (null if empty). */
+  stopRecording(): string | null {
+    const r = this.rec;
+    this.rec = null;
+    if (!r || r.notes.length === 0 || blockCount(this.docState) >= MAX_BLOCKS) {
+      this.d.onChange?.();
+      return null;
+    }
+    const bar = ticksPerBar(this.clock.timeSig);
+    const start = Math.floor(r.startTick / bar) * bar;
+    const endTick = Math.max(tickAt(this.clock, this.d.nowServerMs()), ...r.notes.map((x) => x.tick + 1));
+    const length = Math.max(bar, Math.ceil((endTick - start) / bar) * bar);
+    const id = this.mint("clip");
+    const notes = r.notes.map((x, i) => ({ id: `${i}`, pad: x.pad, tick: x.tick - start, velocity: x.velocity }));
+    this.edit(putPatternBlock(id, this.stamp(), { lane: r.lane, startTick: start, lengthTicks: length, loopTicks: length, kit: r.kit, notes: packNotes(notes) }));
+    return id;
+  }
+
   /** Copy a block to right after itself (the "copy/repeat" move). Returns the new block's id. */
   duplicateBlock(id: string): string | null {
+    const p = this.patterns.find((x) => x.id === id);
+    if (p) {
+      if (blockCount(this.docState) >= MAX_BLOCKS) return null;
+      const nid = this.mint("clip");
+      this.edit(putPatternBlock(nid, this.stamp(), { lane: p.lane, startTick: p.startTick + p.lengthTicks, lengthTicks: p.lengthTicks, loopTicks: p.loopTicks, kit: p.kit, notes: packNotes(p.notes), name: p.name }));
+      return nid;
+    }
     const b = this.blocks.find((x) => x.id === id);
     if (!b || blockCount(this.docState) >= MAX_BLOCKS) return null;
     const nid = this.mint("blk");
@@ -268,7 +376,8 @@ export class Studio {
     const from = tickAt(c, now);
     const to = tickAt(c, now + this.lookahead + (this.d.wakeMs ?? WAKE_MS) * 2);
     const blocks = new Map(this.blocks.map((b) => [b.id, b]));
-    return blockEvents([...blocks.values()], from, to).map((e) => ({ id: e.id, tick: e.tick, block: blocks.get(e.blockId)!, maxTicks: e.maxTicks }));
+    const region = blockEvents([...blocks.values()], from, to).map((e) => ({ id: e.id, tick: e.tick, block: blocks.get(e.blockId)!, maxTicks: e.maxTicks }));
+    return [...region, ...padClipHits(this.patterns, from, to)];
   }
 
   /** Sound one hit at ctx time `at`, `intoTicks` into it (a chase starts a voice mid-block). */
@@ -280,7 +389,7 @@ export class Studio {
     const { offsetSec, durSec, rate } = plan;
     const stop = this.d.playBuffer(buf, at, offsetSec, durSec, rate, h.block.gain ?? 1);
     const endsAt = serverMs + (durSec / rate) * 1000;
-    const entry = { stop: () => stop?.(), endsAt, sig: blockSig(h.block) };
+    const entry = { stop: () => stop?.(), endsAt, sig: h.sig ?? blockSig(h.block) };
     this.voices.set(h.id, entry);
     return () => {
       entry.stop();
@@ -310,6 +419,7 @@ export class Studio {
       this.stopAll();
     } else {
       const live = new Map(this.blocks.map((b) => [b.id, blockSig(b)]));
+      for (const p of this.patterns) for (const n of p.notes) live.set(`${p.id}~${n.id}`, noteSig(p, n));
       for (const [id, v] of this.voices) {
         const blockId = id.slice("block:".length, id.lastIndexOf("@"));
         if (live.get(blockId) !== v.sig) {
@@ -364,3 +474,31 @@ export function naturalTicks(source: SourceRef, srcBpm: number): number {
 }
 
 const blockSig = (b: Block) => JSON.stringify([b.startTick, b.lengthTicks, b.loopTicks, b.source, b.gain, b.srcBpm]);
+
+/**
+ * Every note of every PAD CLIP sounding in [from, to), loops expanded — as hits the same voice path plays
+ * (and the offline render places). Each note is a one-shot of its pad's kit sound, cut at the clip end;
+ * the pad's PITCH folds into its tempo ratio (2^(st/12)), velocity into its gain.
+ */
+export function padClipHits(pats: readonly PatternView[], from: number, to: number): Hit[] {
+  const out: Hit[] = [];
+  for (const p of pats) {
+    const end = p.startTick + p.lengthTicks;
+    if (end <= from || p.startTick >= to || !(p.loopTicks > 0)) continue;
+    for (let base = p.startTick + Math.max(0, Math.floor((from - p.startTick) / p.loopTicks)) * p.loopTicks; base < Math.min(end, to); base += p.loopTicks) {
+      for (const n of p.notes) {
+        if (n.tick >= p.loopTicks) continue;
+        const t = base + n.tick;
+        if (t < from || t >= to || t >= end) continue;
+        const kp = p.kit[n.pad];
+        if (!kp) continue;
+        const srcBpm = kp.srcBpm ? kp.srcBpm / 2 ** ((kp.pitch ?? 0) / 12) : undefined;
+        const block: Block = { id: `${p.id}~${n.id}`, lane: p.lane, startTick: t, lengthTicks: end - t, source: kp.source, srcBpm, gain: (kp.gain ?? 1) * (n.velocity / 100) };
+        out.push({ id: `block:${p.id}~${n.id}@${t}`, tick: t, block, maxTicks: end - t, sig: noteSig(p, n) });
+      }
+    }
+  }
+  return out.sort((a, b) => a.tick - b.tick || (a.id < b.id ? -1 : 1));
+}
+
+const noteSig = (p: PatternView, n: { pad: number; tick: number; velocity: number }) => JSON.stringify([p.startTick, p.lengthTicks, p.loopTicks, p.kit[n.pad], n.tick, n.velocity]);

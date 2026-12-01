@@ -63,13 +63,14 @@ export async function renderSong(input: RenderInput): Promise<RenderResult> {
   const seconds = endTick * secPerTick + (input.tailSec ?? 0);
   const ctx = input.makeContext(2, Math.max(1, Math.ceil(seconds * sr)), sr);
   const hits = [
-    ...blockEvents(blocks, 0, endTick).map((e) => ({ tick: e.tick, maxTicks: e.maxTicks, block: blocks.find((b) => b.id === e.blockId)! })),
+    ...blockEvents(blocks, 0, endTick).map((e) => ({ tick: e.tick, maxTicks: e.maxTicks, into: e.into, block: blocks.find((b) => b.id === e.blockId)! })),
     ...padClipHits(input.patterns ?? [], 0, endTick),
   ];
   for (const e of hits) {
     const block = e.block;
     const buf = input.voiceOf(block.source)!;
-    const plan = voicePlan(block, e.maxTicks, 0, bpm, buf.duration);
+    const into = e.into ?? 0; // a left-trimmed block's first hit starts into its content
+    const plan = voicePlan(block, into + e.maxTicks, into, bpm, buf.duration);
     if (!plan) continue;
     const src = ctx.createBufferSource();
     src.buffer = buf;

@@ -1,0 +1,158 @@
+// SONG EDITING ACCEPTANCE — the real app, real pointer and keyboard gestures on the SONG panel, and
+// the song document checked after each one (operator, 2026-12-01: the timeline must feel like
+// Ableton's arrangement). Edges, snap, move across tracks, Alt-drag copy, the drag box, Ctrl+D,
+// Delete, undo/redo, and Space as the SONG's play key only while the song has the keyboard.
+//
+// Needs the dev server: `npx vite --port 5199` in this worktree. Then: node scripts/clocklab/songeditaccept.mjs [--shots DIR]
+import { existsSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { resolve } from "node:path";
+import { chromium } from "playwright-core";
+
+function findChromium() {
+  const root = resolve(homedir(), ".cache/ms-playwright");
+  if (existsSync(root))
+    for (const d of readdirSync(root).sort().reverse())
+      for (const p of [resolve(root, d, "chrome-linux/chrome"), resolve(root, d, "chrome-linux64/chrome")]) if (existsSync(p)) return p;
+  return undefined;
+}
+const arg = (k) => {
+  const i = process.argv.indexOf(k);
+  return i > 0 ? process.argv[i + 1] : undefined;
+};
+const BASE = arg("--url") ?? "http://127.0.0.1:5199";
+const SHOTS = arg("--shots");
+const BAR = 3840;
+
+const browser = await chromium.launch({ executablePath: findChromium() });
+const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+page.on("pageerror", (e) => console.error("[pageerror]", e.message));
+await page.goto(`${BASE}/`);
+await page.waitForTimeout(3500);
+await page.locator("button:has-text('Song')").first().click();
+await page.waitForTimeout(500);
+// Two tracks; a 1-bar pad clip at bar 1 and an audio block at bar 3, both on track 1. Built through the
+// panel's engine (dev: React props), so the gestures below are the only thing under test.
+await page.evaluate(() => {
+  localStorage.setItem("htl:songZoom", "120");
+  localStorage.setItem("htl:songSnap", "auto");
+});
+await page.locator(".song-add").first().click();
+await page.locator(".song-add").first().click();
+await page.evaluate(() => {
+  const el = document.querySelector(".song-panel");
+  const key = Object.keys(el).find((k) => k.startsWith("__reactFiber$"));
+  let f = el[key];
+  while (f && !f.memoizedProps?.engine) f = f.return;
+  const s = (window.__studio = f.memoizedProps.engine.studio);
+  const kit = { 9: { source: { videoId: "x", start: 1, end: 1.2 }, srcBpm: 120, pitch: 0, gain: 1 } };
+  const [l1] = s.lanes;
+  s.placeClip({ lengthTicks: 3840, loopTicks: 3840, notes: [0, 960, 1920, 2880].map((tick) => ({ pad: 9, tick, velocity: 100 })), kit }, { lane: l1.id, startTick: 0 });
+  s.placeRegion(l1.id, 2 * 3840, { videoId: "y", start: 10, end: 12 }, 120, 1);
+});
+await page.waitForTimeout(300);
+// The zoom the panel actually uses (px per bar), from the ruler: bar 2's label minus bar 1's.
+const ppb = await page.evaluate(() => {
+  const s = [...document.querySelectorAll(".song-ruler span")].filter((x) => !x.classList.contains("song-ruler-pad"));
+  return s[1].getBoundingClientRect().left - s[0].getBoundingClientRect().left;
+});
+const doc = () => page.evaluate(() => ({ lanes: window.__studio.lanes.map((l) => l.id), clips: [...window.__studio.patterns, ...window.__studio.blocks].map((b) => ({ id: b.id, lane: b.lane, start: b.startTick, len: b.lengthTicks, off: b.offsetTicks ?? 0, pads: "notes" in b })).sort((a, b) => a.lane.localeCompare(b.lane) || a.start - b.start) }));
+const boxOf = async (id) => await page.locator(`[data-id="${id}"]`).boundingBox();
+const dragBy = async (x0, y0, dx, dy, mods = []) => {
+  await page.mouse.move(x0, y0);
+  for (const m of mods) await page.keyboard.down(m);
+  await page.mouse.down();
+  for (let k = 1; k <= 8; k++) await page.mouse.move(x0 + (dx * k) / 8, y0 + (dy * k) / 8);
+  await page.mouse.up();
+  for (const m of mods) await page.keyboard.up(m);
+  await page.waitForTimeout(150);
+};
+const checks = [];
+const check = (name, ok, got) => {
+  checks.push(ok);
+  console.log(`${ok ? "✓" : "✗"} ${name}${ok ? "" : `  — got ${JSON.stringify(got)}`}`);
+};
+
+let d0 = await doc();
+const [L1, L2] = d0.lanes;
+const padId = d0.clips.find((c) => c.pads).id;
+const audId = d0.clips.find((c) => !c.pads).id;
+const shot = async (n) => SHOTS && page.screenshot({ path: `${SHOTS}/${n}.png`, clip: { x: 0, y: 330, width: 1400, height: 260 } });
+await shot("0-start");
+
+// 1. MOVE the pad clip right by ~1.3 bars → snaps (auto at this zoom = a beat) to the nearest beat.
+let b = await boxOf(padId);
+await dragBy(b.x + b.width / 2, b.y + b.height / 2, ppb * 1.3, 0);
+let d = await doc();
+let pad = d.clips.find((c) => c.id === padId);
+check("move snaps to the grid (1.3 bars → 5 beats on)", pad.start === 5 * 960, pad);
+
+// 2. RIGHT edge: drag the audio block's end out by ~1 bar → 2 bars long, a looping repeat drawn.
+b = await boxOf(audId);
+await dragBy(b.x + b.width - 3, b.y + b.height / 2, ppb, 0);
+d = await doc();
+let aud = d.clips.find((c) => c.id === audId);
+check("right edge extends a loop (1 bar → 2 bars)", aud.len === 2 * BAR && aud.start === 2 * BAR, aud);
+
+// 3. LEFT edge: trim the audio block in by ~2 beats → starts 2 beats later, 2 beats into its content.
+b = await boxOf(audId);
+await dragBy(b.x + 3, b.y + b.height / 2, ppb / 2, 0);
+d = await doc();
+aud = d.clips.find((c) => c.id === audId);
+check("left edge trims in; content stays on the grid (offset = trim)", aud.start === 2 * BAR + 1920 && aud.len === 2 * BAR - 1920 && aud.off === 1920, aud);
+await shot("1-edited");
+
+// 4. CTRL-drag the pad clip down onto track 2: a COPY there, the original untouched. (Not Alt: a bare
+//    Alt toggles the Library dock in this app.)
+b = await boxOf(padId);
+await dragBy(b.x + b.width / 2, b.y + b.height / 2, 0, 58, ["Control"]);
+d = await doc();
+const copies = d.clips.filter((c) => c.pads);
+check("ctrl-drag copies onto another track", copies.length === 2 && copies.some((c) => c.lane === L2 && c.start === 5 * 960) && copies.some((c) => c.id === padId && c.lane === L1), copies);
+
+// 5. The DRAG BOX over both tracks from bar 1 to bar 3.5 selects the two pad clips (not the audio block, which starts later).
+const lane1 = await page.locator(".song-lane").nth(0).boundingBox();
+const x = (tick) => lane1.x + 150 + (tick / BAR) * ppb;
+await dragBy(x(0.1 * BAR), lane1.y + 4, x(2.4 * BAR) - x(0.1 * BAR), 100);
+const selN = await page.locator(".song-block.sel:not(.ghost)").count();
+check("the drag box selects what it touches (2 clips)", selN === 2, selN);
+
+// 6. Ctrl+D duplicates the selection by its span, as ONE gesture.
+await page.keyboard.press("Control+KeyD");
+await page.waitForTimeout(150);
+d = await doc();
+const pads = d.clips.filter((c) => c.pads);
+check("Ctrl+D duplicates the selection after itself", pads.length === 4 && pads.filter((c) => c.start === 5 * 960 + BAR).length === 2, pads);
+await shot("2-duplicated");
+
+// 7. Delete removes the (new) selection; Ctrl+Z brings it back; Ctrl+Shift+Z deletes again.
+await page.keyboard.press("Delete");
+await page.waitForTimeout(150);
+const afterDel = (await doc()).clips.filter((c) => c.pads).length;
+await page.keyboard.press("Control+KeyZ");
+await page.waitForTimeout(150);
+const afterUndo = (await doc()).clips.filter((c) => c.pads).length;
+await page.keyboard.press("Control+Shift+KeyZ");
+await page.waitForTimeout(150);
+const afterRedo = (await doc()).clips.filter((c) => c.pads).length;
+check("Delete / Ctrl+Z / Ctrl+Shift+Z", afterDel === 2 && afterUndo === 4 && afterRedo === 2, { afterDel, afterUndo, afterRedo });
+
+// 8. Space plays the SONG while it has the keys…
+await page.keyboard.press("Space");
+await page.waitForTimeout(250);
+const playing = await page.evaluate(() => window.__studio.clock.playing);
+await page.keyboard.press("Space");
+await page.waitForTimeout(250);
+const stopped = !(await page.evaluate(() => window.__studio.clock.playing));
+check("Space plays and stops the song while it has the keyboard", playing && stopped, { playing, stopped });
+// …and not once you click outside it (the deck gets Space back).
+await page.mouse.click(700, 120);
+await page.keyboard.press("Space");
+await page.waitForTimeout(250);
+const notSong = !(await page.evaluate(() => window.__studio.clock.playing));
+check("clicking outside gives the keyboard back (Space no longer plays the song)", notSong, notSong);
+
+const ok = checks.every(Boolean);
+console.log(ok ? `PASS — ${checks.length} gestures on the real panel did what Ableton's would` : "FAIL");
+await browser.close();
+process.exit(ok ? 0 : 1);

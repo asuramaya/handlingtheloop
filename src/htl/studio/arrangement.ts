@@ -82,7 +82,7 @@ const fields = (kind: Kind, id: string, stamp: Stamp, values: Record<string, unk
 
 export const putLane = (id: string, stamp: Stamp, v: { name: string; order: number }) => fields("lane", id, stamp, v);
 
-export const putRegionBlock = (id: string, stamp: Stamp, v: { lane: string; startTick: number; lengthTicks: number; loopTicks?: number; source: SourceRef; gain?: number; srcBpm?: number }) =>
+export const putRegionBlock = (id: string, stamp: Stamp, v: { lane: string; startTick: number; lengthTicks: number; loopTicks?: number; offsetTicks?: number; source: SourceRef; gain?: number; srcBpm?: number }) =>
   fields("block", id, stamp, { type: "region", ...v });
 
 /** One pad of a pad clip's kit — what that pad SOUNDED like when the clip was recorded, so the clip
@@ -119,7 +119,7 @@ export function unpackNotes(s: unknown): { id: string; pad: number; tick: number
 export const putPatternBlock = (
   id: string,
   stamp: Stamp,
-  v: { lane: string; startTick: number; lengthTicks: number; loopTicks: number; kit: Record<number, KitPad | SourceRef>; notes?: string; name?: string },
+  v: { lane: string; startTick: number; lengthTicks: number; loopTicks: number; offsetTicks?: number; kit: Record<number, KitPad | SourceRef>; notes?: string; name?: string },
 ) => fields("block", id, stamp, { type: "pattern", ...v });
 
 export const putNote = (id: string, stamp: Stamp, v: { block: string; pad: number; tick: number; velocity: number }) => fields("note", id, stamp, v);
@@ -163,6 +163,7 @@ export function regionBlocks(doc: ArrangementDoc): Block[] {
       startTick: v.startTick as number,
       lengthTicks: v.lengthTicks as number,
       loopTicks: v.loopTicks as number | undefined,
+      offsetTicks: offsetOf(v),
       source: v.source as SourceRef,
       gain: v.gain as number | undefined,
       srcBpm: typeof v.srcBpm === "number" && v.srcBpm > 0 ? v.srcBpm : undefined,
@@ -263,9 +264,13 @@ export interface PatternView {
   startTick: number;
   lengthTicks: number;
   loopTicks: number;
+  /** Where in its content the clip begins (a left-edge trim) — see Block.offsetTicks. */
+  offsetTicks?: number;
   kit: Record<number, KitPad>;
   notes: { id: string; pad: number; tick: number; velocity: number }[];
 }
+
+const offsetOf = (v: Record<string, unknown>): number | undefined => (typeof v.offsetTicks === "number" && Number.isFinite(v.offsetTicks) && v.offsetTicks !== 0 ? v.offsetTicks : undefined);
 
 /** Pattern blocks with their live notes. A note whose block is gone is simply not shown. */
 export function patterns(doc: ArrangementDoc): PatternView[] {
@@ -284,6 +289,7 @@ export function patterns(doc: ArrangementDoc): PatternView[] {
       startTick: v.startTick as number,
       lengthTicks: v.lengthTicks as number,
       loopTicks: v.loopTicks as number,
+      offsetTicks: offsetOf(v),
       name: typeof v.name === "string" ? v.name : undefined,
       kit: normalizeKit(v.kit),
       // Packed notes (a recorded clip) plus any note entities (finer-grained edits), by id.

@@ -47,7 +47,7 @@ import {
   transportOf,
   unpackOps,
 } from "./arrangement";
-import { type Block, blockEvents } from "./block";
+import { type Block, blockEvents, blockHitAt, blockPhase } from "./block";
 import type { SourceRef } from "./source";
 import { quantizeTick, TC_DEFAULT } from "../clock/timingCorrect";
 import { ticksPerBar } from "../clock/songClock";
@@ -85,7 +85,9 @@ export interface StudioDeps {
   clearInterval?: (h: unknown) => void;
 }
 
-type Hit = ClockEvent & { block: Block; maxTicks: number; sig?: string };
+/** One voice to plan: `into` ticks into the content (a left-trimmed block's first hit), sounding at
+ *  most `maxTicks` from the hit. */
+type Hit = ClockEvent & { block: Block; maxTicks: number; into?: number; sig?: string };
 
 /** A recording in progress (this device's: arm and record are LOCAL state, like Ableton's arm). */
 interface Recording {
@@ -129,6 +131,20 @@ export interface ClipSpec {
   name?: string;
 }
 
+/** A block lifted off the timeline — everything needed to lay it down again elsewhere. */
+export type BlockCopy =
+  | { kind: "audio"; lane: string; startTick: number; lengthTicks: number; loopTicks?: number; offsetTicks?: number; source: SourceRef; gain?: number; srcBpm?: number }
+  | { kind: "pads"; lane: string; startTick: number; lengthTicks: number; loopTicks: number; offsetTicks?: number; kit: Record<number, KitPad>; notes: string; name?: string };
+
+/** One undoable gesture: what to write to put it back, and what to write to do it again. */
+interface UndoEntry {
+  undo: Omit<Op, "stamp">[];
+  redo: Omit<Op, "stamp">[];
+}
+
+/** How many gestures undo remembers. */
+export const UNDO_DEPTH = 100;
+
 /** Where a new clip lands. Defaults: the ARMED track (else a new one), at the playhead's bar. */
 export interface ClipTarget {
   lane?: string;
@@ -152,6 +168,11 @@ export class Studio {
   private rec: Recording | null = null;
   private recSeq = 0;
   private heard: Heard[] = [];
+  /** This board's own edits, undoable: each entry is the setpoints that put things back. */
+  private undoStack: UndoEntry[] = [];
+  private redoStack: UndoEntry[] = [];
+  /** Inside batch(): edits join this one entry instead of making their own. */
+  private batching: UndoEntry | null = null;
 
   constructor(private readonly d: StudioDeps) {
     this.lookahead = d.lookaheadMs ?? LANE_LOOKAHEAD_MS;
@@ -283,10 +304,59 @@ export class Studio {
     this.edit(ops);
   }
 
-  /** Stretch or shrink a block; a looping block repeats its source to fill the new length. */
+  /** Stretch or shrink a block from its RIGHT edge; a looping block repeats its content to fill it. */
   resizeBlock(id: string, lengthTicks: number): void {
     if (!(lengthTicks > 0)) return;
     this.edit([{ kind: "block", id, field: "lengthTicks", value: Math.round(lengthTicks), stamp: this.stamp() }]);
+  }
+
+  /**
+   * Move a block's LEFT edge to `startTick`, keeping its content where it is on the grid (Ableton's
+   * left-edge drag): trimming in skips the content before the new edge; pulling a LOOPING block out
+   * reveals more repeats before it. A one-shot (non-looping) block cannot extend before its content's
+   * start. The right edge stays put; at least `minTicks` remain.
+   */
+  trimStart(id: string, startTick: number, minTicks = PPQ / 4): void {
+    const b = this.blockView(id);
+    if (!b) return;
+    const end = b.startTick + b.lengthTicks;
+    const { step } = blockPhase(b);
+    const off = b.offsetTicks ?? 0;
+    let s0 = Math.min(Math.round(startTick), end - minTicks);
+    s0 = Math.max(0, Number.isFinite(step) ? s0 : Math.max(s0, b.startTick - off)); // a one-shot's content starts at offset 0
+    if (s0 === b.startTick) return;
+    const nextOff = off + (s0 - b.startTick);
+    const wrapped = Number.isFinite(step) ? ((nextOff % step) + step) % step : nextOff;
+    const stamp = this.stamp();
+    this.edit([
+      { kind: "block", id, field: "startTick", value: s0, stamp },
+      { kind: "block", id, field: "lengthTicks", value: end - s0, stamp },
+      { kind: "block", id, field: "offsetTicks", value: wrapped, stamp },
+    ]);
+  }
+
+  /** A self-contained copy of a block (audio or pad clip) — for duplicate, copy/paste and alt-drag. */
+  copyOf(id: string): BlockCopy | null {
+    const p = this.patterns.find((x) => x.id === id);
+    if (p) return { kind: "pads", lane: p.lane, startTick: p.startTick, lengthTicks: p.lengthTicks, loopTicks: p.loopTicks, offsetTicks: p.offsetTicks, kit: p.kit, notes: packNotes(p.notes), name: p.name };
+    const b = this.blocks.find((x) => x.id === id);
+    if (b) return { kind: "audio", lane: b.lane, startTick: b.startTick, lengthTicks: b.lengthTicks, loopTicks: b.loopTicks, offsetTicks: b.offsetTicks, source: b.source, gain: b.gain, srcBpm: b.srcBpm };
+    return null;
+  }
+
+  /** Lay a copy down at `at` (default: where it was). Returns the new block's id; null when full. */
+  paste(c: BlockCopy, at: ClipTarget = {}): string | null {
+    if (blockCount(this.docState) >= MAX_BLOCKS) return null;
+    const lane = at.lane && this.lanes.some((l) => l.id === at.lane) ? at.lane : c.lane;
+    const startTick = Math.max(0, Math.round(at.startTick ?? c.startTick));
+    if (c.kind === "pads") {
+      const id = this.mint("clip");
+      this.edit(putPatternBlock(id, this.stamp(), { lane, startTick, lengthTicks: c.lengthTicks, loopTicks: c.loopTicks, offsetTicks: c.offsetTicks, kit: c.kit, notes: c.notes, name: c.name }));
+      return id;
+    }
+    const id = this.mint("blk");
+    this.edit(putRegionBlock(id, this.stamp(), { lane, startTick, lengthTicks: c.lengthTicks, loopTicks: c.loopTicks, offsetTicks: c.offsetTicks, source: c.source, gain: c.gain, srcBpm: c.srcBpm }));
+    return id;
   }
 
   // ── recording (Ableton's arm + record) ─────────────────────────────────────────────────────────
@@ -440,24 +510,67 @@ export class Studio {
     return id;
   }
 
-  /** Copy a block to right after itself (the "copy/repeat" move). Returns the new block's id. */
-  duplicateBlock(id: string): string | null {
-    const p = this.patterns.find((x) => x.id === id);
-    if (p) {
-      if (blockCount(this.docState) >= MAX_BLOCKS) return null;
-      const nid = this.mint("clip");
-      this.edit(putPatternBlock(nid, this.stamp(), { lane: p.lane, startTick: p.startTick + p.lengthTicks, lengthTicks: p.lengthTicks, loopTicks: p.loopTicks, kit: p.kit, notes: packNotes(p.notes), name: p.name }));
-      return nid;
-    }
-    const b = this.blocks.find((x) => x.id === id);
-    if (!b || blockCount(this.docState) >= MAX_BLOCKS) return null;
-    const nid = this.mint("blk");
-    this.edit(putRegionBlock(nid, this.stamp(), { lane: b.lane, startTick: b.startTick + b.lengthTicks, lengthTicks: b.lengthTicks, loopTicks: b.loopTicks, source: b.source, gain: b.gain, srcBpm: b.srcBpm }));
-    return nid;
+  /** Copy a block to right after itself (the "copy/repeat" move), or to `at`. Returns the new id. */
+  duplicateBlock(id: string, at?: ClipTarget): string | null {
+    const c = this.copyOf(id);
+    return c ? this.paste(c, at ?? { startTick: c.startTick + c.lengthTicks }) : null;
   }
 
   removeBlock(id: string): void {
     this.edit(remove("block", id, this.stamp()));
+  }
+
+  /** Run several edits as ONE undoable gesture (a multi-select move, a group duplicate). */
+  batch<T>(fn: () => T): T {
+    if (this.batching) return fn();
+    const entry: UndoEntry = { undo: [], redo: [] };
+    this.batching = entry;
+    try {
+      return fn();
+    } finally {
+      this.batching = null;
+      if (entry.undo.length) {
+        this.undoStack.push(entry);
+        if (this.undoStack.length > UNDO_DEPTH) this.undoStack.shift();
+        this.redoStack = [];
+      }
+    }
+  }
+
+  get canUndo(): boolean {
+    return this.undoStack.length > 0;
+  }
+  get canRedo(): boolean {
+    return this.redoStack.length > 0;
+  }
+
+  /**
+   * Undo this board's last gesture. LOCAL undo, multiplayer-safe: it writes the previous values back
+   * as NEW setpoints (fresh stamps), so it crosses the room like any edit and every board converges.
+   * It never reaches into another board's edits.
+   */
+  undo(): boolean {
+    const e = this.undoStack.pop();
+    if (!e) return false;
+    this.redoStack.push(e);
+    this.replay(e.undo);
+    return true;
+  }
+
+  redo(): boolean {
+    const e = this.redoStack.pop();
+    if (!e) return false;
+    this.undoStack.push(e);
+    this.replay(e.redo);
+    return true;
+  }
+
+  private replay(ops: readonly Omit<Op, "stamp">[]): void {
+    const stamp = this.stamp();
+    this.edit(
+      ops.map((o) => ({ ...o, stamp })),
+      false,
+    );
   }
 
   // ── the room ───────────────────────────────────────────────────────────────────────────────────
@@ -487,6 +600,11 @@ export class Studio {
 
   // ── internals ──────────────────────────────────────────────────────────────────────────────────
 
+  /** Any block (audio or pad clip) by id, as its placement fields. */
+  private blockView(id: string): Pick<Block, "startTick" | "lengthTicks" | "loopTicks" | "offsetTicks"> | null {
+    return this.blocks.find((x) => x.id === id) ?? this.patterns.find((x) => x.id === id) ?? null;
+  }
+
   /** The bar the playhead is in, as a tick. */
   private playheadBar(): number {
     const bar = ticksPerBar(this.clock.timeSig);
@@ -515,10 +633,49 @@ export class Studio {
     return `${this.d.author}:${kind}${this.seq++}`;
   }
 
-  private edit(ops: Op[]): void {
+  private edit(ops: Op[], record = true): void {
+    if (record) this.remember(ops);
     this.docState = applyAll(this.docState, ops);
     this.d.onOps?.(ops);
     this.changed();
+  }
+
+  /**
+   * Note how to put back what `ops` are about to change. The transport is not undoable (play/stop is
+   * not an edit to the song). An entity that did not exist comes back as deleted; a field that had no
+   * value comes back as null (every view ignores a null) — never as "missing", which LWW cannot express.
+   */
+  private remember(ops: readonly Op[]): void {
+    const undo: Omit<Op, "stamp">[] = [];
+    const seen = new Set<string>();
+    for (const o of ops) {
+      if (o.kind === "song") continue;
+      const ent = this.docState.entities[o.kind]?.[o.id];
+      if (!ent) {
+        const k = `${o.kind}/${o.id}/deleted`;
+        if (!seen.has(k)) (seen.add(k), undo.push({ kind: o.kind, id: o.id, field: "deleted", value: true }));
+        continue;
+      }
+      const k = `${o.kind}/${o.id}/${o.field}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const prev = ent[o.field]?.value;
+      undo.push({ kind: o.kind, id: o.id, field: o.field, value: prev === undefined ? (o.field === "deleted" ? false : null) : prev });
+    }
+    if (undo.length === 0) return;
+    // Redo writes the ops again — and lifts the tombstone undo put on anything they CREATED.
+    const created = undo.filter((u) => u.field === "deleted" && u.value === true && !ops.some((o) => o.kind === u.kind && o.id === u.id && o.field === "deleted"));
+    const redo = [...ops.filter((o) => o.kind !== "song").map(({ kind, id, field, value }) => ({ kind, id, field, value })), ...created.map((u) => ({ ...u, value: false }))];
+    if (this.batching) {
+      // Earlier ops in the batch already hold the ORIGINAL values: keep theirs.
+      const have = new Set(this.batching.undo.map((u) => `${u.kind}/${u.id}/${u.field}`));
+      this.batching.undo.push(...undo.filter((u) => !have.has(`${u.kind}/${u.id}/${u.field}`)));
+      this.batching.redo.push(...redo);
+      return;
+    }
+    this.undoStack.push({ undo, redo });
+    if (this.undoStack.length > UNDO_DEPTH) this.undoStack.shift();
+    this.redoStack = [];
   }
 
   /** Every block hit in the scheduler's window, with the block it belongs to. */
@@ -529,7 +686,7 @@ export class Studio {
     const from = tickAt(c, now);
     const to = tickAt(c, now + this.lookahead + (this.d.wakeMs ?? WAKE_MS) * 2);
     const blocks = new Map(this.blocks.map((b) => [b.id, b]));
-    const region = blockEvents([...blocks.values()], from, to).map((e) => ({ id: e.id, tick: e.tick, block: blocks.get(e.blockId)!, maxTicks: e.maxTicks }));
+    const region = blockEvents([...blocks.values()], from, to).map((e) => ({ id: e.id, tick: e.tick, block: blocks.get(e.blockId)!, maxTicks: e.maxTicks, into: e.into }));
     return [...region, ...padClipHits(this.patterns, from, to)];
   }
 
@@ -537,7 +694,8 @@ export class Studio {
   private voice(h: Hit, at: number, serverMs: number, intoTicks: number): (() => void) | void {
     const buf = this.d.voiceOf(h.block.source);
     if (!buf) return; // not baked here yet: silent this pass, never late (I4)
-    const plan = voicePlan(h.block, h.maxTicks, intoTicks, this.bpm, buf.duration);
+    const base = h.into ?? 0; // where in the content this hit begins
+    const plan = voicePlan(h.block, base + h.maxTicks, base + intoTicks, this.bpm, buf.duration);
     if (!plan) return;
     const { offsetSec, durSec, rate } = plan;
     const stop = this.d.playBuffer(buf, at, offsetSec, durSec, rate, h.block.gain ?? 1);
@@ -596,14 +754,11 @@ export class Studio {
     now = Math.max(now, this.earliest());
     const nowTick = tickAt(c, now);
     for (const b of this.blocks) {
-      if (nowTick < b.startTick || nowTick >= b.startTick + b.lengthTicks) continue;
-      const step = b.loopTicks && b.loopTicks > 0 ? b.loopTicks : b.lengthTicks;
-      const k = Math.floor((nowTick - b.startTick) / step);
-      const hitTick = b.startTick + k * step;
-      const id = `block:${b.id}@${hitTick}`;
+      const h = blockHitAt(b, nowTick);
+      if (!h) continue;
+      const id = `block:${b.id}@${h.tick}`;
       if (this.voices.has(id)) continue;
-      const maxTicks = Math.min(step, b.startTick + b.lengthTicks - hitTick);
-      this.voice({ id, tick: hitTick, block: b, maxTicks }, this.d.toCtxTime(now), now, nowTick - hitTick);
+      this.voice({ id, tick: h.tick, block: b, maxTicks: h.maxTicks, into: h.into }, this.d.toCtxTime(now), now, nowTick - h.tick);
     }
   }
 }
@@ -626,7 +781,7 @@ export function naturalTicks(source: SourceRef, srcBpm: number): number {
   return Math.round(((source.end - source.start) * srcBpm * PPQ) / 60);
 }
 
-const blockSig = (b: Block) => JSON.stringify([b.startTick, b.lengthTicks, b.loopTicks, b.source, b.gain, b.srcBpm]);
+const blockSig = (b: Block) => JSON.stringify([b.startTick, b.lengthTicks, b.loopTicks, b.offsetTicks, b.source, b.gain, b.srcBpm]);
 
 /**
  * Every note of every PAD CLIP sounding in [from, to), loops expanded — as hits the same voice path plays
@@ -638,11 +793,13 @@ export function padClipHits(pats: readonly PatternView[], from: number, to: numb
   for (const p of pats) {
     const end = p.startTick + p.lengthTicks;
     if (end <= from || p.startTick >= to || !(p.loopTicks > 0)) continue;
-    for (let base = p.startTick + Math.max(0, Math.floor((from - p.startTick) / p.loopTicks)) * p.loopTicks; base < Math.min(end, to); base += p.loopTicks) {
+    // Repeats run from where the content's tick 0 lands — before the clip start if it is left-trimmed.
+    const cs = p.startTick - blockPhase(p).offset;
+    for (let base = cs + Math.max(0, Math.floor((Math.max(from, p.startTick) - cs) / p.loopTicks)) * p.loopTicks; base < Math.min(end, to); base += p.loopTicks) {
       for (const n of p.notes) {
         if (n.tick >= p.loopTicks) continue;
         const t = base + n.tick;
-        if (t < from || t >= to || t >= end) continue;
+        if (t < p.startTick || t < from || t >= to || t >= end) continue;
         const kp = p.kit[n.pad];
         if (!kp) continue;
         const srcBpm = kp.srcBpm ? kp.srcBpm / 2 ** ((kp.pitch ?? 0) / 12) : undefined;
@@ -654,7 +811,7 @@ export function padClipHits(pats: readonly PatternView[], from: number, to: numb
   return out.sort((a, b) => a.tick - b.tick || (a.id < b.id ? -1 : 1));
 }
 
-const noteSig = (p: PatternView, n: { pad: number; tick: number; velocity: number }) => JSON.stringify([p.startTick, p.lengthTicks, p.loopTicks, p.kit[n.pad], n.tick, n.velocity]);
+const noteSig = (p: PatternView, n: { pad: number; tick: number; velocity: number }) => JSON.stringify([p.startTick, p.lengthTicks, p.loopTicks, p.offsetTicks, p.kit[n.pad], n.tick, n.velocity]);
 
 /**
  * A deck's take loop as a clip: its events (loop-relative ticks on the deck's grid, which shares the

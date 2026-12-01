@@ -13,6 +13,13 @@
   border-radius: 10px;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
   overflow: hidden;
+  --song-bar-line: color-mix(in srgb, var(--line) 75%, transparent);
+  --song-grid-line: color-mix(in srgb, var(--line) 30%, transparent);
+}
+/* The song has the keyboard (Space, ⌫, Ctrl+D…): its border says so. Click outside to give it back. */
+.song-panel.active {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55), 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
 }
 /* The resize handle: the sheet's top edge. */
 .song-grip {
@@ -299,4 +306,73 @@
 .song-addrow.drop,
 .song-empty.drop {
   box-shadow: 0 0 0 2px #b07cff inset;
+}
+
+/* EDITING: edges, moves, the drag box, the snap grid. */
+.song-edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: ew-resize;
+  z-index: 1;
+}
+.song-edge.l {
+  left: 0;
+}
+.song-edge.r {
+  right: 0;
+}
+.song-block.sel .song-edge {
+  background: color-mix(in srgb, #fff 18%, transparent);
+}
+.song-block.moving {
+  opacity: 0.35;
+}
+.song-block.ghost {
+  pointer-events: none;
+  opacity: 0.85;
+  border-style: dashed;
+  z-index: 2;
+}
+.song-box {
+  position: absolute;
+  z-index: 3;
+  pointer-events: none;
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.song-clip-name {
+  position: absolute;
+  left: 6px;
+  bottom: 2px;
+  font-size: 10px;
+  color: color-mix(in srgb, #fff 75%, transparent);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.song-count {
+  align-self: center;
+  font-size: 11px;
+  color: var(--muted);
+}
+.song-snap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  margin-right: 4px;
+}
+.song-snap select {
+  height: 28px;
+  border: 1px solid var(--btn-border, var(--line));
+  background: var(--panel-2);
+  color: var(--text);
+  border-radius: 5px;
+  font-size: 11px;
+  padding: 0 4px;
+}
+.song-scroll {
+  user-select: none;
 }

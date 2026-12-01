@@ -690,6 +690,49 @@ pitch and gain). Clips move, copy, repeat and export like audio blocks.
   captured as [960, 3360], and both boards then play the clip within 4.5 ms of the song grid.
   With the deck grid removed, the harness fails by 250–500 ms.
 
+**Built (2026-12-01): clip editing like Ableton's arrangement** (step 3 of the agreed order).
+
+*Edges.*
+- The right edge sets a clip's length; a loop repeats to fill it.
+- The left edge trims in, or (for a loop) extends out, and the content stays where it was on the
+  grid. This needs a content offset, `Block.offsetTicks`: the first hit starts `into` its content.
+  The scheduler (`blockEvents`), the chase (`blockHitAt`), pad clips (`padClipHits`) and the export
+  all honor it.
+- A one-shot can't extend before the start of its content.
+
+*Snap.* The grid follows the zoom (AUTO: bar → beat → 1/8 → 1/16), or is fixed. Shift while
+dragging places freely. The snap step is drawn faintly under the bar lines.
+
+*Selection.*
+- Click selects; Shift or Ctrl/⌘-click adds or toggles; dragging on empty timeline draws a box.
+- Dragging a selection moves it, across tracks too; Ctrl/⌘-drag copies it. Not Alt: a bare Alt
+  toggles the Library dock in this app.
+- A click on empty timeline puts the playhead there while the song is stopped.
+
+*Keys.* They belong to the song only while it has focus. Click in the panel (its border lights) to
+take them; click outside to give them back, because Space is the deck's play key everywhere else.
+- Space: play/stop
+- ⌫: delete
+- Ctrl/⌘ D: duplicate by the selection's span
+- Ctrl/⌘ C / X / V: copy, cut, paste at the playhead
+- Ctrl/⌘ A: select all
+- Ctrl/⌘ Z: undo; Shift+Z or Y: redo
+- ← / →: nudge (Shift: by a bar)
+- Esc: deselect
+
+*Undo/redo* (`Studio.undo/redo/batch`). This board's own gestures only. An undo writes the previous
+values back as new setpoints, so it crosses the room like any edit and never reaches into another
+board's work. A multi-select gesture is one undo, and the transport isn't undoable.
+
+*Verified.*
+- `edit.test.ts`: 16 tests, covering offset playback live, by chase and by export; trims; copy/paste;
+  undo; two boards. Mutation-checked on all four offset paths.
+- `songEdit.test.ts`: 10 tests for snap, drag math, the box and the key map.
+- `scripts/clocklab/songeditaccept.mjs`: 9 real pointer and keyboard gestures on the running app,
+  with the song document checked after each, all PASS.
+
+Known gap: clips may overlap on a track and both sound. Ableton replaces the clip underneath.
+
 ### Then, and only then
 Stage 2 of §7 — blocks own their source, plus materialization. That is the next
 structural piece, and it is where the phone becomes real.

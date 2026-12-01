@@ -1,6 +1,9 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 import type { AudioEngine } from "@htl";
 import { ticksPerBar } from "@htl/clock/songClock";
+import { blockPhase } from "@htl/studio/block";
+import type { BlockCopy } from "@htl/studio/studio";
+import { boxSelect, groupSpan, laneDelta, minLength, moveDelta, snap, SNAP_MODES, type SnapMode, snapTicks, songKey, trimLeft, trimRight } from "./songEdit";
 
 // THE SONG PANEL — studio mode's timeline (docs/daw-layer.md §3.2). Lanes of blocks on a bar grid, a
 // transport, a playhead. Everything it changes goes through engine.studio's edit methods, which are
@@ -11,8 +14,20 @@ import { ticksPerBar } from "@htl/clock/songClock";
 // ★ ROOM TO WORK (operator, 2026-12-01: "there is not enough space to work a song inside the little
 // pop up"). The sheet RESIZES from its top edge (a thin strip up to nearly the whole screen, the decks
 // still reachable above it, since their pads are what you slice and send), MAXIMIZES with one press, and
-// ZOOMS horizontally (whole-song overview ↔ a few bars in detail; also Ctrl/⌘ + wheel). Size and zoom
-// are this device's view, not the song, so they live in localStorage and never cross the room.
+// ZOOMS horizontally (whole-song overview ↔ a few bars in detail; also Ctrl/⌘ + wheel). Size, zoom and
+// snap are this device's view, not the song, so they live in localStorage and never cross the room.
+//
+// ★ EDITING LIKE ABLETON'S ARRANGEMENT (operator, 2026-12-01: "more like an ableton timeline than a
+// haphazard pad arranger"). Clips have EDGES: the right edge sets the length (a loop repeats to fill
+// it), the left edge trims or extends while the content stays put on the grid. Everything SNAPS to a
+// grid that follows the zoom (or a fixed one). Click selects, Shift/Ctrl-click adds, dragging on empty
+// timeline draws a selection box; dragging a selection moves it — across tracks too — and Ctrl/⌘-drag
+// COPIES it. Keys: Space play/stop · ⌫ delete · Ctrl/⌘ D duplicate · C/X/V copy/cut/paste · A all ·
+// Z undo · Shift+Z/Y redo · ←/→ nudge (Shift: a bar) · Esc deselect.
+//
+// ★ THE KEYS ARE THE SONG'S ONLY WHILE IT HAS FOCUS. Space is the deck's play key everywhere else. The
+// panel takes the keyboard when you click in it (its border lights) and gives it back when you click
+// anywhere outside — so the decks never lose a key to a sheet you are not using.
 
 const NAME_W = 150; // the track-header column (name + arm), pinned while the timeline scrolls under it
 const LANE_H = 56;
@@ -20,6 +35,7 @@ const ZOOM_MIN = 12; // px per bar: a long song at a glance
 const ZOOM_MAX = 320; // a few bars, beat-level detail
 const H_MIN = 140;
 const GAP = 8;
+const EDGE_PX = 7; // how close to a clip's edge a press grabs the edge instead of the clip
 /** Drag payload: what is being dropped onto the timeline ("capture" | "A" | "B" = that deck's loop). */
 const DND = "application/x-htl-clip";
 
@@ -45,9 +61,17 @@ const load = (k: string, d: number) => {
     return d;
   }
 };
-const save = (k: string, v: number) => {
+const loadSnap = (): SnapMode => {
   try {
-    localStorage.setItem(k, String(Math.round(v)));
+    const v = localStorage.getItem("htl:songSnap") as SnapMode | null;
+    return v && SNAP_MODES.includes(v) ? v : "auto";
+  } catch {
+    return "auto";
+  }
+};
+const save = (k: string, v: number | string) => {
+  try {
+    localStorage.setItem(k, typeof v === "number" ? String(Math.round(v)) : v);
   } catch {
     /* private mode: the view just isn't remembered */
   }
@@ -58,6 +82,21 @@ const maxH = () => {
   return window.innerHeight - d.top - d.bottom;
 };
 
+/** A gesture in progress on the timeline. */
+type Drag =
+  | { mode: "move" | "trimL" | "trimR"; id: string; x0: number; y0: number; moved: boolean; copy: boolean; toggle: boolean; rows: DOMRect[]; laneIdx0: number }
+  | { mode: "box"; x0: number; y0: number; moved: boolean; add: boolean; rows: DOMRect[] };
+
+/** What the gesture would do if released now — drawn, not yet written. */
+interface Preview {
+  dTicks: number;
+  dLane: number;
+  /** Per-block edge results for a trim: id → [start, length]. */
+  trims?: Record<string, [number, number]>;
+  copy?: boolean;
+  box?: { x0: number; y0: number; x1: number; y1: number };
+}
+
 // ★ WATCH-ONLY BOARDS CANNOT EDIT. Song edits cross as deck-A gestures (songWire.ts), which the room
 // drops from a board without control — but a dropped edit would still have applied HERE, and its newer
 // stamp would then outrank every snapshot: that listener's song would stay diverged for good. So every
@@ -65,23 +104,29 @@ const maxH = () => {
 export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; locked: boolean; onClose: () => void }) {
   const studio = engine.studio;
   const [, bump] = useReducer((n: number) => n + 1, 0);
-  const [sel, setSel] = useState<string | null>(null);
+  const [sel, setSel] = useState<string[]>([]);
   const [exporting, setExporting] = useState<string | null>(null); // null = idle; else a short status
   const [ppb, setPpb] = useState(() => load("htl:songZoom", 72)); // px per bar
+  const [snapMode, setSnapMode] = useState<SnapMode>(loadSnap);
   const [height, setHeight] = useState(() => Math.min(maxH(), load("htl:songH", Math.round((typeof window === "undefined" ? 800 : window.innerHeight) * 0.6))));
   const [full, setFull] = useState(false);
   const [dock, setDock] = useState(dockArea);
+  const [active, setActive] = useState(false); // the song has the keyboard
   useEffect(() => {
     const on = () => setDock(dockArea());
     window.addEventListener("resize", on);
     on();
     return () => window.removeEventListener("resize", on);
   }, []);
+  const panel = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLDivElement>(null);
   const head = useRef<HTMLDivElement>(null);
   const recClip = useRef<HTMLDivElement>(null); // the clip growing while a take records
   const ppbRef = useRef(ppb);
   ppbRef.current = ppb;
-  const drag = useRef<{ id: string; x0: number; tick0: number; moved: boolean } | null>(null);
+  const drag = useRef<Drag | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const clipboard = useRef<BlockCopy[] | null>(null);
   const grip = useRef<{ y0: number; h0: number } | null>(null);
   // What can be dropped in: CAPTURE (the phrase just played) and each deck's take loop. Polled in the
   // frame loop (they change on every pad hit — no push needed, and none re-renders the app).
@@ -125,6 +170,13 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     return () => cancelAnimationFrame(raf);
   }, [studio, engine]);
 
+  // The song takes the keyboard when you press inside it, and gives it back when you press outside.
+  useEffect(() => {
+    const on = (e: PointerEvent) => setActive(!!panel.current?.contains(e.target as Node));
+    window.addEventListener("pointerdown", on, true);
+    return () => window.removeEventListener("pointerdown", on, true);
+  }, []);
+
   const zoom = (f: number) =>
     setPpb((p) => {
       const n = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, p * f));
@@ -134,11 +186,14 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
 
   const clock = studio.clock;
   const bar = ticksPerBar(clock.timeSig);
+  const unit = snapTicks(snapMode, ppb, bar);
   const lanes = studio.lanes;
-  const regionBlocks = studio.blocks;
-  const clips = studio.patterns;
-  // Audio blocks and pad clips share the timeline's moves (select, drag, copy, repeat, delete).
-  const blocks = [...regionBlocks.map((b) => ({ ...b, kind: "audio" as const })), ...clips.map((c) => ({ ...c, kind: "pads" as const }))];
+  const laneIdx = new Map(lanes.map((l, i) => [l.id, i]));
+  // Audio blocks and pad clips share every timeline gesture.
+  const blocks = [...studio.blocks.map((b) => ({ ...b, kind: "audio" as const })), ...studio.patterns.map((c) => ({ ...c, kind: "pads" as const }))];
+  const byId = new Map(blocks.map((b) => [b.id, b]));
+  const selSet = new Set(sel.filter((id) => byId.has(id)));
+  const selBlocks = blocks.filter((b) => selSet.has(b.id));
   const armed = studio.armed;
   const recording = studio.recording;
   const songBars = Math.max(32, Math.ceil(blocks.reduce((m, b) => Math.max(m, b.startTick + b.lengthTicks), 0) / bar) + 8);
@@ -147,41 +202,216 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     const id = studio.addLane(`Track ${lanes.length + 1}`);
     if (!armed) studio.arm(id); // a new track is ready to record into
   };
-  const selected = blocks.find((b) => b.id === sel) ?? null;
+  const single = selBlocks.length === 1 ? selBlocks[0] : null;
   const x = (ticks: number) => NAME_W + (ticks / bar) * ppb;
+  const tickAtX = (clientX: number) => ((clientX - (canvas.current?.getBoundingClientRect().left ?? 0) - NAME_W) / ppb) * bar;
   // Ruler labels thin out when zoomed far out, so numbers never collide.
   const labelEvery = ppb >= 40 ? 1 : ppb >= 20 ? 2 : 4;
+  const laneRows = () => Array.from(canvas.current?.querySelectorAll<HTMLElement>("[data-lane]") ?? []).map((el) => el.getBoundingClientRect());
+  const rowAt = (rows: DOMRect[], y: number) => {
+    if (rows.length === 0) return 0;
+    for (let i = 0; i < rows.length; i++) if (y < rows[i].bottom) return i;
+    return rows.length - 1;
+  };
 
-  const onBlockDown = (e: React.PointerEvent, id: string, startTick: number) => {
+  // ── edits on the selection ──
+  const duplicateSel = () => {
+    if (locked || selBlocks.length === 0) return;
+    const span = groupSpan(selBlocks);
+    const made = studio.batch(() => selBlocks.map((b) => studio.duplicateBlock(b.id, { startTick: b.startTick + span })).filter((id): id is string => !!id));
+    setSel(made);
+  };
+  const deleteSel = () => {
+    if (locked || selBlocks.length === 0) return;
+    studio.batch(() => selBlocks.forEach((b) => studio.removeBlock(b.id)));
+    setSel([]);
+  };
+  const copySel = () => {
+    const c = selBlocks.map((b) => studio.copyOf(b.id)).filter((x): x is BlockCopy => !!x);
+    if (c.length) clipboard.current = c;
+  };
+  /** Paste at the playhead (on the grid), each block on the track it was copied from. */
+  const paste = () => {
+    const c = clipboard.current;
+    if (locked || !c?.length) return;
+    const at = Math.max(0, Math.floor(Math.max(0, studio.positionTick) / unit) * unit);
+    const t0 = Math.min(...c.map((b) => b.startTick));
+    const made = studio.batch(() => c.map((b) => studio.paste(b, { startTick: at + (b.startTick - t0) })).filter((id): id is string => !!id));
+    setSel(made);
+  };
+  const nudge = (d: number) => {
+    if (locked || selBlocks.length === 0) return;
+    const dt = Math.max(d, -Math.min(...selBlocks.map((b) => b.startTick)));
+    if (dt) studio.batch(() => selBlocks.forEach((b) => studio.moveBlock(b.id, b.startTick + dt)));
+  };
+
+  // The keyboard, while the song has it (capture phase: ahead of the board's own keys, which it then
+  // never sees — Space here is the SONG's play, not the deck's).
+  const onKey = useRef<(e: KeyboardEvent) => void>(() => {});
+  onKey.current = (e) => {
+    if (!active) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable || (t.tagName === "INPUT" && !["range", "checkbox", "button"].includes((t as HTMLInputElement).type)))) return;
+    const k = songKey(e);
+    if (!k) return;
+    e.preventDefault();
     e.stopPropagation();
+    if (k === "deselect") return setSel([]);
+    if (k === "selectAll") return setSel(blocks.map((b) => b.id));
+    if (k === "copy") return copySel();
     if (locked) return;
+    switch (k) {
+      case "play":
+        return clock.playing ? studio.stop() : studio.play();
+      case "delete":
+        return deleteSel();
+      case "duplicate":
+        return duplicateSel();
+      case "cut":
+        copySel();
+        return deleteSel();
+      case "paste":
+        return paste();
+      case "undo":
+        return void studio.undo();
+      case "redo":
+        return void studio.redo();
+      case "nudgeLeft":
+        return nudge(-unit);
+      case "nudgeRight":
+        return nudge(unit);
+      case "nudgeLeftBar":
+        return nudge(-bar);
+      case "nudgeRightBar":
+        return nudge(bar);
+    }
+  };
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => onKey.current(e);
+    window.addEventListener("keydown", h, true);
+    return () => window.removeEventListener("keydown", h, true);
+  }, []);
+
+  // ── pointer gestures ──
+  const capture = (e: React.PointerEvent) => {
     try {
       (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
     } catch {
-      /* no live pointer (a synthetic event): dragging still works through the lane handlers */
+      /* no live pointer (a synthetic event): the scroll area's handlers still see the moves */
     }
-    drag.current = { id, x0: e.clientX, tick0: startTick, moved: false };
-    setSel(id);
+  };
+  const onBlockDown = (e: React.PointerEvent, id: string) => {
+    e.stopPropagation();
+    if (locked || e.button !== 0) return;
+    capture(e);
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const mode = e.clientX - r.left < EDGE_PX ? "trimL" : r.right - e.clientX < EDGE_PX ? "trimR" : "move";
+    const toggle = e.shiftKey || e.ctrlKey || e.metaKey;
+    // Pressing an unselected clip selects it (alone, or added with a modifier) — so it is what drags.
+    if (!selSet.has(id)) setSel(toggle ? [...selSet, id] : [id]);
+    const rows = laneRows();
+    drag.current = { mode, id, x0: e.clientX, y0: e.clientY, moved: false, copy: e.altKey || e.ctrlKey || e.metaKey, toggle: toggle && selSet.has(id), rows, laneIdx0: laneIdx.get(byId.get(id)!.lane) ?? 0 };
+  };
+  const onBackDown = (e: React.PointerEvent) => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest(".song-lane-head, .song-addrow")) return;
+    capture(e);
+    drag.current = { mode: "box", x0: e.clientX, y0: e.clientY, moved: false, add: e.shiftKey || e.ctrlKey || e.metaKey, rows: laneRows() };
   };
   const onMove = (e: React.PointerEvent) => {
     const d = drag.current;
     if (!d) return;
-    if (Math.abs(e.clientX - d.x0) > 3) d.moved = true;
+    if (!d.moved && Math.abs(e.clientX - d.x0) + Math.abs(e.clientY - d.y0) < 4) return;
+    d.moved = true;
+    if (d.mode === "box") {
+      const c = canvas.current!.getBoundingClientRect();
+      setPreview({ dTicks: 0, dLane: 0, box: { x0: d.x0 - c.left, y0: d.y0 - c.top, x1: e.clientX - c.left, y1: e.clientY - c.top } });
+      return;
+    }
+    const raw = ((e.clientX - d.x0) / ppb) * bar;
+    const u = e.shiftKey ? 1 : unit; // Shift while dragging = no snap
+    const group = selSet.has(d.id) ? selBlocks : [byId.get(d.id)!];
+    const primary = byId.get(d.id)!;
+    if (d.mode === "move") {
+      const dTicks = moveDelta(primary.startTick, raw, u, Math.min(...group.map((b) => b.startTick)));
+      const dLane = laneDelta(rowAt(d.rows, e.clientY) - d.laneIdx0, group.map((b) => laneIdx.get(b.lane) ?? 0), lanes.length);
+      setPreview({ dTicks, dLane, copy: d.copy });
+      return;
+    }
+    // An edge: the dragged clip's edge snaps; the rest of the selection follows by the same amount.
+    const trims: Record<string, [number, number]> = {};
+    if (d.mode === "trimR") {
+      const dEnd = trimRight(primary.startTick, primary.lengthTicks, raw, u) - primary.lengthTicks;
+      for (const b of group) trims[b.id] = [b.startTick, Math.max(minLength(u), b.lengthTicks + dEnd)];
+    } else {
+      const dStart = trimLeft(primary.startTick, primary.lengthTicks, raw, u) - primary.startTick;
+      for (const b of group) {
+        let s = Math.max(0, Math.min(b.startTick + b.lengthTicks - minLength(u), b.startTick + dStart));
+        // A one-shot (non-looping) clip cannot reach before the start of its content.
+        if (!Number.isFinite(blockPhase(b).step)) s = Math.max(s, b.startTick - (b.offsetTicks ?? 0));
+        trims[b.id] = [s, b.startTick + b.lengthTicks - s];
+      }
+    }
+    setPreview({ dTicks: 0, dLane: 0, trims });
   };
   const onUp = (e: React.PointerEvent) => {
     const d = drag.current;
+    const p = preview;
     drag.current = null;
-    if (locked || !d?.moved) return;
-    // Snap to the bar: a block lands where the music's "1" is.
-    const bars = Math.round((d.tick0 + ((e.clientX - d.x0) / ppb) * bar) / bar);
-    studio.moveBlock(d.id, Math.max(0, bars) * bar);
+    setPreview(null);
+    if (!d) return;
+    if (d.mode === "box") {
+      if (!d.moved) {
+        if (!d.add) setSel([]);
+        // A click on the empty timeline puts the playhead there (on the grid) while the song is stopped.
+        if (!locked && !clock.playing && canvas.current) studio.seek(Math.max(0, snap(tickAtX(e.clientX), unit)));
+        return;
+      }
+      const t0 = tickAtX(d.x0);
+      const t1 = tickAtX(e.clientX);
+      const hit = boxSelect(
+        blocks.map((b) => ({ id: b.id, laneIdx: laneIdx.get(b.lane) ?? 0, startTick: b.startTick, lengthTicks: b.lengthTicks })),
+        t0,
+        t1,
+        rowAt(d.rows, d.y0),
+        rowAt(d.rows, e.clientY),
+      );
+      setSel(d.add ? [...new Set([...selSet, ...hit])] : hit);
+      return;
+    }
+    if (!d.moved) {
+      // A click: with a modifier it toggled membership; plain, it selects just this clip.
+      if (d.toggle) setSel([...selSet].filter((id) => id !== d.id));
+      else if (!(e.shiftKey || e.ctrlKey || e.metaKey)) setSel([d.id]);
+      return;
+    }
+    if (locked || !p) return;
+    const group = selSet.has(d.id) ? selBlocks : [byId.get(d.id)!];
+    if (d.mode === "move") {
+      if (!p.dTicks && !p.dLane) return;
+      const laneOf = (b: { lane: string }) => lanes[(laneIdx.get(b.lane) ?? 0) + p.dLane]?.id ?? b.lane;
+      if (p.copy) {
+        const made = studio.batch(() => group.map((b) => studio.duplicateBlock(b.id, { startTick: b.startTick + p.dTicks, lane: laneOf(b) })).filter((id): id is string => !!id));
+        setSel(made);
+      } else studio.batch(() => group.forEach((b) => studio.moveBlock(b.id, b.startTick + p.dTicks, p.dLane ? laneOf(b) : undefined)));
+      return;
+    }
+    const trims = p.trims ?? {};
+    studio.batch(() => {
+      for (const b of group) {
+        const t = trims[b.id];
+        if (!t) continue;
+        if (d.mode === "trimR") studio.resizeBlock(b.id, t[1]);
+        else studio.trimStart(b.id, t[0], minLength(1));
+      }
+    });
   };
+
   // ── dropping clips in: CAPTURE and deck loops ──
   /** Lay `src` down: on `at.lane`/`at.startTick`, else the armed track (or a new one) at the playhead. */
   const drop = (src: string, at: { lane?: string; startTick?: number } = {}) => {
     if (locked) return;
     const id = src === "capture" ? studio.capture(at) : src === "A" || src === "B" ? engine.takeToSong(src, at) : null;
-    if (id) setSel(id);
+    if (id) setSel([id]);
   };
   const dragSrc = (src: string) => (e: React.DragEvent) => {
     e.dataTransfer.setData(DND, src);
@@ -201,24 +431,18 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
       const src = e.dataTransfer.getData(DND);
       if (!src || locked) return;
       if (lane === null) return drop(src, { lane: studio.addLane(`Track ${lanes.length + 1}`) }); // onto "+ Track": a new one
-      const r = e.currentTarget.getBoundingClientRect();
-      drop(src, { lane, startTick: Math.max(0, Math.floor((e.clientX - r.left - NAME_W) / ppb)) * bar });
+      drop(src, { lane, startTick: Math.max(0, Math.floor(tickAtX(e.clientX) / bar)) * bar });
     },
   });
 
   const seekTo = (e: React.MouseEvent<HTMLDivElement>) => {
     if (locked) return;
-    const r = e.currentTarget.getBoundingClientRect();
-    studio.seek(Math.max(0, Math.floor((e.clientX - r.left - NAME_W) / ppb)) * bar);
+    studio.seek(Math.max(0, snap(tickAtX(e.clientX), unit)));
   };
 
   // Resize from the top edge.
   const onGripDown = (e: React.PointerEvent) => {
-    try {
-      (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
-    } catch {
-      /* synthetic */
-    }
+    capture(e);
     grip.current = { y0: e.clientY, h0: full ? maxH() : height };
     setFull(false);
   };
@@ -233,11 +457,42 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     save("htl:songH", height);
   };
 
+  /** A clip's inside: repeat lines and (for pad clips) its notes, from where its CONTENT sits on the grid. */
+  const contents = (b: (typeof blocks)[number], start: number, len: number, shift: number) => {
+    const { step, offset } = blockPhase(b);
+    const cs = b.startTick - offset + shift; // where the content's tick 0 lands
+    const end = start + len;
+    const out: React.ReactNode[] = [];
+    if (!Number.isFinite(step)) return out;
+    const k0 = Math.floor((start - cs) / step);
+    for (let k = k0; cs + k * step < end; k++) {
+      const base = cs + k * step;
+      if (base > start) out.push(<i key={`r${k}`} className="song-rep" style={{ left: x(base) - x(start) }} />);
+      if (b.kind === "pads")
+        for (const n of b.notes) {
+          const t = base + n.tick;
+          if (n.tick < step && t >= start && t < end) out.push(<i key={`${k}:${n.id}`} className="song-note" style={{ left: x(t) - x(start), top: `${8 + ((n.pad * 7) % 70)}%` }} />);
+        }
+    }
+    return out;
+  };
+
+  const rowPitch = (() => {
+    const r = drag.current?.rows;
+    return r && r.length > 1 ? r[1].top - r[0].top : LANE_H + 1;
+  })();
+
   return (
-    <div className="song-panel" role="dialog" aria-label="Song" style={{ bottom: dock.bottom, height: Math.min(full ? maxH() : height, maxH()) }}>
+    <div
+      ref={panel}
+      className={`song-panel ${active ? "active" : ""}`}
+      role="dialog"
+      aria-label="Song"
+      style={{ bottom: dock.bottom, height: Math.min(full ? maxH() : height, maxH()) }}
+    >
       <div className="song-grip" onPointerDown={onGripDown} onPointerMove={onGripMove} onPointerUp={onGripUp} title="Drag to resize" />
       <div className="song-bar">
-        <button className={`song-play ${clock.playing ? "on" : ""}`} onClick={() => (locked ? undefined : clock.playing ? studio.stop() : studio.play())} aria-label={clock.playing ? "Stop" : "Play"}>
+        <button className={`song-play ${clock.playing ? "on" : ""}`} onClick={() => (locked ? undefined : clock.playing ? studio.stop() : studio.play())} aria-label={clock.playing ? "Stop" : "Play"} title="Play / stop (Space, while the song has the keys)">
           {clock.playing ? "■" : "▶"}
         </button>
         <button onClick={() => (locked ? undefined : studio.seek(0))} aria-label="Back to the start">
@@ -283,35 +538,56 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
             +
           </button>
         </div>
-        {selected && (
+        <button title="Undo (Ctrl/⌘ Z)" disabled={!studio.canUndo} onClick={() => (locked ? undefined : studio.undo())}>
+          ↶
+        </button>
+        <button title="Redo (Ctrl/⌘ Shift Z)" disabled={!studio.canRedo} onClick={() => (locked ? undefined : studio.redo())}>
+          ↷
+        </button>
+        {selBlocks.length > 0 && (
           <div className="song-sel">
-            <button title="Copy it to right after itself" onClick={() => (locked ? undefined : setSel(studio.duplicateBlock(selected.id)))}>
+            <button title="Duplicate after itself (Ctrl/⌘ D)" onClick={duplicateSel}>
               ⧉
             </button>
-            <button title="One more repeat" onClick={() => (locked ? undefined : studio.resizeBlock(selected.id, selected.lengthTicks + (selected.loopTicks ?? selected.lengthTicks)))}>
-              +
-            </button>
-            <button
-              title="One repeat fewer"
-              disabled={selected.lengthTicks <= (selected.loopTicks ?? selected.lengthTicks)}
-              onClick={() => (locked ? undefined : studio.resizeBlock(selected.id, selected.lengthTicks - (selected.loopTicks ?? selected.lengthTicks)))}
-            >
-              −
-            </button>
-            <button
-              className="danger"
-              title="Remove it"
-              onClick={() => {
-                if (locked) return;
-                studio.removeBlock(selected.id);
-                setSel(null);
-              }}
-            >
+            {single && (
+              <>
+                <button title="One more repeat" onClick={() => (locked ? undefined : studio.resizeBlock(single.id, single.lengthTicks + (single.loopTicks ?? single.lengthTicks)))}>
+                  +
+                </button>
+                <button
+                  title="One repeat fewer"
+                  disabled={single.lengthTicks <= (single.loopTicks ?? single.lengthTicks)}
+                  onClick={() => (locked ? undefined : studio.resizeBlock(single.id, single.lengthTicks - (single.loopTicks ?? single.lengthTicks)))}
+                >
+                  −
+                </button>
+              </>
+            )}
+            <button className="danger" title="Delete (⌫)" onClick={deleteSel}>
               ✕
             </button>
+            {selBlocks.length > 1 && <span className="song-count">{selBlocks.length}</span>}
           </div>
         )}
         <div className="song-zoom">
+          <label className="song-snap" title="Snap grid — AUTO follows the zoom. Hold Shift while dragging to place freely.">
+            ⊞
+            <select
+              value={snapMode}
+              onChange={(e) => {
+                const m = e.target.value as SnapMode;
+                setSnapMode(m);
+                save("htl:songSnap", m);
+                e.target.blur(); // hand the keys back to the song
+              }}
+            >
+              {SNAP_MODES.map((m) => (
+                <option key={m} value={m}>
+                  {m === "auto" ? `auto (${unit >= bar ? "bar" : unit === 960 ? "beat" : unit === 480 ? "1/8" : "1/16"})` : m}
+                </option>
+              ))}
+            </select>
+          </label>
           <button title="Zoom out (Ctrl/⌘ + wheel)" onClick={() => zoom(1 / 1.5)} disabled={ppb <= ZOOM_MIN}>
             ⊖
           </button>
@@ -359,17 +635,18 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
       ) : (
         <div
           className="song-scroll"
+          onPointerDown={onBackDown}
           onPointerMove={onMove}
           onPointerUp={onUp}
-          onClick={() => setSel(null)}
+          onPointerCancel={() => ((drag.current = null), setPreview(null))}
           onWheel={(e) => {
             if (!(e.ctrlKey || e.metaKey)) return;
             e.preventDefault();
             zoom(e.deltaY < 0 ? 1.15 : 1 / 1.15);
           }}
         >
-          <div className="song-canvas" style={{ width: NAME_W + songBars * ppb }}>
-            <div className="song-ruler" onClick={(e) => (e.stopPropagation(), seekTo(e))}>
+          <div className="song-canvas" ref={canvas} style={{ width: NAME_W + songBars * ppb }}>
+            <div className="song-ruler" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => (e.stopPropagation(), seekTo(e))}>
               <span className="song-ruler-pad" style={{ width: NAME_W }} />
               {Array.from({ length: songBars }, (_, i) =>
                 i % labelEvery === 0 ? (
@@ -382,14 +659,22 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
             {lanes.map((l) => (
               <div
                 key={l.id}
+                data-lane={l.id}
                 className={`song-lane ${dropLane === l.id ? "drop" : ""}`}
-                style={{ height: LANE_H, backgroundSize: `${ppb}px 100%`, backgroundPosition: `${NAME_W}px 0` }}
+                style={{
+                  height: LANE_H,
+                  // Grid lines: bars strong, the snap step faint (only when it is wide enough to see).
+                  backgroundImage: `linear-gradient(to right, var(--song-bar-line) 1px, transparent 1px)${(unit / bar) * ppb >= 10 && unit < bar ? ", linear-gradient(to right, var(--song-grid-line) 1px, transparent 1px)" : ""}`,
+                  backgroundSize: `${ppb}px 100%${(unit / bar) * ppb >= 10 && unit < bar ? `, ${(unit / bar) * ppb}px 100%` : ""}`,
+                  backgroundPosition: `${NAME_W}px 0${(unit / bar) * ppb >= 10 && unit < bar ? `, ${NAME_W}px 0` : ""}`,
+                }}
                 {...laneDrop(l.id)}
               >
                 <div className="song-lane-head" style={{ width: NAME_W }}>
                   <button
                     className={`song-arm ${armed === l.id ? "on" : ""}`}
                     title={armed === l.id ? "Armed — record goes here (click to disarm)" : "Arm this track for recording"}
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
                       if (locked) return;
@@ -405,37 +690,55 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
                 {recording && armed === l.id && <div className="song-block song-recclip" ref={recClip} />}
                 {blocks
                   .filter((b) => b.lane === l.id)
-                  .map((b) => (
-                    <div
-                      key={b.id}
-                      className={`song-block ${b.kind === "pads" ? "pads" : ""} ${b.id === sel ? "sel" : ""}`}
-                      style={{ left: x(b.startTick), width: Math.max(6, x(b.lengthTicks) - NAME_W - 2) }}
-                      onPointerDown={(e) => onBlockDown(e, b.id, b.startTick)}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      {b.loopTicks && b.loopTicks < b.lengthTicks
-                        ? Array.from({ length: Math.floor(b.lengthTicks / b.loopTicks) - 1 }, (_, k) => (
-                            <i key={k} className="song-rep" style={{ left: x(b.loopTicks! * (k + 1)) - NAME_W }} />
-                          ))
-                        : null}
-                      {b.kind === "pads"
-                        ? Array.from({ length: Math.max(1, Math.ceil(b.lengthTicks / b.loopTicks)) }, (_, k) =>
-                            b.notes
-                              .filter((n) => k * b.loopTicks + n.tick < b.lengthTicks)
-                              .map((n) => (
-                                <i key={`${k}:${n.id}`} className="song-note" style={{ left: x(k * b.loopTicks + n.tick) - NAME_W, top: `${8 + ((n.pad * 7) % 70)}%` }} />
-                              )),
-                          )
-                        : null}
-                    </div>
-                  ))}
+                  .map((b) => {
+                    const isSel = selSet.has(b.id);
+                    const trim = isSel ? preview?.trims?.[b.id] : undefined;
+                    const [start, len] = trim ?? [b.startTick, b.lengthTicks];
+                    const moving = isSel && preview && (preview.dTicks || preview.dLane) && !preview.trims;
+                    const cls = `song-block ${b.kind === "pads" ? "pads" : ""} ${isSel ? "sel" : ""}`;
+                    return (
+                      <div key={b.id} style={{ display: "contents" }}>
+                        <div
+                          data-id={b.id}
+                          className={`${cls} ${moving && !preview!.copy ? "moving" : ""}`}
+                          style={{ left: x(start), width: Math.max(6, x(len) - NAME_W - 2) }}
+                          onPointerDown={(e) => onBlockDown(e, b.id)}
+                          title={b.kind === "pads" ? `${b.name ?? "Pad clip"} — drag to move (Ctrl/⌘-drag: copy) · edges trim` : "Drag to move (Ctrl/⌘-drag: copy) · edges trim"}
+                        >
+                          <span className="song-edge l" />
+                          {contents(b, start, len, 0)}
+                          {b.kind === "pads" && b.name && ppb >= 40 && <span className="song-clip-name">{b.name}</span>}
+                          <span className="song-edge r" />
+                        </div>
+                        {moving ? (
+                          <div
+                            className={`${cls} ghost`}
+                            style={{ left: x(b.startTick + preview!.dTicks), width: Math.max(6, x(b.lengthTicks) - NAME_W - 2), transform: `translateY(${preview!.dLane * rowPitch}px)` }}
+                          >
+                            {contents(b, b.startTick + preview!.dTicks, b.lengthTicks, preview!.dTicks)}
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
               </div>
             ))}
             <div className={`song-addrow ${dropLane === "+" ? "drop" : ""}`} style={{ width: NAME_W }} {...laneDrop(null)}>
-              <button className="song-add" onClick={addTrack} disabled={locked}>
+              <button className="song-add" onClick={addTrack} onPointerDown={(e) => e.stopPropagation()} disabled={locked}>
                 + Track
               </button>
             </div>
+            {preview?.box && (
+              <div
+                className="song-box"
+                style={{
+                  left: Math.min(preview.box.x0, preview.box.x1),
+                  top: Math.min(preview.box.y0, preview.box.y1),
+                  width: Math.abs(preview.box.x1 - preview.box.x0),
+                  height: Math.abs(preview.box.y1 - preview.box.y0),
+                }}
+              />
+            )}
             <div className="song-head" ref={head} />
           </div>
         </div>

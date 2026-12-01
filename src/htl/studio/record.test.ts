@@ -180,7 +180,7 @@ describe("recording a pad performance into an ARMED track (Ableton's arm + recor
     const starts: number[] = [];
     const ctx: RenderContext = {
       destination: {} as AudioNode,
-      createGain: () => ({ gain: { value: 1 }, connect: (x: unknown) => x }) as unknown as GainNode,
+      createGain: () => ({ gain: { value: 1, setValueAtTime: () => {}, linearRampToValueAtTime: () => {} }, connect: (x: unknown) => x }) as unknown as GainNode,
       createBufferSource: () => ({ buffer: null, playbackRate: { value: 1 }, connect: (x: unknown) => x, start: (at: number) => void starts.push(+at.toFixed(3)) }) as unknown as AudioBufferSourceNode,
       startRendering: async () => ({}) as AudioBuffer,
     };

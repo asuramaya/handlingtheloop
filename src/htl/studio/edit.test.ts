@@ -172,7 +172,7 @@ describe("the LEFT edge: trim in, extend out — the content does not move", () 
     const starts: number[][] = [];
     const ctx: RenderContext = {
       destination: {} as AudioNode,
-      createGain: () => ({ gain: { value: 1 }, connect: (x: unknown) => x }) as unknown as GainNode,
+      createGain: () => ({ gain: { value: 1, setValueAtTime: () => {}, linearRampToValueAtTime: () => {} }, connect: (x: unknown) => x }) as unknown as GainNode,
       createBufferSource: () =>
         ({ buffer: null, playbackRate: { value: 1 }, connect: (x: unknown) => x, start: (at: number, off: number, dur: number) => void starts.push([at, off, dur].map((x) => +x.toFixed(3))) }) as unknown as AudioBufferSourceNode,
       startRendering: async () => ({}) as AudioBuffer,
@@ -303,3 +303,11 @@ describe("undo / redo — this board's own gestures, as new setpoints", () => {
   });
 });
 
+describe("edge fades — only where the waveform is CUT", () => {
+  it("a slice played from its top keeps its transient; entering mid-content fades in; stopping early fades out", async () => {
+    const { edgeFades } = await import("./studio");
+    expect(edgeFades(0, 2, 2)).toEqual({ in: false, out: false }); // the whole slice: a drum hit stays a drum hit
+    expect(edgeFades(0.5, 1.5, 2)).toEqual({ in: true, out: false }); // a chase / a left trim / legato
+    expect(edgeFades(0, 1, 2)).toEqual({ in: false, out: true }); // a clip end mid-slice
+  });
+});

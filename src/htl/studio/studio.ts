@@ -1168,6 +1168,18 @@ export function voicePlan(block: Block, maxTicks: number, intoTicks: number, bpm
   return durSec > 0.001 ? { offsetSec, durSec, rate } : null;
 }
 
+/**
+ * EDGE FADES — where a voice CUTS its waveform, it fades (Ableton: 4 ms fades on clip edges). Only
+ * there: a voice that starts at the top of its slice keeps its transient (a drum hit must not be
+ * softened), and one that runs to the end of its slice ends where the slice ends. A voice that enters
+ * MID-content (a chase, a left-trimmed clip, a legato launch) fades in; one that stops before its
+ * slice is over (a clip end, a launch line, a clip placed over it) fades out.
+ */
+export const FADE_SEC = 0.004;
+export function edgeFades(offsetSec: number, durSec: number, bufDuration: number): { in: boolean; out: boolean } {
+  return { in: offsetSec > 0.0005, out: offsetSec + durSec < bufDuration - 0.0005 };
+}
+
 /** A source's length on the song grid: its duration in SOURCE BEATS, in ticks. */
 export function naturalTicks(source: SourceRef, srcBpm: number): number {
   return Math.round(((source.end - source.start) * srcBpm * PPQ) / 60);

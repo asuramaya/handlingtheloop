@@ -12,7 +12,7 @@
 import { PPQ, ticksPerBar, type SongClockState } from "../clock/songClock";
 import { type Block, blockEvents } from "./block";
 import type { SourceRef } from "./source";
-import { padClipHits, voicePlan } from "./studio";
+import { edgeFades, FADE_SEC, padClipHits, voicePlan } from "./studio";
 import type { PatternView } from "./arrangement";
 import { playable } from "./playable";
 
@@ -103,9 +103,22 @@ export async function renderSong(input: RenderInput): Promise<RenderResult> {
     src.buffer = buf;
     src.playbackRate.value = plan.rate;
     const g = ctx.createGain();
-    g.gain.value = block.gain ?? 1;
+    const level = block.gain ?? 1;
+    const t0 = e.tick * secPerTick;
+    const len = plan.durSec / plan.rate;
+    const F = Math.min(FADE_SEC, len / 2);
+    // The same edge fades live playback makes (studio.ts edgeFades): the file is what you hear.
+    const f = edgeFades(plan.offsetSec, plan.durSec, buf.duration);
+    if (f.in || f.out) {
+      g.gain.setValueAtTime(f.in ? 0 : level, t0);
+      if (f.in) g.gain.linearRampToValueAtTime(level, t0 + F);
+      if (f.out) {
+        g.gain.setValueAtTime(level, t0 + len - F);
+        g.gain.linearRampToValueAtTime(0, t0 + len);
+      }
+    } else g.gain.value = level;
     src.connect(g).connect(stripOf(block.lane));
-    src.start(e.tick * secPerTick, plan.offsetSec, plan.durSec);
+    src.start(t0, plan.offsetSec, plan.durSec);
   }
   return { ok: true, buffer: await ctx.startRendering(), seconds };
 }

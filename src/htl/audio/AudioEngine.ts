@@ -8,7 +8,7 @@ import { cachedBytes } from "./trackCache";
 import { Sampler } from "./Sampler";
 import { PadPerformer } from "../studio/padPerformer";
 import { TakeLooper } from "../studio/takeLooper";
-import { type ClipTarget, clipFromTake, Studio } from "../studio/studio";
+import { type ClipTarget, clipFromTake, edgeFades, FADE_SEC, Studio } from "../studio/studio";
 import { Baker } from "../studio/bake";
 import { idbBakeKv } from "../studio/bakeStore";
 import { SourceAcquirer } from "../studio/acquire";
@@ -334,20 +334,53 @@ export class AudioEngine {
         const src = this.ctx.createBufferSource();
         src.buffer = buf;
         src.playbackRate.value = rate;
-        const g = this.ctx.createGain();
-        g.gain.value = gain;
-        src.connect(g).connect(this.laneStrip(lane));
-        src.start(Math.max(at, this.ctx.currentTime), offsetSec, durSec);
-        src.onended = () => src.disconnect();
-        // Stop now, or AT a ctx time: a launch line (or a clip placed over it) cuts a sounding voice
-        // exactly where its clip now ends. A stop already scheduled earlier wins (stop() moves it).
+        const g = this.ctx.createGain(); // level + the edge fades of the slice
+        const cut = this.ctx.createGain(); // a CUT's fade: its own node, so nothing has to be cancelled
+        src.connect(g).connect(cut).connect(this.laneStrip(lane));
+        const t0 = Math.max(at, this.ctx.currentTime);
+        const len = durSec / rate;
+        const F = Math.min(FADE_SEC, len / 2);
+        // Fade only where the waveform is CUT (studio.ts edgeFades): never soften a real transient.
+        const f = edgeFades(offsetSec, durSec, buf.duration);
+        if (f.in) {
+          g.gain.setValueAtTime(0, t0);
+          g.gain.linearRampToValueAtTime(gain, t0 + F);
+        } else g.gain.setValueAtTime(gain, t0);
+        if (f.out) {
+          g.gain.setValueAtTime(gain, t0 + len - F);
+          g.gain.linearRampToValueAtTime(0, t0 + len);
+        }
+        src.start(t0, offsetSec, durSec);
+        src.onended = () => (src.disconnect(), cut.disconnect());
+        // Stop now, or AT a ctx time (a launch line, a clip placed over it cuts a sounding voice exactly
+        // where its clip now ends) — either way through a 4 ms fade, so a cut never clicks. A later call
+        // may only move the cut EARLIER.
+        let cutEnd = Infinity;
         return (atCtx?: number) => {
+          const now = this.ctx.currentTime;
+          const end = Math.max(atCtx ?? now + FADE_SEC, now + 0.001);
+          if (end >= cutEnd) return;
+          if (end <= t0 + 0.0005) {
+            // Not started yet: withdraw it outright.
+            try {
+              src.stop();
+            } catch {
+              /* already ended */
+            }
+            src.disconnect();
+            cut.disconnect();
+            return;
+          }
+          cutEnd = end;
+          const from = Math.max(now, end - FADE_SEC);
+          cut.gain.cancelScheduledValues(0);
+          cut.gain.setValueAtTime(1, from);
+          cut.gain.linearRampToValueAtTime(0, end);
           try {
-            src.stop(atCtx !== undefined ? Math.max(atCtx, this.ctx.currentTime) : 0);
+            src.stop(end);
           } catch {
             /* already ended */
           }
-          if (atCtx === undefined) src.disconnect();
         };
       },
       voiceOf: (source) => {

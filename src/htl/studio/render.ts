@@ -14,6 +14,7 @@ import { type Block, blockEvents } from "./block";
 import type { SourceRef } from "./source";
 import { padClipHits, voicePlan } from "./studio";
 import type { PatternView } from "./arrangement";
+import { playable } from "./playable";
 
 /** The slice of OfflineAudioContext this needs (structural, so tests can fake it). */
 export interface RenderContext {
@@ -66,9 +67,13 @@ export async function renderSong(input: RenderInput): Promise<RenderResult> {
   const secPerTick = 60 / bpm / PPQ;
   const seconds = endTick * secPerTick + (input.tailSec ?? 0);
   const ctx = input.makeContext(2, Math.max(1, Math.ceil(seconds * sr)), sr);
+  // The timeline as it SOUNDS: where clips overlap, the one placed last wins (playable.ts) — exactly
+  // what live playback plays. (The launcher is a performance; the file is the arrangement.)
+  const pl = playable({ regions: blocks, patterns: input.patterns ?? [], session: [], lanes: [] }, 0, endTick, { arrangementOnly: true });
+  const byId = new Map(pl.regions.map((b) => [b.id, b]));
   const hits = [
-    ...blockEvents(blocks, 0, endTick).map((e) => ({ tick: e.tick, maxTicks: e.maxTicks, into: e.into, block: blocks.find((b) => b.id === e.blockId)! })),
-    ...padClipHits(input.patterns ?? [], 0, endTick),
+    ...blockEvents(pl.regions, 0, endTick).map((e) => ({ tick: e.tick, maxTicks: e.maxTicks, into: e.into, block: byId.get(e.blockId)! })),
+    ...padClipHits(pl.pads, 0, endTick),
   ];
   // One strip per track, as live playback has: level, then pan, into the mix.
   const strips = new Map<string, AudioNode>();

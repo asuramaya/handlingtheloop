@@ -42,6 +42,12 @@ import {
   type PatternView,
   putLane,
   putLaneMix,
+  putLanePlay,
+  putSession,
+  sessionClips,
+  type SessionClipView,
+  sessionOf,
+  type SessionSettings,
   putNote,
   unpackNotes,
   putPatternBlock,
@@ -53,9 +59,11 @@ import {
   unpackOps,
 } from "./arrangement";
 import { type Block, blockEvents, blockHitAt, blockPhase } from "./block";
+import { OPEN_END, playable, type Playable } from "./playable";
+import { chain, launchTick, type LaunchSettings, normalizeLaunch, type PlaySetpoint, type PlayState, type Segment, segments } from "./session";
 import type { SourceRef } from "./source";
 import { quantizeTick, TC_DEFAULT } from "../clock/timingCorrect";
-import { ticksPerBar } from "../clock/songClock";
+import { serverMsAtTick, ticksPerBar } from "../clock/songClock";
 
 export interface StudioDeps {
   /** Room server time (ClockSync) — or performance.now() solo. The transport's time base. */
@@ -73,7 +81,9 @@ export interface StudioDeps {
   earliestServerMs?: () => number;
   /** Sound `buf` at ctx time `at`, from `offsetSec` into it, for `durSec` of buffer time, at `rate`,
    *  through track `lane`'s mixer strip (its level, pan, mute and solo apply there, live). */
-  playBuffer: (buf: AudioBuffer, at: number, offsetSec: number, durSec: number, rate: number, gain: number, lane: string) => (() => void) | void;
+  playBuffer: (buf: AudioBuffer, at: number, offsetSec: number, durSec: number, rate: number, gain: number, lane: string) => ((atCtx?: number) => void) | void;
+  /** The launcher's dice (a new seed per launch). Default Math.random; tests inject their own. */
+  random?: () => number;
   /** This board's baked audio for a source, or null if not (yet) baked here. Synchronous. */
   voiceOf: (source: SourceRef) => AudioBuffer | null;
   /** Who edits — the stamp tie-breaker, and the prefix of every id this board mints. */
@@ -157,10 +167,24 @@ const GESTURE_JOIN_MS = 1500;
 /** How many gestures undo remembers. */
 export const UNDO_DEPTH = 100;
 
-/** Where a new clip lands. Defaults: the ARMED track (else a new one), at the playhead's bar. */
+/** Where a new clip lands. Defaults: the ARMED track (else a new one), at the playhead's bar. With
+ *  `slot`, it goes into the launcher (the session) instead of onto the timeline. */
 export interface ClipTarget {
   lane?: string;
   startTick?: number;
+  slot?: number;
+}
+
+/** A track's launcher, as the UI shows it now. */
+export interface TrackLauncher {
+  /** The session clip sounding now (or that WOULD sound, with the song stopped), or null. */
+  playing: string | null;
+  /** A change waiting for its launch line: a clip id, "stop", "arr" (back to the arrangement), or null. */
+  queued: string | null;
+  /** The track is playing its ARRANGEMENT (not overridden by the launcher). */
+  arrangement: boolean;
+  /** Where the playing clip's loop is, 0..1 (for a progress ring), or null. */
+  progress: number | null;
 }
 
 /** How far ahead PLAY anchors the song: every board whose message arrives within this starts
@@ -174,7 +198,11 @@ export class Studio {
   private readonly scheduler: Scheduler<Hit>;
   private readonly lookahead: number;
   /** Voices sounding or queued, by hit id: so a re-plan neither doubles nor strands them. */
-  private readonly voices = new Map<string, { stop: () => void; endsAt: number; sig: string }>();
+  private readonly voices = new Map<string, Voice>();
+  /** Views of the document, computed once per document version (the scheduler reads them every wake). */
+  private cache: { doc: ArrangementDoc; lanes?: ReturnType<typeof lanes>; blocks?: Block[]; patterns?: PatternView[]; session?: SessionClipView[]; settings?: SessionSettings } = { doc: emptyDoc() };
+  /** ARRANGEMENT RECORD in progress (local, like Ableton's): each track's setpoints as they arrived. */
+  private arrRec: { from: number; hist: Map<string, { t: number; play: PlaySetpoint | null }[]> } | null = null;
   private transportSig = "";
   private armedLane: string | null = null;
   private rec: Recording | null = null;
@@ -215,14 +243,29 @@ export class Studio {
     return bpmAt(this.clock, 0);
   }
   get lanes() {
-    return lanes(this.docState);
+    return this.view("lanes", () => lanes(this.docState));
   }
+  /** Audio clips on the timeline. */
   get blocks(): Block[] {
-    return regionBlocks(this.docState);
+    return this.view("blocks", () => regionBlocks(this.docState));
   }
-  /** Pad clips (pattern blocks) with their notes and kits. */
+  /** Pad clips (pattern blocks) on the timeline, with their notes and kits. */
   get patterns(): PatternView[] {
-    return patterns(this.docState);
+    return this.view("patterns", () => patterns(this.docState));
+  }
+  /** Clips in the launcher's slots (the SESSION). */
+  get sessionClips(): SessionClipView[] {
+    return this.view("session", () => sessionClips(this.docState));
+  }
+  /** The launcher's settings: scene rows, global launch quantization (ticks; a bar by default). */
+  get session(): SessionSettings & { quantTicks: number } {
+    const st = this.view("settings", () => sessionOf(this.docState));
+    return { ...st, quantTicks: st.quant ?? ticksPerBar(this.clock.timeSig) };
+  }
+
+  private view<K extends "lanes" | "blocks" | "patterns" | "session" | "settings">(k: K, f: () => NonNullable<Studio["cache"][K]>): NonNullable<Studio["cache"][K]> {
+    if (this.cache.doc !== this.docState) this.cache = { doc: this.docState };
+    return (this.cache[k] ??= f()) as NonNullable<Studio["cache"][K]>;
   }
   /** The track this device records into (Ableton's arm; local, not song data). */
   get armed(): string | null {
@@ -257,6 +300,10 @@ export class Studio {
     };
     for (const b of this.blocks) add(b.source);
     for (const p of this.patterns) for (const kp of Object.values(p.kit)) add(kp.source);
+    for (const c of this.sessionClips) {
+      if (c.kind === "audio") add(c.source);
+      else for (const kp of Object.values(c.kit)) add(kp.source);
+    }
     return out;
   }
 
@@ -269,6 +316,7 @@ export class Studio {
   }
   stop(): void {
     if (this.rec) this.stopRecording();
+    if (this.arrRec) this.stopArrangementRecord();
     const c = this.clock;
     const now = this.d.nowServerMs();
     this.edit(putTransport(this.stamp(), { playing: false, anchorServerMs: now, anchorTick: tickAt(c, now), bpm: this.bpm, num: c.timeSig.num }));
@@ -377,9 +425,9 @@ export class Studio {
 
   /** A self-contained copy of a block (audio or pad clip) — for duplicate, copy/paste and alt-drag. */
   copyOf(id: string): BlockCopy | null {
-    const p = this.patterns.find((x) => x.id === id);
+    const p = this.patterns.find((x) => x.id === id) ?? this.sessionClips.find((x): x is SessionClipView & PatternView => x.id === id && x.kind === "pads");
     if (p) return { kind: "pads", lane: p.lane, startTick: p.startTick, lengthTicks: p.lengthTicks, loopTicks: p.loopTicks, offsetTicks: p.offsetTicks, kit: p.kit, notes: packNotes(p.notes), name: p.name };
-    const b = this.blocks.find((x) => x.id === id);
+    const b = this.blocks.find((x) => x.id === id) ?? this.sessionClips.find((x): x is SessionClipView & Block => x.id === id && x.kind === "audio");
     if (b) return { kind: "audio", lane: b.lane, startTick: b.startTick, lengthTicks: b.lengthTicks, loopTicks: b.loopTicks, offsetTicks: b.offsetTicks, source: b.source, gain: b.gain, srcBpm: b.srcBpm };
     return null;
   }
@@ -388,15 +436,25 @@ export class Studio {
   paste(c: BlockCopy, at: ClipTarget = {}): string | null {
     if (blockCount(this.docState) >= MAX_BLOCKS) return null;
     const lane = at.lane && this.lanes.some((l) => l.id === at.lane) ? at.lane : c.lane;
-    const startTick = Math.max(0, Math.round(at.startTick ?? c.startTick));
+    const slot = at.slot !== undefined ? Math.max(0, Math.round(at.slot)) : undefined;
+    // Into a SLOT: a clip there loops its loop (a one-shot's whole length is its loop), from bar 1.
+    const startTick = slot !== undefined ? 0 : Math.max(0, Math.round(at.startTick ?? c.startTick));
+    const loopTicks = c.loopTicks ?? (slot !== undefined ? c.lengthTicks : undefined);
+    const lengthTicks = slot !== undefined ? (loopTicks ?? c.lengthTicks) : c.lengthTicks;
+    const extra = slot !== undefined ? { slot, launch: DEFAULT_LAUNCH_SETTINGS } : {};
     if (c.kind === "pads") {
       const id = this.mint("clip");
-      this.edit(putPatternBlock(id, this.stamp(), { lane, startTick, lengthTicks: c.lengthTicks, loopTicks: c.loopTicks, offsetTicks: c.offsetTicks, kit: c.kit, notes: c.notes, name: c.name }));
+      this.edit([...putPatternBlock(id, this.stamp(), { lane, startTick, lengthTicks, loopTicks: loopTicks ?? c.loopTicks, offsetTicks: c.offsetTicks, kit: c.kit, notes: c.notes, name: c.name }), ...this.slotOps(id, extra)]);
       return id;
     }
     const id = this.mint("blk");
-    this.edit(putRegionBlock(id, this.stamp(), { lane, startTick, lengthTicks: c.lengthTicks, loopTicks: c.loopTicks, offsetTicks: c.offsetTicks, source: c.source, gain: c.gain, srcBpm: c.srcBpm }));
+    this.edit([...putRegionBlock(id, this.stamp(), { lane, startTick, lengthTicks, loopTicks, offsetTicks: c.offsetTicks, source: c.source, gain: c.gain, srcBpm: c.srcBpm }), ...this.slotOps(id, extra)]);
     return id;
+  }
+
+  private slotOps(id: string, extra: Record<string, unknown>): Op[] {
+    const stamp = this.lastStampValue();
+    return Object.entries(extra).map(([field, value]) => ({ kind: "block" as const, id, field, value, stamp }));
   }
 
   // ── recording (Ableton's arm + record) ─────────────────────────────────────────────────────────
@@ -517,17 +575,19 @@ export class Studio {
     const lane = at.lane ?? this.armed ?? this.addLane(spec.name ?? `Track ${this.lanes.length + 1}`);
     const id = this.mint("clip");
     const notes = spec.notes.slice(-MAX_CLIP_NOTES).map((x, i) => ({ id: `${i}`, pad: x.pad, tick: Math.max(0, Math.round(x.tick)), velocity: x.velocity }));
-    this.edit(
-      putPatternBlock(id, this.stamp(), {
+    const slot = at.slot !== undefined ? Math.max(0, Math.round(at.slot)) : undefined;
+    this.edit([
+      ...putPatternBlock(id, this.stamp(), {
         lane,
-        startTick: Math.max(0, Math.round(at.startTick ?? this.playheadBar())),
-        lengthTicks: Math.max(1, Math.round(spec.lengthTicks)),
+        startTick: slot !== undefined ? 0 : Math.max(0, Math.round(at.startTick ?? this.playheadBar())),
+        lengthTicks: Math.max(1, Math.round(slot !== undefined ? spec.loopTicks : spec.lengthTicks)),
         loopTicks: Math.max(1, Math.round(spec.loopTicks)),
         kit: spec.kit,
         notes: packNotes(notes),
         name: spec.name,
       }),
-    );
+      ...this.slotOps(id, slot !== undefined ? { slot, launch: DEFAULT_LAUNCH_SETTINGS } : {}),
+    ]);
     return id;
   }
 
@@ -569,7 +629,7 @@ export class Studio {
 
   /** Add a hit to pad clip `clip`: `pad` (it must be in the clip's kit) at loop tick `tick`. */
   addNote(clip: string, pad: number, tick: number, velocity = 100): string | null {
-    const p = this.patterns.find((x) => x.id === clip);
+    const p = this.padClip(clip);
     if (!p || !p.kit[pad] || p.notes.length >= MAX_CLIP_NOTES) return null;
     const id = this.mint("note");
     this.edit(putNote(id, this.stamp(), { block: clip, pad, tick: Math.max(0, Math.min(p.loopTicks - 1, Math.round(tick))), velocity: clampVel(velocity) }));
@@ -592,7 +652,7 @@ export class Studio {
 
   /** Timing Correct a whole clip (the MPC's destructive TC apply): every hit onto the grid, as one edit. */
   quantizeClip(clip: string, tc = TC_DEFAULT): void {
-    const p = this.patterns.find((x) => x.id === clip);
+    const p = this.padClip(clip);
     if (!p) return;
     const stamp = this.stamp();
     const notes = p.notes.map((n, i) => ({ id: `${i}`, pad: n.pad, tick: ((quantizeTick(n.tick, tc) % p.loopTicks) + p.loopTicks) % p.loopTicks, velocity: n.velocity }));
@@ -608,12 +668,165 @@ export class Studio {
 
   /** Give a pad clip's kit a sound for `pad` (null takes it out — its hits go silent, and stay). */
   setKitPad(clip: string, pad: number, kp: KitPad | null): void {
-    const p = this.patterns.find((x) => x.id === clip);
+    const p = this.padClip(clip);
     if (!p) return;
     const kit = { ...p.kit };
     if (kp) kit[pad] = kp;
     else delete kit[pad];
     this.edit([{ kind: "block", id: clip, field: "kit", value: kit, stamp: this.stamp() }]);
+  }
+
+  // ── the SESSION: Ableton's clip launcher (session.ts) ──────────────────────────────────────────
+
+  /** The launcher state of `lane` now (what the UI lights). */
+  trackState(lane: string): TrackLauncher {
+    const l = this.lanes.find((x) => x.id === lane);
+    const t = tickAt(this.clock, this.d.nowServerMs());
+    const seg = l ? segments(l.play, this.slotClipsOf(lane), t, t + 1)[0] : undefined;
+    const p = l?.play ?? null;
+    const queued = p && p.at > t ? (p.arr ? "arr" : (p.clip ?? "stop")) : null;
+    const clip = seg?.kind === "clip" && seg.clip ? this.sessionClips.find((c) => c.id === seg.clip) : undefined;
+    return {
+      playing: clip ? clip.id : null,
+      queued,
+      arrangement: !seg || seg.kind === "arr",
+      progress: clip && seg ? ((((t - seg.origin + (clip.offsetTicks ?? 0)) % clip.loopTicks) + clip.loopTicks) % clip.loopTicks) / clip.loopTicks : null,
+    };
+  }
+
+  /**
+   * LAUNCH a session clip (Ableton: click its slot). It starts on the next launch line (its own
+   * quantization, or the song's), replacing what its track plays — from the same phase if it is LEGATO.
+   * TOGGLE clips stop when launched again. With the song stopped, the song starts with it. One op.
+   */
+  launch(id: string): boolean {
+    const c = this.sessionClips.find((x) => x.id === id);
+    if (!c) return false;
+    const st = this.trackState(c.lane);
+    if (c.launch.mode === "toggle" && (st.queued === id || (st.playing === id && st.queued === null))) return this.stopTrack(c.lane), true;
+    this.edit(this.launchOps([{ lane: c.lane, clip: id }], this.quantFor(c)));
+    return true;
+  }
+
+  /** A GATE clip plays while held: letting go stops its track (on the launch line). */
+  release(id: string): void {
+    const c = this.sessionClips.find((x) => x.id === id);
+    if (!c || c.launch.mode !== "gate") return;
+    const st = this.trackState(c.lane);
+    if (st.playing === id || st.queued === id) this.stopTrack(c.lane);
+  }
+
+  /** The track's stop button: silence its launcher (and its arrangement — until Back to Arrangement). */
+  stopTrack(lane: string): void {
+    this.edit(this.launchOps([{ lane, clip: null }], this.session.quantTicks));
+  }
+
+  /** Stop every track's clips (Ableton's Stop All Clips). One op per track, one stamp. */
+  stopAllClips(): void {
+    this.edit(this.launchOps(this.lanes.map((l) => ({ lane: l.id, clip: null })), this.session.quantTicks));
+  }
+
+  /** Launch SCENE `row`: every track plays its clip in that row; a track with an empty slot stops. */
+  launchScene(row: number): void {
+    const byLane = new Map(this.sessionClips.filter((c) => c.slot === row).map((c) => [c.lane, c.id]));
+    this.edit(this.launchOps(this.lanes.map((l) => ({ lane: l.id, clip: byLane.get(l.id) ?? null })), this.session.quantTicks));
+  }
+
+  /** BACK TO ARRANGEMENT: `lane` (or every overridden track) plays its timeline again, at once. */
+  backToArrangement(lane?: string): void {
+    const ls = this.lanes.filter((l) => (lane ? l.id === lane : true) && l.play && !(l.play.arr && l.play.at <= this.positionTick));
+    if (ls.length) this.edit(this.launchOps(ls.map((l) => ({ lane: l.id, clip: null, arr: true })), 0));
+  }
+
+  /** Any track not playing its arrangement (Back to Arrangement lights up). */
+  get overridden(): boolean {
+    return this.lanes.some((l) => !this.trackState(l.id).arrangement);
+  }
+
+  setLaunch(id: string, v: Partial<LaunchSettings>): void {
+    const c = this.sessionClips.find((x) => x.id === id);
+    if (c) this.edit([{ kind: "block", id, field: "launch", value: normalizeLaunch({ ...c.launch, ...v }), stamp: this.stamp() }]);
+  }
+
+  setSession(v: Partial<SessionSettings>): void {
+    this.edit(putSession(this.stamp(), v));
+  }
+
+  /** The first empty slot of `lane` (a new clip goes there). */
+  freeSlot(lane: string): number {
+    const used = new Set(this.sessionClips.filter((c) => c.lane === lane).map((c) => c.slot));
+    let s = 0;
+    while (used.has(s)) s++;
+    return s;
+  }
+
+  /** Put a clip into a slot (a copy, from the timeline or another slot): `lane`/`slot`, else its own
+   *  track's first free slot. The scene rows grow to hold it. */
+  toSlot(id: string, lane?: string, slot?: number): string | null {
+    const c = this.copyOf(id);
+    if (!c) return null;
+    const l = lane ?? c.lane;
+    const s = slot ?? this.freeSlot(l);
+    return this.batch(() => {
+      if (s >= this.session.rows) this.setSession({ rows: Math.min(64, s + 1) });
+      return this.paste(c, { lane: l, slot: s });
+    });
+  }
+
+  /** Move a session clip to another slot (and track). Whatever was in that slot stays underneath. */
+  moveSlot(id: string, lane: string, slot: number): void {
+    const stamp = this.stamp();
+    this.edit([
+      { kind: "block", id, field: "lane", value: lane, stamp },
+      { kind: "block", id, field: "slot", value: Math.max(0, Math.round(slot)), stamp },
+    ]);
+  }
+
+  /** ARRANGEMENT RECORD (Ableton's): from now, what the launcher plays is written into the timeline
+   *  when it stops. Starts the song if it is stopped. Local. */
+  startArrangementRecord(): void {
+    if (this.arrRec) return;
+    if (!this.clock.playing) this.play();
+    const from = Math.max(0, tickAt(this.clock, Math.max(this.d.nowServerMs(), this.clock.anchor.serverMs)));
+    this.arrRec = { from, hist: new Map(this.lanes.map((l) => [l.id, [{ t: from, play: l.play }]])) };
+    this.d.onChange?.();
+  }
+
+  get arrangementRecording(): boolean {
+    return this.arrRec !== null;
+  }
+
+  /**
+   * End ARRANGEMENT RECORD: what each track's launcher played over the recorded span — launches, stops,
+   * and every follow action (they are a pure function of the setpoints this board saw, so nothing was
+   * logged but those) — becomes clips on its track, on top of what was there. One undo. Returns the
+   * new clips' ids.
+   */
+  stopArrangementRecord(): string[] {
+    const r = this.arrRec;
+    this.arrRec = null;
+    if (!r) return [];
+    const to = tickAt(this.clock, this.d.nowServerMs());
+    const made: string[] = [];
+    this.batch(() => {
+      for (const [lane, hist] of r.hist) {
+        const segs: Segment[] = [];
+        for (let i = 0; i < hist.length; i++) {
+          const a = Math.max(r.from, hist[i].t);
+          const b = Math.min(to, hist[i + 1]?.t ?? to);
+          if (b > a) segs.push(...segments(hist[i].play, this.slotClipsOf(lane), a, b).map((sg) => ({ ...sg, start: Math.max(sg.start, a), end: Math.min(sg.end, b) })));
+        }
+        for (const sg of mergeClipSegments(segs)) {
+          if (sg.kind !== "clip" || !sg.clip || !(sg.end > sg.start)) continue;
+          const c = this.copyOf(sg.clip);
+          if (!c) continue;
+          const id = this.paste({ ...c, loopTicks: c.loopTicks ?? c.lengthTicks, lengthTicks: sg.end - sg.start, offsetTicks: (c.offsetTicks ?? 0) + (sg.start - sg.origin) }, { lane, startTick: sg.start });
+          if (id) made.push(id);
+        }
+      }
+    });
+    this.d.onChange?.();
+    return made;
   }
 
   /** Run several edits as ONE undoable gesture (a multi-select move, a group duplicate). */
@@ -696,6 +909,59 @@ export class Studio {
 
   // ── internals ──────────────────────────────────────────────────────────────────────────────────
 
+  /** A pad clip, on the timeline or in a slot. */
+  private padClip(id: string): PatternView | undefined {
+    return this.patterns.find((x) => x.id === id) ?? this.sessionClips.find((x): x is SessionClipView & PatternView => x.id === id && x.kind === "pads");
+  }
+
+  private slotClipsOf(lane: string): SessionClipView[] {
+    return this.sessionClips.filter((c) => c.lane === lane);
+  }
+
+  /** The launch step for clip `c` (its own, or the song's), in ticks. */
+  private quantFor(c: SessionClipView): number {
+    return c.launch.quant === "global" ? this.session.quantTicks : c.launch.quant;
+  }
+
+  /**
+   * The setpoints a press makes: each track switches to its clip (or stops, or returns to the
+   * arrangement) on the next launch line — all on the SAME line and under ONE stamp, so a scene changes
+   * as one. A LEGATO clip inherits the phase of what its track is playing at that line. With the song
+   * stopped, the song starts, and the clips with it.
+   */
+  private launchOps(items: { lane: string; clip: string | null; arr?: boolean }[], q: number): Op[] {
+    let at: number;
+    if (!this.clock.playing) {
+      this.play();
+      at = this.clock.anchor.tick;
+    } else at = launchTick(tickAt(this.clock, this.earliest()), q);
+    const nowTick = tickAt(this.clock, this.d.nowServerMs());
+    const stamp = this.stamp();
+    const ops: Op[] = [];
+    for (const it of items) {
+      const l = this.lanes.find((x) => x.id === it.lane);
+      if (!l) continue;
+      let origin = at;
+      const c = it.clip ? this.sessionClips.find((x) => x.id === it.clip) : undefined;
+      if (c?.launch.legato) {
+        const seg = segments(l.play, this.slotClipsOf(l.id), at, at + 1)[0];
+        if (seg?.kind === "clip") origin = seg.origin;
+      }
+      const next: PlayState = { clip: it.clip, arr: it.arr === true, at, origin, seed: Math.floor((this.d.random ?? Math.random)() * 4294967296) >>> 0 };
+      ops.push(...putLanePlay(l.id, stamp, chain(next, l.play, nowTick)));
+    }
+    return ops;
+  }
+
+  private lastStampValue() {
+    return { t: this.lastStamp, author: this.d.author };
+  }
+
+  /** Everything that sounds in [from, to): the timeline (overlaps resolved) and the launcher. */
+  private playableIn(from: number, to: number): Playable {
+    return playable({ regions: this.blocks, patterns: this.patterns, session: this.sessionClips, lanes: this.lanes }, from, to);
+  }
+
   /** Any block (audio or pad clip) by id, as its placement fields. */
   private blockView(id: string): Pick<Block, "startTick" | "lengthTicks" | "loopTicks" | "offsetTicks"> | null {
     return this.blocks.find((x) => x.id === id) ?? this.patterns.find((x) => x.id === id) ?? null;
@@ -745,7 +1011,7 @@ export class Studio {
     const undo: Omit<Op, "stamp">[] = [];
     const seen = new Set<string>();
     for (const o of ops) {
-      if (o.kind === "song") continue;
+      if (o.kind === "song" || o.field === "play") continue; // the transport and the launcher are performance, not edits
       const ent = this.docState.entities[o.kind]?.[o.id];
       if (!ent) {
         const k = `${o.kind}/${o.id}/deleted`;
@@ -761,7 +1027,7 @@ export class Studio {
     if (undo.length === 0) return;
     // Redo writes the ops again — and lifts the tombstone undo put on anything they CREATED.
     const created = undo.filter((u) => u.field === "deleted" && u.value === true && !ops.some((o) => o.kind === u.kind && o.id === u.id && o.field === "deleted"));
-    const redo = [...ops.filter((o) => o.kind !== "song").map(({ kind, id, field, value }) => ({ kind, id, field, value })), ...created.map((u) => ({ ...u, value: false }))];
+    const redo = [...ops.filter((o) => o.kind !== "song" && o.field !== "play").map(({ kind, id, field, value }) => ({ kind, id, field, value })), ...created.map((u) => ({ ...u, value: false }))];
     const last = this.undoStack[this.undoStack.length - 1];
     const now = this.d.stampMs();
     if (gesture && !this.batching && last?.key === gesture && now - (last.at ?? 0) < GESTURE_JOIN_MS) {
@@ -790,9 +1056,10 @@ export class Studio {
     const now = this.d.nowServerMs();
     const from = tickAt(c, now);
     const to = tickAt(c, now + this.lookahead + (this.d.wakeMs ?? WAKE_MS) * 2);
-    const blocks = new Map(this.blocks.map((b) => [b.id, b]));
-    const region = blockEvents([...blocks.values()], from, to).map((e) => ({ id: e.id, tick: e.tick, block: blocks.get(e.blockId)!, maxTicks: e.maxTicks, into: e.into }));
-    return [...region, ...padClipHits(this.patterns, from, to)];
+    const pl = this.playableIn(from, to);
+    const blocks = new Map(pl.regions.map((b) => [b.id, b]));
+    const region = blockEvents(pl.regions, from, to).map((e) => ({ id: e.id, tick: e.tick, block: blocks.get(e.blockId)!, maxTicks: e.maxTicks, into: e.into }));
+    return [...region, ...padClipHits(pl.pads, from, to)];
   }
 
   /** Sound one hit at ctx time `at`, `intoTicks` into it (a chase starts a voice mid-block). */
@@ -805,7 +1072,7 @@ export class Studio {
     const { offsetSec, durSec, rate } = plan;
     const stop = this.d.playBuffer(buf, at, offsetSec, durSec, rate, h.block.gain ?? 1, h.block.lane);
     const endsAt = serverMs + (durSec / rate) * 1000;
-    const entry = { stop: () => stop?.(), endsAt, sig: h.sig ?? blockSig(h.block) };
+    const entry: Voice = { stop: () => stop?.(), stopAt: (ctx) => stop?.(ctx), endsAt, sig: h.sig ?? blockSig(h.block), end: h.tick + h.maxTicks };
     this.voices.set(h.id, entry);
     return () => {
       entry.stop();
@@ -828,19 +1095,39 @@ export class Studio {
   private changed(): void {
     const now = this.d.nowServerMs();
     const c = this.clock;
+    if (this.arrRec) {
+      // Every setpoint a track's launcher takes while recording (ours or the room's), from when it came.
+      const t = Math.max(this.arrRec.from, tickAt(c, now));
+      for (const l of this.lanes) {
+        const h = this.arrRec.hist.get(l.id) ?? [];
+        this.arrRec.hist.set(l.id, h);
+        if (JSON.stringify(h[h.length - 1]?.play ?? null) !== JSON.stringify(l.play)) h.push({ t: h.length ? t : this.arrRec.from, play: l.play });
+      }
+    }
     const tsig = JSON.stringify([c.playing, c.anchor, c.tempoMap]);
     for (const [id, v] of this.voices) if (v.endsAt <= now) this.voices.delete(id);
     if (tsig !== this.transportSig) {
       this.transportSig = tsig;
       this.stopAll();
     } else {
-      const live = new Map(this.blocks.map((b) => [b.id, blockSig(b)]));
-      for (const p of this.patterns) for (const n of p.notes) live.set(`${p.id}~${n.id}`, noteSig(p, n));
+      // What is still meant to sound around now — its signature, and where it now ENDS: a voice whose
+      // clip changed is stopped; one whose clip just got SHORTER (a launch line, a stop, a clip placed
+      // over it) keeps sounding and is cut exactly where its clip now ends — no restart, no click.
+      const t = tickAt(c, now);
+      const pl = this.playableIn(t, t + 1);
+      const live = new Map<string, { sig: string; end: number }>();
+      for (const b of pl.regions) live.set(b.id, { sig: blockSig(b), end: b.startTick + b.lengthTicks });
+      for (const p of pl.pads) for (const n of p.notes) live.set(`${p.id}~${n.id}`, { sig: noteSig(p, n), end: p.startTick + p.lengthTicks });
       for (const [id, v] of this.voices) {
         const blockId = id.slice("block:".length, id.lastIndexOf("@"));
-        if (live.get(blockId) !== v.sig) {
+        const l = live.get(blockId);
+        if (!l || l.sig !== v.sig) {
           v.stop();
           this.voices.delete(id);
+        } else if (l.end < v.end) {
+          const ms = serverMsAtTick(c, l.end);
+          if (ms !== null) v.stopAt(this.d.toCtxTime(ms));
+          v.end = l.end;
         }
       }
     }
@@ -858,7 +1145,7 @@ export class Studio {
     // From the earliest moment that can still SOUND on time — not the audible "now", already past.
     now = Math.max(now, this.earliest());
     const nowTick = tickAt(c, now);
-    for (const b of this.blocks) {
+    for (const b of this.playableIn(nowTick, nowTick + 1).regions) {
       const h = blockHitAt(b, nowTick);
       if (!h) continue;
       const id = `block:${b.id}@${h.tick}`;
@@ -886,7 +1173,32 @@ export function naturalTicks(source: SourceRef, srcBpm: number): number {
   return Math.round(((source.end - source.start) * srcBpm * PPQ) / 60);
 }
 
-const blockSig = (b: Block) => JSON.stringify([b.startTick, b.lengthTicks, b.loopTicks, b.offsetTicks, b.source, b.gain, b.srcBpm]);
+/** What a voice depends on. NOT the length: a clip that only gets shorter keeps its voice, cut at its new end. */
+const blockSig = (b: Block) => JSON.stringify([b.startTick, b.loopTicks, b.offsetTicks, b.source, b.gain, b.srcBpm]);
+
+interface Voice {
+  stop: () => void;
+  /** Stop at a ctx time (a clip that got shorter while it sounds). */
+  stopAt: (ctx: number) => void;
+  endsAt: number;
+  sig: string;
+  /** The tick it is planned to stop at. */
+  end: number;
+}
+
+/** Contiguous stretches of one clip at one phase are ONE clip on the timeline (a recorded launch). */
+function mergeClipSegments(segs: Segment[]): Segment[] {
+  const out: Segment[] = [];
+  for (const s of [...segs].sort((a, b) => a.start - b.start)) {
+    const l = out[out.length - 1];
+    if (l && l.kind === s.kind && l.clip === s.clip && l.origin === s.origin && l.end === s.start) l.end = s.end;
+    else out.push({ ...s });
+  }
+  return out;
+}
+
+const DEFAULT_LAUNCH_SETTINGS = normalizeLaunch({});
+void OPEN_END;
 
 /**
  * Every note of every PAD CLIP sounding in [from, to), loops expanded — as hits the same voice path plays
@@ -916,7 +1228,7 @@ export function padClipHits(pats: readonly PatternView[], from: number, to: numb
   return out.sort((a, b) => a.tick - b.tick || (a.id < b.id ? -1 : 1));
 }
 
-const noteSig = (p: PatternView, n: { pad: number; tick: number; velocity: number }) => JSON.stringify([p.startTick, p.lengthTicks, p.loopTicks, p.offsetTicks, p.kit[n.pad], n.tick, n.velocity]);
+const noteSig = (p: PatternView, n: { pad: number; tick: number; velocity: number }) => JSON.stringify([p.startTick, p.loopTicks, p.offsetTicks, p.kit[n.pad], n.tick, n.velocity]);
 
 /**
  * A deck's take loop as a clip: its events (loop-relative ticks on the deck's grid, which shares the

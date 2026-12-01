@@ -31,6 +31,8 @@ export interface Block {
   /** The SOURCE track's tempo where the region was taken. Played at songBpm / srcBpm (varispeed, the
    *  way region pads tempo-sync; BAKE_FORMAT 1 stores the raw region). Absent = play at original speed. */
   readonly srcBpm?: number;
+  /** Placement order: the clip placed last is on top where clips overlap (session.ts visiblePieces). */
+  readonly z?: string;
 }
 
 export interface BlockEvent extends ClockEvent {

@@ -248,7 +248,8 @@ describe("undo / redo — this board's own gestures, as new setpoints", () => {
     s.undo(); // the placing itself
     expect(s.blocks).toHaveLength(0);
     s.redo();
-    expect(fingerprint(s.doc)).toBe(before);
+    const noZ = (f: string) => f.replace(/"z":"[^"]*"/g, ""); // placement order is re-stamped by an undo
+    expect(noZ(fingerprint(s.doc))).toBe(noZ(before));
     s.redo();
     expect(s.blocks[0].startTick).toBe(4 * BAR);
   });

@@ -18,6 +18,7 @@
 // The document is control data only (I1): sources are SourceRefs, never audio.
 
 import type { Block } from "./block";
+import { type LaunchSettings, normalizeLaunch, normalizePlay, type PlaySetpoint } from "./session";
 import type { SourceRef } from "./source";
 import { MAX_BPM, MIN_BPM, type SongClockState } from "../clock/songClock";
 
@@ -154,23 +155,39 @@ function live(doc: ArrangementDoc, kind: Kind): [string, Record<string, unknown>
     if (cells.deleted?.value === true) continue;
     const plain: Record<string, unknown> = {};
     for (const [f, c] of Object.entries(cells)) plain[f] = c.value;
+    // A placed clip's Z: when it was last PUT somewhere (placed, moved, trimmed from the left, moved to
+    // another track) — the clip placed last is on top (session.ts visiblePieces).
+    let z: Stamp | null = null;
+    for (const f of ["type", "startTick", "lane"]) {
+      const c = cells[f];
+      if (c && (!z || after(c.stamp, z))) z = c.stamp;
+    }
+    if (z) plain.__z = `${String(Math.max(0, Math.floor(z.t))).padStart(16, "0")}|${z.author}`;
     out.push([id, plain]);
   }
   return out.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
+/** A SESSION clip (it sits in a slot of the launcher, not on the timeline). */
+const inSlot = (v: Record<string, unknown>) => typeof v.slot === "number" && Number.isInteger(v.slot) && v.slot >= 0;
+
 export interface LaneView extends LaneMix {
   id: string;
   name: string;
   order: number;
+  /** The track's launcher setpoint (session.ts): null = it plays its arrangement. */
+  play: PlaySetpoint | null;
 }
+
+/** A track's launcher setpoint — one op per launch (session.ts). */
+export const putLanePlay = (id: string, stamp: Stamp, play: PlaySetpoint) => fields("lane", id, stamp, { play });
 
 const num = (v: unknown, d: number, lo: number, hi: number) => (typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
 
 export function lanes(doc: ArrangementDoc): LaneView[] {
   return live(doc, "lane")
     .filter(([, v]) => typeof v.name === "string" && typeof v.order === "number")
-    .map(([id, v]) => ({ id, name: v.name as string, order: v.order as number, gain: num(v.gain, 1, 0, MAX_LANE_GAIN), pan: num(v.pan, 0, -1, 1), mute: v.mute === true, solo: v.solo === true }))
+    .map(([id, v]) => ({ id, name: v.name as string, order: v.order as number, gain: num(v.gain, 1, 0, MAX_LANE_GAIN), pan: num(v.pan, 0, -1, 1), mute: v.mute === true, solo: v.solo === true, play: normalizePlay(v.play) }))
     .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
 }
 
@@ -178,8 +195,12 @@ export function lanes(doc: ArrangementDoc): LaneView[] {
 export function regionBlocks(doc: ArrangementDoc): Block[] {
   const laneIds = new Set(lanes(doc).map((l) => l.id));
   return live(doc, "block")
-    .filter(([, v]) => v.type === "region" && laneIds.has(v.lane as string) && typeof v.startTick === "number" && (v.lengthTicks as number) > 0 && v.source)
-    .map(([id, v]) => ({
+    .filter(([, v]) => v.type === "region" && !inSlot(v) && laneIds.has(v.lane as string) && typeof v.startTick === "number" && (v.lengthTicks as number) > 0 && v.source)
+    .map(([id, v]) => regionOf(id, v));
+}
+
+function regionOf(id: string, v: Record<string, unknown>): Block {
+  return {
       id,
       lane: v.lane as string,
       startTick: v.startTick as number,
@@ -189,7 +210,8 @@ export function regionBlocks(doc: ArrangementDoc): Block[] {
       source: v.source as SourceRef,
       gain: v.gain as number | undefined,
       srcBpm: typeof v.srcBpm === "number" && v.srcBpm > 0 ? v.srcBpm : undefined,
-    }));
+      z: v.__z as string | undefined,
+    };
 }
 
 // ── the song transport: one "song" entity, setpoints in server time ──────────────────────────────
@@ -290,6 +312,8 @@ export interface PatternView {
   offsetTicks?: number;
   kit: Record<number, KitPad>;
   notes: { id: string; pad: number; tick: number; velocity: number }[];
+  /** Placement order (the clip placed last is on top) — see session.ts visiblePieces. */
+  z?: string;
 }
 
 const offsetOf = (v: Record<string, unknown>): number | undefined => (typeof v.offsetTicks === "number" && Number.isFinite(v.offsetTicks) && v.offsetTicks !== 0 ? v.offsetTicks : undefined);
@@ -297,15 +321,24 @@ const offsetOf = (v: Record<string, unknown>): number | undefined => (typeof v.o
 /** Pattern blocks with their live notes. A note whose block is gone is simply not shown. */
 export function patterns(doc: ArrangementDoc): PatternView[] {
   const laneIds = new Set(lanes(doc).map((l) => l.id));
+  const byBlock = notesByBlock(doc);
+  return live(doc, "block")
+    .filter(([, v]) => v.type === "pattern" && !inSlot(v) && laneIds.has(v.lane as string) && (v.loopTicks as number) > 0 && (v.lengthTicks as number) > 0)
+    .map(([id, v]) => patternOf(id, v, byBlock));
+}
+
+function notesByBlock(doc: ArrangementDoc): Map<string, PatternView["notes"]> {
   const byBlock = new Map<string, PatternView["notes"]>();
   for (const [id, v] of live(doc, "note")) {
     if (typeof v.block !== "string" || typeof v.tick !== "number" || typeof v.pad !== "number") continue;
     if (!byBlock.has(v.block)) byBlock.set(v.block, []);
     byBlock.get(v.block)!.push({ id, pad: v.pad, tick: v.tick, velocity: (v.velocity as number) ?? 100 });
   }
-  return live(doc, "block")
-    .filter(([, v]) => v.type === "pattern" && laneIds.has(v.lane as string) && (v.loopTicks as number) > 0 && (v.lengthTicks as number) > 0)
-    .map(([id, v]) => ({
+  return byBlock;
+}
+
+function patternOf(id: string, v: Record<string, unknown>, byBlock: Map<string, PatternView["notes"]>): PatternView {
+  return {
       id,
       lane: v.lane as string,
       startTick: v.startTick as number,
@@ -316,8 +349,50 @@ export function patterns(doc: ArrangementDoc): PatternView[] {
       kit: normalizeKit(v.kit),
       // Packed notes (a recorded clip) plus any note entities (finer-grained edits), by id.
       notes: [...unpackNotes(v.notes), ...(byBlock.get(id) ?? [])].sort((a, b) => a.tick - b.tick || a.pad - b.pad || (a.id < b.id ? -1 : 1)),
-    }));
+      z: v.__z as string | undefined,
+    };
 }
+
+// ── the session: clips in slots, and the launcher's settings ──────────────────────────────────────
+
+/** A clip in the launcher: an audio clip or a pad clip, in `slot` (scene row) of its track. */
+export type SessionClipView = ((Block & { kind: "audio" }) | (PatternView & { kind: "pads" })) & { slot: number; launch: LaunchSettings; loopTicks: number };
+
+/** Every session clip on a live track. Two clips claiming one slot: the one placed last shows. */
+export function sessionClips(doc: ArrangementDoc): SessionClipView[] {
+  const laneIds = new Set(lanes(doc).map((l) => l.id));
+  const byBlock = notesByBlock(doc);
+  const out = new Map<string, SessionClipView>();
+  for (const [id, v] of live(doc, "block")) {
+    if (!inSlot(v) || !laneIds.has(v.lane as string) || !((v.loopTicks as number) > 0)) continue;
+    const base = { slot: v.slot as number, launch: normalizeLaunch(v.launch), loopTicks: v.loopTicks as number };
+    let c: SessionClipView | null = null;
+    if (v.type === "pattern") c = { ...patternOf(id, v, byBlock), kind: "pads", ...base };
+    else if (v.type === "region" && v.source) c = { ...regionOf(id, v), kind: "audio", ...base };
+    if (!c) continue;
+    const k = `${c.lane}#${c.slot}`;
+    const had = out.get(k);
+    if (!had || (c.z ?? "") > (had.z ?? "")) out.set(k, c);
+  }
+  return [...out.values()].sort((a, b) => (a.lane < b.lane ? -1 : a.lane > b.lane ? 1 : a.slot - b.slot));
+}
+
+export const SESSION_ID = "session";
+
+/** The launcher's settings: how many scenes (rows), and the global launch quantization (null = a bar). */
+export interface SessionSettings {
+  rows: number;
+  quant: number | null;
+}
+export const MAX_SCENES = 64;
+
+export function sessionOf(doc: ArrangementDoc): SessionSettings {
+  const e = doc.entities.song?.[SESSION_ID];
+  const rows = e?.rows?.value;
+  const quant = e?.quant?.value;
+  return { rows: typeof rows === "number" && rows >= 1 ? Math.min(MAX_SCENES, Math.round(rows)) : 8, quant: typeof quant === "number" && quant >= 0 ? Math.round(quant) : null };
+}
+export const putSession = (stamp: Stamp, v: Partial<SessionSettings>) => fields("song", SESSION_ID, stamp, v);
 
 function normalizeKit(k: unknown): Record<number, KitPad> {
   const out: Record<number, KitPad> = {};
@@ -332,5 +407,5 @@ function normalizeKit(k: unknown): Record<number, KitPad> {
 
 /** Deterministic fingerprint of the visible arrangement — two devices agree iff these are equal. */
 export function fingerprint(doc: ArrangementDoc): string {
-  return JSON.stringify({ lanes: lanes(doc), regions: regionBlocks(doc), patterns: patterns(doc) });
+  return JSON.stringify({ lanes: lanes(doc), regions: regionBlocks(doc), patterns: patterns(doc), session: sessionClips(doc), settings: sessionOf(doc) });
 }

@@ -926,6 +926,28 @@ measure). A pure time-map applied at playback to pad clips; the recorded notes a
 It is a clip field, so it crosses the room. The controls are in the hit grid's bar.
 `groove.test.ts` (6).
 
+**Built (2026-12-01): scenes from the timeline and from what's playing.**
+- `rangeToScene`, Live's "Consolidate Time to New Scene": on each track, the clip heard at the span's
+  start becomes a new scene row, in phase.
+- `captureScene`, Live's "Capture and Insert Scene": what the launcher is playing now becomes a new
+  row.
+
+**Built (2026-12-01): track volume AUTOMATION** (`automation.ts`; Live 12 ch. 21). Envelopes are
+`[tick, level]` breakpoints with straight lines between them.
+- Live's override: a hand on an automated fader sets `autoOff` for the room, until ↺ re-enables it.
+  Drawing a point also re-enables.
+- The envelope is in arrangement position, so it loops with the brace.
+- Live playback: the engine rides each strip by appending the next window and ramping through its
+  breakpoints at their exact times. It never cancels a ramp in progress, because Web Audio reverts a
+  cancelled ramp to the event before it.
+- The export renders the breakpoints exactly.
+- UI: "A" in the header shows the envelope over the lane. Click to add a point, drag to move it,
+  double-click to remove it.
+- Verified: `automation.test.ts` (6). `autoaccept.mjs` puts 16 clicks under a 0.25→1.0 ramp, and
+  live and export both match exactly.
+- Harness lesson: count peaks per click onset, not per audio chunk. A click split across two chunks
+  once looked like a gain error.
+
 ### Then, and only then
 Stage 2 of §7 — blocks own their source, plus materialization. That is the next
 structural piece, and it is where the phone becomes real.

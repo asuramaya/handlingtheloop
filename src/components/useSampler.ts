@@ -21,8 +21,9 @@ import type { Me } from "@htl/account";
 import type { Division } from "@htl/clock/noteRepeat";
 import { chopPlan, deckGrab, fitTempo, type ShelfItem, shelfItem, stemsPhrase } from "../htl/studio/shelf";
 import { detectOnsets } from "../htl/studio/warp";
-import { fromRegion, normalizeSource } from "@htl/studio/source";
-import { KIT_NOTE0, type KitPad } from "@htl/studio/arrangement";
+import { normalizeSource } from "@htl/studio/source";
+import { type BoardPad, KIT_NOTE0, type KitPad, padLayers } from "@htl/studio/arrangement";
+import { deckKitPad, useKitBank } from "@htl/state/kitBank";
 import type { GlobalPadSnapshot, PadsSnapshot, RegionPadSnapshot } from "@htl/state/session";
 
 // The sampler's state engine. The 24 pads split into one GLOBAL bank + two per-deck
@@ -176,6 +177,35 @@ export function useSampler(
   // Keyed by vid:start:end:stem so it survives re-slices; shared by local trigger + remote play.
   const regionBufCache = useRef<Map<string, AudioBuffer>>(new Map());
   const [error, setError] = useState<string | null>(null);
+  // ★ THE DECKS' SMP PADS ARE THE KIT (operator ruling 929a81ea: kits REPLACE the 24 pads). Deck A's 8
+  // pads are pads 1–8 of the bank on show, deck B's 9–16 (kitBank.ts). The kit is song data, so a
+  // grab, a clear, a pitch is an edit the room gets; a press carries only which kit pad.
+  const bank = useKitBank();
+  const [kitVer, bumpKit] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    engine.studioListeners.add(bumpKit);
+    return () => void engine.studioListeners.delete(bumpKit);
+  }, [engine]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const kit = useMemo(() => engine.studio.kit, [engine, kitVer]);
+  /** The kit pad deck pad `i` (8–23) plays now. */
+  const kitIdx = useCallback((i: number) => deckKitPad(regionDeck(i), regionSlot(i), bank), [bank]);
+  /** Sound deck pad `i`'s kit pad on its own voice, through its deck's channel, at its deck's tempo. */
+  const playKit = useCallback(
+    (i: number, when?: number) => {
+      const id = regionDeck(i);
+      const d = engine.deck(id);
+      const bpm = d.beatgrid?.bpm ? d.beatgrid.bpm * d.rate : undefined;
+      return engine.playKitPad(kitIdx(i), when ?? 0, { voice: i, route: id, bpm });
+    },
+    [engine, kitIdx],
+  );
+  /** Write deck pad `i`'s kit pad (null empties it). */
+  const writeKit = useCallback((i: number, f: (p: BoardPad) => BoardPad | null) => {
+    const k = kitIdx(i);
+    const cur = engine.studio.kit[k];
+    if (cur) engine.studio.loadPad(k, f(cur));
+  }, [engine, kitIdx]);
   // In a session: the ANCHOR's global pads, mirrored over our own (see applyPadsSnapshot). null = ours.
   const [mirror, setMirror] = useState<(GlobalPadSnapshot | null)[] | null>(null);
   const [playTick, bumpPlaying] = useReducer((n: number) => n + 1, 0); // re-render when voices start/stop
@@ -210,10 +240,31 @@ export function useSampler(
     regionBufCache.current.clear();
   }, [loaded.A, loaded.B]);
 
-  const persistRegions = useCallback((next: RegionStore) => {
-    setRegions(next);
-    saveJson(REGION_KEY, next);
-  }, []);
+  // THE OLD PER-TRACK PADS MOVE INTO THE KIT, once: a track's grabbed pads (from before the kit) land
+  // on bank A — deck A's on pads 1–8, deck B's on 9–16 — wherever those kit pads are still empty, the
+  // first time that track is on a deck (its tempo is needed). Then the old store forgets that track.
+  useEffect(() => {
+    let changed = false;
+    const next: RegionStore = { ...regions };
+    for (const id of ["A", "B"] as const) {
+      const vid = id === "A" ? loaded.A : loaded.B;
+      const arr = vid ? regions[vid] : null;
+      const bpm = engine.deck(id).beatgrid?.bpm;
+      if (!vid || !arr || !bpm) continue;
+      engine.studio.batch(() =>
+        arr.forEach((r, slot) => {
+          const k = deckKitPad(id, slot, 0);
+          if (r && !engine.studio.kit[k]) engine.studio.loadPad(k, { source: normalizeSource({ videoId: vid, start: r.start, end: r.end, stems: regionStems(r) }), srcBpm: bpm, name: r.name, gain: r.gain, pitch: r.pitch, mode: r.mode === "oneshot" ? undefined : r.mode });
+        }),
+      );
+      delete next[vid];
+      changed = true;
+    }
+    if (changed) {
+      setRegions(next);
+      saveJson(REGION_KEY, next);
+    }
+  }, [engine, regions, loaded.A, loaded.B, kitVer]);
   const persistGlobalMeta = useCallback(() => saveJson(GLOBAL_META_KEY, globalMeta.current), []);
 
   // Restore the account's global samples on sign-in: list → fetch bytes → decode → assign.
@@ -283,29 +334,29 @@ export function useSampler(
           ready: g.ready,
         });
       } else {
+        // The KIT pad this deck pad plays (any track's sound, not only this deck's).
         const vid = regionDeck(i) === "A" ? loaded.A : loaded.B;
-        const slot = regionSlot(i); // 0..7
-        const r = vid ? regions[vid]?.[slot] ?? null : null;
+        const p = kit[deckKitPad(regionDeck(i), regionSlot(i), bank)];
         out.push({
           index: i,
           route,
-          kind: r ? "region" : "empty",
-          name: r?.name ?? "",
-          mode: r?.mode ?? "oneshot",
-          gain: r?.gain ?? 1,
-          pitch: r?.pitch ?? 0,
-          start: r?.start,
-          end: r?.end,
+          kind: p ? "region" : "empty",
+          name: p?.name ?? "",
+          mode: p?.mode ?? "oneshot",
+          gain: p?.gain ?? 1,
+          pitch: p?.pitch ?? 0,
+          start: p?.source.start,
+          end: p?.source.end,
           playing,
-          ready: !!r,
+          ready: !!p,
           hasTrack: !!vid,
-          stems: regionStems(r),
+          stems: p?.source.stems as StemName[] | undefined,
         });
       }
     }
     return out;
     // playTick forces this to recompute when a voice starts/stops (isPlaying is read fresh).
-  }, [regions, globals, mirror, loaded.A, loaded.B, engine, playTick]);
+  }, [kit, bank, globals, mirror, loaded.A, loaded.B, engine, playTick]);
 
   // ---- actions ----
 
@@ -372,20 +423,16 @@ export function useSampler(
         emit?.({ kind: "sample", pad: i, route, action: "trigger", sampleId: g.sampleId, name: g.name, mode: g.mode, gain: g.gain, pitch: g.pitch });
       } else {
         const id = regionDeck(i);
-        const d = engine.deck(id);
-        const slot = regionSlot(i);
-        const vid = id === "A" ? loaded.A : loaded.B;
-        const r = vid ? regions[vid]?.[slot] : null;
-        if (!r) return;
-        const rate = d.rate * pitchRate(r.pitch); // tempo-sync to the deck, then varispeed-repitch
-        playRegion(i, id, r, rate); // slices the live buffer, or pulls it out of the worklet on mobile+stems
+        const k = kitIdx(i);
+        if (!engine.studio.kit[k]) return;
+        playKit(i); // the kit pad: its layers, on this pad's voice, through this deck, at its tempo
         engine.takes[id].strike(i); // a recording take on this deck keeps the hit (quantized; it already sounded)
         engine.notePad(i, id); // …and the song hears it (an armed recording, and CAPTURE)
-        // Carry the slice — the guest plays it off ITS OWN copy of the deck's track (no audio on the wire).
-        emit?.({ kind: "sample", pad: i, route, action: "trigger", region: { start: r.start, end: r.end, mode: r.mode, gain: r.gain, rate, stems: regionStems(r) } });
+        // Carry WHICH kit pad — every board has the kit (song data) and sounds its own copy of it.
+        emit?.({ kind: "sample", pad: i, route, action: "trigger", kit: k });
       }
     },
-    [engine, globals, mirror, regions, loaded.A, loaded.B, emit, playRegion],
+    [engine, globals, mirror, emit, kitIdx, playKit],
   );
 
   const release = useCallback(
@@ -408,32 +455,27 @@ export function useSampler(
   // (§6 — the document is control data), not one trigger per hit arriving a network-trip late.
   useEffect(() => {
     const voice = (i: number, when: number): (() => void) | void => {
-      if (routeOf(i) === "master") return;
-      const id = regionDeck(i);
-      const vid = id === "A" ? loaded.A : loaded.B;
-      const r = vid ? regions[vid]?.[regionSlot(i)] : null;
-      if (!r) return;
-      return playRegion(i, id, r, engine.deck(id).rate * pitchRate(r.pitch), when > 0 ? when : undefined);
+      if (routeOf(i) === "master" || !kit[kitIdx(i)]) return;
+      return playKit(i, when > 0 ? when : undefined);
     };
     engine.padVoice = voice;
     return () => {
       if (engine.padVoice === voice) engine.padVoice = null;
     };
-  }, [engine, regions, loaded.A, loaded.B, playRegion]);
+  }, [engine, kit, kitIdx, playKit]);
 
   /** Start note repeat on a held region pad. False if the pad cannot repeat (global, or empty). */
   const holdRepeat = useCallback(
     (i: number, division: Division, swing = 50): boolean => {
       if (routeOf(i) === "master") return false;
       const id = regionDeck(i);
-      const vid = id === "A" ? loaded.A : loaded.B;
-      if (!vid || !regions[vid]?.[regionSlot(i)]) return false;
+      if (!kit[kitIdx(i)]) return false;
       engine.resume();
       engine.pushPadClocks(); // the deck's clock as of THIS press, not up to one sync tick old
       engine.pads.hold(i, id, division, swing);
       return true;
     },
-    [engine, regions, loaded.A, loaded.B],
+    [engine, kit, kitIdx],
   );
   /**
    * Send a region pad to the SONG (studio mode): its slice becomes a block. It joins the lane that
@@ -445,19 +487,19 @@ export function useSampler(
     (i: number): boolean => {
       if (routeOf(i) === "master") return false;
       const id = regionDeck(i);
-      const vid = id === "A" ? loaded.A : loaded.B;
-      const r = vid ? regions[vid]?.[regionSlot(i)] : null;
+      const p = kit[kitIdx(i)];
       const d = engine.deck(id);
-      const srcBpm = d.beatgrid?.bpm;
-      const src = vid && r ? fromRegion(vid, r) : null;
+      const srcBpm = p?.srcBpm;
+      const src = p?.source;
+      const vid = src?.videoId;
       if (!src || !srcBpm) return false;
       const st = engine.studio;
       if (st.blocks.length === 0) st.setTempo(Math.round(srcBpm * d.rate * 10) / 10);
-      const lane = st.blocks.find((b) => b.source.videoId === vid)?.lane ?? st.addLane(r?.name || vid || "lane");
+      const lane = st.blocks.find((b) => b.source.videoId === vid)?.lane ?? st.addLane(p?.name || vid || "lane");
       const end = st.blocks.filter((b) => b.lane === lane).reduce((m, b) => Math.max(m, b.startTick + b.lengthTicks), 0);
       return st.placeRegion(lane, end, src, srcBpm, 1) !== null;
     },
-    [engine, regions, loaded.A, loaded.B],
+    [engine, kit, kitIdx],
   );
 
   /** Stop repeating pad i. True if it WAS repeating (so the caller tells the room). */
@@ -476,15 +518,11 @@ export function useSampler(
   // (its slice of the track, the track's tempo, the pad's pitch and level).
   useEffect(() => {
     engine.padSource = (i) => {
-      if (routeOf(i) === "master") return null; // global pads are uploaded clips, not track slices (not yet recordable)
-      const id = regionDeck(i);
-      const vid = id === "A" ? loaded.A : loaded.B;
-      const r = vid ? regions[vid]?.[regionSlot(i)] : null;
-      const src = vid && r ? fromRegion(vid, r) : null;
-      const srcBpm = engine.deck(id).beatgrid?.bpm;
-      return src && srcBpm ? { source: src, srcBpm, pitch: r?.pitch ?? 0, gain: r?.gain ?? 1 } : null;
+      if (routeOf(i) === "master" || i >= KIT_NOTE0) return null; // global pads are uploaded clips, not track slices (not yet recordable)
+      const p = kit[kitIdx(i)];
+      return p ? padLayers(p)[0] : null; // a recorded clip owns the kit pad's sound as it is NOW
     };
-  }, [engine, regions, loaded.A, loaded.B]);
+  }, [engine, kit, kitIdx]);
   // The SOUNDS SHELF (studio/shelf.ts): the song panel's material, read when it is dragged or clicked
   // (a deck's "bars from here" follows its playhead). Decks first, then the cut pads of each deck.
   useEffect(() => {
@@ -512,12 +550,6 @@ export function useSampler(
             const span = deckGrab(g, d.position(), null, d.duration, bars);
             if (span) out.push(shelfItem(`${id}:bars:${bars}`, id, title, `${bars} bar${bars > 1 ? "s" : ""}${what}`, vid, span, g.bpm, stems));
           }
-        const rs = regions[vid] ?? [];
-        rs.forEach((r, slot) => {
-          if (!r) return;
-          const pad = deckPadBase(id) + slot;
-          out.push(shelfItem(`pad:${pad}:${vid}:${r.start}:${r.end}`, id, `${id}${slot + 1}`, r.name || `pad ${id}${slot + 1}`, vid, { start: r.start, end: r.end }, g.bpm, regionStems(r)));
-        });
       }
       return out;
     };
@@ -575,12 +607,12 @@ export function useSampler(
   useEffect(() => {
     const follow = (id: DeckId) => {
       const d = engine.deck(id);
-      const vid = id === "A" ? loaded.A : loaded.B;
-      const arr = vid ? regions[vid] : null;
       const base = deckPadBase(id);
+      const bpm = d.beatgrid?.bpm ? d.beatgrid.bpm * d.rate : 0;
       for (let s = 0; s < DECK_REGION_COUNT; s++) {
         const pad = base + s;
-        if (engine.sampler.isPlaying(pad)) engine.sampler.setRate(pad, d.rate * pitchRate(arr?.[s]?.pitch));
+        const p = kit[deckKitPad(id, s, bank)];
+        if (p?.srcBpm && bpm && engine.sampler.isPlaying(pad)) engine.sampler.setRate(pad, (bpm / p.srcBpm) * pitchRate(p.pitch));
       }
     };
     const a = () => follow("A");
@@ -591,7 +623,7 @@ export function useSampler(
       if (engine.deck("A").onRateChange === a) engine.deck("A").onRateChange = undefined;
       if (engine.deck("B").onRateChange === b) engine.deck("B").onRateChange = undefined;
     };
-  }, [engine, regions, loaded.A, loaded.B]);
+  }, [engine, kit, bank]);
 
   // Capture a region from the deck: its active loop if set, else one bar from the playhead.
   const assignRegion = useCallback(
@@ -618,12 +650,13 @@ export function useSampler(
       // drums+bass on → both, all four (or none) → the full mix. Fresh each grab — sample what you hear.
       const active = d.activeStems();
       const stems = active.length >= 1 && active.length < STEM_NAMES.length ? active : undefined;
-      const slot = regionSlot(i);
-      const next: RegionStore = { ...regions };
-      const arr = (next[vid] ? [...next[vid]] : emptyRegionArr()) as (RegionDesc | null)[];
-      arr[slot] = { start, end, name: `${id}${slot + 1}`, mode: arr[slot]?.mode ?? "oneshot", gain: arr[slot]?.gain ?? 1, ...(stems ? { stems } : {}) };
-      next[vid] = arr;
-      persistRegions(next);
+      // Into the KIT pad: a reference to this slice of this track, at the track's tempo, named by
+      // what it is ("drums hit", "1 beat") — song data, so the room has it the moment it is grabbed.
+      const g = d.beatgrid;
+      const beats = g ? ((end - start) * g.bpm) / 60 : 4;
+      const kind = beats < 0.9 ? "hit" : `${Math.round(beats)} beat${Math.round(beats) > 1 ? "s" : ""}`;
+      const name = stems?.length === 1 ? `${stems[0]} ${kind}` : kind;
+      engine.studio.loadPad(kitIdx(i), { source: normalizeSource({ videoId: vid, start, end, stems }), srcBpm: g?.bpm, name });
       // Warm the slice now → the first tap is instant. This used to decide FOR the deck whether an
       // extract was even needed (`!stems ? d.buffer : d.stemBuffer(...)`, gated on ownStems) — which
       // is regionPcm's resident-vs-worklet choice, re-implemented in the caller, and therefore free
@@ -634,9 +667,8 @@ export function useSampler(
       void d.regionPcm(start, end, stems).then((got) => {
         if (got && !got.shared) regionBufCache.current.set(key, got.buffer);
       });
-      doEmit({ kind: "sample", pad: i, route: routeOf(i), action: "assign" }); // watcher grabs the same region off its synced deck
     },
-    [engine, loaded.A, loaded.B, regions, persistRegions],
+    [engine, loaded.A, loaded.B, kitIdx],
   );
 
   // Assign an uploaded file to a global pad: validate → decode (for instant play) → upload.
@@ -756,39 +788,14 @@ export function useSampler(
           next[gi] = { name: "", mode: globalMeta.current[GLOBAL_PADS[gi]]?.mode ?? "oneshot", gain: globalMeta.current[GLOBAL_PADS[gi]]?.gain ?? 1, pitch: globalMeta.current[GLOBAL_PADS[gi]]?.pitch ?? 0, ready: false };
           return next;
         });
-      } else {
-        const vid = regionDeck(i) === "A" ? loaded.A : loaded.B;
-        if (!vid || !regions[vid]) return;
-        const next: RegionStore = { ...regions };
-        const arr = [...next[vid]];
-        arr[regionSlot(i)] = null;
-        if (arr.every((x) => x == null)) delete next[vid];
-        else next[vid] = arr;
-        persistRegions(next);
-      }
-      doEmit({ kind: "sample", pad: i, route: routeOf(i), action: "clear" });
+        doEmit({ kind: "sample", pad: i, route: routeOf(i), action: "clear" });
+      } else engine.studio.loadPad(kitIdx(i), null); // the kit pad: an edit the room gets
     },
-    [engine, globals, regions, loaded.A, loaded.B, persistRegions],
+    [engine, globals, kitIdx],
   );
 
   useEffect(() => {
     // THE PAD BANK (the song panel's pad grid): the deck's region pads, through the sampler's own verbs.
-    engine.padBank = {
-      list: () =>
-        (["A", "B"] as const).flatMap((id) => {
-          const vid = id === "A" ? loaded.A : loaded.B;
-          const canGrab = !!vid && engine.deck(id).hasLocalPcm;
-          return Array.from({ length: DECK_REGION_COUNT }, (_, slot) => {
-            const i = deckPadBase(id) + slot;
-            const r = vid ? regions[vid]?.[slot] : null;
-            const label = `${id}${slot + 1}`;
-            return { i, deck: id, label, name: r?.name && r.name !== label ? r.name : "", filled: !!r, canGrab, sec: r ? r.end - r.start : 0 };
-          });
-        }),
-      grab: (i) => assignRegion(i),
-      clear: (i) => clearPad(i),
-      play: (i) => void trigger(i),
-    };
     // A KIT pad pressed (the song panel's kit): heard here, recorded by the song, and sent — the room
     // sounds the same pad off its own copy of the kit (no audio on the wire).
     engine.kitPress = (i) => {
@@ -809,18 +816,10 @@ export function useSampler(
           next[gi] = { ...next[gi], mode };
           return next;
         });
-      } else {
-        const vid = regionDeck(i) === "A" ? loaded.A : loaded.B;
-        if (!vid || !regions[vid]?.[regionSlot(i)]) return;
-        const next: RegionStore = { ...regions };
-        const arr = [...next[vid]];
-        arr[regionSlot(i)] = { ...(arr[regionSlot(i)] as RegionDesc), mode };
-        next[vid] = arr;
-        persistRegions(next);
-      }
-      doEmit({ kind: "sample", pad: i, route: routeOf(i), action: "mode", mode });
+        doEmit({ kind: "sample", pad: i, route: routeOf(i), action: "mode", mode });
+      } else writeKit(i, (p) => ({ ...p, mode: mode === "oneshot" ? undefined : mode }));
     },
-    [globals, regions, loaded.A, loaded.B, persistRegions, persistGlobalMeta],
+    [globals, writeKit, persistGlobalMeta],
   );
 
   const setGain = useCallback(
@@ -835,18 +834,10 @@ export function useSampler(
           next[gi] = { ...next[gi], gain };
           return next;
         });
-      } else {
-        const vid = regionDeck(i) === "A" ? loaded.A : loaded.B;
-        if (!vid || !regions[vid]?.[regionSlot(i)]) return;
-        const next: RegionStore = { ...regions };
-        const arr = [...next[vid]];
-        arr[regionSlot(i)] = { ...(arr[regionSlot(i)] as RegionDesc), gain };
-        next[vid] = arr;
-        persistRegions(next);
-      }
-      doEmit({ kind: "sample", pad: i, route: routeOf(i), action: "gain", gain });
+        doEmit({ kind: "sample", pad: i, route: routeOf(i), action: "gain", gain });
+      } else writeKit(i, (p) => ({ ...p, gain }));
     },
-    [engine, globals, regions, loaded.A, loaded.B, persistRegions, persistGlobalMeta],
+    [engine, globals, writeKit, persistGlobalMeta],
   );
 
   // Per-pad PITCH (semitones, varispeed). Persisted like gain/mode; applies on the next trigger
@@ -862,35 +853,20 @@ export function useSampler(
           next[gi] = { ...next[gi], pitch };
           return next;
         });
-      } else {
-        const vid = regionDeck(i) === "A" ? loaded.A : loaded.B;
-        if (!vid || !regions[vid]?.[regionSlot(i)]) return;
-        const next: RegionStore = { ...regions };
-        const arr = [...next[vid]];
-        arr[regionSlot(i)] = { ...(arr[regionSlot(i)] as RegionDesc), pitch };
-        next[vid] = arr;
-        persistRegions(next);
-      }
-      doEmit({ kind: "sample", pad: i, route: routeOf(i), action: "pitch", pitch });
+        doEmit({ kind: "sample", pad: i, route: routeOf(i), action: "pitch", pitch });
+      } else writeKit(i, (p) => ({ ...p, pitch }));
     },
-    [globals, regions, loaded.A, loaded.B, persistRegions, persistGlobalMeta],
+    [globals, writeKit, persistGlobalMeta],
   );
 
   // Pick which stem a REGION pad chops (undefined = full mix). Master pads have no stems → no-op.
   const setStems = useCallback(
     (i: number, stems: StemName[] | undefined) => {
       if (routeOf(i) === "master") return;
-      const vid = regionDeck(i) === "A" ? loaded.A : loaded.B;
-      if (!vid || !regions[vid]?.[regionSlot(i)]) return;
       const clean = stems && stems.length ? stems : undefined; // empty → full mix
-      const next: RegionStore = { ...regions };
-      const arr = [...next[vid]];
-      arr[regionSlot(i)] = { ...(arr[regionSlot(i)] as RegionDesc), stems: clean, stem: undefined }; // clear the legacy single field
-      next[vid] = arr;
-      persistRegions(next);
-      doEmit({ kind: "sample", pad: i, route: routeOf(i), action: "stem", stems: clean });
+      writeKit(i, (p) => ({ ...p, source: normalizeSource({ ...p.source, stems: clean }) }));
     },
-    [regions, loaded.A, loaded.B, persistRegions],
+    [writeKit],
   );
 
   const stop = useCallback(
@@ -964,7 +940,15 @@ export function useSampler(
   const applyRemote = useCallback(
     (intent: SampleIntent) => {
       const { pad, route, action } = intent;
-      if (intent.kit !== undefined) return void (action === "trigger" && engine.playKitPad(intent.kit));
+      if (intent.kit !== undefined) {
+        if (action !== "trigger") return;
+        const d = route === "master" ? null : engine.deck(route);
+        const bpm = d?.beatgrid?.bpm ? d.beatgrid.bpm * d.rate : undefined;
+        return void engine.playKitPad(intent.kit, 0, route === "master" ? {} : { voice: pad, route, bpm });
+      }
+      // A deck pad's grab/clear/mode/gain/pitch/stems is a KIT edit now: it crosses as song ops. (An
+      // older peer still sends these; re-running them here would write the kit twice.)
+      if (route !== "master" && action !== "trigger") return;
       if (action === "release") return engine.sampler.release(pad);
       if (action === "stop") return engine.sampler.stop(pad);
       // Pad CONFIG changes — re-run the local mutator with its emit muted (the wire already

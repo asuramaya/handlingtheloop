@@ -528,6 +528,8 @@ export interface BoardPad extends KitPad {
   name?: string;
   /** Layers 2–4, sounding with layer 1 (a stack). */
   layers?: KitPad[];
+  /** How it plays (Sampler.ts): one-shot (absent), gate (while held), loop, bounce. */
+  mode?: "gate" | "loop" | "bounce";
 }
 
 const cleanKitPad = (e: unknown): KitPad | null => {
@@ -552,6 +554,7 @@ export function normalizeBoardPad(v: unknown): BoardPad | null {
   const o = v as Record<string, unknown>;
   const out: BoardPad = { ...base };
   if (typeof o.name === "string" && o.name.trim()) out.name = o.name.trim().slice(0, 40);
+  if (o.mode === "gate" || o.mode === "loop" || o.mode === "bounce") out.mode = o.mode;
   const layers = Array.isArray(o.layers) ? o.layers.map(cleanKitPad).filter((x): x is KitPad => !!x).slice(0, KIT_MAX_LAYERS - 1) : [];
   if (layers.length) out.layers = layers;
   return out;

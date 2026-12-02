@@ -144,15 +144,6 @@ export class AudioEngine {
   shelf: (() => ShelfItem[]) | null = null;
   /** The title of the track on a deck (the app's deck metadata) — how the shelf and new tracks name it. */
   deckTitle: ((id: "A" | "B") => string | null) | null = null;
-  /** The deck's SAMPLER PADS as the song panel plays them (the deck's SMP pads' own behaviour): each
-   *  region pad, empty or full; GRAB the deck's loop into an empty one, CLEAR one, PLAY one. Set by the
-   *  sampler — its own functions, so a pad edit is what the deck's button would have done. */
-  padBank: {
-    list: () => { i: number; deck: "A" | "B"; label: string; name: string; filled: boolean; canGrab: boolean; sec: number }[];
-    grab: (i: number) => void;
-    clear: (i: number) => void;
-    play: (i: number) => void;
-  } | null = null;
   /** CHOP a deck (studio/shelf.ts chopPlan): its loop / the bar it is in, with the stems that are on,
    *  cut at its hits into a pad clip — or null (nothing loaded, no audio here, silence). Set by the
    *  sampler (it knows the loads). */
@@ -166,6 +157,8 @@ export class AudioEngine {
   onStudioOps: ((ops: Op[]) => void) | null = null;
   /** The song changed (local or remote) — the UI re-renders. */
   onStudioChange: (() => void) | null = null;
+  /** More listeners to the song changing (the sampler hook follows the KIT through this). */
+  readonly studioListeners = new Set<() => void>();
   /** The song's output bus (into the master) — public as a TAP point, like sampler.taps. */
   readonly studioBus: GainNode;
   private readonly bakeKeys = new Map<string, string | Promise<string>>();
@@ -439,6 +432,7 @@ export class AudioEngine {
         this.warmStudio();
         this.mixLanes();
         this.onStudioChange?.();
+        for (const f of this.studioListeners) f();
       },
     });
     // Cue bus: both decks' pre-fader sends mix into cueMaster (unity). Its downstream
@@ -1663,16 +1657,19 @@ export class AudioEngine {
    * cut from a deck holding its track — at the song's tempo over the sound's (as a pad clip plays it),
    * repitched by the pad's pitch. Returns a stop (a gate pad's release). Silent if nothing has it yet.
    */
-  playKitPad(i: number, when = 0): () => void {
+  playKitPad(i: number, when = 0, o: { voice?: number; route?: "A" | "B" | "master"; bpm?: number } = {}): () => void {
     const p = this.studio.kit[i];
     if (!p) return () => {};
     this.resume();
     const stops: (() => void)[] = [];
     let dead = false;
     padLayers(p).forEach((l, layer) => {
-      const voice = KIT_VOICE0 + i * 4 + layer; // its own voice per layer: a retrigger chokes the pad, never its other layers
-      const rate = (l.srcBpm ? this.studio.bpm / l.srcBpm : 1) * 2 ** ((l.pitch ?? 0) / 12);
-      const opts = { route: "master" as const, mode: "oneshot" as const, gain: l.gain ?? 1, rate, when: when > 0 ? when : undefined };
+      // Its own voice per layer: a retrigger chokes the pad, never its other layers. A DECK's pad
+      // sounds layer 1 on the deck pad's own voice (`o.voice`), so its light, gate and stop work.
+      const voice = layer === 0 && o.voice !== undefined ? o.voice : KIT_VOICE0 + i * 4 + layer;
+      // At the tempo it is played against: the deck's (a deck pad), else the song's.
+      const rate = (l.srcBpm ? (o.bpm ?? this.studio.bpm) / l.srcBpm : 1) * 2 ** ((l.pitch ?? 0) / 12);
+      const opts = { route: o.route ?? ("master" as const), mode: p.mode ?? ("oneshot" as const), gain: l.gain ?? 1, rate, when: when > 0 ? when : undefined };
       const k = this.bakeKeys.get(JSON.stringify(l.source));
       const baked = typeof k === "string" ? this.baker.voice(k) : null;
       if (baked) return void stops.push(this.sampler.play(voice, { buffer: baked, offset: 0, duration: baked.duration, ...opts }));

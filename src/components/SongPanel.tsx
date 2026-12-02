@@ -11,6 +11,7 @@ import { WarpEditor } from "./WarpEditor";
 import { SoundShelf } from "./SoundShelf";
 import { SongMenu } from "./SongMenu";
 import { KitPads } from "./KitPads";
+import { setKitBank, useKitBank } from "@htl/state/kitBank";
 import { addToLibrary, type LibrarySound, listLibrary, removeSound } from "@htl/studio/library";
 import { CenterResizeHandles, DockPlacementResizer, panelZIndex, useCenterZIndex } from "./DockResizer";
 import type { PanelKey, PanelPlacement } from "@htl";
@@ -180,7 +181,7 @@ export function SongPanel({
   useEffect(() => save("htl:songShelf", shelfOpen ? 1 : 0), [shelfOpen]);
   // THE KIT (arrangement.ts — song data): the bank on show and which deck an empty pad grabs (this device's).
   const kit = studio.kit;
-  const [bank, setBank] = useState(() => Math.max(0, Math.min(7, load("htl:kitBank", 0))));
+  const bank = useKitBank(); // shared with the decks' SMP pads (kitBank.ts)
   const [grabDeck, setGrabDeck] = useState<"A" | "B" | null>(null);
   /** A deck's grab as it is now: its loop (one hit, zoomed in), else its bar from the playhead. */
   const deckGrabItem = (d: "A" | "B") => {
@@ -990,7 +991,7 @@ export function SongPanel({
             <KitPads
               kit={kit}
               bank={bank}
-              onBank={(b) => (setBank(b), save("htl:kitBank", b))}
+              onBank={setKitBank}
               locked={locked}
               grabDecks={grabDecks}
               grabFrom={grabFrom}

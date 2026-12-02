@@ -3,6 +3,7 @@ import { useEmit, useRefresh } from "../App/spine";
 import type { Deck, FxKind, PadMode } from "@htl/audio";
 import { HOT_CUE_BANK, cueBankBase, PAD_MODE_SHIFT, PAD_MODE_RESERVED } from "@htl/audio";
 import { deckPadBase, GLOBAL_COUNT, type SamplerApi, type SamplerPad } from "./useSampler";
+import { setKitBank, useKitBank } from "@htl/state/kitBank";
 import { padsForDeck, fxPadArg, fxPadPress, fxPadRelease, fxPadIsOn } from "./fxPads";
 import { StemPicker, stemsToMask, maskToStems } from "./StemPicker";
 import { stemRowState } from "./stemRowState";
@@ -246,6 +247,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
   };
   // SMP pad-mode: this deck's 8 LOCAL region pads (a slice of the shared sampler bank).
   const smpBase = deckPadBase(id);
+  const kitBank = useKitBank(); // the KIT bank the SMP pads play (kitBank.ts)
   const smpPads: SamplerPad[] = sampler ? sampler.pads.slice(smpBase, smpBase + 8) : [];
   // GLOBAL pad-mode (SMP-shift): the account's 8 GLOBAL one-shots (the bank that also lives on the
   // top strip). Triggered/assigned right here so the strip can shed them.
@@ -555,6 +557,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               >
                 {lbl}<span className="kbd">{kbd}</span>
                 {isSmp && repeatDiv && <span className="pad-mode-badge">{repeatDiv}{repeatTriplet ? "T" : ""}</span>}
+                {isSmp && !repeatDiv && on && kitBank > 0 && <span className="pad-mode-badge">{"ABCDEFGH"[kitBank]}</span>}
               </button>
             );
           })}
@@ -639,8 +642,8 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
         </div>
         )}
 
-        {/* SMP — the deck's LOCAL sample pads: 8 slices you grabbed from THIS track, routed through
-            its channel. Empty = ＋ (slice the active loop / 4 bars); filled = tap to play. */}
+        {/* SMP — the deck's 8 pads of the KIT (deck A: the bank's pads 1–8, B: 9–16), sounding through
+            this channel. Empty = ＋ (grab the active loop / 4 beats); filled = tap to play, any track's sound. */}
         {deck.padMode === "sampler" && sampler && (
         <div className="hotcues smp-bank">
           {smpPads.map((pad, i) => (
@@ -770,6 +773,15 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               { glyph: "✕", title: "Clear this deck's loop", danger: true, onClick: () => { if (locked || !take) return; take.clear(); refresh(); setSmpOpts(null); } },
             ]}
           >
+            {/* THE KIT BANK these pads play (deck A: its pads 1–8, deck B: 9–16) — shared with the song's kit. */}
+            <div className="ctx-label">Kit bank</div>
+            <div className="smp-modes" data-kit-banks>
+              {"ABCDEFGH".split("").map((b, n) => (
+                <button key={b} className={kitBank === n ? "active" : ""} title={`Bank ${b}: pads ${b}${id === "A" ? "1–8" : "9–16"}`} onClick={() => setKitBank(n)}>
+                  {b}
+                </button>
+              ))}
+            </div>
             {/* NOTE REPEAT: hold a pad and it repeats on this deck's grid. */}
             <div className="ctx-label">Repeat</div>
             <div className="smp-modes">

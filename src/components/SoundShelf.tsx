@@ -23,7 +23,10 @@ export function SoundShelf({
   onPick,
   stems,
   onStem,
+  onChop,
 }: {
+  /** CHOP the deck: its grab, cut at its hits, into a pad beat (opened in the hit grid). */
+  onChop: (deck: "A" | "B") => void;
   /** Each deck's stems, on or off (null: that deck has no stems yet). */
   stems: Record<"A" | "B", { name: Stem; on: boolean }[] | null>;
   /** Toggle a deck's stem — Shift solos it — exactly as the deck's own button (the room hears it). */
@@ -100,6 +103,9 @@ export function SoundShelf({
                   </div>
                 )}
                 {mine.map((i) => card(`shelf:${i.key}`, "", i.name, `${i.label}: ${i.name} — the track as you hear it, on its own bar lines`))}
+                <button className="shelf-card shelf-chop" data-chop={d} disabled={locked} title="Cut it at its hits: a pad beat you can rearrange" onClick={() => !locked && onChop(d)}>
+                  <span>✂ Chop</span>
+                </button>
               </div>
             );
           })}

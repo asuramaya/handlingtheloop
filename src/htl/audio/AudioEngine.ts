@@ -17,6 +17,7 @@ import { bufferPeaks } from "../studio/peaks";
 import { detectOnsets, onsetIndex, stitchPieces, WARP_CAL_AT_SEC, WARP_PAD_SEC, WARP_GUARD_SEC, WARP_XFADE, warpBakePlan, warpKey, type WarpMarkers, warpSpeed, warpStoreKey, warpTrim } from "../studio/warp";
 import { hash32 } from "../studio/groove";
 import type { ShelfItem } from "../studio/shelf";
+import type { ClipSpec } from "../studio/studio";
 import { decode as decodeBake, encode as encodeBake } from "../studio/bake";
 import { ENGINE_RATE_MAX, ENGINE_RATE_MIN } from "./stretchWorklet";
 import type { SourceRef } from "../studio/source";
@@ -140,6 +141,10 @@ export class AudioEngine {
   shelf: (() => ShelfItem[]) | null = null;
   /** The title of the track on a deck (the app's deck metadata) — how the shelf and new tracks name it. */
   deckTitle: ((id: "A" | "B") => string | null) | null = null;
+  /** CHOP a deck (studio/shelf.ts chopPlan): its loop / the bar it is in, with the stems that are on,
+   *  cut at its hits into a pad clip — or null (nothing loaded, no audio here, silence). Set by the
+   *  sampler (it knows the loads). */
+  chop: ((id: "A" | "B") => Promise<(ClipSpec & { srcBpm: number; title: string }) | null>) | null = null;
   /** Toggle (or with `solo`, solo) a deck's stem AS THE DECK'S OWN BUTTON DOES — the intent reaches the
    *  room. Set by the app (it owns the room's emit); the song panel's shelf uses it. */
   stemToggle: ((id: "A" | "B", stem: "drums" | "bass" | "vocals" | "other", solo: boolean) => void) | null = null;

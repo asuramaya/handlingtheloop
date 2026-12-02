@@ -19,8 +19,10 @@ import {
 } from "@htl/media";
 import type { Me } from "@htl/account";
 import type { Division } from "@htl/clock/noteRepeat";
-import { deckGrab, type ShelfItem, shelfItem, stemsPhrase } from "../htl/studio/shelf";
-import { fromRegion } from "@htl/studio/source";
+import { chopPlan, deckGrab, fitTempo, type ShelfItem, shelfItem, stemsPhrase } from "../htl/studio/shelf";
+import { detectOnsets } from "../htl/studio/warp";
+import { fromRegion, normalizeSource } from "@htl/studio/source";
+import type { KitPad } from "@htl/studio/arrangement";
 import type { GlobalPadSnapshot, PadsSnapshot, RegionPadSnapshot } from "@htl/state/session";
 
 // The sampler's state engine. The 24 pads split into one GLOBAL bank + two per-deck
@@ -515,6 +517,33 @@ export function useSampler(
         });
       }
       return out;
+    };
+    // THE CHOP: the same grab as the deck's card, its audio (the stems that are on), cut at its hits.
+    engine.chop = async (id) => {
+      const vid = id === "A" ? loaded.A : loaded.B;
+      const d = engine.deck(id);
+      const g = d.beatgrid;
+      if (!vid || !g || !d.hasLocalPcm) return null;
+      const span = deckGrab(g, d.position(), d.loop ? { start: d.loop.start, end: d.loop.end } : null, d.duration, 1);
+      if (!span) return null;
+      const stems = regionStems({ stems: d.activeStems() as StemName[] });
+      const pcm = await d.regionPcm(span.start, span.end, stems).catch(() => null);
+      if (!pcm) return null;
+      const sr = pcm.buffer.sampleRate;
+      const from = Math.round(pcm.offset * sr);
+      const x = pcm.buffer.getChannelData(0).subarray(from, from + Math.round(pcm.duration * sr));
+      const dur = span.end - span.start;
+      const srcBpm = fitTempo(dur, g.bpm);
+      const plan = chopPlan(detectOnsets(x, sr), dur, srcBpm);
+      const kit: Record<number, KitPad> = {};
+      // Each hit a pad of the CLIP's own kit, in order (8…23: its sounds, whatever the deck's pads hold).
+      plan.hits.forEach((h, i) => {
+        kit[8 + i] = { source: normalizeSource({ videoId: vid, start: span.start + h.start, end: span.start + h.end, stems }), srcBpm, pitch: 0, gain: 1 };
+      });
+      const pads = Object.keys(kit).map(Number);
+      const notes = plan.ticks.map((tick, i) => ({ pad: pads[i], tick, velocity: 100 }));
+      const title = engine.deckTitle?.(id) || `Deck ${id}`;
+      return notes.length ? { lengthTicks: plan.loopTicks, loopTicks: plan.loopTicks, notes, kit, name: `${title} chop`, srcBpm, title } : null;
     };
   }, [engine, regions, loaded.A, loaded.B]);
   useEffect(() => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deckGrab, fitTempo, shelfClip, shelfItem, stemsPhrase } from "./shelf";
+import { chopPlan, deckGrab, fitTempo, shelfClip, shelfItem, stemsPhrase } from "./shelf";
 import { Studio } from "./studio";
 
 const BAR = 3840;
@@ -42,5 +42,16 @@ describe("the sounds shelf", () => {
     const item = shelfItem("A:bars:1", "A", "Deck A", "1 bar", "v", deckGrab(grid, 3.1, null, 60, 1)!, 120);
     const id = s.paste(shelfClip(item, { lane, startTick: 0 }, BAR, 4), { lane, startTick: 0 })!;
     expect(s.blocks.find((b) => b.id === id)).toMatchObject({ startTick: 0, lengthTicks: 4 * BAR, loopTicks: BAR, source: { videoId: "v", start: 2.25, end: 4.25 } });
+  });
+
+  it("★ the CHOP: each hit a pad, a note where it fell — the downbeat kept, doubled hits merged, 16 at most", () => {
+    // A 120 BPM bar (2 s): hits on 1, the "and" of 2, 3, and a flam 20 ms after 3 (one hit).
+    const p = chopPlan([0.75, 1.0, 1.02], 2, 120);
+    expect(p.ticks).toEqual([0, 1440, 1920]); // the downbeat (invisible to the detector) is a hit
+    expect(p.hits).toEqual([{ start: 0, end: 0.75 }, { start: 0.75, end: 1.0 }, { start: 1.0, end: 2 }]);
+    expect(p.loopTicks).toBe(BAR);
+    const many = chopPlan(Array.from({ length: 40 }, (_, i) => i * 0.05), 2, 120);
+    expect(many.hits).toHaveLength(16);
+    expect(chopPlan([0.01, 0.5], 2, 120).ticks).toEqual([19, 960]); // a hit right at the start: no extra one
   });
 });

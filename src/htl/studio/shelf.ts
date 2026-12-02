@@ -82,3 +82,25 @@ export function shelfClip(item: ShelfItem, at: { lane: string; startTick: number
   const reps = Math.max(1, Math.ceil((minBars * barTicks) / unit - 1e-6));
   return { kind: "audio", lane: at.lane, startTick: at.startTick, lengthTicks: unit * reps, loopTicks: unit, source: item.source, srcBpm: item.srcBpm };
 }
+
+/**
+ * THE CHOP (an MPC's chop, from the shelf): a slice of a deck cut at its HITS — each hit its own pad,
+ * a note where it fell — so the slice comes back as a pad clip that plays the same groove and can be
+ * rearranged hit by hit in the hit grid. The way to start a beat with nothing cut beforehand.
+ *
+ * `onsets` are seconds into the slice (this board's analysis of the audio, warp.ts detectOnsets).
+ * A slice grabbed on a downbeat starts ON a hit, and an onset detector cannot see a rise at its very
+ * first sample: so the slice's start is a hit unless one is found within 30 ms of it. Hits closer than
+ * a 1/32 are one hit; at most `maxHits` (the pads a clip can name).
+ */
+export function chopPlan(onsets: readonly number[], durSec: number, srcBpm: number, maxHits = 16): { hits: { start: number; end: number }[]; ticks: number[]; loopTicks: number } {
+  const secPerTick = 60 / srcBpm / PPQ;
+  const minGap = (PPQ / 8) * secPerTick;
+  const on = [...onsets].filter((t) => t >= 0 && t < durSec).sort((a, b) => a - b);
+  if (!on.length || on[0] > 0.03) on.unshift(0);
+  const merged: number[] = [];
+  for (const t of on) if (!merged.length || t - merged[merged.length - 1] >= minGap) merged.push(t);
+  const starts = merged.slice(0, maxHits);
+  const hits = starts.map((t, i) => ({ start: t, end: i + 1 < merged.length ? merged[i + 1] : durSec }));
+  return { hits, ticks: starts.map((t) => Math.round(t / secPerTick)), loopTicks: Math.max(1, Math.round(durSec / secPerTick)) };
+}

@@ -621,8 +621,8 @@ export function SongPanel({
   /**
    * Where a CLICKED (or "+ Track"-dropped) sound goes, so layers STACK (found making a beat: a click
    * at the playhead's bar put the drums two bars off the loop they belonged under): under the selected
-   * clips, as long as they are; else into the loop brace; else bar 1 of an empty song; else the bar
-   * the playhead is in.
+   * clips, as long as they are; else into the loop brace; else under everything in the song (bar 1 of
+   * an empty one).
    */
   const stackAt = (): { startTick: number; minBars: number } => {
     if (selBlocks.length) {
@@ -632,8 +632,34 @@ export function SongPanel({
     }
     const lp = studio.loop;
     if (lp?.on && lp.end > lp.start) return { startTick: lp.start, minBars: Math.max(1, Math.round((lp.end - lp.start) / bar)) };
-    const empty = !studio.blocks.length && !studio.patterns.length;
-    return { startTick: empty ? 0 : Math.floor(Math.max(0, studio.positionTick) / bar) * bar, minBars: 4 };
+    // Nothing selected, no loop: UNDER EVERYTHING — from the song's first clip, as long as the song
+    // (found chopping in Chrome: with the playhead parked at bar 4, the chop landed there, off the beat).
+    const all = [...studio.blocks, ...studio.patterns];
+    if (!all.length) return { startTick: 0, minBars: 4 };
+    const a = Math.floor(Math.min(...all.map((b) => b.startTick)) / bar) * bar;
+    const z = Math.max(...all.map((b) => b.startTick + b.lengthTicks));
+    return { startTick: a, minBars: Math.max(1, Math.round((z - a) / bar)) };
+  };
+  /**
+   * CHOP a deck into a beat (an MPC's chop): its grab cut at its hits, each hit a pad, the notes where
+   * they fell — on a new track, stacked like a click, and OPEN in the hit grid to rearrange.
+   */
+  const chop = async (d: "A" | "B") => {
+    if (locked) return;
+    const spec = await engine.chop?.(d);
+    if (!spec) return;
+    const at = stackAt();
+    const len = spec.loopTicks * Math.max(1, Math.ceil((at.minBars * bar) / spec.loopTicks - 1e-6));
+    let id: string | null = null;
+    studio.batch(() => {
+      if (!studio.blocks.length && !studio.patterns.length && !studio.sessionClips.length) studio.setTempo(Math.round(spec.srcBpm * engine.deck(d).rate * 10) / 10);
+      const lane = studio.addLane(`${spec.title} · chop`);
+      id = studio.placeClip({ ...spec, lengthTicks: len }, { lane, startTick: at.startTick });
+    });
+    if (id) {
+      setSel([id]);
+      setEditing(id);
+    }
   };
   /** The first sound of a song sets its tempo to the deck's, as you hear it. */
   const tempoFrom = (item: ShelfItem) => {
@@ -657,8 +683,8 @@ export function SongPanel({
     const id = src === "capture" ? studio.capture(at) : src === "A" || src === "B" ? engine.takeToSong(src, at) : null;
     if (id) setSel([id]);
   };
-  /** A CLICK on a shelf card: start with it — a 4-bar loop on its own new track, at bar 1 of an empty
-   *  song, else at the bar the playhead is in. */
+  /** A CLICK on a shelf card: a loop on its own new track, STACKED (stackAt): under the selection, in
+   *  the loop, or under everything already in the song. */
   const pick = (src: string) => {
     if (locked) return;
     if (!src.startsWith("shelf:")) return drop(src);
@@ -927,6 +953,7 @@ export function SongPanel({
           onPick={pick}
           stems={tray.stems}
           onStem={(d, n, solo) => (engine.stemToggle?.(d, n, solo), (shelfFrame.current = 0))}
+          onChop={(d) => void chop(d)}
         />
       )}
       {view === "session" && lanes.length > 0 ? (

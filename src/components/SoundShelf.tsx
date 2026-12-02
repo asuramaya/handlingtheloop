@@ -24,7 +24,13 @@ export function SoundShelf({
   stems,
   onStem,
   onChop,
+  pads,
+  onPad,
 }: {
+  /** The deck's sampler pads (engine.padBank): empty or full. */
+  pads: { i: number; deck: "A" | "B"; label: string; name: string; filled: boolean; canGrab: boolean; sec: number }[];
+  /** A pad pressed in the grid: GRAB into an empty one, PLAY a full one, CLEAR it with Shift. */
+  onPad: (i: number, how: "grab" | "play" | "clear") => void;
   /** CHOP the deck: its grab, cut at its hits, into a pad beat (opened in the hit grid). */
   onChop: (deck: "A" | "B") => void;
   /** Each deck's stems, on or off (null: that deck has no stems yet). */
@@ -42,7 +48,7 @@ export function SoundShelf({
   onPick: (src: string) => void;
 }) {
   const decks = items.filter((i) => !i.key.startsWith("pad:"));
-  const pads = items.filter((i) => i.key.startsWith("pad:"));
+  const padItems = items.filter((i) => i.key.startsWith("pad:"));
   const card = (src: string, label: string, name: string, title: string, cls = "") => (
     <button key={src} className={`shelf-card ${cls}`} draggable={!locked} onDragStart={dragSrc(src)} onClick={() => !locked && onPick(src)} title={title} data-src={src}>
       {label && <b>{label}</b>}
@@ -103,6 +109,33 @@ export function SoundShelf({
                   </div>
                 )}
                 {mine.map((i) => card(`shelf:${i.key}`, "", i.name, `${i.label}: ${i.name} — the track as you hear it, on its own bar lines`))}
+                {/* THE PADS — the deck's SMP pads, here: tap an empty one to grab the deck's loop (zoom
+                    in, loop one hit, tap), tap a full one to hear it, Shift-tap to clear it, drag it in. */}
+                <div className="shelf-pads" role="group" aria-label={`Deck ${d} pads`}>
+                  {pads
+                    .filter((p) => p.deck === d)
+                    .map((p) => {
+                      const item = padItems.find((x) => x.key.startsWith(`pad:${p.i}:`));
+                      return (
+                        <button
+                          key={p.i}
+                          className={`shelf-pad ${p.filled ? "full" : "empty"}`}
+                          data-pad={p.i}
+                          disabled={locked || (!p.filled && !p.canGrab)}
+                          draggable={!locked && !!item}
+                          onDragStart={item ? dragSrc(`shelf:${item.key}`) : undefined}
+                          title={p.filled ? `${p.label}${p.name ? ` · ${p.name}` : ""} — tap: play · Shift: clear · drag: onto a track` : `${p.label} — tap: grab the deck's loop`}
+                          onClick={(e) => {
+                            if (locked) return;
+                            onPad(p.i, !p.filled ? "grab" : e.shiftKey ? "clear" : "play");
+                          }}
+                        >
+                          <b>{p.label}</b>
+                          <span>{p.filled ? p.name || `${p.sec.toFixed(2)}s` : "+"}</span>
+                        </button>
+                      );
+                    })}
+                </div>
                 <button className="shelf-card shelf-chop" data-chop={d} disabled={locked} title="Cut it at its hits: a pad beat you can rearrange" onClick={() => !locked && onChop(d)}>
                   <span>✂ Chop</span>
                 </button>
@@ -111,13 +144,7 @@ export function SoundShelf({
           })}
         </section>
       )}
-      {pads.length > 0 && (
-        <section>
-          <h5>Pads</h5>
-          {pads.map((i) => card(`shelf:${i.key}`, i.label, i.name, `Pad ${i.label}: ${i.name}`))}
-        </section>
-      )}
-      {!decks.length && !pads.length && !takesThere && (
+      {!decks.length && !takesThere && (
         <p className="shelf-start">No decks loaded</p>
       )}
     </aside>

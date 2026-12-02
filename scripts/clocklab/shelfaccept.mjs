@@ -61,13 +61,21 @@ await page.evaluate(() => {
     { key: "pad:9:trk:20:20.6", deck: "A", label: "A2", name: "snare", source: { videoId: "trk", start: 20, end: 20.6 }, srcBpm: 100 },
   ];
   e.shelf = () => window.__items;
+  // The deck's pads (engine.padBank): A2 holds the snare; the grid's gestures are recorded here.
+  window.__padLog = [];
+  e.padBank = {
+    list: () => Array.from({ length: 8 }, (_, s) => ({ i: 8 + s, deck: "A", label: `A${s + 1}`, name: s === 1 ? "snare" : "", filled: s === 1, canGrab: true, sec: s === 1 ? 0.6 : 0 })),
+    grab: (i) => window.__padLog.push(["grab", i]),
+    clear: (i) => window.__padLog.push(["clear", i]),
+    play: (i) => window.__padLog.push(["play", i]),
+  };
 });
 await page.waitForTimeout(400);
 
 // 1. The empty song points at the shelf.
 const empty = await page.locator(".song-empty").textContent();
 check("an empty song explains nothing — just + Track (operator: self-explanatory, no text)", empty.trim() === "+ Track", empty);
-check("the shelf shows the deck and the pad", (await page.locator(".shelf-card[data-src]").count()) === 2, await page.locator(".shelf-card[data-src]").allTextContents());
+check("the shelf shows the deck's grab and its 8 pads (A2: the snare)", (await page.locator(".shelf-card[data-src]").count()) === 1 && (await page.locator(".shelf-pad").count()) === 8 && /snare/.test(await page.locator('.shelf-pad[data-pad="9"]').textContent()), await page.locator(".shelf-pad").allTextContents());
 check("“Keep” is always there, listening, before anything is played", (await page.locator(".shelf-listen").count()) === 1, await page.locator(".shelf-listen").count());
 await shot("1-empty");
 
@@ -89,14 +97,14 @@ await page.evaluate(() => {
 });
 await page.locator(".song-lane .song-block, .song-lane [data-id]").first().click();
 await page.waitForTimeout(150);
-await page.locator('.shelf-card[data-src^="shelf:pad:"]').click();
+await page.locator('.shelf-card[data-src="shelf:A:bars:1"]').click();
 await page.waitForTimeout(300);
 const stacked = await page.evaluate(() => {
   const s = window.__studio;
-  const b = s.blocks.find((x) => x.source.start === 20);
+  const b = s.blocks.filter((x) => x.source.start === 12)[1];
   return b && { start: b.startTick, len: b.lengthTicks, lane: s.lanes.find((l) => l.id === b.lane)?.name, tracks: s.lanes.length };
 });
-check("click with a clip selected: the sound STACKS under it (bar 1, its 4 bars), on a track named by the sound", !!stacked && stacked.start === 0 && stacked.len === 4 * BAR && stacked.lane === "snare" && stacked.tracks === 2, stacked);
+check("click with a clip selected: the sound STACKS under it (bar 1, its 4 bars), on a track named by the sound", !!stacked && stacked.start === 0 && stacked.len === 4 * BAR && stacked.lane === "Deck A" && stacked.tracks === 2, stacked);
 await shot("2-clicked");
 
 // 3. DRAG the pad onto track 1 at bar 5.
@@ -105,14 +113,17 @@ const ppb = await page.evaluate(() => {
   return { x0: s[0].getBoundingClientRect().left, w: s[1].getBoundingClientRect().left - s[0].getBoundingClientRect().left };
 });
 const laneBox = await page.locator(".song-lane").first().boundingBox();
-await page.locator('.shelf-card[data-src^="shelf:pad:"]').dragTo(page.locator(".song-lane").first(), { targetPosition: { x: ppb.x0 - laneBox.x + 4.5 * ppb.w, y: laneBox.height / 2 } });
+await page.locator('.shelf-pad[data-pad="9"]').dragTo(page.locator(".song-lane").first(), { targetPosition: { x: ppb.x0 - laneBox.x + 4.5 * ppb.w, y: laneBox.height / 2 } });
 await page.waitForTimeout(300);
 d = await page.evaluate(() => window.__studio.blocks.map((b) => ({ lane: b.lane, start: b.startTick, len: b.lengthTicks, loop: b.loopTicks, src: b.source.start })));
 const pad = d.find((b) => b.src === 20 && b.start === 4 * BAR);
 check("drag a pad onto a track: it lands on the bar under the pointer, looping", !!pad && pad.start === 4 * BAR && pad.loop === 960 && pad.len === BAR, d);
-// A second sound on its OWN track: click the pad card.
-await page.locator('.shelf-card[data-src^="shelf:pad:"]').click();
-await page.waitForTimeout(300);
+// THE PADS: tap an empty one = grab the deck's loop; tap a full one = play; Shift-tap = clear.
+await page.locator('.shelf-pad[data-pad="8"]').click();
+await page.locator('.shelf-pad[data-pad="9"]').click();
+await page.locator('.shelf-pad[data-pad="9"]').click({ modifiers: ["Shift"] });
+const log = await page.evaluate(() => window.__padLog);
+check("the pad grid: tap empty = GRAB, tap full = PLAY, Shift-tap = CLEAR (the deck's SMP pads)", JSON.stringify(log) === JSON.stringify([["grab", 8], ["play", 9], ["clear", 9]]), log);
 check("no first-steps strip (it was text explaining the panel)", (await page.locator("[data-testid=first-steps]").count()) === 0, null);
 
 // 4. DRAG into a SESSION slot.

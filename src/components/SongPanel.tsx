@@ -14,6 +14,7 @@ import { CenterResizeHandles, DockPlacementResizer, panelZIndex, useCenterZIndex
 import type { PanelKey, PanelPlacement } from "@htl";
 
 const STEMS = ["drums", "bass", "vocals", "other"] as const;
+type PadCell = { i: number; deck: "A" | "B"; label: string; name: string; filled: boolean; canGrab: boolean; sec: number };
 const NO_STEMS: Record<"A" | "B", { name: (typeof STEMS)[number]; on: boolean }[] | null> = { A: null, B: null };
 import { shelfClip, type ShelfItem, stemsPhrase } from "@htl/studio/shelf";
 import { TempoRow } from "./TempoRow";
@@ -167,7 +168,7 @@ export function SongPanel({
   const [bracePreview, setBracePreview] = useState<{ start: number; end: number } | null>(null);
   // What can be dropped in: CAPTURE (the phrase just played) and each deck's take loop. Polled in the
   // frame loop (they change on every pad hit — no push needed, and none re-renders the app).
-  const [tray, setTray] = useState({ cap: 0, A: 0, B: 0, ov: "", arrRec: false, shelf: [] as ShelfItem[], stems: NO_STEMS });
+  const [tray, setTray] = useState({ cap: 0, A: 0, B: 0, ov: "", arrRec: false, shelf: [] as ShelfItem[], stems: NO_STEMS, pads: [] as PadCell[] });
   const [shelfOpen, setShelfOpen] = useState(() => load("htl:songShelf", 1) !== 0);
   const shelfFrame = useRef(0);
   useEffect(() => save("htl:songShelf", shelfOpen ? 1 : 0), [shelfOpen]);
@@ -185,7 +186,7 @@ export function SongPanel({
     save("htl:songView", v);
   };
   const trayKey = useRef("");
-  const trayRef = useRef<{ shelf: ShelfItem[]; stems: typeof NO_STEMS }>({ shelf: [], stems: NO_STEMS });
+  const trayRef = useRef<{ shelf: ShelfItem[]; stems: typeof NO_STEMS; pads: PadCell[] }>({ shelf: [], stems: NO_STEMS, pads: [] });
   const [dropLane, setDropLane] = useState<string | null>(null);
   // A fader being dragged shows its own value at once and reaches the song (and the room) at most every
   // 50 ms — a drag is dozens of moves, the room needs a handful. The last value always goes out.
@@ -249,8 +250,9 @@ export function SongPanel({
         return d.stemControlsReady ? STEMS.map((name) => ({ name, on: d.stemActive(name) })) : null;
       };
       const stems = shelf ? { A: stemsOf("A"), B: stemsOf("B") } : trayRef.current.stems;
-      const t = { cap: studio.captured, A: engine.takes.A.events.length, B: engine.takes.B.events.length, ov, arrRec: studio.arrangementRecording, shelf: shelf ?? trayRef.current.shelf, stems };
-      const k = `${t.cap}|${t.A}|${t.B}|${t.ov}|${t.arrRec}|${t.shelf.map((i) => i.key + i.name).join(",")}|${JSON.stringify(stems)}`;
+      const pads = shelf ? (engine.padBank?.list() ?? []) : trayRef.current.pads;
+      const t = { cap: studio.captured, A: engine.takes.A.events.length, B: engine.takes.B.events.length, ov, arrRec: studio.arrangementRecording, shelf: shelf ?? trayRef.current.shelf, stems, pads };
+      const k = `${t.cap}|${t.A}|${t.B}|${t.ov}|${t.arrRec}|${t.shelf.map((i) => i.key + i.name).join(",")}|${JSON.stringify(stems)}|${JSON.stringify(pads)}`;
       if (k !== trayKey.current) {
         trayKey.current = k;
         trayRef.current = t;
@@ -954,6 +956,15 @@ export function SongPanel({
           stems={tray.stems}
           onStem={(d, n, solo) => (engine.stemToggle?.(d, n, solo), (shelfFrame.current = 0))}
           onChop={(d) => void chop(d)}
+          pads={tray.pads}
+          onPad={(i, how) => {
+            const b = engine.padBank;
+            if (!b) return;
+            if (how === "grab") b.grab(i);
+            else if (how === "clear") b.clear(i);
+            else b.play(i);
+            shelfFrame.current = 0; // show it at once
+          }}
         />
       )}
       {view === "session" && lanes.length > 0 ? (

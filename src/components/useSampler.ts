@@ -503,7 +503,10 @@ export function useSampler(
         const what = phrase ? ` · ${phrase}` : "";
         if (loop) {
           const span = deckGrab(g, d.position(), loop, d.duration, 1);
-          if (span) out.push(shelfItem(`${id}:loop`, id, title, `loop · ${Math.round(((span.end - span.start) * g.bpm) / 60)} beats${what}`, vid, span, g.bpm, stems));
+          if (span) out.push(shelfItem(`${id}:loop`, id, title, (() => {
+            const beats = ((span.end - span.start) * g.bpm) / 60;
+            return beats < 0.9 ? `hit${what}` : `loop · ${Math.round(beats)} beat${Math.round(beats) > 1 ? "s" : ""}${what}`;
+          })(), vid, span, g.bpm, stems));
         } else
           for (const bars of [1, 4]) {
             const span = deckGrab(g, d.position(), null, d.duration, bars);
@@ -767,6 +770,26 @@ export function useSampler(
     },
     [engine, globals, regions, loaded.A, loaded.B, persistRegions],
   );
+
+  useEffect(() => {
+    // THE PAD BANK (the song panel's pad grid): the deck's region pads, through the sampler's own verbs.
+    engine.padBank = {
+      list: () =>
+        (["A", "B"] as const).flatMap((id) => {
+          const vid = id === "A" ? loaded.A : loaded.B;
+          const canGrab = !!vid && engine.deck(id).hasLocalPcm;
+          return Array.from({ length: DECK_REGION_COUNT }, (_, slot) => {
+            const i = deckPadBase(id) + slot;
+            const r = vid ? regions[vid]?.[slot] : null;
+            const label = `${id}${slot + 1}`;
+            return { i, deck: id, label, name: r?.name && r.name !== label ? r.name : "", filled: !!r, canGrab, sec: r ? r.end - r.start : 0 };
+          });
+        }),
+      grab: (i) => assignRegion(i),
+      clear: (i) => clearPad(i),
+      play: (i) => void trigger(i),
+    };
+  }, [engine, regions, loaded.A, loaded.B, assignRegion, clearPad, trigger]);
 
   const setMode = useCallback(
     (i: number, mode: SampleMode) => {

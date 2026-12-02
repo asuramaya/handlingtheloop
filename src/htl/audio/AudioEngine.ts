@@ -141,6 +141,15 @@ export class AudioEngine {
   shelf: (() => ShelfItem[]) | null = null;
   /** The title of the track on a deck (the app's deck metadata) — how the shelf and new tracks name it. */
   deckTitle: ((id: "A" | "B") => string | null) | null = null;
+  /** The deck's SAMPLER PADS as the song panel plays them (the deck's SMP pads' own behaviour): each
+   *  region pad, empty or full; GRAB the deck's loop into an empty one, CLEAR one, PLAY one. Set by the
+   *  sampler — its own functions, so a pad edit is what the deck's button would have done. */
+  padBank: {
+    list: () => { i: number; deck: "A" | "B"; label: string; name: string; filled: boolean; canGrab: boolean; sec: number }[];
+    grab: (i: number) => void;
+    clear: (i: number) => void;
+    play: (i: number) => void;
+  } | null = null;
   /** CHOP a deck (studio/shelf.ts chopPlan): its loop / the bar it is in, with the stems that are on,
    *  cut at its hits into a pad clip — or null (nothing loaded, no audio here, silence). Set by the
    *  sampler (it knows the loads). */

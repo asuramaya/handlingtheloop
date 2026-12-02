@@ -767,6 +767,37 @@ export class Studio {
    * playhead's bar). How clips are born outside a recording — CAPTURE, a deck's loop dragged in. An
    * ordinary song edit, so it crosses the room like any other. Null when the song is full.
    */
+  /**
+   * An EMPTY pad clip on `lane` at `startTick` (Ableton's Insert MIDI Clip): a loop to fill in the hit
+   * grid, from scratch — the way to start a beat that is not a captured performance.
+   */
+  insertPadClip(lane: string, startTick: number, lengthTicks: number, name = "Beat"): string | null {
+    if (!this.lanes.some((l) => l.id === lane) || blockCount(this.docState) >= MAX_BLOCKS || !(lengthTicks > 0)) return null;
+    const id = this.mint("clip");
+    const len = Math.round(lengthTicks);
+    this.edit(putPatternBlock(id, this.stamp(), { lane, startTick: Math.max(0, Math.round(startTick)), lengthTicks: len, loopTicks: len, kit: {}, notes: "", name }));
+    return id;
+  }
+
+  /**
+   * SPLIT a clip at `at` (Ableton's Split, Ctrl+E): two clips that play exactly what the one did —
+   * the right one starts `at`, that far into the same content. One undo. Null when `at` is not inside.
+   */
+  splitBlock(id: string, at: number): string | null {
+    const b = this.blockView(id);
+    const t = Math.round(at);
+    if (!b || t <= b.startTick || t >= b.startTick + b.lengthTicks) return null;
+    const c = this.copyOf(id);
+    if (!c) return null;
+    let right: string | null = null;
+    this.batch(() => {
+      right = this.paste(c, { lane: c.lane, startTick: b.startTick });
+      if (right) this.trimStart(right, t, 1);
+      this.resizeBlock(id, t - b.startTick);
+    });
+    return right;
+  }
+
   placeClip(spec: ClipSpec, at: ClipTarget = {}): string | null {
     if (spec.notes.length === 0 || blockCount(this.docState) >= MAX_BLOCKS) return null;
     const lane = at.lane ?? this.armed ?? this.addLane(spec.name ?? `Track ${this.lanes.length + 1}`);

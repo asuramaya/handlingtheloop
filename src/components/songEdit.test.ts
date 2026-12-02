@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boxSelect, groupSpan, laneDelta, moveDelta, snapTicks, songKey, trimLeft, trimRight } from "./songEdit";
+import { boxSelect, groupSpan, laneDelta, moveDelta, snapTicks, SONG_KEY_LABEL, songKey, trimLeft, trimRight } from "./songEdit";
 
 const BAR = 3840;
 const BEAT = 960;
@@ -71,8 +71,26 @@ describe("the keyboard map (while the song has the keys)", () => {
     expect(k("Tab", "Tab")).toBe("view");
     expect(k("KeyL", "l", { ctrlKey: true })).toBe("loop");
   });
+  it("the song's own keys while it has the keyboard (Ableton's where the browser allows; single keys where it does not)", () => {
+    expect([k("KeyE", "e", { ctrlKey: true }), k("KeyT", "t"), k("KeyN", "n"), k("KeyQ", "q"), k("Enter", "Enter"), k("F2", "F2"), k("KeyM", "m"), k("KeyS", "s"), k("Equal", "="), k("Minus", "-"), k("Home", "Home")]).toEqual([
+      "split",
+      "newTrack",
+      "newBeat",
+      "quantize",
+      "edit",
+      "rename",
+      "mute",
+      "solo",
+      "zoomIn",
+      "zoomOut",
+      "home",
+    ]);
+    // The keys the menus print: no two actions share one.
+    const labels = Object.values(SONG_KEY_LABEL);
+    expect(new Set(labels).size).toBe(labels.length);
+  });
+
   it("everything else is left to the decks", () => {
-    expect(k("KeyQ", "q")).toBeNull();
     expect(k("KeyD", "d")).toBeNull(); // plain D is a deck key
     expect(k("KeyS", "s", { ctrlKey: true })).toBeNull();
     expect(k("Space", " ", { altKey: true })).toBeNull();

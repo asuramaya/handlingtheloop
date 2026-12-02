@@ -66,7 +66,8 @@ const S = (f) => page.evaluate(f);
 // 1. Select all on the timeline (click in, Ctrl+A) and send them to the SESSION with ⇥.
 await page.locator(".song-lane").first().click({ position: { x: 600, y: 10 } });
 await page.keyboard.press("Control+KeyA");
-await page.locator(".song-sel button[title^='Into the SESSION']").click();
+await page.locator(".song-block").first().click({ button: "right" }); // the clip's menu (all stay selected)
+await page.locator(".song-menu-row:has-text('To Session')").click();
 await page.waitForTimeout(150);
 const slots = await S(() => window.__studio.sessionClips.map((c) => [c.name, c.slot]).sort());
 check("⇥ puts a copy of each clip in its track's next free slot", JSON.stringify(slots) === JSON.stringify([["Break", 2], ["Drums", 0], ["Hook", 1], ["Verse", 0]]), slots);

@@ -156,7 +156,16 @@ export function HitGrid({ studio, clip, locked, padSource, onClose }: { studio: 
               })}
             </div>
           ))}
-          {pads.length === 0 && <div className="hit-empty">This clip has no sounds — add one with “+ pad”.</div>}
+          {/* No sounds yet (a new beat): the pads you have, to pick from — no sentence about it. */}
+          {pads.length === 0 && (
+            <div className="hit-empty">
+              {addable.map((p) => (
+                <button key={p} className="hit-pick" disabled={locked} onClick={() => !locked && padSource(p) && studio.setKitPad(clip.id, p, padSource(p)!)}>
+                  + {padLabel(p)}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="hit-head" ref={head} />
         </div>
       </div>

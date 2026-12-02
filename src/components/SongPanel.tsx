@@ -9,6 +9,7 @@ import { type LaneMix, MAX_LANE_GAIN } from "@htl/studio/arrangement";
 import { HitGrid } from "./HitGrid";
 import { WarpEditor } from "./WarpEditor";
 import { SoundShelf } from "./SoundShelf";
+import { SongMenu } from "./SongMenu";
 import { CenterResizeHandles, DockPlacementResizer, panelZIndex, useCenterZIndex } from "./DockResizer";
 import type { PanelKey, PanelPlacement } from "@htl";
 
@@ -46,7 +47,8 @@ import { boxSelect, groupSpan, laneDelta, minLength, moveDelta, snap, SNAP_MODES
 // panel takes the keyboard when you click in it (its border lights) and gives it back when you click
 // anywhere outside — so the decks never lose a key to a sheet you are not using.
 
-const NAME_W = 196; // the track header (arm, name, mute/solo, level, pan), pinned while the timeline scrolls under it
+const NAME_W_FULL = 196; // the track header (arm, name, mute/solo, level, pan), pinned while the timeline scrolls under it
+const NAME_W_SIDE = 118; // in a SIDE dock: name and mute/solo only — the timeline needs the width
 const LANE_H = 56;
 const ZOOM_MIN = 12; // px per bar: a long song at a glance
 const ZOOM_MAX = 320; // a few bars, beat-level detail
@@ -149,6 +151,7 @@ export function SongPanel({
   const [ppb, setPpb] = useState(() => load("htl:songZoom", 72)); // px per bar
   const [snapMode, setSnapMode] = useState<SnapMode>(loadSnap);
   const [active, setActive] = useState(false); // the song has the keyboard
+  const NAME_W = dockMode === "left" || dockMode === "right" ? NAME_W_SIDE : NAME_W_FULL;
   const centerZ = useCenterZIndex(dockMode, true);
   const zIndex = panelZIndex(dockMode, "song", panelOrder, centerZ);
   const panel = useRef<HTMLDivElement>(null);
@@ -189,6 +192,8 @@ export function SongPanel({
   const [faders, setFaders] = useState<Record<string, number>>({});
   const faderSend = useRef(new Map<string, { at: number; timer: ReturnType<typeof setTimeout> | null }>());
   const [renaming, setRenaming] = useState<string | null>(null);
+  /** The RIGHT-CLICK menu: on a clip, a track's header, or the empty timeline (at a bar). */
+  const [menu, setMenu] = useState<{ x: number; y: number; kind: "clip" | "track" | "timeline"; lane: string | null; tick: number } | null>(null);
   const [editing, setEditing] = useState<string | null>(null); // the clip open in the hit grid / warp view
   // A source's transients (the warp view's auto-warp), analysed once per source on this board.
   const onsetCache = useRef(new Map<string, number[]>());
@@ -340,14 +345,51 @@ export function SongPanel({
     const c = selBlocks.map((b) => studio.copyOf(b.id)).filter((x): x is BlockCopy => !!x);
     if (c.length) clipboard.current = c;
   };
-  /** Paste at the playhead (on the grid), each block on the track it was copied from. */
-  const paste = () => {
+  /** Paste at the playhead (or `atTick`), on the grid, each block on the track it was copied from. */
+  const paste = (atTick?: number) => {
     const c = clipboard.current;
     if (locked || !c?.length) return;
-    const at = Math.max(0, Math.floor(Math.max(0, studio.positionTick) / unit) * unit);
+    const at = Math.max(0, Math.floor(Math.max(0, atTick ?? studio.positionTick) / unit) * unit);
     const t0 = Math.min(...c.map((b) => b.startTick));
     const made = studio.batch(() => c.map((b) => studio.paste(b, { startTick: at + (b.startTick - t0) })).filter((id): id is string => !!id));
     setSel(made);
+  };
+  /** The track the selection is on (else the armed one, else the last). */
+  const selLane = () => selBlocks[0]?.lane ?? armed ?? lanes[lanes.length - 1]?.id ?? null;
+  /** Split every selected clip the playhead is inside, at the playhead (Ableton: Ctrl+E). */
+  const splitSel = (at = Math.max(0, studio.positionTick)) => {
+    if (locked) return;
+    const t = Math.round(at / unit) * unit;
+    const hit = selBlocks.filter((b) => t > b.startTick && t < b.startTick + b.lengthTicks);
+    if (!hit.length) return;
+    const made = studio.batch(() => hit.map((b) => studio.splitBlock(b.id, t)).filter((id): id is string => !!id));
+    setSel(made);
+  };
+  /** A NEW BEAT: an empty 1-bar pad clip — on `lane` (else the selection's / a new track) at `tick`'s
+   *  bar (else the playhead's) — opened in the hit grid to fill in. */
+  const newBeat = (lane?: string | null, tick?: number) => {
+    if (locked) return;
+    const l = lane ?? selLane() ?? studio.addLane("Beat");
+    const t = Math.floor(Math.max(0, tick ?? studio.positionTick) / bar) * bar;
+    const id = studio.insertPadClip(l, t, bar);
+    if (id) {
+      setSel([id]);
+      setEditing(id);
+    }
+  };
+  const quantizeSel = () => {
+    if (locked) return;
+    const pads = selBlocks.filter((b) => b.kind === "pads");
+    if (pads.length) studio.batch(() => pads.forEach((b) => studio.quantizeClip(b.id)));
+  };
+  const editSel = () => {
+    const b = selBlocks.length === 1 ? selBlocks[0] : null;
+    if (b && (b.kind === "pads" || (b.kind === "audio" && b.srcBpm))) setEditing(b.id);
+  };
+  const toggleLane = (lane: string | null, field: "mute" | "solo") => {
+    if (locked || !lane) return;
+    const l = lanes.find((x) => x.id === lane);
+    if (l) studio.setLaneMix(lane, { [field]: !l[field] });
   };
   const nudge = (d: number) => {
     if (locked || selBlocks.length === 0) return;
@@ -406,6 +448,28 @@ export function SongPanel({
         return nudge(-bar);
       case "nudgeRightBar":
         return nudge(bar);
+      case "split":
+        return splitSel();
+      case "newTrack":
+        return addTrack();
+      case "newBeat":
+        return newBeat();
+      case "quantize":
+        return quantizeSel();
+      case "edit":
+        return editSel();
+      case "rename":
+        return setRenaming(selLane());
+      case "mute":
+        return toggleLane(selLane(), "mute");
+      case "solo":
+        return toggleLane(selLane(), "solo");
+      case "zoomIn":
+        return zoom(1.5);
+      case "zoomOut":
+        return zoom(1 / 1.5);
+      case "home":
+        return studio.seek(0);
     }
   };
   useEffect(() => {
@@ -413,6 +477,22 @@ export function SongPanel({
     window.addEventListener("keydown", h, true);
     return () => window.removeEventListener("keydown", h, true);
   }, []);
+
+  /** Right-click: which menu depends on what is under the pointer (a clip is selected first, as in
+   *  Ableton, so its menu acts on what you clicked). */
+  const openMenu = (e: React.MouseEvent, lane: string | null) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setActive(true);
+    const el = e.target as HTMLElement;
+    const clip = el.closest<HTMLElement>("[data-id]")?.dataset.id;
+    if (clip) {
+      if (!sel.includes(clip)) setSel([clip]);
+      return setMenu({ x: e.clientX, y: e.clientY, kind: "clip", lane, tick: tickAtX(e.clientX) });
+    }
+    const onHead = !!el.closest(".song-lane-head");
+    setMenu({ x: e.clientX, y: e.clientY, kind: onHead ? "track" : "timeline", lane, tick: Math.max(0, tickAtX(e.clientX)) });
+  };
 
   // ── pointer gestures ──
   const capture = (e: React.PointerEvent) => {
@@ -721,14 +801,13 @@ export function SongPanel({
             ●
           </button>
         )}
-        <button
+        {tray.ov && <button
           className={`song-back ${tray.ov ? "on" : ""}`}
-          disabled={!tray.ov}
           title="Back to Arrangement — every track the launcher took over plays its timeline again"
           onClick={() => !locked && studio.backToArrangement()}
         >
           ↩ Arr
-        </button>
+        </button>}
         {view === "session" && (
           <>
             <label className="song-snap" title="Global launch quantization — when a launched clip starts">
@@ -782,56 +861,8 @@ export function SongPanel({
         <button title="Redo (Ctrl/⌘ Shift Z)" disabled={!studio.canRedo} onClick={() => (locked ? undefined : studio.redo())}>
           ↷
         </button>
-        {selBlocks.length > 0 && (
-          <div className="song-sel">
-            <button
-              title="Into the SESSION: a copy in each clip's track's first free slot"
-              onClick={() => {
-                if (locked) return;
-                studio.batch(() => selBlocks.forEach((b) => studio.toSlot(b.id)));
-              }}
-            >
-              → Session
-            </button>
-            <button
-              title="CONSOLIDATE TIME TO NEW SCENE: the selected span becomes a scene row (each track's clip there)"
-              onClick={() => {
-                if (locked) return;
-                const a = Math.min(...selBlocks.map((b) => b.startTick));
-                const z = Math.max(...selBlocks.map((b) => b.startTick + b.lengthTicks));
-                studio.rangeToScene(a, z);
-              }}
-            >
-              → Scene
-            </button>
-            <button title="Duplicate after itself (Ctrl/⌘ D)" onClick={duplicateSel}>
-              Duplicate
-            </button>
-            {(single?.kind === "pads" || (single?.kind === "audio" && single.srcBpm)) && (
-              <button title={single.kind === "pads" ? "Edit its hits (or double-click the clip)" : "Warp: pin its beats (or double-click the clip)"} className={editing === single.id ? "on" : ""} onClick={() => setEditing(editing === single.id ? null : single.id)}>
-                {single.kind === "pads" ? "Edit hits" : "Warp"}
-              </button>
-            )}
-            {single && (
-              <>
-                <button title="One more repeat" onClick={() => (locked ? undefined : studio.resizeBlock(single.id, single.lengthTicks + (single.loopTicks ?? single.lengthTicks)))}>
-                  + repeat
-                </button>
-                <button
-                  title="One repeat fewer"
-                  disabled={single.lengthTicks <= (single.loopTicks ?? single.lengthTicks)}
-                  onClick={() => (locked ? undefined : studio.resizeBlock(single.id, single.lengthTicks - (single.loopTicks ?? single.lengthTicks)))}
-                >
-                  − repeat
-                </button>
-              </>
-            )}
-            <button className="danger" title="Delete (⌫)" onClick={deleteSel}>
-              Delete
-            </button>
-            {selBlocks.length > 1 && <span className="song-count">{selBlocks.length}</span>}
-          </div>
-        )}
+        {/* The selection's verbs live in its right-click menu and on keys (SongMenu): no row of words. */}
+        {selBlocks.length > 1 && <span className="song-count">{selBlocks.length}</span>}
         <div className="song-zoom">
           <label className="song-snap" title="Snap grid — AUTO follows the zoom. Hold Shift while dragging to place freely.">
             ⊞
@@ -991,6 +1022,7 @@ export function SongPanel({
                   backgroundPosition: `${NAME_W}px 0${(unit / bar) * ppb >= 10 && unit < bar ? `, ${NAME_W}px 0` : ""}`,
                 }}
                 {...laneDrop(l.id)}
+                onContextMenu={(e) => openMenu(e, l.id)}
               >
                 <div className="song-lane-head" style={{ width: NAME_W }} onPointerDown={(e) => e.stopPropagation()}>
                   <div className="song-head-row">
@@ -1032,7 +1064,7 @@ export function SongPanel({
                       S
                     </button>
                     <button
-                      className={`song-ms ${autoShown.has(l.id) ? "auto" : ""}`}
+                      className={`song-ms song-auto-btn ${autoShown.has(l.id) ? "auto" : ""}`}
                       title="AUTOMATION: show and draw this track's volume → pan → off"
                       aria-pressed={autoShown.has(l.id)}
                       onClick={() =>
@@ -1141,7 +1173,7 @@ export function SongPanel({
                   })}
               </div>
             ))}
-            <div className={`song-addrow ${dropLane === "+" ? "drop" : ""}`} style={{ width: NAME_W + songBars * ppb }} {...laneDrop(null)} title="Drop a sound here: it gets a new track">
+            <div onContextMenu={(e) => openMenu(e, null)} className={`song-addrow ${dropLane === "+" ? "drop" : ""}`} style={{ width: NAME_W + songBars * ppb }} {...laneDrop(null)} title="Drop a sound here: it gets a new track">
               <button className="song-add" onClick={addTrack} onPointerDown={(e) => e.stopPropagation()} disabled={locked}>
                 + Track
               </button>
@@ -1162,6 +1194,52 @@ export function SongPanel({
         </div>
       )}
       </div>
+      {menu && (
+        <SongMenu
+          menu={menu}
+          close={() => setMenu(null)}
+          locked={locked}
+          single={single}
+          selCount={selBlocks.length}
+          canSplit={selBlocks.some((b) => studio.positionTick > b.startTick && studio.positionTick < b.startTick + b.lengthTicks)}
+          canPaste={!!clipboard.current?.length}
+          lane={lanes.find((l) => l.id === menu.lane) ?? null}
+          act={{
+            edit: editSel,
+            split: () => splitSel(),
+            duplicate: duplicateSel,
+            copy: copySel,
+            cut: () => (copySel(), deleteSel()),
+            del: deleteSel,
+            loop: () => {
+              const a = Math.floor(Math.min(...selBlocks.map((b) => b.startTick)) / bar) * bar;
+              const z = Math.ceil(Math.max(...selBlocks.map((b) => b.startTick + b.lengthTicks)) / bar) * bar;
+              studio.setLoopBrace({ on: true, start: a, end: Math.max(z, a + bar) });
+            },
+            more: () => single && studio.resizeBlock(single.id, single.lengthTicks + (single.loopTicks ?? single.lengthTicks)),
+            fewer: () => single && studio.resizeBlock(single.id, single.lengthTicks - (single.loopTicks ?? single.lengthTicks)),
+            quantize: quantizeSel,
+            toSession: () => studio.batch(() => selBlocks.forEach((b) => studio.toSlot(b.id))),
+            toScene: () => studio.rangeToScene(Math.min(...selBlocks.map((b) => b.startTick)), Math.max(...selBlocks.map((b) => b.startTick + b.lengthTicks))),
+            rename: () => setRenaming(menu.lane),
+            mute: () => toggleLane(menu.lane, "mute"),
+            solo: () => toggleLane(menu.lane, "solo"),
+            arm: () => menu.lane && studio.arm(armed === menu.lane ? null : menu.lane),
+            removeTrack: () => menu.lane && studio.removeLane(menu.lane),
+            // Under the tracks (no track there): the beat gets a track of its own.
+            newBeat: () => newBeat(menu.lane ?? studio.addLane("Beat"), menu.kind === "timeline" ? menu.tick : undefined),
+            newTrack: addTrack,
+            paste: () => paste(menu.tick),
+            playFrom: () => studio.play(Math.floor(menu.tick / bar) * bar),
+            loopHere: () => {
+              const a = Math.floor(menu.tick / bar) * bar;
+              studio.setLoopBrace({ on: true, start: a, end: a + 4 * bar });
+            },
+            selectAll: () => setSel(blocks.map((b) => b.id)),
+          }}
+          armed={armed === menu.lane}
+        />
+      )}
       {(() => {
         const clip = editing ? (studio.patterns.find((p) => p.id === editing) ?? studio.sessionClips.find((c): c is typeof c & { kind: "pads" } => c.id === editing && c.kind === "pads")) : null;
         if (clip) return <HitGrid studio={studio} clip={clip} locked={locked} padSource={(p) => engine.padSource?.(p) ?? null} onClose={() => setEditing(null)} />;

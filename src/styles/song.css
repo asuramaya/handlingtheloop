@@ -27,7 +27,16 @@
 /* A side dock is narrow: the shelf takes less of it. */
 .modal-backdrop.dock-left .song-shelf,
 .modal-backdrop.dock-right .song-shelf {
-  width: 150px;
+  width: 128px;
+}
+/* …and the track header is just its name and mute/solo (the faders are in the mixer's place, not here). */
+.modal-backdrop.dock-left .song-lane-head input[type="range"],
+.modal-backdrop.dock-right .song-lane-head input[type="range"],
+.modal-backdrop.dock-left .song-lane-head .song-arm,
+.modal-backdrop.dock-right .song-lane-head .song-arm,
+.modal-backdrop.dock-left .song-lane-head .song-auto-btn,
+.modal-backdrop.dock-right .song-lane-head .song-auto-btn {
+  display: none; /* arm and automation are on the track's right-click menu */
 }
 .song-zoom {
   display: flex;
@@ -1258,4 +1267,46 @@
   background: color-mix(in srgb, var(--accent) 22%, var(--panel));
   color: var(--text);
   opacity: 1;
+}
+
+/* The song's right-click menus (components/SongMenu.tsx): a verb, and the key that does it. */
+.song-menu-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  min-width: 200px;
+}
+.song-menu-row kbd {
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  opacity: 0.55;
+}
+.song-menu-row:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.song-menu-row.danger:hover {
+  background: var(--danger, #ff6b6b);
+}
+
+/* A new beat's empty grid: the pads to give it, as buttons. */
+.hit-empty {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.hit-pick {
+  height: 26px;
+  min-width: 44px;
+  border: 1px dashed var(--line);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font-weight: 800;
+  cursor: pointer;
+}
+.hit-pick:hover {
+  border-color: #b07cff;
 }

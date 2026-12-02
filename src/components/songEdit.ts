@@ -75,7 +75,64 @@ export function groupSpan(blocks: readonly { startTick: number; lengthTicks: num
 }
 
 /** What a key does on the timeline. Null = not ours (it goes to the decks). */
-export type SongKey = "loop" | "view" | "play" | "delete" | "duplicate" | "copy" | "cut" | "paste" | "selectAll" | "deselect" | "undo" | "redo" | "nudgeLeft" | "nudgeRight" | "nudgeLeftBar" | "nudgeRightBar";
+export type SongKey =
+  | "loop"
+  | "view"
+  | "play"
+  | "delete"
+  | "duplicate"
+  | "copy"
+  | "cut"
+  | "paste"
+  | "selectAll"
+  | "deselect"
+  | "undo"
+  | "redo"
+  | "nudgeLeft"
+  | "nudgeRight"
+  | "nudgeLeftBar"
+  | "nudgeRightBar"
+  | "split"
+  | "newTrack"
+  | "newBeat"
+  | "quantize"
+  | "edit"
+  | "rename"
+  | "mute"
+  | "solo"
+  | "zoomIn"
+  | "zoomOut"
+  | "home";
+
+/**
+ * The song's keys, as the menus SHOW them (one table: a menu row and the key it names can never
+ * disagree). Ableton's where the browser lets a page have them; where it does not (Ctrl+T new tab,
+ * Ctrl+R reload, Ctrl+Shift+M switch profile) a single key while the song has the keyboard.
+ */
+export const SONG_KEY_LABEL: Partial<Record<SongKey, string>> = {
+  play: "Space",
+  delete: "Del",
+  duplicate: "Ctrl+D",
+  copy: "Ctrl+C",
+  cut: "Ctrl+X",
+  paste: "Ctrl+V",
+  selectAll: "Ctrl+A",
+  undo: "Ctrl+Z",
+  redo: "Ctrl+Shift+Z",
+  loop: "Ctrl+L",
+  view: "Tab",
+  split: "Ctrl+E",
+  newTrack: "T",
+  newBeat: "N",
+  quantize: "Q",
+  edit: "Enter",
+  rename: "F2",
+  mute: "M",
+  solo: "S",
+  zoomIn: "=",
+  zoomOut: "−",
+  home: "Home",
+};
 
 export function songKey(e: { key: string; code: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean }): SongKey | null {
   const mod = e.ctrlKey || e.metaKey;
@@ -99,10 +156,30 @@ export function songKey(e: { key: string; code: string; ctrlKey: boolean; metaKe
         return e.shiftKey ? "redo" : "undo";
       case "KeyY":
         return "redo";
+      case "KeyE":
+        return "split"; // Ableton: Split
     }
     return null;
   }
   if (e.altKey) return null;
+  if (e.key === "Enter") return "edit";
+  if (e.key === "F2") return "rename";
+  if (e.key === "Home") return "home";
+  if (e.key === "=" || e.key === "+") return "zoomIn";
+  if (e.key === "-" || e.key === "_") return "zoomOut";
+  if (!e.shiftKey)
+    switch (e.code) {
+      case "KeyT":
+        return "newTrack";
+      case "KeyN":
+        return "newBeat";
+      case "KeyQ":
+        return "quantize";
+      case "KeyM":
+        return "mute";
+      case "KeyS":
+        return "solo";
+    }
   if (e.key === "Delete" || e.key === "Backspace") return "delete";
   if (e.key === "Escape") return "deselect";
   if (e.key === "ArrowLeft") return e.shiftKey ? "nudgeLeftBar" : "nudgeLeft";

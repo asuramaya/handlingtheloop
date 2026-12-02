@@ -23,7 +23,7 @@ import { ENGINE_RATE_MAX, ENGINE_RATE_MIN } from "./stretchWorklet";
 import type { SourceRef } from "../studio/source";
 import { getCachedTrack } from "./trackCache";
 import { decodeAudio } from "./decode";
-import { type KitPad, laneLevels, type Op } from "../studio/arrangement";
+import { KIT_NOTE0, type KitPad, laneLevels, type Op, padLayers } from "../studio/arrangement";
 import { audibleCtxTime } from "../clock/scheduler";
 import type { StemName } from "../stems";
 import type { TakeOp } from "../studio/takeWire";
@@ -94,6 +94,9 @@ export interface SyncDiag {
 // The crossfader uses an equal-power curve so the perceived loudness stays
 // roughly constant across the sweep (no dip in the middle).
 
+/** Kit pads sound on sampler voices from here up (4 per pad, one per layer) — clear of the 24 pads. */
+const KIT_VOICE0 = 1000;
+
 export class AudioEngine {
   readonly ctx: AudioContext;
   readonly deckA: Deck;
@@ -154,6 +157,8 @@ export class AudioEngine {
    *  cut at its hits into a pad clip — or null (nothing loaded, no audio here, silence). Set by the
    *  sampler (it knows the loads). */
   chop: ((id: "A" | "B") => Promise<(ClipSpec & { srcBpm: number; title: string }) | null>) | null = null;
+  /** Play KIT pad i as a performance (set by the sampler hook): sounds it, the song hears it, the room too. */
+  kitPress: ((i: number) => void) | null = null;
   /** Toggle (or with `solo`, solo) a deck's stem AS THE DECK'S OWN BUTTON DOES — the intent reaches the
    *  room. Set by the app (it owns the room's emit); the song panel's shelf uses it. */
   stemToggle: ((id: "A" | "B", stem: "drums" | "bass" | "vocals" | "other", solo: boolean) => void) | null = null;
@@ -1653,6 +1658,40 @@ export class AudioEngine {
    * capture made with the song stopped still lands on the beat it was played on. Returns the song's
    * handle (for unrecordHit), or null if the pad cannot be recorded.
    */
+  /**
+   * Sound KIT pad `i` (arrangement.ts): every layer, from this board's baked copy of its sound — else
+   * cut from a deck holding its track — at the song's tempo over the sound's (as a pad clip plays it),
+   * repitched by the pad's pitch. Returns a stop (a gate pad's release). Silent if nothing has it yet.
+   */
+  playKitPad(i: number, when = 0): () => void {
+    const p = this.studio.kit[i];
+    if (!p) return () => {};
+    this.resume();
+    const stops: (() => void)[] = [];
+    let dead = false;
+    padLayers(p).forEach((l, layer) => {
+      const voice = KIT_VOICE0 + i * 4 + layer; // its own voice per layer: a retrigger chokes the pad, never its other layers
+      const rate = (l.srcBpm ? this.studio.bpm / l.srcBpm : 1) * 2 ** ((l.pitch ?? 0) / 12);
+      const opts = { route: "master" as const, mode: "oneshot" as const, gain: l.gain ?? 1, rate, when: when > 0 ? when : undefined };
+      const k = this.bakeKeys.get(JSON.stringify(l.source));
+      const baked = typeof k === "string" ? this.baker.voice(k) : null;
+      if (baked) return void stops.push(this.sampler.play(voice, { buffer: baked, offset: 0, duration: baked.duration, ...opts }));
+      const s = l.source;
+      void this.acquirer.regionPcm(s.videoId, s.start, s.end, s.stems).then((got) => {
+        if (got && !dead) stops.push(this.sampler.play(voice, { buffer: got.buffer, offset: got.offset, duration: got.duration, ...opts }));
+      });
+    });
+    return () => {
+      dead = true;
+      for (const s of stops) s();
+    };
+  }
+
+  /** This board played kit pad `i`: the song hears it (an armed recording, CAPTURE) on the song's grid. */
+  noteKitPad(i: number): number | null {
+    return this.studio.recordHit(KIT_NOTE0 + i);
+  }
+
   notePad(pad: number, deck: "A" | "B", when = 0): number | null {
     const at = Math.max(when, this.ctx.currentTime);
     const serverMs = performance.now() + (this.serverOffset?.() ?? 0) + (at - this.ctx.currentTime) * 1000;

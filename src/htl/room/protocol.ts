@@ -291,6 +291,9 @@ export type Intent =
       stem?: StemName; // legacy single-stem (read for back-compat)
       stems?: StemName[]; // for action:"stem" — the stem SUBSET a region pad chops (undefined/all = full mix)
       pitch?: number; // semitones — action:"pitch" config, and carried on a global trigger so the repitch syncs
+      // A KIT pad (studio/arrangement.ts): its index, 0–127. The kit is song data every board already
+      // holds, so the trigger carries only WHICH pad — each board sounds its own copy of the kit.
+      kit?: number;
     }
   // Channel-strip effects (post-EQ). `slot` indexes the EFFECT list (0 = first effect
   // after the EQ), NOT the full rack. fxParam/fxBypass are the high-frequency live moves;

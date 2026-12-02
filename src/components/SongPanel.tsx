@@ -5,17 +5,17 @@ import { blockPhase } from "@htl/studio/block";
 import { type BlockCopy, naturalTicks } from "@htl/studio/studio";
 import { peakColumns } from "@htl/studio/peaks";
 import { PPQ } from "@htl/clock/songClock";
-import { type LaneMix, MAX_LANE_GAIN } from "@htl/studio/arrangement";
+import { type BoardPad, type LaneMix, MAX_LANE_GAIN } from "@htl/studio/arrangement";
 import { HitGrid } from "./HitGrid";
 import { WarpEditor } from "./WarpEditor";
 import { SoundShelf } from "./SoundShelf";
 import { SongMenu } from "./SongMenu";
+import { KitPads } from "./KitPads";
 import { addToLibrary, type LibrarySound, listLibrary, removeSound } from "@htl/studio/library";
 import { CenterResizeHandles, DockPlacementResizer, panelZIndex, useCenterZIndex } from "./DockResizer";
 import type { PanelKey, PanelPlacement } from "@htl";
 
 const STEMS = ["drums", "bass", "vocals", "other"] as const;
-type PadCell = { i: number; deck: "A" | "B"; label: string; name: string; filled: boolean; canGrab: boolean; sec: number };
 const NO_STEMS: Record<"A" | "B", { name: (typeof STEMS)[number]; on: boolean }[] | null> = { A: null, B: null };
 import { shelfClip, type ShelfItem, stemsPhrase } from "@htl/studio/shelf";
 import { TempoRow } from "./TempoRow";
@@ -169,7 +169,7 @@ export function SongPanel({
   const [bracePreview, setBracePreview] = useState<{ start: number; end: number } | null>(null);
   // What can be dropped in: CAPTURE (the phrase just played) and each deck's take loop. Polled in the
   // frame loop (they change on every pad hit — no push needed, and none re-renders the app).
-  const [tray, setTray] = useState({ cap: 0, A: 0, B: 0, ov: "", arrRec: false, shelf: [] as ShelfItem[], stems: NO_STEMS, pads: [] as PadCell[] });
+  const [tray, setTray] = useState({ cap: 0, A: 0, B: 0, ov: "", arrRec: false, shelf: [] as ShelfItem[], stems: NO_STEMS });
   const [shelfOpen, setShelfOpen] = useState(() => load("htl:songShelf", 1) !== 0);
   const shelfFrame = useRef(0);
   // THE SOUND LIBRARY (account-native, studio/library.ts): null = signed out / not loaded.
@@ -178,6 +178,25 @@ export function SongPanel({
   useEffect(reloadLibrary, []);
   const libItems: ShelfItem[] = (library ?? []).map((s) => ({ key: `lib:${s.id}`, deck: "A", label: s.name, name: s.tags.join(" · ") || stemsPhrase(s.source.stems) || "sound", source: s.source, srcBpm: s.srcBpm ?? 120 }));
   useEffect(() => save("htl:songShelf", shelfOpen ? 1 : 0), [shelfOpen]);
+  // THE KIT (arrangement.ts — song data): the bank on show and which deck an empty pad grabs (this device's).
+  const kit = studio.kit;
+  const [bank, setBank] = useState(() => Math.max(0, Math.min(7, load("htl:kitBank", 0))));
+  const [grabDeck, setGrabDeck] = useState<"A" | "B" | null>(null);
+  /** A deck's grab as it is now: its loop (one hit, zoomed in), else its bar from the playhead. */
+  const deckGrabItem = (d: "A" | "B") => {
+    const all = engine.shelf?.() ?? [];
+    return all.find((x) => x.key === `${d}:loop`) ?? all.find((x) => x.key === `${d}:bars:1`) ?? null;
+  };
+  const grabDecks = (["A", "B"] as const).filter((d) => tray.shelf.some((x) => x.deck === d && !x.key.startsWith("pad:")));
+  // Unchosen: the deck with a loop set (you zoomed in on it), else the first with a track.
+  const grabFrom = grabDeck && grabDecks.includes(grabDeck) ? grabDeck : (grabDecks.find((d) => tray.shelf.some((x) => x.key === `${d}:loop`)) ?? grabDecks[0] ?? null);
+  /** A shelf sound as a kit pad, named by what it is ("drums hit", "kick"). */
+  const padFrom = (item: ShelfItem): BoardPad => {
+    const st = stemsPhrase(item.source.stems).replace(/ only$/, "");
+    const kind = item.key.startsWith("kit:") || item.key.startsWith("lib:") ? item.label : item.name.startsWith("hit") ? "hit" : item.name.split(" · ")[0];
+    const name = item.key.startsWith("lib:") || item.key.startsWith("kit:") || !st ? kind : `${st} ${kind}`;
+    return { source: item.source, srcBpm: item.srcBpm, name };
+  };
   // ARRANGEMENT or SESSION (Ableton's two views; Tab switches while the song has the keys). This
   // device's view, not the song.
   const [view, setView] = useState<"arr" | "session">(() => {
@@ -192,7 +211,7 @@ export function SongPanel({
     save("htl:songView", v);
   };
   const trayKey = useRef("");
-  const trayRef = useRef<{ shelf: ShelfItem[]; stems: typeof NO_STEMS; pads: PadCell[] }>({ shelf: [], stems: NO_STEMS, pads: [] });
+  const trayRef = useRef<{ shelf: ShelfItem[]; stems: typeof NO_STEMS }>({ shelf: [], stems: NO_STEMS });
   const [dropLane, setDropLane] = useState<string | null>(null);
   // A fader being dragged shows its own value at once and reaches the song (and the room) at most every
   // 50 ms — a drag is dozens of moves, the room needs a handful. The last value always goes out.
@@ -256,9 +275,8 @@ export function SongPanel({
         return d.stemControlsReady ? STEMS.map((name) => ({ name, on: d.stemActive(name) })) : null;
       };
       const stems = shelf ? { A: stemsOf("A"), B: stemsOf("B") } : trayRef.current.stems;
-      const pads = shelf ? (engine.padBank?.list() ?? []) : trayRef.current.pads;
-      const t = { cap: studio.captured, A: engine.takes.A.events.length, B: engine.takes.B.events.length, ov, arrRec: studio.arrangementRecording, shelf: shelf ?? trayRef.current.shelf, stems, pads };
-      const k = `${t.cap}|${t.A}|${t.B}|${t.ov}|${t.arrRec}|${t.shelf.map((i) => i.key + i.name).join(",")}|${JSON.stringify(stems)}|${JSON.stringify(pads)}`;
+      const t = { cap: studio.captured, A: engine.takes.A.events.length, B: engine.takes.B.events.length, ov, arrRec: studio.arrangementRecording, shelf: shelf ?? trayRef.current.shelf, stems };
+      const k = `${t.cap}|${t.A}|${t.B}|${t.ov}|${t.arrRec}|${t.shelf.map((i) => i.key + i.name).join(",")}|${JSON.stringify(stems)}`;
       if (k !== trayKey.current) {
         trayKey.current = k;
         trayRef.current = t;
@@ -619,7 +637,8 @@ export function SongPanel({
   // ── dropping clips in: CAPTURE and deck loops ──
   /** Lay `src` down: on `at.lane`/`at.startTick`, else the armed track (or a new one) at the playhead. */
   /** A shelf card's item, read NOW (a deck's "bars from here" is where its playhead is at the drop). */
-  const shelfItemOf = (src: string) => (src.startsWith("shelf:") ? ([...(engine.shelf?.() ?? []), ...libItems].find((i) => i.key === src.slice(6)) ?? null) : null);
+  const kitItems: ShelfItem[] = Object.entries(kit).map(([i, p]) => ({ key: `kit:${i}`, deck: "A", label: p.name ?? "sound", name: p.name ?? "sound", source: p.source, srcBpm: p.srcBpm ?? 120 }));
+  const shelfItemOf = (src: string) => (src.startsWith("shelf:") ? ([...(engine.shelf?.() ?? []), ...libItems, ...kitItems].find((i) => i.key === src.slice(6)) ?? null) : null);
   /** A new track is named by its sound: the record (or the pad), and which stems — "SICKO MODE · drums". */
   const trackName = (item: ShelfItem) => {
     const base = item.key.startsWith("pad:") ? item.name : item.label;
@@ -672,7 +691,7 @@ export function SongPanel({
   /** The first sound of a song sets its tempo to the deck's, as you hear it. */
   const tempoFrom = (item: ShelfItem) => {
     if (studio.blocks.length || studio.patterns.length || studio.sessionClips.length) return;
-    studio.setTempo(Math.round(item.srcBpm * (item.key.startsWith("lib:") ? 1 : engine.deck(item.deck).rate) * 10) / 10);
+    studio.setTempo(Math.round(item.srcBpm * (item.key.startsWith("lib:") || item.key.startsWith("kit:") ? 1 : engine.deck(item.deck).rate) * 10) / 10);
   };
   const drop = (src: string, at: { lane?: string; startTick?: number } = {}, minBars = 1) => {
     if (locked) return;
@@ -962,22 +981,39 @@ export function SongPanel({
           stems={tray.stems}
           onStem={(d, n, solo) => (engine.stemToggle?.(d, n, solo), (shelfFrame.current = 0))}
           onChop={(d) => void chop(d)}
-          pads={tray.pads}
           library={library === null ? null : libItems}
-          onSavePad={(i, name) => {
-            const kp = engine.padSource?.(i);
-            if (!kp) return;
-            void addToLibrary({ name: name || "sound", source: kp.source, srcBpm: kp.srcBpm }).then((s) => s && reloadLibrary());
-          }}
           onForget={(key) => void removeSound(key.slice(4)).then(reloadLibrary)}
-          onPad={(i, how) => {
-            const b = engine.padBank;
-            if (!b) return;
-            if (how === "grab") b.grab(i);
-            else if (how === "clear") b.clear(i);
-            else b.play(i);
-            shelfFrame.current = 0; // show it at once
-          }}
+          kit={
+            <KitPads
+              kit={kit}
+              bank={bank}
+              onBank={(b) => (setBank(b), save("htl:kitBank", b))}
+              locked={locked}
+              grabDecks={grabDecks}
+              grabFrom={grabFrom}
+              onGrabFrom={setGrabDeck}
+              dndType={DND}
+              dragSrc={dragSrc}
+              onPress={(i, how) => {
+                if (how === "play") return engine.kitPress?.(i);
+                if (how === "clear") return studio.loadPad(i, null);
+                const g = grabFrom && deckGrabItem(grabFrom);
+                if (g) studio.loadPad(i, padFrom(g));
+              }}
+              onLoad={(i, src, layer) => {
+                const item = shelfItemOf(src);
+                if (!item) return;
+                const cur = kit[i];
+                const p = padFrom(item);
+                if (layer && cur) studio.loadPad(i, { ...cur, layers: [...(cur.layers ?? []), { source: p.source, srcBpm: p.srcBpm }].slice(0, 3) });
+                else studio.loadPad(i, p);
+              }}
+              onSave={(i) => {
+                const p = kit[i];
+                if (p) void addToLibrary({ name: p.name || "sound", source: p.source, srcBpm: p.srcBpm }).then((s) => s && reloadLibrary());
+              }}
+            />
+          }
         />
       )}
       {view === "session" && lanes.length > 0 ? (

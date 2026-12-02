@@ -37,6 +37,13 @@ import {
   packNotes,
   patterns,
   type KitPad,
+  type BoardPad,
+  KIT_ID,
+  KIT_NOTE0,
+  KIT_PADS,
+  kitOf,
+  padLayers,
+  putKitPad,
   type LaneMix,
   MAX_LANE_GAIN,
   type PatternView,
@@ -330,6 +337,7 @@ export class Studio {
     };
     for (const b of this.blocks) add(b.source);
     for (const p of this.patterns) for (const kp of Object.values(p.kit)) add(kp.source);
+    for (const p of Object.values(this.kit)) for (const l of padLayers(p)) add(l.source);
     for (const c of this.sessionClips) {
       if (c.kind === "audio") add(c.source);
       else for (const kp of Object.values(c.kit)) add(kp.source);
@@ -389,6 +397,26 @@ export class Studio {
   }
 
   /** The song's tempo points ([] = none: one tempo). */
+  // ── THE KIT (arrangement.ts): the board's 8×16 pads, song data ─────────────────────────────────
+  /** The kit: pad index (0–127) → its sound. */
+  get kit(): Record<number, BoardPad> {
+    return kitOf(this.docState);
+  }
+  /** Load kit pad `i` with a sound (null empties it). An edit: the room gets it, undo takes it back. */
+  loadPad(i: number, pad: BoardPad | null): void {
+    if (!(i >= 0 && i < KIT_PADS)) return;
+    this.edit(putKitPad(this.stamp(), i, pad));
+  }
+  /** The first empty kit pad at or after `from` (null: the kit is full). */
+  freePad(from = 0): number | null {
+    const k = this.kit;
+    for (let j = 0; j < KIT_PADS; j++) {
+      const i = (from + j) % KIT_PADS;
+      if (!k[i]) return i;
+    }
+    return null;
+  }
+
   get tempoPoints(): TempoAuto {
     return tempoAutoOf(this.docState).points ?? [];
   }
@@ -686,7 +714,8 @@ export class Studio {
    * when this pad cannot be recorded.
    */
   recordHit(pad: number, atServerMs = this.d.nowServerMs(), opts: { velocity?: number; grid?: PlayedGrid | null } = {}): number | null {
-    const kp = this.d.padSource?.(pad);
+    const bp = pad >= KIT_NOTE0 ? this.kit[pad - KIT_NOTE0] : undefined;
+    const kp = bp ? padLayers(bp)[0] : this.d.padSource?.(pad);
     if (!kp) return null;
     const velocity = opts.velocity ?? 100;
     const n = this.recSeq++;
@@ -1482,7 +1511,7 @@ export class Studio {
     const undo: Omit<Op, "stamp">[] = [];
     const seen = new Set<string>();
     for (const o of ops) {
-      if ((o.kind === "song" && !UNDOABLE_SONG.has(o.field)) || o.field === "play") continue; // the transport and the launcher are performance, not edits
+      if ((o.kind === "song" && !UNDOABLE_SONG.has(o.field) && o.id !== KIT_ID) || o.field === "play") continue; // the transport and the launcher are performance, not edits
       const ent = this.docState.entities[o.kind]?.[o.id];
       if (!ent) {
         const k = `${o.kind}/${o.id}/deleted`;
@@ -1493,12 +1522,12 @@ export class Studio {
       if (seen.has(k)) continue;
       seen.add(k);
       const prev = ent[o.field]?.value;
-      undo.push({ kind: o.kind, id: o.id, field: o.field, value: prev === undefined ? (o.field === "deleted" ? false : null) : prev });
+      undo.push({ kind: o.kind, id: o.id, field: o.field, value: prev === undefined ? (o.field === "deleted" || o.id === KIT_ID ? false : null) : prev });
     }
     if (undo.length === 0) return;
     // Redo writes the ops again — and lifts the tombstone undo put on anything they CREATED.
     const created = undo.filter((u) => u.field === "deleted" && u.value === true && !ops.some((o) => o.kind === u.kind && o.id === u.id && o.field === "deleted"));
-    const redo = [...ops.filter((o) => (o.kind !== "song" || UNDOABLE_SONG.has(o.field)) && o.field !== "play").map(({ kind, id, field, value }) => ({ kind, id, field, value })), ...created.map((u) => ({ ...u, value: false }))];
+    const redo = [...ops.filter((o) => (o.kind !== "song" || UNDOABLE_SONG.has(o.field) || o.id === KIT_ID) && o.field !== "play").map(({ kind, id, field, value }) => ({ kind, id, field, value })), ...created.map((u) => ({ ...u, value: false }))];
     const last = this.undoStack[this.undoStack.length - 1];
     const now = this.d.stampMs();
     if (gesture && !this.batching && last?.key === gesture && now - (last.at ?? 0) < GESTURE_JOIN_MS) {

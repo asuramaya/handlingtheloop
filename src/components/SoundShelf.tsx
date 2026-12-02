@@ -27,22 +27,16 @@ export function SoundShelf({
   stems,
   onStem,
   onChop,
-  pads,
-  onPad,
+  kit,
   library,
-  onSavePad,
   onForget,
 }: {
+  /** THE KIT (KitPads), after the decks: where grabs land and what you play. */
+  kit: React.ReactNode;
   /** The account's SOUND LIBRARY as shelf items (null: signed out — the section is not shown). */
   library: ShelfItem[] | null;
-  /** Keep a full pad's sound in the library (right-click ▸ Save to library). */
-  onSavePad: (i: number, name: string) => void;
   /** Take a sound out of the library. */
   onForget: (key: string) => void;
-  /** The deck's sampler pads (engine.padBank): empty or full. */
-  pads: { i: number; deck: "A" | "B"; label: string; name: string; filled: boolean; canGrab: boolean; sec: number }[];
-  /** A pad pressed in the grid: GRAB into an empty one, PLAY a full one, CLEAR it with Shift. */
-  onPad: (i: number, how: "grab" | "play" | "clear") => void;
   /** CHOP the deck: its grab, cut at its hits, into a pad beat (opened in the hit grid). */
   onChop: (deck: "A" | "B") => void;
   /** Each deck's stems, on or off (null: that deck has no stems yet). */
@@ -60,7 +54,6 @@ export function SoundShelf({
   onPick: (src: string) => void;
 }) {
   const decks = items.filter((i) => !i.key.startsWith("pad:"));
-  const padItems = items.filter((i) => i.key.startsWith("pad:"));
   const card = (src: string, label: string, name: string, title: string, cls = "") => (
     <button key={src} className={`shelf-card ${cls}`} draggable={!locked} onDragStart={dragSrc(src)} onClick={() => !locked && onPick(src)} title={title} data-src={src}>
       {label && <b>{label}</b>}
@@ -68,7 +61,6 @@ export function SoundShelf({
     </button>
   );
   const takesThere = takes.A > 0 || takes.B > 0;
-  const [padMenu, setPadMenu] = useState<{ x: number; y: number; i: number; name: string } | null>(null);
   const [soundMenu, setSoundMenu] = useState<{ x: number; y: number; key: string } | null>(null);
   const [q, setQ] = useState("");
   return (
@@ -124,37 +116,6 @@ export function SoundShelf({
                   </div>
                 )}
                 {mine.map((i) => card(`shelf:${i.key}`, "", i.name, `${i.label}: ${i.name} — the track as you hear it, on its own bar lines`))}
-                {/* THE PADS — the deck's SMP pads, here: tap an empty one to grab the deck's loop (zoom
-                    in, loop one hit, tap), tap a full one to hear it, Shift-tap to clear it, drag it in. */}
-                <div className="shelf-pads" role="group" aria-label={`Deck ${d} pads`}>
-                  {pads
-                    .filter((p) => p.deck === d)
-                    .map((p) => {
-                      const item = padItems.find((x) => x.key.startsWith(`pad:${p.i}:`));
-                      return (
-                        <button
-                          key={p.i}
-                          className={`shelf-pad ${p.filled ? "full" : "empty"}`}
-                          data-pad={p.i}
-                          disabled={locked || (!p.filled && !p.canGrab)}
-                          draggable={!locked && !!item}
-                          onDragStart={item ? dragSrc(`shelf:${item.key}`) : undefined}
-                          title={p.filled ? `${p.label}${p.name ? ` · ${p.name}` : ""} — tap: play · Shift: clear · drag: onto a track` : `${p.label} — tap: grab the deck's loop`}
-                          onClick={(e) => {
-                            if (locked) return;
-                            onPad(p.i, !p.filled ? "grab" : e.shiftKey ? "clear" : "play");
-                          }}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            if (p.filled) setPadMenu({ x: e.clientX, y: e.clientY, i: p.i, name: p.name || p.label });
-                          }}
-                        >
-                          <b>{p.label}</b>
-                          <span>{p.filled ? p.name || `${p.sec.toFixed(2)}s` : "+"}</span>
-                        </button>
-                      );
-                    })}
-                </div>
                 <button className="shelf-card shelf-chop" data-chop={d} disabled={locked} title="Cut it at its hits: a pad beat you can rearrange" onClick={() => !locked && onChop(d)}>
                   <span>✂ Chop</span>
                 </button>
@@ -163,6 +124,7 @@ export function SoundShelf({
           })}
         </section>
       )}
+      {kit}
       {library && (
         <section>
           <h5>Sounds</h5>
@@ -178,21 +140,6 @@ export function SoundShelf({
       )}
       {!decks.length && !takesThere && (
         <p className="shelf-start">No decks loaded</p>
-      )}
-      {padMenu && (
-        <Menu layer={4} x={padMenu.x} y={padMenu.y} onClose={() => setPadMenu(null)}>
-          <button className="fx-palette-item song-menu-row" role="menuitem" disabled={locked} onClick={() => (!locked && onPad(padMenu.i, "play"), setPadMenu(null))}>
-            <span>Play</span>
-          </button>
-          <button className="fx-palette-item song-menu-row" role="menuitem" disabled={locked} onClick={() => (!locked && onSavePad(padMenu.i, padMenu.name), setPadMenu(null))}>
-            <span>Save to library</span>
-          </button>
-          <div className="ctx-sep" />
-          <button className="fx-palette-item song-menu-row danger" role="menuitem" disabled={locked} onClick={() => (!locked && onPad(padMenu.i, "clear"), setPadMenu(null))}>
-            <span>Clear</span>
-            <kbd>Shift</kbd>
-          </button>
-        </Menu>
       )}
       {soundMenu && (
         <Menu layer={4} x={soundMenu.x} y={soundMenu.y} onClose={() => setSoundMenu(null)}>

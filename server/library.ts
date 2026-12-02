@@ -94,7 +94,7 @@ function cleanTags(v: unknown): string[] {
 }
 
 /** The routes for account `userId` (auth already done) — the part a test can run against a database. */
-export async function libraryRoute(db: D1Database, userId: string, method: string, sub: string, body: () => Promise<unknown>, now = Date.now(), newId = () => crypto.randomUUID()): Promise<Response> {
+export async function libraryRoute(db: D1Database, userId: string, method: string, sub: string, body: () => Promise<unknown>, now = Date.now(), newId: () => string = () => crypto.randomUUID()): Promise<Response> {
   await ensureLibrary(db);
   const id = sub.split("/").filter(Boolean)[0];
   if (!id) {

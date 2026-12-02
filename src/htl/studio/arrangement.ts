@@ -507,5 +507,74 @@ function normalizeKit(k: unknown): Record<number, KitPad> {
 
 /** Deterministic fingerprint of the visible arrangement — two devices agree iff these are equal. */
 export function fingerprint(doc: ArrangementDoc): string {
-  return JSON.stringify({ lanes: lanes(doc), regions: regionBlocks(doc), patterns: patterns(doc), session: sessionClips(doc), settings: sessionOf(doc), loop: loopOf(doc) });
+  return JSON.stringify({ lanes: lanes(doc), regions: regionBlocks(doc), patterns: patterns(doc), session: sessionClips(doc), settings: sessionOf(doc), loop: loopOf(doc), kit: kitOf(doc) });
 }
+
+// ── THE KIT ─────────────────────────────────────────────────────────────────────────────────────
+// The board's pads (operator rulings caa94f05 / 929a81ea): 8 banks × 16 pads, each holding a SOUND —
+// a reference to a slice of some track, never audio (I1) — with up to 4 layers (usually 1). Song data,
+// so the room plays the same kit; ONE FIELD PER PAD, so two people loading two pads never undo each
+// other. The library feeds it; a deck grab writes into it; a pad clip snapshots it when recorded.
+export const KIT_ID = "kit";
+export const KIT_BANKS = 8;
+export const KIT_BANK_PADS = 16;
+export const KIT_PADS = KIT_BANKS * KIT_BANK_PADS; // 128 — an MPC program
+export const KIT_MAX_LAYERS = 4;
+/** Kit pad i records into pad clips as pad number KIT_NOTE0 + i (0–23 are the decks' pads). */
+export const KIT_NOTE0 = 32;
+
+/** One kit pad: its sound (layer 1) and how it plays, a name, and at most 3 more layers stacked on it. */
+export interface BoardPad extends KitPad {
+  name?: string;
+  /** Layers 2–4, sounding with layer 1 (a stack). */
+  layers?: KitPad[];
+}
+
+const cleanKitPad = (e: unknown): KitPad | null => {
+  if (!e || typeof e !== "object") return null;
+  const o = e as Record<string, unknown>;
+  const s = o.source as SourceRef | undefined;
+  if (!s || typeof s.videoId !== "string" || !(Number(s.end) > Number(s.start))) return null;
+  const num = (v: unknown, lo: number, hi: number) => (typeof v === "number" && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : undefined);
+  const kp: KitPad = { source: s };
+  const bpm = num(o.srcBpm, 20, 400);
+  const pitch = num(o.pitch, -24, 24);
+  const gain = num(o.gain, 0, 2);
+  if (bpm !== undefined) kp.srcBpm = bpm;
+  if (pitch) kp.pitch = pitch;
+  if (gain !== undefined && gain !== 1) kp.gain = gain;
+  return kp;
+};
+
+export function normalizeBoardPad(v: unknown): BoardPad | null {
+  const base = cleanKitPad(v);
+  if (!base) return null;
+  const o = v as Record<string, unknown>;
+  const out: BoardPad = { ...base };
+  if (typeof o.name === "string" && o.name.trim()) out.name = o.name.trim().slice(0, 40);
+  const layers = Array.isArray(o.layers) ? o.layers.map(cleanKitPad).filter((x): x is KitPad => !!x).slice(0, KIT_MAX_LAYERS - 1) : [];
+  if (layers.length) out.layers = layers;
+  return out;
+}
+
+/** Load (or empty, with null) kit pad `i`. Empty is `false` on the wire (the wire drops nulls). */
+export const putKitPad = (stamp: Stamp, i: number, pad: BoardPad | null): Op[] =>
+  Number.isInteger(i) && i >= 0 && i < KIT_PADS ? [{ kind: "song", id: KIT_ID, field: `p${i}`, value: (pad && normalizeBoardPad(pad)) || false, stamp }] : [];
+
+/** The kit: pad index → its sound (empty pads absent). */
+export function kitOf(doc: ArrangementDoc): Record<number, BoardPad> {
+  const e = doc.entities.song?.[KIT_ID];
+  const out: Record<number, BoardPad> = {};
+  if (!e) return out;
+  for (const [f, c] of Object.entries(e)) {
+    const m = /^p(\d+)$/.exec(f);
+    if (!m) continue;
+    const i = Number(m[1]);
+    const p = i < KIT_PADS ? normalizeBoardPad(c.value) : null;
+    if (p) out[i] = p;
+  }
+  return out;
+}
+
+/** Every layer of a kit pad, layer 1 first. */
+export const padLayers = (p: BoardPad): KitPad[] => [{ source: p.source, srcBpm: p.srcBpm, pitch: p.pitch, gain: p.gain }, ...(p.layers ?? [])];

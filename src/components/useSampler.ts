@@ -22,7 +22,7 @@ import type { Division } from "@htl/clock/noteRepeat";
 import { chopPlan, deckGrab, fitTempo, type ShelfItem, shelfItem, stemsPhrase } from "../htl/studio/shelf";
 import { detectOnsets } from "../htl/studio/warp";
 import { fromRegion, normalizeSource } from "@htl/studio/source";
-import type { KitPad } from "@htl/studio/arrangement";
+import { KIT_NOTE0, type KitPad } from "@htl/studio/arrangement";
 import type { GlobalPadSnapshot, PadsSnapshot, RegionPadSnapshot } from "@htl/state/session";
 
 // The sampler's state engine. The 24 pads split into one GLOBAL bank + two per-deck
@@ -789,7 +789,14 @@ export function useSampler(
       clear: (i) => clearPad(i),
       play: (i) => void trigger(i),
     };
-  }, [engine, regions, loaded.A, loaded.B, assignRegion, clearPad, trigger]);
+    // A KIT pad pressed (the song panel's kit): heard here, recorded by the song, and sent — the room
+    // sounds the same pad off its own copy of the kit (no audio on the wire).
+    engine.kitPress = (i) => {
+      engine.playKitPad(i);
+      engine.noteKitPad(i);
+      emit?.({ kind: "sample", pad: KIT_NOTE0 + i, route: "master", action: "trigger", kit: i });
+    };
+  }, [engine, regions, loaded.A, loaded.B, assignRegion, clearPad, trigger, emit]);
 
   const setMode = useCallback(
     (i: number, mode: SampleMode) => {
@@ -957,6 +964,7 @@ export function useSampler(
   const applyRemote = useCallback(
     (intent: SampleIntent) => {
       const { pad, route, action } = intent;
+      if (intent.kit !== undefined) return void (action === "trigger" && engine.playKitPad(intent.kit));
       if (action === "release") return engine.sampler.release(pad);
       if (action === "stop") return engine.sampler.stop(pad);
       // Pad CONFIG changes — re-run the local mutator with its emit muted (the wire already

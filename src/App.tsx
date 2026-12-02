@@ -1796,6 +1796,7 @@ function AppBody() {
       d.setBendStrength(settings.jogBendStrength);
       d.setBendMax(settings.tempoRange / 100); // the ring bends within the tempo range
       d.quantizeMode = settings.quantizeMode; // grid lock: jump at once in phase, or wait for the beat
+      d.gridLockCues = settings.gridLockCues; // …and whether it holds CUE / the hot cues at all
       d.setVinylSpeed(true, settings.vinylBrakeTime, settings.vinylStartTime); // a time of 0 = instant
       d.setBackSpinLength(settings.backSpinLength);
       d.setSlip(settings.slip); // Slip is a scrub behaviour now, driven from Controls (not a per-deck button)

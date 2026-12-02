@@ -58,11 +58,15 @@ export function quantizedPlay(deck: Deck, id: DeckId, emit: Emit, after?: () => 
 
 /** CUE while playing: back to the cue point, in step. */
 export function quantizedJumpToCue(deck: Deck, id: DeckId, emit: Emit, after?: () => void): void {
-  deck.quantized(deck.cuePoint, (pos) => {
-    deck.seek(pos);
-    emit({ kind: "transport", deck: id, action: "seek", position: deck.position() });
-    after?.();
-  });
+  deck.quantized(
+    deck.cuePoint,
+    (pos) => {
+      deck.seek(pos);
+      emit({ kind: "transport", deck: id, action: "seek", position: deck.position() });
+      after?.();
+    },
+    { cue: true },
+  );
 }
 
 /** A hot cue press. Jumping to a SET cue while playing is quantized; setting a cue, a saved loop,
@@ -70,12 +74,16 @@ export function quantizedJumpToCue(deck: Deck, id: DeckId, emit: Emit, after?: (
 export function quantizedHotCue(deck: Deck, id: DeckId, slot: number, emit: Emit, after?: () => void): void {
   const t = deck.hotCues[slot];
   if (deck.playing && t != null && !deck.hotLoops[slot]) {
-    deck.quantized(t, (pos) => {
-      deck.leaveLoopFor(pos); // a hot cue outside a running loop leaves it (LoopEngine.leaveLoopFor)
-      deck.seek(pos);
-      emit(hotCueResultIntent(id, slot, "press", deck, deck.position()));
-      after?.();
-    });
+    deck.quantized(
+      t,
+      (pos) => {
+        deck.leaveLoopFor(pos); // a hot cue outside a running loop leaves it (LoopEngine.leaveLoopFor)
+        deck.seek(pos);
+        emit(hotCueResultIntent(id, slot, "press", deck, deck.position()));
+        after?.();
+      },
+      { cue: true }, // grid lock holds a hot cue only when Settings says so (gridLockCues)
+    );
     return;
   }
   // A press on a SET slot (cue or saved loop) moves the head; one on an EMPTY slot only stores.

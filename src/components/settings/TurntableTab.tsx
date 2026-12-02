@@ -175,6 +175,12 @@ export function TurntableTab({ settings, set }: { settings: Settings; set: (patc
           on={settings.quantizeMode === "wait"}
           onToggle={() => set({ quantizeMode: settings.quantizeMode === "wait" ? "jump" : "wait" })}
         />
+        <ToggleRow
+          label="Grid lock holds cues & hot cues"
+          info="Off: CUE and the hot-cue pads ignore grid lock — a mark lands exactly where you are and a pad fires the instant you hit it, so you can play them like a sampler and cut chops between beats. Grid lock still snaps loops and beat jumps and starts PLAY in step. On: cue marks snap to the grid and hot-cue jumps land in phase, like a CDJ."
+          on={settings.gridLockCues}
+          onToggle={() => set({ gridLockCues: !settings.gridLockCues })}
+        />
         <div className="tt-tiles">
           <Tile
             c={ring}

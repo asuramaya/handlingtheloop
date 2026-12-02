@@ -18,7 +18,7 @@ export const SECTION_KEYS: Record<SectionKey, (keyof Settings)[]> = {
   ],
   controls: ["wheelSeeks", "keyHints", "keyBindings", "autoPerformance", "beatlockRangePct"],
   turntable: [
-    "jogWeight", "jogSensitivity", "jogBendStrength", "quantizeMode", "vinylBrakeTime", "vinylStartTime", "backSpinLength", "slip",
+    "jogWeight", "jogSensitivity", "jogBendStrength", "quantizeMode", "gridLockCues", "vinylBrakeTime", "vinylStartTime", "backSpinLength", "slip",
     "stretchEngine", "stretchQuality", "stretchTransient", "stretchAa", "stretchTThresh", "syncPhaseGain",
   ],
   midi: ["midiEnabled", "midiBindings"],

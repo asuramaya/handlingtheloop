@@ -496,6 +496,7 @@ export class Deck {
       playing: () => this._playing,
       loaded: () => this._loaded,
       quantize: () => this.quantizeOn,
+      quantizeCues: () => this.quantizeOn && this.gridLockCues,
       snapUnit: () => snapUnit(this.skipBeats),
       onLoopEdit: (edit) => this.onLoopEdit?.(edit),
     });
@@ -2251,8 +2252,12 @@ export class Deck {
   /** How a quantized press fires: at once in phase ("jump", the default) or on the next boundary
    *  of the grid size ("wait"). This device's preference (Settings), set by App. */
   quantizeMode: QuantizeMode = "jump";
-  quantized(target: number, run: (pos: number) => void): void {
+  /** Whether grid lock holds CUE and the hot cues (Settings; off by default — see settings.ts). */
+  gridLockCues = false;
+  quantized(target: number, run: (pos: number) => void, opts: { cue?: boolean } = {}): void {
     this.cancelQuantized();
+    // A CUE / hot-cue jump with grid lock off for cues: the instant you press, on its mark.
+    if (opts.cue && !this.gridLockCues) return run(target);
     const asked = performance.now();
     const go = (fired: boolean) => {
       const g = this.beatgrid;

@@ -40,6 +40,7 @@ export type LocalDeck = Pick<
   | "setBackSpinLength"
   | "setSlip"
   | "quantizeMode"
+  | "gridLockCues"
   | "grabbing"
   | "jogReturnsToPlay"
   | "jogVelocity"

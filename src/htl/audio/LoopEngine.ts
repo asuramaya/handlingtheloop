@@ -53,6 +53,8 @@ export interface LoopHost {
   playing(): boolean;
   loaded(): boolean;
   quantize(): boolean;
+  /** Grid lock applies to CUE and the hot cues too (a setting; absent = as quantize). */
+  quantizeCues?(): boolean;
   /** The snap grid in beats (gridSnap.snapUnit of the deck's grid size): 1, or the sub-grid. */
   snapUnit?(): number;
   /** Fired after EVERY local loop mutation so the App can broadcast the absolute result to a
@@ -165,7 +167,11 @@ export class LoopEngine {
 
   // --- cue ---
   setCue() {
-    this.cuePoint = this.maybeSnap(this.host.position());
+    this.cuePoint = this.cueSnap(this.host.position());
+  }
+  /** A cue mark: snapped only when grid lock holds the cues (Settings ▸ Grid lock holds cues). */
+  private cueSnap(t: number): number {
+    return (this.host.quantizeCues?.() ?? this.host.quantize()) ? this.snap(t) : t;
   }
   jumpToCue() {
     this.leaveLoopFor(this.cuePoint);
@@ -180,7 +186,7 @@ export class LoopEngine {
       return;
     }
     const cur = this.hotCues[i];
-    if (cur == null) this.hotCues[i] = this.maybeSnap(this.host.position());
+    if (cur == null) this.hotCues[i] = this.cueSnap(this.host.position());
     else {
       this.leaveLoopFor(cur);
       this.host.seek(cur);

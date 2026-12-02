@@ -44,6 +44,11 @@ export interface Settings {
   /** Grid lock's quantized jumps (hot cue, CUE, play): "jump" = at once, in phase (rekordbox's
    *  "jump before reaching the next beat"); "wait" = on the next grid-size boundary. */
   quantizeMode: "jump" | "wait";
+  /** Grid lock (G) also on CUE and the HOT CUES — their marks snap to the grid, their jumps land in
+   *  phase. Off (default, operator 2026-12-01: "it makes it hard to perform while also making the
+   *  chops"): a cue is set where you are and a pad fires the instant you hit it; grid lock keeps its
+   *  hold on loops, beat jumps and a synced PLAY. */
+  gridLockCues: boolean;
   vinylBrakeTime: number; // 0..1 — Pause's motor spin-down; 0 = instant (there is no separate on/off any more)
   vinylStartTime: number; // 0..1 — Play's motor spin-up; 0 = instant
   backSpinLength: number; // 0..1 — spinback length + strength (Short … Long)
@@ -316,6 +321,7 @@ export const DEFAULT_SETTINGS: Settings = {
   jogSensitivity: 1,
   jogBendStrength: 1,
   quantizeMode: "jump",
+  gridLockCues: false,
   vinylBrakeTime: 0, // instant, as the old default (motor toggle off) was
   vinylStartTime: 0,
   backSpinLength: 0.5,
@@ -491,6 +497,7 @@ export function loadSettings(): Settings {
   // never resurfaces in debug UIs. Anything else that isn't in the registry (umx*,
   // the fp16 experiment, dead ids) reads as Single.
   if (s.quantizeMode !== "jump" && s.quantizeMode !== "wait") s.quantizeMode = "jump";
+  if (typeof s.gridLockCues !== "boolean") s.gridLockCues = false;
   s.stemModel = getStemModel(s.stemModel).id; // unknown ids fall back to "off" (Single)
   s.lyricsModel = "lrclib"; // the only engine (see migrateSettings); also covers a missing key
   return s;

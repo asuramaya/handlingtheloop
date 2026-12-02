@@ -1,0 +1,79 @@
+import { DatabaseSync } from "node:sqlite";
+import { beforeEach, describe, expect, it } from "vitest";
+import type { D1Database } from "./db/core";
+import { _resetLibraryEnsured, cleanSound, libraryRoute } from "./library";
+
+function d1(): D1Database {
+  const db = new DatabaseSync(":memory:");
+  const plain = (r: unknown) => (r ? { ...(r as object) } : null);
+  return {
+    prepare(sql: string) {
+      let vals: unknown[] = [];
+      const stmt = {
+        bind(...v: unknown[]) {
+          vals = v;
+          return stmt;
+        },
+        async first<T>() {
+          return plain(db.prepare(sql).get(...(vals as never[]))) as T | null;
+        },
+        async all<T>() {
+          return { results: db.prepare(sql).all(...(vals as never[])).map((r) => plain(r)) as T[], success: true };
+        },
+        async run() {
+          const r = db.prepare(sql).run(...(vals as never[]));
+          return { success: true, meta: { changes: Number(r.changes) } };
+        },
+      };
+      return stmt;
+    },
+  } as unknown as D1Database;
+}
+
+const kick = { name: "kick", source: { videoId: "d-JBBNg8YKs", start: 174.25, end: 174.6, stems: ["drums"] }, srcBpm: 154.4, tags: ["Kick", "SICKO"] };
+
+describe("the sound library (account-native REFERENCES)", () => {
+  let db: D1Database;
+  let n = 0;
+  const call = async (user: string, method: string, sub: string, body?: unknown) => {
+    const r = await libraryRoute(db, user, method, sub, async () => body, 1000 + n, () => `s${++n}`);
+    return { status: r.status, json: (await r.json()) as Record<string, unknown> };
+  };
+  beforeEach(() => {
+    db = d1();
+    n = 0;
+    _resetLibraryEnsured();
+  });
+
+  it("a kick grabbed off a pad is kept as a reference — no audio — and listed back", async () => {
+    const add = await call("u1", "POST", "", kick);
+    expect(add.status).toBe(200);
+    const list = await call("u1", "GET", "");
+    expect(list.json.sounds).toEqual([{ id: "s1", name: "kick", source: { videoId: "d-JBBNg8YKs", start: 174.25, end: 174.6, stems: ["drums"] }, srcBpm: 154.4, tags: ["kick", "sicko"], createdAt: 1000 }]);
+  });
+
+  it("it is the ACCOUNT's: another account neither sees nor touches it", async () => {
+    await call("u1", "POST", "", kick);
+    expect((await call("u2", "GET", "")).json.sounds).toEqual([]);
+    expect((await call("u2", "DELETE", "/s1")).status).toBe(404);
+    expect((await call("u2", "PATCH", "/s1", { name: "mine" })).status).toBe(404);
+  });
+
+  it("rename, retag, delete", async () => {
+    await call("u1", "POST", "", kick);
+    const p = await call("u1", "PATCH", "/s1", { name: "big kick", tags: ["kick", "808"] });
+    expect((p.json.sound as { name: string; tags: string[] }).name).toBe("big kick");
+    expect((p.json.sound as { tags: string[] }).tags).toEqual(["kick", "808"]);
+    await call("u1", "DELETE", "/s1");
+    expect((await call("u1", "GET", "")).json.sounds).toEqual([]);
+  });
+
+  it("only real references: a video id, a span of 30 s at most, known stems, a name", () => {
+    expect(cleanSound({ ...kick, source: { ...kick.source, videoId: "../etc" } })).toEqual({ ok: false, error: "source.videoId" });
+    expect(cleanSound({ ...kick, source: { ...kick.source, end: 300 } })).toEqual({ ok: false, error: "source span" });
+    expect(cleanSound({ ...kick, name: "  " })).toEqual({ ok: false, error: "name" });
+    const c = cleanSound({ ...kick, source: { ...kick.source, stems: ["drums", "kazoo"] }, srcBpm: 9999 });
+    expect(c.ok && c.source.stems).toEqual(["drums"]);
+    expect(c.ok && c.srcBpm).toBeNull();
+  });
+});

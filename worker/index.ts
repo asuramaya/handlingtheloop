@@ -13,6 +13,7 @@ import { handleReportRoutes } from "./routes/report";
 import { handleAuthRoutes } from "./routes/auth";
 import { handleAccountRoute } from "../server/accounts";
 import { handleSampleRoute } from "../server/samples";
+import { handleLibraryRoute } from "../server/library";
 import {
   isFollowing,
   blockedEither,
@@ -43,6 +44,10 @@ async function handleApi(url: URL, req: Request, env: Env, ctx: ExecutionContext
     // Sampler global-pad clips (D1 index + R2 bytes), account-gated. Null when not its path.
     const sampleRes = await handleSampleRoute(url, req, env);
     if (sampleRes) return sampleRes;
+
+    // The SOUND LIBRARY (server/library.ts): an account's sounds, as references. Null when not its path.
+    const libRes = await handleLibraryRoute(url, req, env);
+    if (libRes) return libRes;
 
     // /api/* route groups — each returns a Response for its own paths, else null. Order is
     // irrelevant (exact-pathname match), so this is just a flat chain; the first hit wins.

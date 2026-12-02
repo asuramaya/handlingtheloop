@@ -1,5 +1,7 @@
 node_modules
 dist
+dist-old
+dist-next
 .vercel
 .wrangler
 *.local

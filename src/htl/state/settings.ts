@@ -165,6 +165,7 @@ export interface Settings {
   settingsDock: DockMode; // desktop only: where the Settings panel floats. Mobile always renders full-screen regardless.
   peopleDock: DockMode; // desktop only: where the People panel floats. Mobile always renders full-screen regardless.
   sessionDock: DockMode; // desktop only: where the Session panel floats. Mobile always renders full-screen regardless.
+  songDock: DockMode; // desktop only: where the SONG (studio timeline) sits. "center" is a floating window over a still-usable board.
   // STACK ORDER — which panel wins when two edge/bottom docks would otherwise overlap (e.g.
   // both set to "left"). Read top-to-bottom: index 0 renders above everything after it. Only
   // meaningful for left/right/bottom; "center" panels ignore this entirely and stack by open
@@ -208,7 +209,7 @@ export interface AutoFxSettings {
   seeded: boolean;
 }
 
-export type PanelKey = "library" | "settings" | "people" | "session";
+export type PanelKey = "library" | "settings" | "people" | "session" | "song";
 
 // Desktop panel placement (Library / Settings / People / Session all share this) — all four
 // are floating overlays (none push/resize the board): "left"/"right" pin to that edge
@@ -389,7 +390,9 @@ export const DEFAULT_SETTINGS: Settings = {
   settingsDock: "center",
   peopleDock: "center",
   sessionDock: "center",
-  panelOrder: ["library", "settings", "people", "session"], // Library on top by default — it's the one you drag FROM
+  // The song is a workspace you play the decks beside, so it starts where it always was: the bottom.
+  songDock: "bottom",
+  panelOrder: ["library", "settings", "people", "session", "song"], // Library on top by default — it's the one you drag FROM
   panelDim: 0.55, // matches the old hardcoded rgba(0,0,0,0.55)
 };
 

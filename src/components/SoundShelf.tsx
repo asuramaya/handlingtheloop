@@ -49,19 +49,16 @@ export function SoundShelf({
   const takesThere = takes.A > 0 || takes.B > 0;
   return (
     <aside className="song-shelf" onPointerDown={(e) => e.stopPropagation()}>
-      <h4>Sounds</h4>
-      <p className="shelf-how">Drag one onto a track — or click it to start a loop.</p>
       {/* KEEP WHAT YOU PLAY (Live's Capture): always here, always listening — no record button first. */}
       <section>
         <h5>
-          Just played <i key={captured} className={`shelf-beat ${captured ? "hit" : ""}`} title="Lights with every hit you play — it is listening" aria-hidden />
+          Played <i key={captured} className={`shelf-beat ${captured ? "hit" : ""}`} title="Lights with every hit you play — it is listening" aria-hidden />
         </h5>
         {captured > 0 ? (
-          card("capture", "⟲ Keep it", `the ${captured} hit${captured > 1 ? "s" : ""} you just played`, "What you just played on the pads — kept without recording. Drag it onto a track, or click to start with it.", "song-cap ready")
+          card("capture", "⟲ Keep", `${captured} hit${captured > 1 ? "s" : ""}`, "What you just played on the pads", "song-cap ready")
         ) : (
-          <div className="shelf-card shelf-listen" title="Everything you play on the pads is kept here — no need to press record first.">
+          <div className="shelf-card shelf-listen" title="What you play on the pads lands here">
             <b>⟲ Keep</b>
-            <span>play the pads — it listens</span>
           </div>
         )}
         {takesThere && (["A", "B"] as const).map((d) => (takes[d] ? card(d, `${d} ⟳`, `deck ${d}'s take loop (${takes[d]} hits)`, `Deck ${d}'s recorded pad loop`, "song-chip") : null))}
@@ -115,13 +112,7 @@ export function SoundShelf({
         </section>
       )}
       {!decks.length && !pads.length && !takesThere && (
-        <ol className="shelf-start">
-          <li>
-            Load a record on <b>Deck A</b> or <b>B</b> (Library).
-          </li>
-          <li>It shows up here — as its loop, or bars from where it is playing.</li>
-          <li>Drag it onto the timeline. Add another, and another.</li>
-        </ol>
+        <p className="shelf-start">No decks loaded</p>
       )}
     </aside>
   );

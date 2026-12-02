@@ -39,7 +39,6 @@ await page.waitForTimeout(3500);
 await page.evaluate(() => {
   localStorage.setItem("htl:songZoom", "120");
   localStorage.removeItem("htl:songShelf");
-  localStorage.removeItem("htl:songGuide");
 });
 await page.locator("button:has-text('Song')").first().click();
 await page.waitForTimeout(400);
@@ -67,11 +66,9 @@ await page.waitForTimeout(400);
 
 // 1. The empty song points at the shelf.
 const empty = await page.locator(".song-empty").textContent();
-check("an empty song says where to start (drag from the shelf), not “Arm it ●”", /Drag a sound from the shelf/.test(empty) && !/Arm it/.test(empty), empty);
+check("an empty song explains nothing — just + Track (operator: self-explanatory, no text)", empty.trim() === "+ Track", empty);
 check("the shelf shows the deck and the pad", (await page.locator(".shelf-card[data-src]").count()) === 2, await page.locator(".shelf-card[data-src]").allTextContents());
 check("“Keep” is always there, listening, before anything is played", (await page.locator(".shelf-listen").count()) === 1, await page.locator(".shelf-listen").count());
-const doneSteps = () => page.locator("[data-testid=first-steps] li.done").count();
-check("first steps: “load a record” is already ticked (a deck is loaded)", (await doneSteps()) === 1, await doneSteps());
 await shot("1-empty");
 
 // 2. CLICK the deck card: a new track, a 4-bar loop at bar 1, and the song's tempo from the deck.
@@ -80,12 +77,10 @@ await page.waitForTimeout(300);
 let d = await page.evaluate(() => ({ lanes: window.__studio.lanes.map((l) => l.name), blocks: window.__studio.blocks.map((b) => ({ lane: b.lane, start: b.startTick, len: b.lengthTicks, loop: b.loopTicks, src: b.source.start })), bpm: window.__studio.bpm }));
 check("click: a new track with a 4-bar loop of the deck at bar 1", d.lanes.length === 1 && d.blocks.length === 1 && d.blocks[0].start === 0 && d.blocks[0].len === 4 * BAR && d.blocks[0].loop === BAR, d);
 check("…and the first sound sets the song's tempo to the deck's", d.bpm === 100, d.bpm);
-check("first steps: “click a sound” ticks itself", (await doneSteps()) === 2, await doneSteps());
 await page.locator(".song-play").click();
 await page.waitForTimeout(600);
 await page.locator(".song-play").click();
 await page.waitForTimeout(200);
-check("first steps: “press ▶” ticks itself", (await doneSteps()) === 3, await doneSteps());
 // A click STACKS: with the 4-bar loop selected, the pad goes under it — bar 1, 4 bars — on a track
 // named by the sound (found making a beat: clicks landed at the playhead's bar, off the loop).
 await page.evaluate(() => {
@@ -118,12 +113,7 @@ check("drag a pad onto a track: it lands on the bar under the pointer, looping",
 // A second sound on its OWN track: click the pad card.
 await page.locator('.shelf-card[data-src^="shelf:pad:"]').click();
 await page.waitForTimeout(300);
-const fin = await page.locator("[data-testid=first-steps] .steps-done").textContent().catch(() => "");
-check("first steps: a second track finishes them — and it says what to try next", /That’s a song/.test(fin), fin);
-await shot("2b-steps-done");
-await page.locator("[data-testid=first-steps] .steps-close").click();
-await page.waitForTimeout(150);
-check("✕ closes the first steps", (await page.locator("[data-testid=first-steps]").count()) === 0, null);
+check("no first-steps strip (it was text explaining the panel)", (await page.locator("[data-testid=first-steps]").count()) === 0, null);
 
 // 4. DRAG into a SESSION slot.
 await page.locator("button:has-text('Session')").first().click();
@@ -140,7 +130,7 @@ await page.waitForTimeout(200);
 await page.evaluate(() => (window.__items = []));
 await page.waitForTimeout(600);
 const start = await page.locator(".shelf-start").textContent().catch(() => "");
-check("nothing loaded: the shelf says where sound comes from", /Load a record/.test(start), start);
+check("nothing loaded: the shelf says so, in three words", /No decks loaded/.test(start), start);
 
 // 6. ♫ hides and shows it.
 await page.locator(".song-shelf-btn").click();

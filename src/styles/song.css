@@ -1,18 +1,11 @@
-/* THE SONG PANEL (components/SongPanel.tsx) — studio mode's timeline, a sheet above the chin. */
+/* THE SONG PANEL (components/SongPanel.tsx) — studio mode's timeline. It sits in the SAME dock frame as
+   every other panel (.modal-backdrop.dock-left/right/bottom/center, Settings ▸ Controls ▸ Placement):
+   the frame owns position, size and the resize handle. */
 .song-panel {
-  position: fixed;
-  left: 12px;
-  right: 12px;
-  bottom: 8px; /* set by the panel from where the chin actually is */
-  z-index: 40;
-  min-height: 140px; /* the height itself is set by the panel (resizable, maximizable) */
-  display: flex;
-  flex-direction: column;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
-  overflow: hidden;
+  /* "center": a floating window (width resizable by its edges, like the other centered panels). */
+  width: clamp(var(--center-w-min, 360px), var(--center-w-song, min(1100px, 94vw)), var(--center-w-max, 1600px));
+  height: min(620px, 72dvh);
+  min-height: 140px;
   --song-bar-line: color-mix(in srgb, var(--line) 75%, transparent);
   --song-grid-line: color-mix(in srgb, var(--line) 30%, transparent);
 }
@@ -21,17 +14,20 @@
   border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55), 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
 }
-/* The resize handle: the sheet's top edge. */
-.song-grip {
-  height: 8px;
-  flex: none;
-  cursor: ns-resize;
-  touch-action: none;
-  background: linear-gradient(var(--line), var(--line)) center / 40px 3px no-repeat;
-  opacity: 0.8;
+/* FLOATING (center): a window over the board, not a modal — no dim, and the board behind it stays
+   playable (you play the decks while you arrange). Only the window itself takes the pointer. */
+.modal-backdrop.dock-center.song-dock {
+  background: transparent;
+  backdrop-filter: none;
+  pointer-events: none;
 }
-.song-grip:hover {
-  background-color: color-mix(in srgb, var(--accent) 12%, transparent);
+.modal-backdrop.dock-center.song-dock > .song-panel {
+  pointer-events: auto;
+}
+/* A side dock is narrow: the shelf takes less of it. */
+.modal-backdrop.dock-left .song-shelf,
+.modal-backdrop.dock-right .song-shelf {
+  width: 150px;
 }
 .song-zoom {
   display: flex;
@@ -1191,70 +1187,6 @@
 .song-shelf-btn.on {
   border-color: var(--accent);
   color: var(--text);
-}
-
-/* FIRST STEPS (components/FirstSteps.tsx): a thin strip under the bar; each step ticks itself off. */
-.song-steps {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
-  font-size: 12px;
-  color: var(--muted);
-}
-.song-steps ol {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 18px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  flex: 1;
-}
-.song-steps li {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.song-steps li i {
-  display: inline-grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  border: 1px solid var(--line);
-  font-style: normal;
-  font-size: 10px;
-  font-weight: 800;
-}
-.song-steps li.done {
-  opacity: 0.55;
-  text-decoration: line-through;
-}
-.song-steps li.done i {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-.song-steps li.next {
-  color: var(--text);
-  font-weight: 700;
-}
-.song-steps li.next i {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--panel);
-}
-.steps-done {
-  flex: 1;
-  color: var(--text);
-}
-.steps-close {
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
 }
 
 /* The shelf's listening light: idle, it glows faintly; each hit you play flashes it. */

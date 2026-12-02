@@ -50,6 +50,7 @@ export function placementsFor(
     settings: placementFor(docks.settings, onePanel),
     people: placementFor(docks.people, onePanel),
     session: placementFor(docks.session, onePanel),
+    song: placementFor(docks.song, onePanel),
   };
 }
 

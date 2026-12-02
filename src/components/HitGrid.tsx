@@ -122,7 +122,7 @@ export function HitGrid({ studio, clip, locked, padSource, onClose }: { studio: 
             ))}
           </select>
         )}
-        <span className="hit-hint">click a step · wheel = velocity</span>
+        <span className="hit-hint" />
         <button className="hit-close" onClick={onClose} aria-label="Close the hit grid">
           ✕
         </button>

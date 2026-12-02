@@ -9,10 +9,11 @@ import { type LaneMix, MAX_LANE_GAIN } from "@htl/studio/arrangement";
 import { HitGrid } from "./HitGrid";
 import { WarpEditor } from "./WarpEditor";
 import { SoundShelf } from "./SoundShelf";
+import { CenterResizeHandles, DockPlacementResizer, panelZIndex, useCenterZIndex } from "./DockResizer";
+import type { PanelKey, PanelPlacement } from "@htl";
 
 const STEMS = ["drums", "bass", "vocals", "other"] as const;
 const NO_STEMS: Record<"A" | "B", { name: (typeof STEMS)[number]; on: boolean }[] | null> = { A: null, B: null };
-import { FirstSteps } from "./FirstSteps";
 import { shelfClip, type ShelfItem, stemsPhrase } from "@htl/studio/shelf";
 import { TempoRow } from "./TempoRow";
 import { warpPieces } from "@htl/studio/warp";
@@ -49,25 +50,9 @@ const NAME_W = 196; // the track header (arm, name, mute/solo, level, pan), pinn
 const LANE_H = 56;
 const ZOOM_MIN = 12; // px per bar: a long song at a glance
 const ZOOM_MAX = 320; // a few bars, beat-level detail
-const H_MIN = 140;
-const GAP = 8;
 const EDGE_PX = 7; // how close to a clip's edge a press grabs the edge instead of the clip
 /** Drag payload: what is being dropped onto the timeline ("capture" | "A" | "B" = that deck's loop). */
 const DND = "application/x-htl-clip";
-
-/**
- * Where the sheet may live: the viewport minus the CHIN bar, which sits at the TOP on a desk and at the
- * BOTTOM on a phone. Measured, not assumed — a sheet that assumed a bottom chin slid its own transport
- * under the desk's top bar when maximized.
- */
-function dockArea(): { top: number; bottom: number } {
-  if (typeof window === "undefined") return { top: GAP, bottom: GAP };
-  const chin = document.querySelector(".chin")?.getBoundingClientRect();
-  const vh = window.innerHeight;
-  if (!chin || chin.height === 0) return { top: GAP, bottom: GAP };
-  const atTop = chin.top + chin.height / 2 < vh / 2;
-  return atTop ? { top: chin.bottom + GAP, bottom: GAP } : { top: GAP, bottom: vh - chin.top + GAP };
-}
 
 const load = (k: string, d: number) => {
   try {
@@ -91,11 +76,6 @@ const save = (k: string, v: number | string) => {
   } catch {
     /* private mode: the view just isn't remembered */
   }
-};
-const maxH = () => {
-  if (typeof window === "undefined") return 800;
-  const d = dockArea();
-  return window.innerHeight - d.top - d.bottom;
 };
 
 /** A gesture in progress on the timeline. */
@@ -148,23 +128,29 @@ function ClipWave({ peaks, width, height, segs }: { peaks: Float32Array; width: 
 // drops from a board without control — but a dropped edit would still have applied HERE, and its newer
 // stamp would then outrank every snapshot: that listener's song would stay diverged for good. So every
 // edit (and export, pending the operator's call on whether a listener may export) checks `locked`.
-export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; locked: boolean; onClose: () => void }) {
+export function SongPanel({
+  engine,
+  locked,
+  onClose,
+  dockMode = "bottom",
+  panelOrder = [],
+}: {
+  engine: AudioEngine;
+  locked: boolean;
+  onClose: () => void;
+  /** Where the song sits — the same placements as every other panel (Settings ▸ Controls ▸ Placement). */
+  dockMode?: PanelPlacement;
+  panelOrder?: PanelKey[];
+}) {
   const studio = engine.studio;
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [sel, setSel] = useState<string[]>([]);
   const [exporting, setExporting] = useState<string | null>(null); // null = idle; else a short status
   const [ppb, setPpb] = useState(() => load("htl:songZoom", 72)); // px per bar
   const [snapMode, setSnapMode] = useState<SnapMode>(loadSnap);
-  const [height, setHeight] = useState(() => Math.min(maxH(), load("htl:songH", Math.round((typeof window === "undefined" ? 800 : window.innerHeight) * 0.6))));
-  const [full, setFull] = useState(false);
-  const [dock, setDock] = useState(dockArea);
   const [active, setActive] = useState(false); // the song has the keyboard
-  useEffect(() => {
-    const on = () => setDock(dockArea());
-    window.addEventListener("resize", on);
-    on();
-    return () => window.removeEventListener("resize", on);
-  }, []);
+  const centerZ = useCenterZIndex(dockMode, true);
+  const zIndex = panelZIndex(dockMode, "song", panelOrder, centerZ);
   const panel = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
   const head = useRef<HTMLDivElement>(null);
@@ -174,7 +160,6 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   const drag = useRef<Drag | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const clipboard = useRef<BlockCopy[] | null>(null);
-  const grip = useRef<{ y0: number; h0: number } | null>(null);
   const braceDrag = useRef<{ mode: "start" | "end" | "new"; x0: number; moved: boolean; t0: number } | null>(null);
   const [bracePreview, setBracePreview] = useState<{ start: number; end: number } | null>(null);
   // What can be dropped in: CAPTURE (the phrase just played) and each deck's take loop. Polled in the
@@ -183,10 +168,6 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   const [shelfOpen, setShelfOpen] = useState(() => load("htl:songShelf", 1) !== 0);
   const shelfFrame = useRef(0);
   useEffect(() => save("htl:songShelf", shelfOpen ? 1 : 0), [shelfOpen]);
-  // FIRST STEPS (FirstSteps.tsx): open until closed, on this device.
-  const [guideOpen, setGuideOpen] = useState(() => load("htl:songGuide", 1) !== 0);
-  useEffect(() => save("htl:songGuide", guideOpen ? 1 : 0), [guideOpen]);
-  const [played, setPlayed] = useState(false);
   // ARRANGEMENT or SESSION (Ableton's two views; Tab switches while the song has the keys). This
   // device's view, not the song.
   const [view, setView] = useState<"arr" | "session">(() => {
@@ -235,17 +216,12 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   }, [engine]);
 
   const bpmEl = useRef<HTMLSpanElement>(null);
-  const playedRef = useRef(false);
   // The playhead: read each frame, written to the DOM directly (no React render per frame).
   useEffect(() => {
     let raf = 0;
     const draw = () => {
       const bar = ticksPerBar(studio.clock.timeSig);
       if (head.current) head.current.style.transform = `translateX(${NAME_W + (Math.max(0, studio.positionTick) / bar) * ppbRef.current}px)`;
-      if (studio.clock.playing && !playedRef.current) {
-        playedRef.current = true;
-        setPlayed(true);
-      }
       // The tempo NOW — it changes with no edit as the playhead crosses a tempo point or a scene's bar.
       const bpmNow = String(Math.round(studio.bpm));
       if (bpmEl.current && bpmEl.current.textContent !== bpmNow) bpmEl.current.textContent = bpmNow;
@@ -314,9 +290,6 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     if (!armed) studio.arm(id); // a new track is ready to record into
   };
   const single = selBlocks.length === 1 ? selBlocks[0] : null;
-  // The first steps' state: each ticks itself off when it has happened.
-  const allClips = [...studio.blocks, ...studio.patterns, ...studio.sessionClips];
-  const steps = { deck: tray.shelf.some((i) => !i.key.startsWith("pad:")), clip: allClips.length > 0, played, layered: new Set(allClips.map((c) => c.lane)).size >= 2 };
   const braceShown = bracePreview ? { on: true, ...bracePreview } : studio.loop;
   // Where clips overlap, the one placed last is on top — drawn on top, and the only one heard there.
   const zRank = new Map([...blocks].sort((a, b) => ((a.z ?? "") < (b.z ?? "") ? -1 : 1)).map((b, i) => [b.id, 1 + Math.min(14, i)]));
@@ -648,23 +621,6 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
     studio.seek(Math.max(0, snap(tickAtX(e.clientX), unit)));
   };
 
-  // Resize from the top edge.
-  const onGripDown = (e: React.PointerEvent) => {
-    capture(e);
-    grip.current = { y0: e.clientY, h0: full ? maxH() : height };
-    setFull(false);
-  };
-  const onGripMove = (e: React.PointerEvent) => {
-    const g = grip.current;
-    if (!g) return;
-    setHeight(Math.min(maxH(), Math.max(H_MIN, g.h0 + (g.y0 - e.clientY))));
-  };
-  const onGripUp = () => {
-    if (!grip.current) return;
-    grip.current = null;
-    save("htl:songH", height);
-  };
-
   /** An audio clip's waveform segments: per repeat, where it sits in the clip and what slice it plays. */
   const wave = (b: (typeof blocks)[number], start: number, len: number, shift: number, heightPx: number) => {
     if (b.kind !== "audio") return null;
@@ -718,14 +674,12 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
   })();
 
   return (
-    <div
-      ref={panel}
-      className={`song-panel ${active ? "active" : ""}`}
-      role="dialog"
-      aria-label="Song"
-      style={{ bottom: dock.bottom, height: Math.min(full ? maxH() : height, maxH()) }}
-    >
-      <div className="song-grip" onPointerDown={onGripDown} onPointerMove={onGripMove} onPointerUp={onGripUp} title="Drag to resize" />
+    // The same dock frame as every other panel: left / right / bottom / center (here a FLOATING window —
+    // the board stays playable behind it) / a phone's sheet. The frame owns the size and the resize.
+    <div className={`modal-backdrop dock-${dockMode} song-dock`} style={{ zIndex }}>
+      <DockPlacementResizer mode={dockMode} />
+    <div ref={panel} className={`panel song-panel ${active ? "active" : ""}`} role="dialog" aria-label="Song">
+      {dockMode === "center" && <CenterResizeHandles panelKey="song" />}
       <div className="song-bar">
         <button className={`song-play ${clock.playing ? "on" : ""}`} onClick={() => (locked ? undefined : clock.playing ? studio.stop() : studio.play())} aria-label={clock.playing ? "Stop" : "Play"} title="Play / stop (Space, while the song has the keys)">
           {clock.playing ? "■" : "▶"}
@@ -927,14 +881,10 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
           ⤓
         </button>
         {exporting && exporting !== "…" && <span className="song-msg">{exporting}</span>}
-        <button title={full ? "Restore" : "Maximize"} onClick={() => setFull((f) => !f)} aria-pressed={full}>
-          {full ? "⤡" : "⤢"}
-        </button>
         <button className="song-close" onClick={onClose} aria-label="Close">
           ✕
         </button>
       </div>
-      {guideOpen && <FirstSteps s={steps} onClose={() => setGuideOpen(false)} />}
       <div className="song-body">
       {shelfOpen && (
         <SoundShelf
@@ -967,9 +917,6 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
           <button className="song-add" onClick={addTrack} disabled={locked}>
             + Track
           </button>
-          <span>
-            {shelfOpen ? "← Drag a sound from the shelf onto here to start a track — or click one." : "Open ♫ Sounds to drag in what you are playing — or add a track and record into it."}
-          </span>
         </div>
       ) : (
         <div
@@ -1221,6 +1168,7 @@ export function SongPanel({ engine, locked, onClose }: { engine: AudioEngine; lo
         const audio = editing ? (studio.blocks.find((b) => b.id === editing) ?? studio.sessionClips.find((c): c is typeof c & { kind: "audio" } => c.id === editing && c.kind === "audio")) : null;
         return audio?.srcBpm ? <WarpEditor studio={studio} clip={audio as typeof audio & { srcBpm: number }} locked={locked} peaks={engine.clipPeaks(audio.source)} onsets={onsetsOf(audio.source)} onClose={() => setEditing(null)} /> : null;
       })()}
+    </div>
     </div>
   );
 }

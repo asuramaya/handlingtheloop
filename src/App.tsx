@@ -722,6 +722,7 @@ function AppBody() {
       settings: settings.settingsDock,
       people: settings.peopleDock,
       session: settings.sessionDock,
+      song: settings.songDock,
     },
     onePanel,
   );
@@ -730,6 +731,7 @@ function AppBody() {
     settings: () => setSettingsOpen(false),
     people: () => setProfileOpen(false),
     session: () => setSocialOpen(false),
+    song: () => setSongOpen(false),
   };
   /** Everything a panel's own placement says it evicts. On a phone that is every other panel —
    *  there is one slot. On a desktop it is only the other CENTER panels, and edge docks close
@@ -812,8 +814,8 @@ function AppBody() {
   // marks it with preventDefault, and the board then leaves it alone.
   const openOrder = useRef<PanelKey[]>([]);
   useEffect(() => {
-    openOrder.current = trackOpenOrder(openOrder.current, { library: libOpen, settings: settingsOpen, people: profileOpen, session: socialOpen });
-  }, [libOpen, settingsOpen, profileOpen, socialOpen]);
+    openOrder.current = trackOpenOrder(openOrder.current, { library: libOpen, settings: settingsOpen, people: profileOpen, session: socialOpen, song: songOpen });
+  }, [libOpen, settingsOpen, profileOpen, socialOpen, songOpen]);
   // ★ A CLICKED CONTROL DOES NOT KEEP THE KEYBOARD. Measured headless: click the Settings gear,
   // press Enter, and Settings closed again — the button kept focus and Enter re-pressed it; click
   // the crossfader, press ↑, and the deck jumped while the fader ignored it. On an instrument the
@@ -5222,7 +5224,7 @@ function AppBody() {
           <span className="chin-label">Library</span>
         </button>
         {/* STUDIO MODE: the song timeline (components/SongPanel.tsx). */}
-        <button className={`chin-btn chin-song ${songOpen ? "active" : ""}`} onClick={() => (songOpen ? setSongOpen(false) : (setLibOpen(false), setSongOpen(true)))} aria-label="Song" aria-pressed={songOpen}>
+        <button className={`chin-btn chin-song ${songOpen ? "active" : ""}`} onClick={() => (songOpen ? setSongOpen(false) : (evictFor("song"), setLibOpen(false), setSongOpen(true)))} aria-label="Song" aria-pressed={songOpen}>
           <span className="chin-label">Song</span>
         </button>
         <button
@@ -5502,7 +5504,7 @@ function AppBody() {
 
       {/* The track lists poll which decks are RUNNING (lib/deckPlaying.ts): App does not re-render
           on transport, so a prop would go stale the moment AUTO or the board starts a deck. */}
-      {songOpen && <SongPanel engine={engine} locked={deckLocked("A")} onClose={() => setSongOpen(false)} />}
+      {songOpen && <SongPanel engine={engine} locked={deckLocked("A")} onClose={() => setSongOpen(false)} dockMode={placements.song} panelOrder={settings.panelOrder} />}
       <DeckPlayingContext.Provider value={deckPlayingGet}>
       <LibraryPanel
         ref={libRef}

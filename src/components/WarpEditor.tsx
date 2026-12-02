@@ -159,7 +159,7 @@ export function WarpEditor({
         <button disabled={locked || !markers.length} title="Take every marker out: the take plays straight at its tempo again" onClick={() => !locked && studio.setWarpMarkers(clip.id, [])}>
           Clear
         </button>
-        <span className="hit-hint">double-click = pin · drag a marker (Shift: off grid) · double-click it = remove</span>
+        <span className="hit-hint" />
         <button className="hit-close" onClick={onClose} aria-label="Close the warp view">
           ✕
         </button>

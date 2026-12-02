@@ -189,6 +189,12 @@
   width: 30px;
   height: 28px;
   border-radius: 5px;
+  color: var(--danger, #ff6b6b); /* RECORD reads as record, armed or not */
+  font-size: 15px;
+}
+.song-bar .song-metro.on {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 .song-arm.on,
 .song-bar .song-rec.on {

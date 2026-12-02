@@ -76,42 +76,22 @@ await page.evaluate(() => {
 });
 await page.waitForTimeout(400);
 
-// 1. The empty song points at the shelf.
+// 1. The empty song; the shelf is the KIT and the SOUNDS — nothing else (operator, 2026-12-01: the
+//    Played/Keep capture and the deck cards made no sense; samples come off the decks onto pads).
 const empty = await page.locator(".song-empty").textContent();
 check("an empty song explains nothing — just + Track (operator: self-explanatory, no text)", empty.trim() === "+ Track", empty);
-check("the shelf shows the deck's grab and the KIT: bank A's 16 pads (A2: the snare), banks A–H", (await page.locator(".shelf-deck .shelf-card[data-src]").count()) === 1 && (await page.locator(".kit-pad").count()) === 16 && (await page.locator(".kit-banks button").count()) === 8 && /snare/.test(await page.locator('.kit-pad[data-kit="1"]').textContent()), await page.locator(".kit-pad").allTextContents());
-check("“Keep” is always there, listening, before anything is played", (await page.locator(".shelf-listen").count()) === 1, await page.locator(".shelf-listen").count());
+check("the shelf is the KIT (bank A's 16 pads, A2 the snare, banks A–H) and the SOUNDS", (await page.locator(".kit-pad").count()) === 16 && (await page.locator(".kit-banks button").count()) === 8 && /snare/.test(await page.locator('.kit-pad[data-kit="1"]').textContent()) && (await page.locator(".song-shelf h5:has-text('Sounds')").count()) === 1, await page.locator(".kit-pad").allTextContents());
+check("no Played/Keep, no deck cards, no stem chips, no Session tab", (await page.locator(".shelf-listen, .shelf-deck, .shelf-stem, .song-views").count()) === 0, null);
+check("the toolbar has RECORD (●) and a METRONOME", (await page.locator("[data-rec]").count()) === 1 && (await page.locator("[data-metro]").count()) === 1, null);
 await shot("1-empty");
 
-// 2. CLICK the deck card: a new track, a 4-bar loop at bar 1, and the song's tempo from the deck.
-await page.locator('.shelf-card[data-src="shelf:A:bars:1"]').click();
+// 2. CLICK a library sound on an empty song: its own track, a 4-bar loop at bar 1, the song's tempo from it.
+await page.locator(".shelf-card[data-src='shelf:lib:k1']").click();
 await page.waitForTimeout(300);
-let d = await page.evaluate(() => ({ lanes: window.__studio.lanes.map((l) => l.name), blocks: window.__studio.blocks.map((b) => ({ lane: b.lane, start: b.startTick, len: b.lengthTicks, loop: b.loopTicks, src: b.source.start })), bpm: window.__studio.bpm }));
-check("click: a new track with a 4-bar loop of the deck at bar 1", d.lanes.length === 1 && d.blocks.length === 1 && d.blocks[0].start === 0 && d.blocks[0].len === 4 * BAR && d.blocks[0].loop === BAR, d);
-check("…and the first sound sets the song's tempo to the deck's", d.bpm === 100, d.bpm);
-await page.locator(".song-play").click();
-await page.waitForTimeout(600);
-await page.locator(".song-play").click();
-await page.waitForTimeout(200);
-// A click STACKS: with the 4-bar loop selected, the pad goes under it — bar 1, 4 bars — on a track
-// named by the sound (found making a beat: clicks landed at the playhead's bar, off the loop).
-await page.evaluate(() => {
-  const b = window.__studio.blocks[0];
-  return b.id;
-});
-await page.locator(".song-lane .song-block, .song-lane [data-id]").first().click();
-await page.waitForTimeout(150);
-await page.locator('.shelf-card[data-src="shelf:A:bars:1"]').click();
-await page.waitForTimeout(300);
-const stacked = await page.evaluate(() => {
-  const s = window.__studio;
-  const b = s.blocks.filter((x) => x.source.start === 12)[1];
-  return b && { start: b.startTick, len: b.lengthTicks, lane: s.lanes.find((l) => l.id === b.lane)?.name, tracks: s.lanes.length };
-});
-check("click with a clip selected: the sound STACKS under it (bar 1, its 4 bars), on a track named by the sound", !!stacked && stacked.start === 0 && stacked.len === 4 * BAR && stacked.lane === "Deck A" && stacked.tracks === 2, stacked);
-await shot("2-clicked");
+let d = await page.evaluate(() => ({ lanes: window.__studio.lanes.map((l) => l.name), blocks: window.__studio.blocks.map((b) => ({ start: b.startTick, len: b.lengthTicks, src: b.source.start })), bpm: window.__studio.bpm }));
+check("click a library sound: a new track, looping at bar 1, and the first sound sets the song's tempo", d.lanes.length === 1 && d.blocks.length === 1 && d.blocks[0].start === 0 && d.blocks[0].src === 3 && d.bpm === 100, d);
 
-// 3. DRAG the pad onto track 1 at bar 5.
+// 3. DRAG a kit pad onto track 1 at bar 5.
 const ppb = await page.evaluate(() => {
   const s = [...document.querySelectorAll(".song-ruler span")].filter((x) => !x.classList.contains("song-ruler-pad"));
   return { x0: s[0].getBoundingClientRect().left, w: s[1].getBoundingClientRect().left - s[0].getBoundingClientRect().left };
@@ -119,15 +99,15 @@ const ppb = await page.evaluate(() => {
 const laneBox = await page.locator(".song-lane").first().boundingBox();
 await page.locator('.kit-pad[data-kit="1"]').dragTo(page.locator(".song-lane").first(), { targetPosition: { x: ppb.x0 - laneBox.x + 4.5 * ppb.w, y: laneBox.height / 2 } });
 await page.waitForTimeout(300);
-d = await page.evaluate(() => window.__studio.blocks.map((b) => ({ lane: b.lane, start: b.startTick, len: b.lengthTicks, loop: b.loopTicks, src: b.source.start })));
+d = await page.evaluate(() => window.__studio.blocks.map((b) => ({ start: b.startTick, len: b.lengthTicks, loop: b.loopTicks, src: b.source.start })));
 const pad = d.find((b) => b.src === 20 && b.start === 4 * BAR);
-check("drag a kit pad onto a track: it lands on the bar under the pointer, looping", !!pad && pad.start === 4 * BAR && pad.loop === 960 && pad.len === BAR, d);
+check("drag a kit pad onto a track: it lands on the bar under the pointer, looping", !!pad && pad.loop === 960 && pad.len === BAR, d);
+
 // THE LIBRARY: right-click a full pad ▸ Save to library — its reference goes to the account.
 await page.locator('.kit-pad[data-kit="1"]').click({ button: "right" });
 await page.locator(".song-menu-row:has-text('Save to library')").click();
 await page.waitForTimeout(300);
 check("right-click a kit pad ▸ Save to library: the account keeps its REFERENCE (track, seconds), named", posted.length === 1 && posted[0].name === "snare" && posted[0].source.start === 20 && posted[0].source.end === 20.6, posted);
-check("the library is on the shelf: the kick, by name", /kick/.test((await page.locator(".shelf-card[data-src='shelf:lib:k1']").textContent().catch(() => "")) ?? ""), null);
 // THE KIT'S GESTURES: tap an empty pad = GRAB the deck; tap a full one = PLAY; Shift-tap = CLEAR.
 await page.locator('.kit-pad[data-kit="0"]').click();
 await page.locator('.kit-pad[data-kit="1"]').click();
@@ -138,41 +118,30 @@ await page.locator('.kit-pad[data-kit="1"]').click({ modifiers: ["Shift"] });
 await page.waitForTimeout(150);
 const cleared = await page.evaluate(() => !window.__studio.kit[1]);
 check("the kit: tap empty = GRAB the deck (named '1 bar'), tap full = PLAY, Shift-tap = CLEAR", kit[0]?.[0] === "1 bar" && kit[0]?.[1] === 12 && JSON.stringify(plays) === JSON.stringify([["play", 1]]) && cleared, { kit, plays, cleared });
-// A library sound dropped on a pad loads it.
 await page.locator(".shelf-card[data-src='shelf:lib:k1']").dragTo(page.locator('.kit-pad[data-kit="2"]'));
 await page.waitForTimeout(200);
 kit = await page.evaluate(() => window.__studio.kit[2] && [window.__studio.kit[2].name, window.__studio.kit[2].source.start]);
 check("drop a library sound onto a pad: the pad holds it (the library feeds the kit)", JSON.stringify(kit) === JSON.stringify(["kick", 3]), kit);
-await page.locator(".shelf-card[data-src='shelf:lib:k1']").click();
-await page.waitForTimeout(300);
-const libClip = await page.evaluate(() => window.__studio.blocks.find((b) => b.source.start === 3));
-check("click a library sound: it goes in like any sound (its own track, stacked)", !!libClip, libClip);
-check("no first-steps strip (it was text explaining the panel)", (await page.locator("[data-testid=first-steps]").count()) === 0, null);
 
-// 4. DRAG into a SESSION slot.
-await page.locator("button:has-text('Session')").first().click();
-await page.waitForTimeout(300);
-await page.locator('.shelf-card[data-src="shelf:A:bars:1"]').dragTo(page.locator(".sess-slot").nth(2));
-await page.waitForTimeout(300);
-const slots = await page.evaluate(() => window.__studio.sessionClips.map((c) => ({ slot: c.slot, src: c.source?.start, loop: c.loopTicks })));
-check("drag a deck card into a session slot: a clip there, looping its bar", slots.some((c) => c.src === 12 && c.loop === BAR), slots);
-await shot("3-session");
-await page.locator("button:has-text('Arr')").first().click();
-await page.waitForTimeout(200);
+// 4. SCROLL-ZOOM: the wheel over the ruler zooms the timeline (and only the timeline), around the pointer.
+const z0 = await page.evaluate(() => Number(localStorage.getItem("htl:songZoom")));
+const ruler = await page.locator(".song-ruler").boundingBox();
+await page.mouse.move(ruler.x + 400, ruler.y + 5);
+await page.mouse.wheel(0, -300);
+await page.waitForTimeout(250);
+const z1 = await page.evaluate(() => Number(localStorage.getItem("htl:songZoom")));
+check("the wheel over the ruler zooms IN the timeline", z1 > z0 * 1.2, { z0, z1 });
 
-// 5. Nothing loaded: the shelf explains where sound comes from.
-await page.evaluate(() => (window.__items = []));
-await page.waitForTimeout(600);
-const start = await page.locator(".shelf-start").textContent().catch(() => "");
-check("nothing loaded: the shelf says so, in three words", /No decks loaded/.test(start), start);
-
-// 6. ♫ hides and shows it.
+// 5. ♫ hides and shows the shelf; the METRONOME toggles (this device's).
 await page.locator(".song-shelf-btn").click();
 await page.waitForTimeout(150);
 const hidden = (await page.locator(".song-shelf").count()) === 0;
 await page.locator(".song-shelf-btn").click();
 await page.waitForTimeout(150);
 check("♫ hides and shows the shelf", hidden && (await page.locator(".song-shelf").count()) === 1, hidden);
+await page.locator("[data-metro]").click();
+const metro = await page.evaluate(() => [window.__engine.metronomeOn, localStorage.getItem("htl:metronome")]);
+check("the metronome button turns it on (remembered on this device)", metro[0] === true && metro[1] === "1", metro);
 
 const ok = checks.every(Boolean);
 console.log(ok ? `PASS — the sounds shelf (${checks.length} checks)` : "FAIL");

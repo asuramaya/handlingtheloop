@@ -46,8 +46,13 @@ export function SongMenu({
   canPaste,
   lane,
   armed,
+  chopDecks = [],
+  onChop,
   act,
 }: {
+  /** Decks that can be CHOPPED (a track with its audio here): "Chop deck A" rows. */
+  chopDecks?: ("A" | "B")[];
+  onChop?: (d: "A" | "B") => void;
   menu: { x: number; y: number; kind: "clip" | "track" | "timeline" };
   close: () => void;
   locked: boolean;
@@ -96,8 +101,6 @@ export function SongMenu({
       repeats && row("One repeat fewer", null, act.fewer, { off: !single || single.lengthTicks <= (single.loopTicks ?? single.lengthTicks) }),
       single?.kind === "pads" && row("Record into it", "overdub", act.overdub),
       single?.kind === "pads" && row("Quantize", "quantize", act.quantize),
-      row("To Session", null, act.toSession),
-      row("To a new scene", null, act.toScene),
       sep("b"),
       row("Delete", "delete", act.del, { danger: true }),
     ];
@@ -109,6 +112,7 @@ export function SongMenu({
       row("Arm for recording", null, act.arm, { on: armed }),
       sep("a"),
       row("New beat here", "newBeat", act.newBeat),
+      ...chopDecks.map((d) => row(`Chop deck ${d} into a beat`, null, () => onChop?.(d))),
       row("New track", "newTrack", act.newTrack),
       sep("b"),
       row("Delete track", null, act.removeTrack, { danger: true }),
@@ -117,6 +121,7 @@ export function SongMenu({
     rows = [
       row("Paste here", "paste", act.paste, { off: !canPaste }),
       row("New beat here", "newBeat", act.newBeat),
+      ...chopDecks.map((d) => row(`Chop deck ${d} into a beat`, null, () => onChop?.(d))),
       row("New track", "newTrack", act.newTrack),
       sep("a"),
       row("Play from here", null, act.playFrom),

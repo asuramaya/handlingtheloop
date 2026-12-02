@@ -1619,14 +1619,30 @@ function AppBody() {
     // size, Sampler → that deck's region pad (via the sampler bridge ref), FX → a Pad-FX.
     // The keyboard has no per-key keyup, so a hold-FX TOGGLES here (press on / press off) and
     // a one-shot fires once; the on-screen pads stay true momentary.
+    // A SAMPLER pad from the keyboard or the controller, with the on-screen pads' grammar (operator,
+    // 2026-12-01: "pad press on empty to capture the sample into that slot, and shift to remove it using
+    // flx midi"): EMPTY → grab the deck's loop into it (a deck pad; a GLBL pad has no grab), SHIFT on a
+    // full pad → clear it, else play. These used to only TRIGGER, so an empty pad did nothing from the
+    // FLX4 and SHIFT+pad played instead of clearing.
+    const smpPad = (idx: number, shift: boolean) => {
+      const sp = samplerRef.current;
+      const pad = sp?.pads[idx];
+      if (!sp || !pad) return samplerCtl.current?.trigger(idx);
+      if (pad.kind === "empty") {
+        if (!shift && pad.route !== "master" && pad.hasTrack) sp.assignRegion(idx);
+        return;
+      }
+      if (shift) return sp.clearPad(idx);
+      return samplerCtl.current ? samplerCtl.current.trigger(idx) : sp.trigger(idx); // once — trigger returns nothing, so a ?? fallback fired it twice
+    };
     for (let i = 0; i < 8; i++)
       HANDLERS[`hotcue${i + 1}`] = (deck, id, s) =>
         deck.padMode === "loop" || deck.padMode === "roll"
           ? beatLoop(deck, id, i)
           : deck.padMode === "sampler"
-            ? samplerCtl.current?.trigger(deckPadBase(id) + i)
+            ? smpPad(deckPadBase(id) + i, s)
             : deck.padMode === "global"
-              ? samplerCtl.current?.trigger(i) // global pads are flat index 0-7
+              ? smpPad(i, s) // global pads are flat index 0-7
               : deck.padMode === "fx" || deck.padMode === "fx2"
                 ? fxKeyDown(deck, id, i, s)
                 : hotcue(deck, id, s, cueBankBase(deck.padMode) + i); // CUE → 1–8, CUE 2 → 9–16

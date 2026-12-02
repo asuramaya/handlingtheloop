@@ -152,9 +152,11 @@ export function SongPanel({
   const [sel, setSel] = useState<string[]>([]);
   const [exporting, setExporting] = useState<string | null>(null); // null = idle; else a short status
   const [ppb, setPpb] = useState(() => load("htl:songZoom", 72)); // px per bar
+  const nameWRef = useRef(0); // the track header's width, for the wheel-zoom anchor
   const [snapMode, setSnapMode] = useState<SnapMode>(loadSnap);
   const [active, setActive] = useState(false); // the song has the keyboard
   const NAME_W = dockMode === "left" || dockMode === "right" ? NAME_W_SIDE : NAME_W_FULL;
+  nameWRef.current = NAME_W;
   const centerZ = useCenterZIndex(dockMode, true);
   const zIndex = panelZIndex(dockMode, "song", panelOrder, centerZ);
   const panel = useRef<HTMLDivElement>(null);
@@ -201,19 +203,11 @@ export function SongPanel({
     const name = solo ? `${solo} ${kind}` : kind;
     return { source: item.source, srcBpm: item.srcBpm, name };
   };
-  // ARRANGEMENT or SESSION (Ableton's two views; Tab switches while the song has the keys). This
-  // device's view, not the song.
-  const [view, setView] = useState<"arr" | "session">(() => {
-    try {
-      return localStorage.getItem("htl:songView") === "session" ? "session" : "arr";
-    } catch {
-      return "arr";
-    }
-  });
-  const switchView = (v: "arr" | "session") => {
-    setView(v);
-    save("htl:songView", v);
-  };
+  // THE ARRANGEMENT ONLY (operator, 2026-12-01: "the session view is pretty much not useful at all,
+  // only arrangement into a track"). The session view (SessionGrid, the launcher) stays in the code —
+  // clips already launched still play, and the song document keeps its slots — but the panel no longer
+  // offers it: no Arr/Session tabs, Tab does not switch.
+  const view = "arr" as "arr" | "session";
   const trayKey = useRef("");
   const trayRef = useRef<{ shelf: ShelfItem[]; stems: typeof NO_STEMS }>({ shelf: [], stems: NO_STEMS });
   const [dropLane, setDropLane] = useState<string | null>(null);
@@ -299,6 +293,31 @@ export function SongPanel({
     return () => window.removeEventListener("pointerdown", on, true);
   }, []);
 
+  // SCROLL-ZOOM (operator, 2026-12-01): Ctrl/⌘ + wheel (a trackpad pinch) anywhere, or the plain wheel
+  // over the RULER — around the bar under the pointer, so what you point at stays put. A NATIVE,
+  // non-passive listener: React's onWheel is passive, so its preventDefault was ignored and Ctrl+wheel
+  // zoomed the whole PAGE instead of the timeline.
+  const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const on = (e: WheelEvent) => {
+      const onRuler = !!(e.target as HTMLElement | null)?.closest?.(".song-ruler");
+      if (!(e.ctrlKey || e.metaKey || onRuler)) return;
+      e.preventDefault();
+      const old = ppbRef.current;
+      const n = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, old * Math.exp(-e.deltaY * (e.ctrlKey && Math.abs(e.deltaY) < 20 ? 0.01 : 0.0015))));
+      if (n === old) return;
+      const vx = e.clientX - el.getBoundingClientRect().left; // where the pointer is in the view
+      const atBar = (el.scrollLeft + vx - nameWRef.current) / old;
+      ppbRef.current = n;
+      setPpb(n);
+      save("htl:songZoom", n);
+      requestAnimationFrame(() => (el.scrollLeft = Math.max(0, nameWRef.current + atBar * n - vx)));
+    };
+    el.addEventListener("wheel", on, { passive: false });
+    return () => el.removeEventListener("wheel", on);
+  });
   const zoom = (f: number) =>
     setPpb((p) => {
       const n = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, p * f));
@@ -318,6 +337,12 @@ export function SongPanel({
   const selBlocks = blocks.filter((b) => selSet.has(b.id));
   const armed = studio.armed;
   const recording = studio.recording;
+  const [metro, setMetro] = useState(() => engine.metronomeOn);
+  /** The METRONOME is this device's own (like headphones): it never touches the song or the room. */
+  const toggleMetro = () => {
+    engine.setMetronome(!metro);
+    setMetro(!metro);
+  };
   const songBars = Math.max(32, Math.ceil(blocks.reduce((m, b) => Math.max(m, b.startTick + b.lengthTicks), 0) / bar) + 8);
   const addTrack = () => {
     if (locked) return;
@@ -418,7 +443,7 @@ export function SongPanel({
     const b = selBlocks.length === 1 && selBlocks[0].kind === "pads" ? selBlocks[0] : null;
     let id = b?.id ?? null;
     if (!id) {
-      const l = selLane() ?? studio.addLane("Beat");
+      const l = selLane() ?? (armed && studio.lanes.some((x) => x.id === armed) ? armed : null) ?? studio.addLane("Beat");
       const at = stackAt();
       id = studio.insertPadClip(l, selBlocks.length ? at.startTick : Math.floor(studio.positionTick / bar) * bar, bar);
     }
@@ -458,7 +483,7 @@ export function SongPanel({
     e.preventDefault();
     e.stopPropagation();
     if (k === "deselect") return studio.overdubbing ? studio.stopOverdub() : editing ? setEditing(null) : setSel([]);
-    if (k === "view") return switchView(view === "arr" ? "session" : "arr");
+    if (k === "view") return;
     if (k === "loop") {
       if (locked) return;
       // Ableton's Loop Selection: the brace round the selected clips (to the bar), looping.
@@ -844,27 +869,35 @@ export function SongPanel({
         <button onClick={() => (locked ? undefined : studio.seek(0))} aria-label="Back to the start">
           ⏮
         </button>
-        <div className="song-views" role="tablist" title="Arrangement / Session (Tab, while the song has the keys)">
-          <button role="tab" aria-selected={view === "arr"} className={view === "arr" ? "on" : ""} onClick={() => switchView("arr")}>
-            ☰ Arr
-          </button>
-          <button role="tab" aria-selected={view === "session"} className={view === "session" ? "on" : ""} onClick={() => switchView("session")}>
-            ▦ Session
-          </button>
-        </div>
         {view === "arr" ? (
-          <button
-            className={`song-rec ${recording ? "on" : ""}`}
-            disabled={!armed && !recording}
-            title={recording ? "Stop recording (keeps playing)" : armed ? "Record into the armed track" : "Arm a track (●) to record into it"}
-            onClick={() => {
-              if (locked) return;
-              if (recording) studio.stopRecording();
-              else studio.record();
-            }}
-          >
-            ●
-          </button>
+          <>
+            {/* RECORD (the MPC's REC, R): the selected beat — or a new 1-bar beat — loops after a
+                bar's count-in, and what you play on the pads lands in it, on the grid. */}
+            <button
+              className={`song-rec ${studio.overdubbing || recording ? "on" : ""}`}
+              data-rec
+              title={studio.overdubbing ? "Stop recording (R) — the song plays on" : "Record pads into a beat (R)"}
+              aria-pressed={!!studio.overdubbing}
+              onClick={() => {
+                if (locked) return;
+                if (recording) studio.stopRecording();
+                else overdubSel();
+              }}
+            >
+              ●
+            </button>
+            <button
+              className={`song-metro ${metro ? "on" : ""}`}
+              data-metro
+              title={metro ? "Metronome on — clicks while the song plays (always while recording)" : "Metronome off (it still counts in and clicks while recording)"}
+              aria-pressed={metro}
+              onClick={toggleMetro}
+            >
+              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                <path d="M6 1.5h4l3 13H3z M8 11.5 12 4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" />
+              </svg>
+            </button>
+          </>
         ) : (
           <button
             className={`song-rec ${tray.arrRec ? "on" : ""}`}
@@ -921,7 +954,7 @@ export function SongPanel({
           ⟳
         </button>
         <button className={`song-shelf-btn ${shelfOpen ? "on" : ""}`} title="Show or hide the SOUNDS shelf — what you can drag into the song" aria-pressed={shelfOpen} onClick={() => setShelfOpen((o) => !o)}>
-          ♫{tray.cap ? <b>{tray.cap}</b> : null}
+          ♫
         </button>
         <div className="song-bpm">
           <button onClick={() => (locked ? undefined : studio.setTempo(Math.round(studio.bpm) - 1))} aria-label="Slower">
@@ -996,15 +1029,9 @@ export function SongPanel({
       <div className="song-body">
       {shelfOpen && (
         <SoundShelf
-          items={tray.shelf}
-          captured={tray.cap}
-          takes={{ A: tray.A, B: tray.B }}
           locked={locked}
           dragSrc={dragSrc}
           onPick={pick}
-          stems={tray.stems}
-          onStem={(d, n, solo) => (engine.stemToggle?.(d, n, solo), (shelfFrame.current = 0))}
-          onChop={(d) => void chop(d)}
           library={library === null ? null : libItems}
           onForget={(key) => void removeSound(key.slice(4)).then(reloadLibrary)}
           kit={
@@ -1063,15 +1090,11 @@ export function SongPanel({
       ) : (
         <div
           className="song-scroll"
+          ref={scroller}
           onPointerDown={onBackDown}
           onPointerMove={onMove}
           onPointerUp={onUp}
           onPointerCancel={() => ((drag.current = null), setPreview(null))}
-          onWheel={(e) => {
-            if (!(e.ctrlKey || e.metaKey)) return;
-            e.preventDefault();
-            zoom(e.deltaY < 0 ? 1.15 : 1 / 1.15);
-          }}
         >
           <div className="song-canvas" ref={canvas} style={{ width: NAME_W + songBars * ppb }}>
             <div
@@ -1358,6 +1381,8 @@ export function SongPanel({
             selectAll: () => setSel(blocks.map((b) => b.id)),
           }}
           armed={armed === menu.lane}
+          chopDecks={grabDecks}
+          onChop={(d) => void chop(d)}
         />
       )}
     </div>

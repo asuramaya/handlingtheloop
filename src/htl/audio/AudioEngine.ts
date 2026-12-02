@@ -1690,8 +1690,26 @@ export class AudioEngine {
   // it is this board's guide, not the room's music.
   private metroTimer: ReturnType<typeof setInterval> | null = null;
   private metroLast = -Infinity;
+  /** The METRONOME toggle (this device's, remembered): click whenever the song plays. Recording (and its
+   *  count-in) clicks regardless — you need the beat to play into an empty bar. */
+  metronomeOn = (() => {
+    try {
+      return localStorage.getItem("htl:metronome") === "1";
+    } catch {
+      return false;
+    }
+  })();
+  setMetronome(on: boolean): void {
+    this.metronomeOn = on;
+    try {
+      localStorage.setItem("htl:metronome", on ? "1" : "0");
+    } catch {
+      /* private mode */
+    }
+    this.metronome();
+  }
   private metronome(): void {
-    const on = !!this.studio.overdubbing && this.studio.clock.playing;
+    const on = this.studio.clock.playing && (this.metronomeOn || !!this.studio.overdubbing);
     if (on && !this.metroTimer) {
       this.metroLast = -Infinity;
       this.metroTimer = setInterval(() => this.metroTick(), 40);

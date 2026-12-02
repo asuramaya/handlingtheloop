@@ -84,6 +84,23 @@ await page.evaluate(() => window.__engine.studio.undo());
 await page.waitForTimeout(200);
 check("…an edit: undo brings the kick back", /kick/.test(await padText("A", 1)), await padText("A", 1));
 
+// THE KEYS / THE FLX4 (one handler: App HANDLERS.hotcueN in SMP mode) — the on-screen grammar too:
+// a full pad PLAYS, SHIFT + pad CLEARS it (operator, 2026-12-01: "shift to remove it using flx midi").
+await page.locator("body").click({ position: { x: 5, y: 5 } });
+await page.evaluate(() => (window.__plays = []));
+await page.keyboard.press("Digit1");
+await page.waitForTimeout(150);
+const kp = await page.evaluate(() => window.__plays);
+check("key 1 (= FLX4 pad 1) in SMP: plays the kit pad", kp.length === 1 && kp[0][0] === 0, kp);
+await page.keyboard.down("Shift");
+await page.keyboard.press("Digit1");
+await page.keyboard.up("Shift");
+await page.waitForTimeout(200);
+const gone = await page.evaluate(() => !window.__engine.studio.kit[0]);
+check("SHIFT + key 1 (= SHIFT + FLX4 pad 1) in SMP: clears it", gone, gone);
+await page.evaluate(() => window.__engine.studio.undo());
+await page.waitForTimeout(150);
+
 // The SMP menu's Kit bank: B → deck A's pad 1 is kit pad 17.
 await deck("A").locator(".pad-mode button", { hasText: "SMP" }).click({ button: "right" });
 await page.waitForTimeout(200);

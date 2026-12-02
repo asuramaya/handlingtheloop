@@ -1304,6 +1304,14 @@ export function SongPanel({
           </div>
         </div>
       )}
+      {/* The clip's editor (hit grid / warp): under the timeline, or BESIDE it in a wide panel
+          (song.css container query) — never over the kit. */}
+      {(() => {
+        const clip = editing ? (studio.patterns.find((p) => p.id === editing) ?? studio.sessionClips.find((c): c is typeof c & { kind: "pads" } => c.id === editing && c.kind === "pads")) : null;
+        if (clip) return <HitGrid studio={studio} clip={clip} locked={locked} padSource={(p) => engine.padSource?.(p) ?? null} onClose={() => setEditing(null)} />;
+        const audio = editing ? (studio.blocks.find((b) => b.id === editing) ?? studio.sessionClips.find((c): c is typeof c & { kind: "audio" } => c.id === editing && c.kind === "audio")) : null;
+        return audio?.srcBpm ? <WarpEditor studio={studio} clip={audio as typeof audio & { srcBpm: number }} locked={locked} peaks={engine.clipPeaks(audio.source)} onsets={onsetsOf(audio.source)} onClose={() => setEditing(null)} /> : null;
+      })()}
       </div>
       {menu && (
         <SongMenu
@@ -1352,12 +1360,6 @@ export function SongPanel({
           armed={armed === menu.lane}
         />
       )}
-      {(() => {
-        const clip = editing ? (studio.patterns.find((p) => p.id === editing) ?? studio.sessionClips.find((c): c is typeof c & { kind: "pads" } => c.id === editing && c.kind === "pads")) : null;
-        if (clip) return <HitGrid studio={studio} clip={clip} locked={locked} padSource={(p) => engine.padSource?.(p) ?? null} onClose={() => setEditing(null)} />;
-        const audio = editing ? (studio.blocks.find((b) => b.id === editing) ?? studio.sessionClips.find((c): c is typeof c & { kind: "audio" } => c.id === editing && c.kind === "audio")) : null;
-        return audio?.srcBpm ? <WarpEditor studio={studio} clip={audio as typeof audio & { srcBpm: number }} locked={locked} peaks={engine.clipPeaks(audio.source)} onsets={onsetsOf(audio.source)} onClose={() => setEditing(null)} /> : null;
-      })()}
     </div>
     </div>
   );

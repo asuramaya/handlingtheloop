@@ -67,10 +67,9 @@ describe("every edge dock is capped against the viewport it is pinned to", () =>
     expect(root).toMatch(/var\(--dock-h-max\)/);
   });
 
-  it("★ the SONG docked at the bottom SPLITS the screen; the Library at the bottom still pops OVER the deck", () => {
-    expect(BOARD).not.toMatch(/\.app:has\(\.modal-backdrop\.dock-bottom\)/); // not every bottom dock
-    const w = declarationsFor(BOARD, ".app:has(.modal-backdrop.dock-bottom.song-dock) .workspace")!;
-    expect(w).toMatch(/padding-bottom:\s*var\(--dock-bottom-h\)/);
+  it("★ a bottom dock is drawn OVER the board — Library and Song alike; nothing reserves room for it", () => {
+    // (a split for the song was tried and reverted, operator 2026-12-01: "it should not dock it should be drawn over")
+    expect(BOARD).not.toMatch(/:has\([^)]*dock-bottom[^)]*\)[^{]*\.workspace\s*\{[^}]*padding-bottom/);
   });
 
   // The ceiling is enforced in ONE place. Restating the viewport figure in the drag handler is

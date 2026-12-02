@@ -845,64 +845,12 @@
    Phone-scoped rules live in the max-width:768px blocks and are untouched by all of this. */
 @media (min-width: 769px) {
   /* The floor belongs to the FLANK (the column child that owns the height) — on `.lanes`, a child of
-     the flank's ROW, it set the wrong axis and could only spill: with a bottom dock open the lanes
-     overflowed 180px down over the deck controls. Same fix the phone rules already carry (above). */
+     the flank's ROW, it set the wrong axis and could only spill (squeezed, the lanes overflowed down over
+     the deck controls). Same fix the phone rules already carry (above). */
   .stage .lanes-flank {
     min-height: min(30vh, 380px);
   }
   .stage .lanes {
-    min-height: 0;
-  }
-  /* A bottom dock open: the waveforms give way first (to a slim floor), so the desk keeps its rows. */
-  .app:has(.modal-backdrop.dock-bottom.song-dock) .stage .lanes-flank {
-    min-height: 140px;
-  }
-  /* …and the desk goes WIDE instead of tall: each deck's rows in two columns — the transport side
-     (level · CUE/PLAY/SHIFT · jog · loop) beside the performance side (pad modes · pads · KEY/TEMPO/
-     SYNC) — with the FX/EQ strip across the foot taking what is left. ~260px of rows become ~150, so a
-     docked Song keeps every pad and button playable even at 1280×720. */
-  .app:has(.modal-backdrop.dock-bottom.song-dock) .decks-row .bank-main {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-areas:
-      "fader modes"
-      "load  pads"
-      "jog   pitch"
-      "loops stems"
-      "eq    eq";
-    grid-template-rows: auto auto auto auto minmax(0, 1fr);
-    column-gap: 10px;
-    align-content: start;
-    overflow-y: auto;
-    overflow-x: hidden;
-  }
-  .app:has(.modal-backdrop.dock-bottom.song-dock) .decks-row .bank-main > .lfader {
-    grid-area: fader;
-  }
-  .app:has(.modal-backdrop.dock-bottom.song-dock) .decks-row .bank-main > .bank-load {
-    grid-area: load;
-  }
-  .app:has(.modal-backdrop.dock-bottom.song-dock) .decks-row .bank-main > .jog {
-    grid-area: jog;
-  }
-  .app:has(.modal-backdrop.dock-bottom.song-dock) .decks-row .bank-main > .loops {
-    grid-area: loops;
-  }
-  .app:has(.modal-backdrop.dock-bottom.song-dock) .decks-row .bank-main > .pad-mode {
-    grid-area: modes;
-  }
-  .app:has(.modal-backdrop.dock-bottom.song-dock) .decks-row .bank-main > .hotcues,
-  .app:has(.modal-backdrop.dock-bottom.song-dock) .decks-row .bank-main > .loop-sizes {
-    grid-area: pads;
-  }
-  .app:has(.modal-backdrop.dock-bottom.song-dock) .decks-row .bank-main > .pitch-row {
-    grid-area: pitch;
-  }
-  .app:has(.modal-backdrop.dock-bottom.song-dock) .decks-row .bank-main > .stems-row {
-    grid-area: stems;
-  }
-  .app:has(.modal-backdrop.dock-bottom.song-dock) .decks-row .bank-main > .eq-row {
-    grid-area: eq;
     min-height: 0;
   }
   .decks-row .bank {
@@ -1258,23 +1206,14 @@
   --center-w-max: 1200px;
 }
 
-/* ★ THE SONG, DOCKED AT THE BOTTOM, SPLITS THE SCREEN; it does not cover the desk (operator,
-   2026-12-01: "lets work on space split and not making the elements overlap so they remain
-   workable"). Floating over the bottom of the board, the Song panel hid the very pads you compose
-   with. ONLY THE SONG: the Library at the bottom still pops OVER the deck (operator, same day:
-   "instead of popping over the deck it shrinks it vertically on bottom mode" — a bug) — you open it
-   to pick a track and close it, while the song stays open the whole time you play into it. Now the workspace gives the
-   dock its height: the WAVEFORMS above yield first (they flex), the deck controls keep their rows, and
-   everything stays usable at once. Widths never change — side docks still float (the old "board keeps
-   getting resized" complaint was about WIDTH). One variable sizes the dock and the reserve, so they
-   cannot disagree; it also keeps --board-keep of board above a dock dragged tall. */
+/* The bottom dock's height, one variable (so anything sized against it agrees with it), keeping
+   --board-keep of board above a dock dragged tall. EVERY bottom dock — Library and Song alike — is
+   drawn OVER the board, never splitting it (operator, 2026-12-01: "song has the same bug it should not
+   dock it should be drawn over"; a split of the screen for the song was tried and reverted). */
 @media (min-width: 769px) {
   :root {
     --board-keep: 340px;
     --dock-bottom-h: min(clamp(var(--dock-h-min), var(--dock-h-bottom, var(--dock-h)), var(--dock-h-max)), calc(100dvh - var(--chin-h, 40px) - var(--board-keep)));
-  }
-  .app:has(.modal-backdrop.dock-bottom.song-dock) .workspace {
-    padding-bottom: var(--dock-bottom-h);
   }
 }
 

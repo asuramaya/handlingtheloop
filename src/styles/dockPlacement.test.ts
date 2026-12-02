@@ -67,8 +67,9 @@ describe("every edge dock is capped against the viewport it is pinned to", () =>
     expect(root).toMatch(/var\(--dock-h-max\)/);
   });
 
-  it("★ a bottom dock SPLITS the screen: the workspace reserves exactly the dock's height", () => {
-    const w = declarationsFor(BOARD, ".app:has(.modal-backdrop.dock-bottom) .workspace")!;
+  it("★ the SONG docked at the bottom SPLITS the screen; the Library at the bottom still pops OVER the deck", () => {
+    expect(BOARD).not.toMatch(/\.app:has\(\.modal-backdrop\.dock-bottom\)/); // not every bottom dock
+    const w = declarationsFor(BOARD, ".app:has(.modal-backdrop.dock-bottom.song-dock) .workspace")!;
     expect(w).toMatch(/padding-bottom:\s*var\(--dock-bottom-h\)/);
   });
 

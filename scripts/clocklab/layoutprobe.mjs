@@ -20,6 +20,22 @@ const page = await browser.newPage({ viewport: { width: W, height: H } });
 await page.route("**/api/library", (route) => route.fulfill({ json: { sounds: [] } }));
 await page.goto(`${BASE}/`);
 await page.waitForTimeout(3000);
+if (process.argv.includes("--lib-bottom")) {
+  // Dock the Library at the bottom (its saved setting), reload, open it.
+  await page.evaluate(() => {
+    for (const k of Object.keys(localStorage))
+      if (/settings/i.test(k) && localStorage.getItem(k)?.startsWith("{")) {
+        const v = JSON.parse(localStorage.getItem(k));
+        const o = v.value && typeof v.value === "object" ? v.value : v;
+        o.libraryDock = "bottom";
+        localStorage.setItem(k, JSON.stringify(v));
+      }
+  });
+  await page.reload();
+  await page.waitForTimeout(3000);
+  await page.locator("button:has-text('Library')").first().click();
+  await page.waitForTimeout(500);
+}
 if (process.argv.includes("--song")) {
   await page.locator("button:has-text('Song')").first().click();
   await page.waitForTimeout(500);

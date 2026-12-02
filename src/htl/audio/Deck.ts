@@ -2361,7 +2361,11 @@ export class Deck {
     if (!this._loaded) return;
     this.previewAnchor = { pos: this.position(), t: this.ctx.currentTime, wasPlaying: this._playing };
     this.seek(Math.max(0, Math.min(this._duration, pos)));
-    if (!this._playing) this.play();
+    // EXACTLY from the mark (operator, 2026-12-01: "when i spam it the sample jumps forward instead of
+    // letting me play play play"): a plain play() snaps a synced deck into phase with the other one —
+    // up to half a beat AWAY from the mark — so every tap of cue drumming started somewhere past it.
+    // The finger is the timing here, as on a CDJ's cue-point sampler.
+    if (!this._playing) this.play({ exact: true });
   }
   /** PLAY pressed during a preview hold: keep playing from here; the release no longer returns. */
   previewCommit() {

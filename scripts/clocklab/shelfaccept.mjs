@@ -34,6 +34,15 @@ const BAR = 3840;
 const browser = await chromium.launch({ executablePath: findChromium() });
 const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
 page.on("pageerror", (e) => console.error("[pageerror]", e.message));
+// The account's SOUND LIBRARY (server/library.ts), answered here: one kick in it; POSTs recorded.
+const posted = [];
+await page.route("**/api/library", async (route) => {
+  if (route.request().method() === "POST") {
+    posted.push(JSON.parse(route.request().postData() || "{}"));
+    return route.fulfill({ json: { sound: { id: "k2", ...posted[posted.length - 1], tags: [], createdAt: 2 } } });
+  }
+  return route.fulfill({ json: { sounds: [{ id: "k1", name: "kick", source: { videoId: "trk", start: 3, end: 3.3, stems: ["drums"] }, srcBpm: 100, tags: ["kick"], createdAt: 1 }] } });
+});
 await page.goto(`${BASE}/`);
 await page.waitForTimeout(3500);
 await page.evaluate(() => {
@@ -63,6 +72,7 @@ await page.evaluate(() => {
   e.shelf = () => window.__items;
   // The deck's pads (engine.padBank): A2 holds the snare; the grid's gestures are recorded here.
   window.__padLog = [];
+  e.padSource = (i) => (i === 9 ? { source: { videoId: "trk", start: 20, end: 20.6 }, srcBpm: 100 } : null);
   e.padBank = {
     list: () => Array.from({ length: 8 }, (_, s) => ({ i: 8 + s, deck: "A", label: `A${s + 1}`, name: s === 1 ? "snare" : "", filled: s === 1, canGrab: true, sec: s === 1 ? 0.6 : 0 })),
     grab: (i) => window.__padLog.push(["grab", i]),
@@ -75,7 +85,7 @@ await page.waitForTimeout(400);
 // 1. The empty song points at the shelf.
 const empty = await page.locator(".song-empty").textContent();
 check("an empty song explains nothing — just + Track (operator: self-explanatory, no text)", empty.trim() === "+ Track", empty);
-check("the shelf shows the deck's grab and its 8 pads (A2: the snare)", (await page.locator(".shelf-card[data-src]").count()) === 1 && (await page.locator(".shelf-pad").count()) === 8 && /snare/.test(await page.locator('.shelf-pad[data-pad="9"]').textContent()), await page.locator(".shelf-pad").allTextContents());
+check("the shelf shows the deck's grab and its 8 pads (A2: the snare)", (await page.locator(".shelf-deck .shelf-card[data-src]").count()) === 1 && (await page.locator(".shelf-pad").count()) === 8 && /snare/.test(await page.locator('.shelf-pad[data-pad="9"]').textContent()), await page.locator(".shelf-pad").allTextContents());
 check("“Keep” is always there, listening, before anything is played", (await page.locator(".shelf-listen").count()) === 1, await page.locator(".shelf-listen").count());
 await shot("1-empty");
 
@@ -124,6 +134,16 @@ await page.locator('.shelf-pad[data-pad="9"]').click();
 await page.locator('.shelf-pad[data-pad="9"]').click({ modifiers: ["Shift"] });
 const log = await page.evaluate(() => window.__padLog);
 check("the pad grid: tap empty = GRAB, tap full = PLAY, Shift-tap = CLEAR (the deck's SMP pads)", JSON.stringify(log) === JSON.stringify([["grab", 8], ["play", 9], ["clear", 9]]), log);
+// THE LIBRARY: right-click a full pad ▸ Save to library — its reference goes to the account.
+await page.locator('.shelf-pad[data-pad="9"]').click({ button: "right" });
+await page.locator(".song-menu-row:has-text('Save to library')").click();
+await page.waitForTimeout(300);
+check("right-click a pad ▸ Save to library: the account keeps its REFERENCE (track, seconds), named", posted.length === 1 && posted[0].name === "snare" && posted[0].source.start === 20 && posted[0].source.end === 20.6, posted);
+check("the library is on the shelf: the kick, by name", /kick/.test((await page.locator(".shelf-card[data-src='shelf:lib:k1']").textContent().catch(() => "")) ?? ""), null);
+await page.locator(".shelf-card[data-src='shelf:lib:k1']").click();
+await page.waitForTimeout(300);
+const libClip = await page.evaluate(() => window.__studio.blocks.find((b) => b.source.start === 3));
+check("click a library sound: it goes in like any sound (its own track, stacked)", !!libClip, libClip);
 check("no first-steps strip (it was text explaining the panel)", (await page.locator("[data-testid=first-steps]").count()) === 0, null);
 
 // 4. DRAG into a SESSION slot.

@@ -1,4 +1,7 @@
+import { useState } from "react";
 import type { ShelfItem } from "@htl/studio/shelf";
+import { soundMatches } from "@htl/studio/library";
+import { Menu } from "./ContextMenu";
 
 // THE SOUNDS SHELF (studio/shelf.ts) — the song panel's left column: what you can make the song WITH.
 // Every card can be DRAGGED onto a track, onto "+ Track" (a new one) or into a session slot, or
@@ -26,7 +29,16 @@ export function SoundShelf({
   onChop,
   pads,
   onPad,
+  library,
+  onSavePad,
+  onForget,
 }: {
+  /** The account's SOUND LIBRARY as shelf items (null: signed out — the section is not shown). */
+  library: ShelfItem[] | null;
+  /** Keep a full pad's sound in the library (right-click ▸ Save to library). */
+  onSavePad: (i: number, name: string) => void;
+  /** Take a sound out of the library. */
+  onForget: (key: string) => void;
   /** The deck's sampler pads (engine.padBank): empty or full. */
   pads: { i: number; deck: "A" | "B"; label: string; name: string; filled: boolean; canGrab: boolean; sec: number }[];
   /** A pad pressed in the grid: GRAB into an empty one, PLAY a full one, CLEAR it with Shift. */
@@ -56,6 +68,9 @@ export function SoundShelf({
     </button>
   );
   const takesThere = takes.A > 0 || takes.B > 0;
+  const [padMenu, setPadMenu] = useState<{ x: number; y: number; i: number; name: string } | null>(null);
+  const [soundMenu, setSoundMenu] = useState<{ x: number; y: number; key: string } | null>(null);
+  const [q, setQ] = useState("");
   return (
     <aside className="song-shelf" onPointerDown={(e) => e.stopPropagation()}>
       {/* KEEP WHAT YOU PLAY (Live's Capture): always here, always listening — no record button first. */}
@@ -129,6 +144,10 @@ export function SoundShelf({
                             if (locked) return;
                             onPad(p.i, !p.filled ? "grab" : e.shiftKey ? "clear" : "play");
                           }}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            if (p.filled) setPadMenu({ x: e.clientX, y: e.clientY, i: p.i, name: p.name || p.label });
+                          }}
                         >
                           <b>{p.label}</b>
                           <span>{p.filled ? p.name || `${p.sec.toFixed(2)}s` : "+"}</span>
@@ -144,8 +163,43 @@ export function SoundShelf({
           })}
         </section>
       )}
+      {library && (
+        <section>
+          <h5>Sounds</h5>
+          {library.length > 6 && <input className="shelf-search" placeholder="Find" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Find a sound" />}
+          {library
+            .filter((i) => soundMatches({ name: i.label, tags: i.name.split(" · ") }, q))
+            .map((i) => (
+              <div key={i.key} onContextMenu={(e) => (e.preventDefault(), setSoundMenu({ x: e.clientX, y: e.clientY, key: i.key }))}>
+                {card(`shelf:${i.key}`, i.label, i.name, `${i.label} — drag onto a track, or click to start with it`)}
+              </div>
+            ))}
+        </section>
+      )}
       {!decks.length && !takesThere && (
         <p className="shelf-start">No decks loaded</p>
+      )}
+      {padMenu && (
+        <Menu layer={4} x={padMenu.x} y={padMenu.y} onClose={() => setPadMenu(null)}>
+          <button className="fx-palette-item song-menu-row" role="menuitem" disabled={locked} onClick={() => (!locked && onPad(padMenu.i, "play"), setPadMenu(null))}>
+            <span>Play</span>
+          </button>
+          <button className="fx-palette-item song-menu-row" role="menuitem" disabled={locked} onClick={() => (!locked && onSavePad(padMenu.i, padMenu.name), setPadMenu(null))}>
+            <span>Save to library</span>
+          </button>
+          <div className="ctx-sep" />
+          <button className="fx-palette-item song-menu-row danger" role="menuitem" disabled={locked} onClick={() => (!locked && onPad(padMenu.i, "clear"), setPadMenu(null))}>
+            <span>Clear</span>
+            <kbd>Shift</kbd>
+          </button>
+        </Menu>
+      )}
+      {soundMenu && (
+        <Menu layer={4} x={soundMenu.x} y={soundMenu.y} onClose={() => setSoundMenu(null)}>
+          <button className="fx-palette-item song-menu-row danger" role="menuitem" disabled={locked} onClick={() => (!locked && onForget(soundMenu.key), setSoundMenu(null))}>
+            <span>Remove from library</span>
+          </button>
+        </Menu>
       )}
     </aside>
   );

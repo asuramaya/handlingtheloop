@@ -10,6 +10,7 @@ import { HitGrid } from "./HitGrid";
 import { WarpEditor } from "./WarpEditor";
 import { SoundShelf } from "./SoundShelf";
 import { SongMenu } from "./SongMenu";
+import { addToLibrary, type LibrarySound, listLibrary, removeSound } from "@htl/studio/library";
 import { CenterResizeHandles, DockPlacementResizer, panelZIndex, useCenterZIndex } from "./DockResizer";
 import type { PanelKey, PanelPlacement } from "@htl";
 
@@ -171,6 +172,11 @@ export function SongPanel({
   const [tray, setTray] = useState({ cap: 0, A: 0, B: 0, ov: "", arrRec: false, shelf: [] as ShelfItem[], stems: NO_STEMS, pads: [] as PadCell[] });
   const [shelfOpen, setShelfOpen] = useState(() => load("htl:songShelf", 1) !== 0);
   const shelfFrame = useRef(0);
+  // THE SOUND LIBRARY (account-native, studio/library.ts): null = signed out / not loaded.
+  const [library, setLibrary] = useState<LibrarySound[] | null>(null);
+  const reloadLibrary = () => void listLibrary().then(setLibrary);
+  useEffect(reloadLibrary, []);
+  const libItems: ShelfItem[] = (library ?? []).map((s) => ({ key: `lib:${s.id}`, deck: "A", label: s.name, name: s.tags.join(" · ") || stemsPhrase(s.source.stems) || "sound", source: s.source, srcBpm: s.srcBpm ?? 120 }));
   useEffect(() => save("htl:songShelf", shelfOpen ? 1 : 0), [shelfOpen]);
   // ARRANGEMENT or SESSION (Ableton's two views; Tab switches while the song has the keys). This
   // device's view, not the song.
@@ -613,7 +619,7 @@ export function SongPanel({
   // ── dropping clips in: CAPTURE and deck loops ──
   /** Lay `src` down: on `at.lane`/`at.startTick`, else the armed track (or a new one) at the playhead. */
   /** A shelf card's item, read NOW (a deck's "bars from here" is where its playhead is at the drop). */
-  const shelfItemOf = (src: string) => (src.startsWith("shelf:") ? ((engine.shelf?.() ?? []).find((i) => i.key === src.slice(6)) ?? null) : null);
+  const shelfItemOf = (src: string) => (src.startsWith("shelf:") ? ([...(engine.shelf?.() ?? []), ...libItems].find((i) => i.key === src.slice(6)) ?? null) : null);
   /** A new track is named by its sound: the record (or the pad), and which stems — "SICKO MODE · drums". */
   const trackName = (item: ShelfItem) => {
     const base = item.key.startsWith("pad:") ? item.name : item.label;
@@ -666,7 +672,7 @@ export function SongPanel({
   /** The first sound of a song sets its tempo to the deck's, as you hear it. */
   const tempoFrom = (item: ShelfItem) => {
     if (studio.blocks.length || studio.patterns.length || studio.sessionClips.length) return;
-    studio.setTempo(Math.round(item.srcBpm * engine.deck(item.deck).rate * 10) / 10);
+    studio.setTempo(Math.round(item.srcBpm * (item.key.startsWith("lib:") ? 1 : engine.deck(item.deck).rate) * 10) / 10);
   };
   const drop = (src: string, at: { lane?: string; startTick?: number } = {}, minBars = 1) => {
     if (locked) return;
@@ -957,6 +963,13 @@ export function SongPanel({
           onStem={(d, n, solo) => (engine.stemToggle?.(d, n, solo), (shelfFrame.current = 0))}
           onChop={(d) => void chop(d)}
           pads={tray.pads}
+          library={library === null ? null : libItems}
+          onSavePad={(i, name) => {
+            const kp = engine.padSource?.(i);
+            if (!kp) return;
+            void addToLibrary({ name: name || "sound", source: kp.source, srcBpm: kp.srcBpm }).then((s) => s && reloadLibrary());
+          }}
+          onForget={(key) => void removeSound(key.slice(4)).then(reloadLibrary)}
           onPad={(i, how) => {
             const b = engine.padBank;
             if (!b) return;

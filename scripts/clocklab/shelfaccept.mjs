@@ -66,26 +66,20 @@ await page.evaluate(() => {
   const e = (window.__engine = f.memoizedProps.engine);
   window.__studio = e.studio;
   window.__items = [
-    { key: "A:bars:1", deck: "A", label: "Deck A", name: "1 bar from here", source: { videoId: "trk", start: 12, end: 14.4 }, srcBpm: 100 },
-    { key: "pad:9:trk:20:20.6", deck: "A", label: "A2", name: "snare", source: { videoId: "trk", start: 20, end: 20.6 }, srcBpm: 100 },
+    { key: "A:bars:1", deck: "A", label: "Deck A", name: "1 bar", source: { videoId: "trk", start: 12, end: 14.4 }, srcBpm: 100 },
   ];
   e.shelf = () => window.__items;
-  // The deck's pads (engine.padBank): A2 holds the snare; the grid's gestures are recorded here.
+  // THE KIT (song data): A2 holds the snare; a press is recorded here.
   window.__padLog = [];
-  e.padSource = (i) => (i === 9 ? { source: { videoId: "trk", start: 20, end: 20.6 }, srcBpm: 100 } : null);
-  e.padBank = {
-    list: () => Array.from({ length: 8 }, (_, s) => ({ i: 8 + s, deck: "A", label: `A${s + 1}`, name: s === 1 ? "snare" : "", filled: s === 1, canGrab: true, sec: s === 1 ? 0.6 : 0 })),
-    grab: (i) => window.__padLog.push(["grab", i]),
-    clear: (i) => window.__padLog.push(["clear", i]),
-    play: (i) => window.__padLog.push(["play", i]),
-  };
+  e.kitPress = (i) => window.__padLog.push(["play", i]);
+  e.studio.loadPad(1, { name: "snare", source: { videoId: "trk", start: 20, end: 20.6 }, srcBpm: 100 });
 });
 await page.waitForTimeout(400);
 
 // 1. The empty song points at the shelf.
 const empty = await page.locator(".song-empty").textContent();
 check("an empty song explains nothing — just + Track (operator: self-explanatory, no text)", empty.trim() === "+ Track", empty);
-check("the shelf shows the deck's grab and its 8 pads (A2: the snare)", (await page.locator(".shelf-deck .shelf-card[data-src]").count()) === 1 && (await page.locator(".shelf-pad").count()) === 8 && /snare/.test(await page.locator('.shelf-pad[data-pad="9"]').textContent()), await page.locator(".shelf-pad").allTextContents());
+check("the shelf shows the deck's grab and the KIT: bank A's 16 pads (A2: the snare), banks A–H", (await page.locator(".shelf-deck .shelf-card[data-src]").count()) === 1 && (await page.locator(".kit-pad").count()) === 16 && (await page.locator(".kit-banks button").count()) === 8 && /snare/.test(await page.locator('.kit-pad[data-kit="1"]').textContent()), await page.locator(".kit-pad").allTextContents());
 check("“Keep” is always there, listening, before anything is played", (await page.locator(".shelf-listen").count()) === 1, await page.locator(".shelf-listen").count());
 await shot("1-empty");
 
@@ -123,23 +117,32 @@ const ppb = await page.evaluate(() => {
   return { x0: s[0].getBoundingClientRect().left, w: s[1].getBoundingClientRect().left - s[0].getBoundingClientRect().left };
 });
 const laneBox = await page.locator(".song-lane").first().boundingBox();
-await page.locator('.shelf-pad[data-pad="9"]').dragTo(page.locator(".song-lane").first(), { targetPosition: { x: ppb.x0 - laneBox.x + 4.5 * ppb.w, y: laneBox.height / 2 } });
+await page.locator('.kit-pad[data-kit="1"]').dragTo(page.locator(".song-lane").first(), { targetPosition: { x: ppb.x0 - laneBox.x + 4.5 * ppb.w, y: laneBox.height / 2 } });
 await page.waitForTimeout(300);
 d = await page.evaluate(() => window.__studio.blocks.map((b) => ({ lane: b.lane, start: b.startTick, len: b.lengthTicks, loop: b.loopTicks, src: b.source.start })));
 const pad = d.find((b) => b.src === 20 && b.start === 4 * BAR);
-check("drag a pad onto a track: it lands on the bar under the pointer, looping", !!pad && pad.start === 4 * BAR && pad.loop === 960 && pad.len === BAR, d);
-// THE PADS: tap an empty one = grab the deck's loop; tap a full one = play; Shift-tap = clear.
-await page.locator('.shelf-pad[data-pad="8"]').click();
-await page.locator('.shelf-pad[data-pad="9"]').click();
-await page.locator('.shelf-pad[data-pad="9"]').click({ modifiers: ["Shift"] });
-const log = await page.evaluate(() => window.__padLog);
-check("the pad grid: tap empty = GRAB, tap full = PLAY, Shift-tap = CLEAR (the deck's SMP pads)", JSON.stringify(log) === JSON.stringify([["grab", 8], ["play", 9], ["clear", 9]]), log);
+check("drag a kit pad onto a track: it lands on the bar under the pointer, looping", !!pad && pad.start === 4 * BAR && pad.loop === 960 && pad.len === BAR, d);
 // THE LIBRARY: right-click a full pad ▸ Save to library — its reference goes to the account.
-await page.locator('.shelf-pad[data-pad="9"]').click({ button: "right" });
+await page.locator('.kit-pad[data-kit="1"]').click({ button: "right" });
 await page.locator(".song-menu-row:has-text('Save to library')").click();
 await page.waitForTimeout(300);
-check("right-click a pad ▸ Save to library: the account keeps its REFERENCE (track, seconds), named", posted.length === 1 && posted[0].name === "snare" && posted[0].source.start === 20 && posted[0].source.end === 20.6, posted);
+check("right-click a kit pad ▸ Save to library: the account keeps its REFERENCE (track, seconds), named", posted.length === 1 && posted[0].name === "snare" && posted[0].source.start === 20 && posted[0].source.end === 20.6, posted);
 check("the library is on the shelf: the kick, by name", /kick/.test((await page.locator(".shelf-card[data-src='shelf:lib:k1']").textContent().catch(() => "")) ?? ""), null);
+// THE KIT'S GESTURES: tap an empty pad = GRAB the deck; tap a full one = PLAY; Shift-tap = CLEAR.
+await page.locator('.kit-pad[data-kit="0"]').click();
+await page.locator('.kit-pad[data-kit="1"]').click();
+await page.waitForTimeout(150);
+let kit = await page.evaluate(() => Object.fromEntries(Object.entries(window.__studio.kit).map(([i, p]) => [i, [p.name, p.source.start]])));
+const plays = await page.evaluate(() => window.__padLog);
+await page.locator('.kit-pad[data-kit="1"]').click({ modifiers: ["Shift"] });
+await page.waitForTimeout(150);
+const cleared = await page.evaluate(() => !window.__studio.kit[1]);
+check("the kit: tap empty = GRAB the deck (named '1 bar'), tap full = PLAY, Shift-tap = CLEAR", kit[0]?.[0] === "1 bar" && kit[0]?.[1] === 12 && JSON.stringify(plays) === JSON.stringify([["play", 1]]) && cleared, { kit, plays, cleared });
+// A library sound dropped on a pad loads it.
+await page.locator(".shelf-card[data-src='shelf:lib:k1']").dragTo(page.locator('.kit-pad[data-kit="2"]'));
+await page.waitForTimeout(200);
+kit = await page.evaluate(() => window.__studio.kit[2] && [window.__studio.kit[2].name, window.__studio.kit[2].source.start]);
+check("drop a library sound onto a pad: the pad holds it (the library feeds the kit)", JSON.stringify(kit) === JSON.stringify(["kick", 3]), kit);
 await page.locator(".shelf-card[data-src='shelf:lib:k1']").click();
 await page.waitForTimeout(300);
 const libClip = await page.evaluate(() => window.__studio.blocks.find((b) => b.source.start === 3));

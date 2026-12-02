@@ -192,9 +192,12 @@ export function SongPanel({
   const grabFrom = grabDeck && grabDecks.includes(grabDeck) ? grabDeck : (grabDecks.find((d) => tray.shelf.some((x) => x.key === `${d}:loop`)) ?? grabDecks[0] ?? null);
   /** A shelf sound as a kit pad, named by what it is ("drums hit", "kick"). */
   const padFrom = (item: ShelfItem): BoardPad => {
-    const st = stemsPhrase(item.source.stems).replace(/ only$/, "");
-    const kind = item.key.startsWith("kit:") || item.key.startsWith("lib:") ? item.label : item.name.startsWith("hit") ? "hit" : item.name.split(" · ")[0];
-    const name = item.key.startsWith("lib:") || item.key.startsWith("kit:") || !st ? kind : `${st} ${kind}`;
+    if (item.key.startsWith("kit:") || item.key.startsWith("lib:")) return { source: item.source, srcBpm: item.srcBpm, name: item.label };
+    // One stem soloed names it ("drums hit"); a mix of stems does not ("no vocals hit" says nothing).
+    const solo = /^(\w+) only$/.exec(stemsPhrase(item.source.stems))?.[1];
+    const parts = item.name.split(" · ");
+    const kind = parts[0] === "loop" && parts[1] ? parts[1] : parts[0]; // "hit", "1 beat", "1 bar"
+    const name = solo ? `${solo} ${kind}` : kind;
     return { source: item.source, srcBpm: item.srcBpm, name };
   };
   // ARRANGEMENT or SESSION (Ableton's two views; Tab switches while the song has the keys). This

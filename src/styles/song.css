@@ -1377,3 +1377,59 @@
   color: var(--text);
   font-size: 11px;
 }
+
+/* THE KIT (components/KitPads.tsx): banks A–H over a 4×4 of pads, pad 1 bottom-left. */
+.kit h5 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.kit-from {
+  display: inline-flex;
+  gap: 2px;
+}
+.kit-from button,
+.kit-banks button {
+  min-width: 0;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.kit-from button.on,
+.kit-banks button.on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 22%, var(--panel));
+  color: var(--text);
+}
+.kit-banks {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 2px;
+  margin-bottom: 4px;
+}
+.kit-banks button.used:not(.on) {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.kit-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+  margin-bottom: 6px;
+}
+.kit-pad {
+  height: 40px;
+}
+.kit-pad.drop {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.kit-pad.full:active {
+  background: color-mix(in srgb, var(--accent) 40%, var(--panel));
+}

@@ -46,8 +46,6 @@ export function SongMenu({
   canPaste,
   lane,
   armed,
-  chopDecks = [],
-  onChop,
   outs = [],
   onOut,
   act,
@@ -55,9 +53,6 @@ export function SongMenu({
   /** Where a track can play (the song bus, a deck's channel, one chain of a deck's rack) — the track menu's OUTPUT rows. */
   outs?: { value: string; label: string }[];
   onOut?: (out: string) => void;
-  /** Decks that can be CHOPPED (a track with its audio here): "Chop deck A" rows. */
-  chopDecks?: ("A" | "B")[];
-  onChop?: (d: "A" | "B") => void;
   menu: { x: number; y: number; kind: "clip" | "track" | "timeline" };
   close: () => void;
   locked: boolean;
@@ -120,21 +115,17 @@ export function SongMenu({
       ...outs.map((o) => row(o.label, null, () => onOut?.(o.value), { on: (lane?.out ?? "master") === o.value })),
       sep("a"),
       row("New beat here", "newBeat", act.newBeat),
-      ...chopDecks.map((d) => row(`Chop deck ${d} into a beat`, null, () => onChop?.(d))),
       row("New track", "newTrack", act.newTrack),
       sep("b"),
       row("Delete track", null, act.removeTrack, { danger: true }),
     ];
   } else {
     rows = [
-      row("Paste here", "paste", act.paste, { off: !canPaste }),
-      row("New beat here", "newBeat", act.newBeat),
-      ...chopDecks.map((d) => row(`Chop deck ${d} into a beat`, null, () => onChop?.(d))),
+      canPaste && row("Paste", "paste", act.paste),
+      row("New beat", "newBeat", act.newBeat),
       row("New track", "newTrack", act.newTrack),
       sep("a"),
-      row("Play from here", null, act.playFrom),
-      row("Loop 4 bars from here", null, act.loopHere),
-      row("Select all", "selectAll", act.selectAll),
+      row("Loop 4 bars here", null, act.loopHere),
     ];
   }
   return (

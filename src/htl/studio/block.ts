@@ -29,6 +29,9 @@ export interface Block {
   readonly offsetTicks?: number;
   readonly source: SourceRef;
   readonly gain?: number;
+  /** PITCH, in semitones (fractions = cents): VARISPEED — up is faster and higher, as a sampler pitches
+   *  (the sample editor). On a pad hit it is the pad's pitch. */
+  readonly pitch?: number;
   /** The SOURCE track's tempo where the region was taken. Played at songBpm / srcBpm (varispeed, the
    *  way region pads tempo-sync; BAKE_FORMAT 1 stores the raw region). Absent = play at original speed. */
   readonly srcBpm?: number;

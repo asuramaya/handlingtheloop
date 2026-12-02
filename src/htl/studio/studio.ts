@@ -83,7 +83,7 @@ import { normalizeWarp, quantizeOnsets, tickAtSec, warpKey, warpPieces, type War
 import { arrangementMap, setTempoPoint, splitHit, type TempoAuto, tempoCuts } from "./tempo";
 import { type LoopBrace, looping, passes, posOf } from "./loop";
 import { chain, launchTick, type LaunchSettings, normalizeLaunch, type PlaySetpoint, type PlayState, type Segment, segments } from "./session";
-import type { SourceRef } from "./source";
+import { normalizeSource, type SourceRef } from "./source";
 import { quantizeTick, TC_DEFAULT } from "../clock/timingCorrect";
 import { serverMsAtTick, type SongClockState, ticksPerBar } from "../clock/songClock";
 
@@ -177,7 +177,7 @@ export interface ClipSpec {
 
 /** A block lifted off the timeline — everything needed to lay it down again elsewhere. */
 export type BlockCopy =
-  | { kind: "audio"; lane: string; startTick: number; lengthTicks: number; loopTicks?: number; offsetTicks?: number; source: SourceRef; gain?: number; srcBpm?: number; warp?: WarpMarkers }
+  | { kind: "audio"; lane: string; startTick: number; lengthTicks: number; loopTicks?: number; offsetTicks?: number; source: SourceRef; gain?: number; srcBpm?: number; warp?: WarpMarkers; pitch?: number }
   | { kind: "pads"; lane: string; startTick: number; lengthTicks: number; loopTicks: number; offsetTicks?: number; kit: Record<number, KitPad>; notes: string; name?: string; groove?: Groove | null };
 
 /** One undoable gesture: what to write to put it back, and what to write to do it again. */
@@ -408,9 +408,9 @@ export class Studio {
     return kitOf(this.docState);
   }
   /** Load kit pad `i` with a sound (null empties it). An edit: the room gets it, undo takes it back. */
-  loadPad(i: number, pad: BoardPad | null): void {
+  loadPad(i: number, pad: BoardPad | null, gesture?: string): void {
     if (!(i >= 0 && i < KIT_PADS)) return;
-    this.edit(putKitPad(this.stamp(), i, pad));
+    this.edit(putKitPad(this.stamp(), i, pad), true, gesture);
   }
   /** The first empty kit pad at or after `from` (null: the kit is full). */
   freePad(from = 0): number | null {
@@ -663,7 +663,7 @@ export class Studio {
     const p = this.patterns.find((x) => x.id === id) ?? this.sessionClips.find((x): x is SessionClipView & PatternView => x.id === id && x.kind === "pads");
     if (p) return { kind: "pads", lane: p.lane, startTick: p.startTick, lengthTicks: p.lengthTicks, loopTicks: p.loopTicks, offsetTicks: p.offsetTicks, kit: p.kit, notes: packNotes(p.notes), name: p.name, groove: p.groove ?? undefined };
     const b = this.blocks.find((x) => x.id === id) ?? this.sessionClips.find((x): x is SessionClipView & Block => x.id === id && x.kind === "audio");
-    if (b) return { kind: "audio", lane: b.lane, startTick: b.startTick, lengthTicks: b.lengthTicks, loopTicks: b.loopTicks, offsetTicks: b.offsetTicks, source: b.source, gain: b.gain, srcBpm: b.srcBpm, warp: b.warp };
+    if (b) return { kind: "audio", lane: b.lane, startTick: b.startTick, lengthTicks: b.lengthTicks, loopTicks: b.loopTicks, offsetTicks: b.offsetTicks, source: b.source, gain: b.gain, srcBpm: b.srcBpm, warp: b.warp, pitch: b.pitch };
     return null;
   }
 
@@ -683,7 +683,7 @@ export class Studio {
       return id;
     }
     const id = this.mint("blk");
-    this.edit([...putRegionBlock(id, this.stamp(), { lane, startTick, lengthTicks, loopTicks, offsetTicks: c.offsetTicks, source: c.source, gain: c.gain, srcBpm: c.srcBpm, warp: c.warp }), ...this.slotOps(id, extra)]);
+    this.edit([...putRegionBlock(id, this.stamp(), { lane, startTick, lengthTicks, loopTicks, offsetTicks: c.offsetTicks, source: c.source, gain: c.gain, srcBpm: c.srcBpm, warp: c.warp, pitch: c.pitch }), ...this.slotOps(id, extra)]);
     return id;
   }
 
@@ -1088,14 +1088,30 @@ export class Studio {
     if (loopTicks > 0) this.edit([{ kind: "block", id, field: "loopTicks", value: Math.round(loopTicks), stamp: this.stamp() }]);
   }
 
+  /**
+   * THE SAMPLE EDITOR's edits on an AUDIO CLIP (Ableton's clip view): its slice (start/end of the
+   * source — trim or extend), its shape (reverse, fades), its level and its pitch. Each a field of the
+   * block, so two people on two knobs never undo each other; a drag is one undo (`gesture`).
+   */
+  setClipSound(id: string, v: { source?: SourceRef; gain?: number; pitch?: number }, gesture?: string): void {
+    const b = this.blocks.find((x) => x.id === id);
+    if (!b) return;
+    const stamp = this.stamp();
+    const ops: Op[] = [];
+    if (v.source) ops.push({ kind: "block", id, field: "source", value: normalizeSource(v.source), stamp });
+    if (typeof v.gain === "number") ops.push({ kind: "block", id, field: "gain", value: Math.max(0, Math.min(4, v.gain)), stamp });
+    if (typeof v.pitch === "number") ops.push({ kind: "block", id, field: "pitch", value: Math.max(-48, Math.min(48, v.pitch)), stamp });
+    if (ops.length) this.edit(ops, true, gesture);
+  }
+
   /** Give a pad clip's kit a sound for `pad` (null takes it out — its hits go silent, and stay). */
-  setKitPad(clip: string, pad: number, kp: KitPad | null): void {
+  setKitPad(clip: string, pad: number, kp: KitPad | null, gesture?: string): void {
     const p = this.padClip(clip);
     if (!p) return;
     const kit = { ...p.kit };
     if (kp) kit[pad] = kp;
     else delete kit[pad];
-    this.edit([{ kind: "block", id: clip, field: "kit", value: kit, stamp: this.stamp() }]);
+    this.edit([{ kind: "block", id: clip, field: "kit", value: kit, stamp: this.stamp() }], true, gesture);
   }
 
   // ── WARP MARKERS (warp.ts): moments of a clip's audio pinned to beats ──────────────────────────
@@ -1823,7 +1839,7 @@ export function voicePlan(block: Block, maxTicks: number, intoTicks: number, bpm
     if (!(durSec > 0.001)) return null;
     return { offsetSec: pieces[0].s0, durSec, rate: steps[0][1], lenSec, steps: steps.length > 1 ? steps : undefined };
   }
-  const rate = block.srcBpm ? bpm / block.srcBpm : 1;
+  const rate = (block.srcBpm ? bpm / block.srcBpm : 1) * 2 ** ((block.pitch ?? 0) / 12);
   const offsetSec = intoTicks * songSecPerTick * rate;
   const durSec = Math.min(bufDuration - offsetSec, (maxTicks - intoTicks) * songSecPerTick * rate);
   return durSec > 0.001 ? { offsetSec, durSec, rate, lenSec: durSec / rate } : null;
@@ -1860,7 +1876,7 @@ export function naturalTicks(source: SourceRef, srcBpm: number): number {
 const UNDOABLE_SONG = new Set(["tempoAuto"]);
 
 /** What a voice depends on. NOT the length: a clip that only gets shorter keeps its voice, cut at its new end. */
-const blockSig = (b: Block) => b.sig ?? JSON.stringify([b.startTick, b.loopTicks, b.offsetTicks, b.source, b.gain, b.srcBpm, warpKey(b.warp)]);
+const blockSig = (b: Block) => b.sig ?? JSON.stringify([b.startTick, b.loopTicks, b.offsetTicks, b.source, b.gain, b.srcBpm, warpKey(b.warp), b.pitch ?? 0]);
 
 interface Voice {
   stop: () => void;
@@ -1908,8 +1924,9 @@ export function padClipHits(pats: readonly PatternView[], from: number, to: numb
         if (t < p.startTick || t < from || t >= to || t >= end) continue;
         const kp = p.kit[n.pad];
         if (!kp) continue;
-        const srcBpm = kp.srcBpm ? kp.srcBpm / 2 ** ((kp.pitch ?? 0) / 12) : undefined;
-        const block: Block = { id: `${p.id}~${n.id}`, lane: p.lane, startTick: t, lengthTicks: end - t, source: kp.source, srcBpm, gain: (kp.gain ?? 1) * (n.velocity / 100) };
+        // TEMPO: synced to the song (srcBpm), or FREE at its own speed; PITCH on top (varispeed).
+        const srcBpm = kp.free ? undefined : kp.srcBpm;
+        const block: Block = { id: `${p.id}~${n.id}`, lane: p.lane, startTick: t, lengthTicks: end - t, source: kp.source, srcBpm, pitch: kp.pitch, gain: (kp.gain ?? 1) * (n.velocity / 100) };
         out.push({ id: `block:${p.id}~${n.id}@${t}`, tick: t, block, maxTicks: end - t, sig: noteSig(p, n) });
       }
     }

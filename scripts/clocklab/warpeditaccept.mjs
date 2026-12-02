@@ -50,11 +50,13 @@ const check = (name, ok, got) => {
 };
 const shot = async (n) => SHOTS && page.screenshot({ path: `${SHOTS}/${n}.png`, clip: { x: 0, y: 500, width: 1400, height: 400 } });
 
-// 1. Double-click the clip: its warp view opens.
+// 1. Double-click the clip: its SAMPLE editor; its Warp button: the warp view.
 const cb = await page.locator(`[data-id="${id}"]`).boundingBox();
 await page.mouse.dblclick(cb.x + cb.width / 2, cb.y + cb.height / 2);
 await page.waitForTimeout(200);
-check("double-click an audio clip opens its warp view", (await page.locator(".warp-view").count()) === 1, await page.locator(".warp-view").count());
+await page.locator("[data-sample-editor] button:has-text('Warp')").click();
+await page.waitForTimeout(200);
+check("double-click an audio clip ▸ Warp: its warp view opens", (await page.locator(".warp-view").count()) === 1, await page.locator(".warp-view").count());
 const canvas = await page.locator(".warp-canvas").boundingBox();
 const pxPerTick = canvas.width / (8 * BEAT); // the view spans the clip's 8 beats (2 bars)
 const xAt = (tick) => canvas.x + tick * pxPerTick;

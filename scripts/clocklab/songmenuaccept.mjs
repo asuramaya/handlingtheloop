@@ -53,7 +53,12 @@ await page.evaluate(() => {
   e.shelf = () => [{ key: "A:bars:1", deck: "A", label: "Deck A", name: "1 bar", source: { videoId: "trk", start: 12, end: 14.4 }, srcBpm: 100 }];
 });
 await page.waitForTimeout(400);
-await page.locator('.shelf-card[data-src="shelf:A:bars:1"]').click(); // a 4-bar loop at bar 1
+// a 4-bar loop at bar 1, on its own track (the shelf's deck cards are gone; samples come off the decks)
+await page.evaluate(() => {
+  const s = window.__studio;
+  s.setTempo(100);
+  s.placeRegion(s.addLane("Deck A"), 0, { videoId: "trk", start: 12, end: 14.4 }, 100, 4);
+});
 await page.waitForTimeout(300);
 const S = (f) => page.evaluate(f);
 const blocks = () => S(() => window.__studio.blocks.map((b) => ({ id: b.id, lane: b.lane, start: b.startTick, len: b.lengthTicks })));
@@ -87,7 +92,7 @@ const ppb = await S(() => {
 const addBox = await page.locator(".song-addrow").boundingBox(); // the empty space under the tracks
 await page.mouse.click(ppb.x0 + 5.5 * ppb.w, addBox.y + addBox.height / 2, { button: "right" });
 await page.waitForTimeout(150);
-await page.locator(".song-menu-row:has-text('New beat here')").click();
+await page.locator(".song-menu-row:has-text('New beat')").click();
 await page.waitForTimeout(250);
 const beat = await S(() => window.__studio.patterns.map((p) => ({ start: p.startTick, len: p.lengthTicks, notes: p.notes.length })));
 check("empty space under the tracks → New beat here: an empty 1-bar pad clip at that bar on a NEW track, opened", beat.length === 1 && beat[0].start === 5 * BAR && beat[0].len === BAR && (await page.locator(".hit-grid").count()) === 1, beat);

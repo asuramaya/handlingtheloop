@@ -1138,27 +1138,60 @@
   min-width: 0;
   min-height: 0;
 }
-.song-body > .hit-grid {
+.song-body > .song-ed {
   grid-column: 2;
   grid-row: 2;
   min-width: 0;
   min-height: 0;
+  position: relative;
+  height: var(--song-ed-h, 190px);
+  display: flex;
+}
+.song-ed > .hit-grid {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+}
+/* THE SPLIT: a grab strip on the editor's edge — its top edge under the timeline, its left beside it. */
+.song-ed-split {
+  position: absolute;
+  z-index: 5;
+  left: 0;
+  right: 0;
+  top: -3px;
+  height: 7px;
+  cursor: row-resize;
+  touch-action: none;
+}
+.song-ed-split:hover {
+  background: color-mix(in srgb, #b07cff 45%, transparent);
 }
 @container song (min-width: 1100px) {
   /* Only when there IS an editor: an empty third column would blank a third of the timeline. */
-  .song-body:has(> .hit-grid) {
-    grid-template-columns: auto minmax(0, 1fr) clamp(380px, 38%, 720px);
+  .song-body:has(> .song-ed) {
+    grid-template-columns: auto minmax(0, 1fr) clamp(280px, var(--song-ed-w, 38%), 80%);
     grid-template-rows: minmax(0, 1fr);
   }
   .song-body > .song-shelf {
     grid-row: 1;
   }
-  .song-body > .hit-grid {
+  .song-body > .song-ed {
     grid-column: 3;
     grid-row: 1;
     height: auto;
+  }
+  .song-ed > .hit-grid {
     border-top: none;
     border-left: 2px solid color-mix(in srgb, #b07cff 60%, var(--line));
+  }
+  .song-ed-split {
+    top: 0;
+    bottom: 0;
+    left: -3px;
+    right: auto;
+    width: 7px;
+    height: auto;
+    cursor: col-resize;
   }
 }
 .song-body > .song-empty {
@@ -1507,4 +1540,116 @@
   max-width: 64px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* THE SAMPLE EDITOR (SampleEditor.tsx): the waveform with its edges, then the controls. */
+.samp {
+  --samp-in: #cfd6e4;
+  --samp-out: #3a4150;
+}
+.samp-len {
+  color: var(--muted);
+  font-size: 11px;
+}
+.samp-wave {
+  position: relative;
+  flex: 1 1 90px;
+  min-height: 70px;
+  margin: 6px 8px 0;
+  border-radius: 4px;
+  background: var(--surface, #0b0d12);
+  overflow: hidden;
+  touch-action: none;
+}
+.samp-wave canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.samp-wait {
+  position: absolute;
+  left: 8px;
+  top: 4px;
+  color: var(--muted);
+}
+.samp-shade {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+.samp-edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  margin-left: -6px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: ew-resize;
+}
+.samp-edge::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 5px;
+  width: 2px;
+  background: #b07cff;
+}
+.samp-ctl {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.samp-knob {
+  display: grid;
+  grid-template-columns: auto;
+  gap: 1px;
+  min-width: 92px;
+}
+.samp-knob input {
+  width: 100%;
+}
+.samp-knob b {
+  color: var(--text);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.samp-tog,
+.samp-seg button {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.samp-tog.on,
+.samp-seg button.on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 22%, var(--panel));
+  color: var(--text);
+}
+.samp-seg {
+  display: inline-flex;
+  gap: 2px;
+}
+.hit-name {
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted;
 }

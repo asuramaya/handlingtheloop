@@ -21,7 +21,10 @@ export function KitPads({
   onPress,
   onLoad,
   onSave,
+  onEdit,
 }: {
+  /** Open the SAMPLE EDITOR on pad i. */
+  onEdit: (i: number) => void;
   kit: Record<number, BoardPad>;
   bank: number;
   onBank: (b: number) => void;
@@ -101,6 +104,7 @@ export function KitPads({
                   e.preventDefault();
                   if (p) setMenu({ x: e.clientX, y: e.clientY, i });
                 }}
+                onDoubleClick={() => p && !locked && onEdit(i)}
               >
                 <b>{label}</b>
                 <span>{p ? (p.name ?? "sound") : "+"}</span>
@@ -113,6 +117,9 @@ export function KitPads({
         <Menu layer={4} x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
           <button className="fx-palette-item song-menu-row" role="menuitem" disabled={locked} onClick={() => (!locked && onPress(menu.i, "play"), setMenu(null))}>
             <span>Play</span>
+          </button>
+          <button className="fx-palette-item song-menu-row" role="menuitem" disabled={locked} onClick={() => (!locked && onEdit(menu.i), setMenu(null))}>
+            <span>Edit sample…</span>
           </button>
           <button className="fx-palette-item song-menu-row" role="menuitem" disabled={locked} onClick={() => (!locked && onSave(menu.i), setMenu(null))}>
             <span>Save to library</span>

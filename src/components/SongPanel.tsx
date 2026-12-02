@@ -5,12 +5,15 @@ import { blockPhase } from "@htl/studio/block";
 import { type BlockCopy, naturalTicks } from "@htl/studio/studio";
 import { peakColumns } from "@htl/studio/peaks";
 import { PPQ } from "@htl/clock/songClock";
-import { type BoardPad, type LaneMix, type LaneOut, MAX_LANE_GAIN } from "@htl/studio/arrangement";
+import { type BoardPad, type KitPad, type LaneMix, type LaneOut, MAX_LANE_GAIN } from "@htl/studio/arrangement";
 import { HitGrid } from "./HitGrid";
 import { WarpEditor } from "./WarpEditor";
 import { SoundShelf } from "./SoundShelf";
 import { SongMenu } from "./SongMenu";
 import { KitPads } from "./KitPads";
+import { SampleEditor } from "./SampleEditor";
+import { padLabel } from "./HitGrid";
+import type { SourceRef } from "@htl/studio/source";
 import { setKitBank, useKitBank } from "@htl/state/kitBank";
 import { addToLibrary, type LibrarySound, listLibrary, removeSound } from "@htl/studio/library";
 import { CenterResizeHandles, DockPlacementResizer, panelZIndex, useCenterZIndex } from "./DockResizer";
@@ -21,7 +24,6 @@ const NO_STEMS: Record<"A" | "B", { name: (typeof STEMS)[number]; on: boolean }[
 import { shelfClip, type ShelfItem, stemsPhrase } from "@htl/studio/shelf";
 import { TempoRow } from "./TempoRow";
 import { warpPieces } from "@htl/studio/warp";
-import type { SourceRef } from "@htl/studio/source";
 import { AutomationLane } from "./AutomationLane";
 import { QUANTS, SessionGrid } from "./SessionGrid";
 import { boxSelect, groupSpan, laneDelta, minLength, moveDelta, snap, SNAP_MODES, type SnapMode, snapTicks, songKey, trimLeft, trimRight } from "./songEdit";
@@ -229,6 +231,8 @@ export function SongPanel({
   /** The RIGHT-CLICK menu: on a clip, a track's header, or the empty timeline (at a bar). */
   const [menu, setMenu] = useState<{ x: number; y: number; kind: "clip" | "track" | "timeline"; lane: string | null; tick: number } | null>(null);
   const [editing, setEditing] = useState<string | null>(null); // the clip open in the hit grid / warp view
+  // THE SAMPLE EDITOR's target (SampleEditor.tsx): a kit pad, a sound inside a beat, or an audio clip.
+  const [sample, setSample] = useState<{ kind: "kit"; i: number } | { kind: "clipPad"; clip: string; pad: number } | { kind: "clip"; id: string } | null>(null);
   // A source's transients (the warp view's auto-warp), analysed once per source on this board.
   const onsetCache = useRef(new Map<string, number[]>());
   const onsetsOf = (src: SourceRef) => {
@@ -460,6 +464,115 @@ export function SongPanel({
     // The hit grid stays shut: it would cover the kit you are playing. The clip shows its hits landing.
     if (id && studio.overdub(id)) setSel([id]);
   };
+  // THE EDITOR'S SPLIT: beside the timeline (a wide panel) it resizes the editor's WIDTH, under it
+  // its HEIGHT — whichever way the layout put it (song.css). CSS variables on the panel; remembered.
+  const edCell = useRef<HTMLDivElement>(null);
+  const splitDrag = useRef<{ side: boolean } | null>(null);
+  useEffect(() => {
+    const w = load("htl:songEdW", 0);
+    const h = load("htl:songEdH", 0);
+    if (w) panel.current?.style.setProperty("--song-ed-w", `${w}px`);
+    if (h) panel.current?.style.setProperty("--song-ed-h", `${h}px`);
+  }, []);
+  const splitDown = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    const cell = edCell.current;
+    splitDrag.current = { side: !!cell && getComputedStyle(cell).gridColumnStart === "3" };
+  };
+  const splitMove = (e: React.PointerEvent) => {
+    const d = splitDrag.current;
+    const body = edCell.current?.parentElement?.getBoundingClientRect();
+    if (!d || !body) return;
+    if (d.side) {
+      const w = Math.round(Math.min(body.width * 0.8, Math.max(280, body.right - e.clientX)));
+      panel.current?.style.setProperty("--song-ed-w", `${w}px`);
+      save("htl:songEdW", w);
+    } else {
+      const h = Math.round(Math.min(body.height * 0.85, Math.max(120, body.bottom - e.clientY)));
+      panel.current?.style.setProperty("--song-ed-h", `${h}px`);
+      save("htl:songEdH", h);
+    }
+  };
+  const splitUp = () => void (splitDrag.current = null);
+  /** The split's handlers (a LOCAL resize — this device's view, never the song). */
+  const splitProps = { onPointerDown: splitDown, onPointerMove: splitMove, onPointerUp: splitUp, onPointerCancel: splitUp };
+  /** The SAMPLE EDITOR for its target — the same controls whether the sound is a kit pad, a sound
+   *  inside a beat, or an audio clip on the timeline. */
+  const sampleEditor = () => {
+    if (!sample) return null;
+    const peaksOf = (src: SourceRef) => engine.samplePeaks(src);
+    const close = () => setSample(null);
+    if (sample.kind === "kit") {
+      const p = studio.kit[sample.i];
+      if (!p) return null;
+      const label = `${"ABCDEFGH"[Math.floor(sample.i / 16)]}${(sample.i % 16) + 1}`;
+      return (
+        <SampleEditor
+          state={{ name: `${label} · ${p.name ?? "sound"}`, source: p.source, gain: p.gain ?? 1, pitch: p.pitch ?? 0, free: !!p.free, mode: p.mode === "bounce" ? "loop" : (p.mode ?? "oneshot") }}
+          locked={locked}
+          peaksOf={peaksOf}
+          onPlay={() => engine.kitPress?.(sample.i)}
+          onClose={close}
+          onChange={(v, g) => {
+            if (locked) return;
+            const { mode, free, ...rest } = v;
+            const next: BoardPad = { ...p, ...rest };
+            if (free !== undefined) next.free = free || undefined;
+            if (mode !== undefined) next.mode = mode === "oneshot" ? undefined : mode;
+            studio.loadPad(sample.i, next, g);
+          }}
+        />
+      );
+    }
+    if (sample.kind === "clipPad") {
+      const c = studio.patterns.find((x) => x.id === sample.clip);
+      const kp = c?.kit[sample.pad];
+      if (!c || !kp) return null;
+      return (
+        <SampleEditor
+          state={{ name: `${c.name ?? "Beat"} · ${padLabel(sample.pad)}`, source: kp.source, gain: kp.gain ?? 1, pitch: kp.pitch ?? 0, free: !!kp.free }}
+          locked={locked}
+          peaksOf={peaksOf}
+          onClose={close}
+          onChange={(v, g) => {
+            if (locked) return;
+            const { free, mode: _m, name: _n, ...rest } = v;
+            const next: KitPad = { ...kp, ...rest };
+            if (free !== undefined) next.free = free || undefined;
+            studio.setKitPad(c.id, sample.pad, next, g);
+          }}
+        />
+      );
+    }
+    const b = studio.blocks.find((x) => x.id === sample.id);
+    if (!b) return null;
+    const laneName = studio.lanes.find((l) => l.id === b.lane)?.name ?? "Clip";
+    return (
+      <SampleEditor
+        state={{ name: laneName, source: b.source, gain: b.gain ?? 1, pitch: b.pitch ?? 0 }}
+        locked={locked}
+        peaksOf={peaksOf}
+        onClose={close}
+        onWarp={b.srcBpm ? () => (setSample(null), setEditing(b.id)) : undefined}
+        onSlice={
+          b.srcBpm
+            ? () => {
+                const spec = engine.sliceSource(b.source, b.srcBpm!);
+                if (!spec) return;
+                let id: string | null = null;
+                studio.batch(() => {
+                  const lane = studio.addLane(`${laneName} · slices`);
+                  id = studio.placeClip({ ...spec, lengthTicks: Math.max(spec.loopTicks, Math.round(b.lengthTicks / spec.loopTicks) * spec.loopTicks) }, { lane, startTick: b.startTick });
+                });
+                if (id) (setSample(null), setSel([id]), setEditing(id));
+              }
+            : undefined
+        }
+        onChange={(v, g) => !locked && studio.setClipSound(b.id, { source: v.source, gain: v.gain, pitch: v.pitch }, g)}
+      />
+    );
+  };
   const quantizeSel = () => {
     if (locked) return;
     const pads = selBlocks.filter((b) => b.kind === "pads");
@@ -467,7 +580,8 @@ export function SongPanel({
   };
   const editSel = () => {
     const b = selBlocks.length === 1 ? selBlocks[0] : null;
-    if (b && (b.kind === "pads" || (b.kind === "audio" && b.srcBpm))) setEditing(b.id);
+    if (b?.kind === "pads") (setSample(null), setEditing(b.id));
+    else if (b?.kind === "audio") (setEditing(null), setSample({ kind: "clip", id: b.id }));
   };
   const toggleLane = (lane: string | null, field: "mute" | "solo") => {
     if (locked || !lane) return;
@@ -725,27 +839,6 @@ export function SongPanel({
     const a = Math.floor(Math.min(...all.map((b) => b.startTick)) / bar) * bar;
     const z = Math.max(...all.map((b) => b.startTick + b.lengthTicks));
     return { startTick: a, minBars: Math.max(1, Math.round((z - a) / bar)) };
-  };
-  /**
-   * CHOP a deck into a beat (an MPC's chop): its grab cut at its hits, each hit a pad, the notes where
-   * they fell — on a new track, stacked like a click, and OPEN in the hit grid to rearrange.
-   */
-  const chop = async (d: "A" | "B") => {
-    if (locked) return;
-    const spec = await engine.chop?.(d);
-    if (!spec) return;
-    const at = stackAt();
-    const len = spec.loopTicks * Math.max(1, Math.ceil((at.minBars * bar) / spec.loopTicks - 1e-6));
-    let id: string | null = null;
-    studio.batch(() => {
-      if (!studio.blocks.length && !studio.patterns.length && !studio.sessionClips.length) studio.setTempo(Math.round(spec.srcBpm * engine.deck(d).rate * 10) / 10);
-      const lane = studio.addLane(`${spec.title} · chop`);
-      id = studio.placeClip({ ...spec, lengthTicks: len }, { lane, startTick: at.startTick });
-    });
-    if (id) {
-      setSel([id]);
-      setEditing(id);
-    }
   };
   /** The first sound of a song sets its tempo to the deck's, as you hear it. */
   const tempoFrom = (item: ShelfItem) => {
@@ -1069,6 +1162,7 @@ export function SongPanel({
                 if (layer && cur) studio.loadPad(i, { ...cur, layers: [...(cur.layers ?? []), { source: p.source, srcBpm: p.srcBpm }].slice(0, 3) });
                 else studio.loadPad(i, p);
               }}
+              onEdit={(i) => (setEditing(null), setSample({ kind: "kit", i }))}
               onSave={(i) => {
                 const p = kit[i];
                 if (p) void addToLibrary({ name: p.name || "sound", source: p.source, srcBpm: p.srcBpm }).then((s) => s && reloadLibrary());
@@ -1300,7 +1394,7 @@ export function SongPanel({
                           className={`${cls} ${moving && !preview!.copy ? "moving" : ""}`}
                           style={{ left: x(start), width: Math.max(6, x(len) - NAME_W - 2), zIndex: zRank.get(b.id) }}
                           onPointerDown={(e) => onBlockDown(e, b.id)}
-                          onDoubleClick={() => (b.kind === "pads" || (b.kind === "audio" && b.srcBpm)) && setEditing(b.id)}
+                          onDoubleClick={() => (b.kind === "pads" ? (setSample(null), setEditing(b.id)) : (setEditing(null), setSample({ kind: "clip", id: b.id })))}
                           title={b.kind === "pads" ? `${b.name ?? "Pad clip"} — drag to move (Ctrl/⌘-drag: copy) · edges trim` : "Drag to move (Ctrl/⌘-drag: copy) · edges trim"}
                         >
                           <span className="song-edge l" />
@@ -1345,10 +1439,22 @@ export function SongPanel({
       {/* The clip's editor (hit grid / warp): under the timeline, or BESIDE it in a wide panel
           (song.css container query) — never over the kit. */}
       {(() => {
+        const ed = (() => {
+        const se = sampleEditor();
+        if (se) return se;
         const clip = editing ? (studio.patterns.find((p) => p.id === editing) ?? studio.sessionClips.find((c): c is typeof c & { kind: "pads" } => c.id === editing && c.kind === "pads")) : null;
-        if (clip) return <HitGrid studio={studio} clip={clip} locked={locked} padSource={(p) => engine.padSource?.(p) ?? null} onClose={() => setEditing(null)} />;
+        if (clip) return <HitGrid studio={studio} clip={clip} locked={locked} padSource={(p) => engine.padSource?.(p) ?? null} onClose={() => setEditing(null)} onEditPad={(pad) => setSample({ kind: "clipPad", clip: clip.id, pad })} />;
         const audio = editing ? (studio.blocks.find((b) => b.id === editing) ?? studio.sessionClips.find((c): c is typeof c & { kind: "audio" } => c.id === editing && c.kind === "audio")) : null;
-        return audio?.srcBpm ? <WarpEditor studio={studio} clip={audio as typeof audio & { srcBpm: number }} locked={locked} peaks={engine.clipPeaks(audio.source)} onsets={onsetsOf(audio.source)} onClose={() => setEditing(null)} /> : null;
+        return audio?.srcBpm ? <WarpEditor studio={studio} clip={audio as typeof audio & { srcBpm: number }} locked={locked} peaks={engine.clipPeaks(audio.source)} onsets={onsetsOf(audio.source)} onClose={() => setEditing(null)} onSample={() => (setEditing(null), setSample({ kind: "clip", id: audio.id }))} /> : null;
+        })();
+        // The editor in its own cell, with a SPLIT you drag (operator, 2026-12-02: "make this split
+        // adjustable"): its width beside the timeline, its height under it. Remembered on this device.
+        return ed ? (
+          <div className="song-ed" ref={edCell}>
+            <div className="song-ed-split" title="Drag to resize" {...splitProps} />
+            {ed}
+          </div>
+        ) : null;
       })()}
       </div>
       {menu && (
@@ -1396,10 +1502,8 @@ export function SongPanel({
             selectAll: () => setSel(blocks.map((b) => b.id)),
           }}
           armed={armed === menu.lane}
-          chopDecks={grabDecks}
           outs={laneOuts()}
           onOut={(o) => menu.lane && studio.setLaneOut(menu.lane, o as LaneOut)}
-          onChop={(d) => void chop(d)}
         />
       )}
     </div>

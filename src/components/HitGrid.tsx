@@ -12,13 +12,13 @@ import type { Studio } from "@htl/studio/studio";
 // crosses the room; a NEW hit is its own entity, so two people adding to one clip both keep theirs).
 
 const STEP = PPQ / 4; // a 1/16
-const CELL = 20;
+const CELL0 = 20; // a step's width, px (zoomed with Ctrl/⌘ + wheel)
 const LABEL_W = 64;
 
 /** A pad's short name: G1–G8 global, A1–A8 / B1–B8 a deck's region pads (Sampler's layout). */
 export const padLabel = (pad: number) => (pad < 8 ? `G${pad + 1}` : pad < 16 ? `A${pad - 7}` : `B${pad - 15}`);
 
-export function HitGrid({ studio, clip, locked, padSource, onClose }: { studio: Studio; clip: PatternView; locked: boolean; padSource: (pad: number) => KitPad | null; onClose: () => void }) {
+export function HitGrid({ studio, clip, locked, padSource, onClose, onEditPad }: { studio: Studio; clip: PatternView; locked: boolean; padSource: (pad: number) => KitPad | null; onClose: () => void; onEditPad?: (pad: number) => void }) {
   const bar = ticksPerBar(studio.clock.timeSig);
   const steps = Math.max(1, Math.ceil(clip.loopTicks / STEP));
   const pads = Object.keys(clip.kit)
@@ -26,6 +26,42 @@ export function HitGrid({ studio, clip, locked, padSource, onClose }: { studio: 
     .sort((a, b) => a - b);
   const head = useRef<HTMLDivElement>(null);
   const [, force] = useState(0);
+  // ZOOM (operator, 2026-12-02: "let zoom scroll also work on that side"): Ctrl/⌘ + wheel (a pinch)
+  // widens or narrows the steps, around the step under the pointer. Native listener: React's is passive.
+  const [CELL, setCell] = useState(() => {
+    try {
+      const v = Number(localStorage.getItem("htl:hitCell"));
+      return v >= 8 && v <= 80 ? v : CELL0;
+    } catch {
+      return CELL0;
+    }
+  });
+  const cellRef = useRef(CELL);
+  cellRef.current = CELL;
+  const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const on = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      const old = cellRef.current;
+      const n = Math.round(Math.min(80, Math.max(8, old * Math.exp(-e.deltaY * (Math.abs(e.deltaY) < 20 ? 0.02 : 0.003)))));
+      if (n === old) return;
+      const vx = e.clientX - el.getBoundingClientRect().left;
+      const at = (el.scrollLeft + vx - LABEL_W) / old;
+      cellRef.current = n;
+      setCell(n);
+      try {
+        localStorage.setItem("htl:hitCell", String(n));
+      } catch {
+        /* private mode */
+      }
+      requestAnimationFrame(() => (el.scrollLeft = Math.max(0, LABEL_W + at * n - vx)));
+    };
+    el.addEventListener("wheel", on, { passive: false });
+    return () => el.removeEventListener("wheel", on);
+  }, []);
 
   // The playhead, inside the loop, while the song is in this clip (read per frame, never pushed).
   useEffect(() => {
@@ -44,7 +80,7 @@ export function HitGrid({ studio, clip, locked, padSource, onClose }: { studio: 
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [studio, clip.startTick, clip.lengthTicks, clip.loopTicks, clip.offsetTicks]);
+  }, [studio, clip.startTick, clip.lengthTicks, clip.loopTicks, clip.offsetTicks, CELL]);
 
   const notesAt = (pad: number, col: number) => clip.notes.filter((n) => n.pad === pad && n.tick >= col * STEP && n.tick < (col + 1) * STEP);
   const toggle = (pad: number, col: number) => {
@@ -127,12 +163,14 @@ export function HitGrid({ studio, clip, locked, padSource, onClose }: { studio: 
           ✕
         </button>
       </div>
-      <div className="hit-scroll">
+      <div className="hit-scroll" ref={scroller}>
         <div className="hit-canvas" style={{ width: LABEL_W + steps * CELL }}>
           {pads.map((pad) => (
             <div key={pad} className="hit-row">
               <span className="hit-label" style={{ width: LABEL_W }}>
-                {padLabel(pad)}
+                <button className="hit-name" title="Edit this sound (pitch, trim, fades, reverse…)" onClick={() => onEditPad?.(pad)}>
+                  {padLabel(pad)}
+                </button>
                 <button className="hit-unpad" title="Take this sound out of the clip (its hits are kept, silent)" onClick={() => !locked && studio.setKitPad(clip.id, pad, null)}>
                   ✕
                 </button>

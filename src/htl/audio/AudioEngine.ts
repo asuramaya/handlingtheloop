@@ -16,11 +16,11 @@ import { renderSong } from "../studio/render";
 import { bufferPeaks } from "../studio/peaks";
 import { detectOnsets, onsetIndex, stitchPieces, WARP_CAL_AT_SEC, WARP_PAD_SEC, WARP_GUARD_SEC, WARP_XFADE, warpBakePlan, warpKey, type WarpMarkers, warpSpeed, warpStoreKey, warpTrim } from "../studio/warp";
 import { hash32 } from "../studio/groove";
-import type { ShelfItem } from "../studio/shelf";
+import { chopPlan, fitTempo, type ShelfItem } from "../studio/shelf";
 import type { ClipSpec } from "../studio/studio";
 import { decode as decodeBake, encode as encodeBake } from "../studio/bake";
 import { ENGINE_RATE_MAX, ENGINE_RATE_MIN } from "./stretchWorklet";
-import type { FxPrint, SourceRef } from "../studio/source";
+import { type FxPrint, normalizeSource, type SourceRef } from "../studio/source";
 import { Eq3 } from "./Eq3";
 import type { FxDevice } from "./Fx";
 import { DelayFx } from "./DelayFx";
@@ -1648,6 +1648,29 @@ export class AudioEngine {
   }
 
   /** A clip source's waveform peaks, from THIS board's bake — null until it is baked here (drawing only). */
+  /**
+   * The waveform of ANY slice of a track (the sample editor's window, wider than the sample so its
+   * edges can be dragged OUT as well as in): baked on demand — the song re-renders when it lands.
+   */
+  private peekKeys = new Map<string, string | Promise<string>>();
+  samplePeaks(source: SourceRef): Float32Array | null {
+    const id = JSON.stringify(source);
+    const k = this.peekKeys.get(id);
+    if (typeof k === "string") {
+      const buf = this.baker.voice(k);
+      if (buf) return bufferPeaks(buf);
+    }
+    if (!k) {
+      const p = this.baker.keyOf(source).then((key) => {
+        this.peekKeys.set(id, key);
+        return key;
+      });
+      this.peekKeys.set(id, p);
+      void p.then(() => this.baker.warm([source])).then(() => this.onStudioChange?.());
+    }
+    return null;
+  }
+
   clipPeaks(source: SourceRef): Float32Array | null {
     const k = this.bakeKeys.get(JSON.stringify(source));
     const buf = typeof k === "string" ? this.baker.voice(k) : null;
@@ -1793,7 +1816,8 @@ export class AudioEngine {
       // sounds layer 1 on the deck pad's own voice (`o.voice`), so its light, gate and stop work.
       const voice = layer === 0 && o.voice !== undefined ? o.voice : KIT_VOICE0 + i * 4 + layer;
       // At the tempo it is played against: the deck's (a deck pad), else the song's.
-      const rate = (l.srcBpm ? (o.bpm ?? this.studio.bpm) / l.srcBpm : 1) * 2 ** ((l.pitch ?? 0) / 12);
+      // TEMPO: stretched to the deck's / song's tempo, or FREE at its own speed; PITCH on top (varispeed).
+      const rate = (l.srcBpm && !l.free ? (o.bpm ?? this.studio.bpm) / l.srcBpm : 1) * 2 ** ((l.pitch ?? 0) / 12);
       const opts = { route: o.route ?? ("master" as const), mode: p.mode ?? ("oneshot" as const), gain: l.gain ?? 1, rate, when: when > 0 ? when : undefined };
       const k = this.bakeKeys.get(JSON.stringify(l.source));
       const baked = typeof k === "string" ? this.baker.voice(k) : null;
@@ -1868,6 +1892,28 @@ export class AudioEngine {
       o.stop(at + 0.06);
       o.onended = () => (o.disconnect(), g.disconnect());
     }
+  }
+
+  /**
+   * SLICE an audio clip's sound at its hits into a pad beat (Ableton's "Slice to new MIDI track"; the
+   * same plan as a deck's Chop): each hit a pad of the beat's own kit, its notes where they fell. From
+   * this board's bake of the sound — null until it is baked, or when nothing in it is a hit.
+   */
+  sliceSource(source: SourceRef, srcBpm: number): (ClipSpec & { srcBpm: number }) | null {
+    const k = this.bakeKeys.get(JSON.stringify(source));
+    const buf = typeof k === "string" ? this.baker.voice(k) : null;
+    if (!buf) return null;
+    const dur = source.end - source.start;
+    const bpm = fitTempo(dur, srcBpm);
+    const plan = chopPlan(detectOnsets(buf.getChannelData(0).subarray(0, Math.round(dur * buf.sampleRate)), buf.sampleRate), dur, bpm);
+    const kit: Record<number, KitPad> = {};
+    // Each slice keeps the sound's stems and printed effects (not its reverse / fades — a slice is a hit).
+    plan.hits.forEach((h, i) => {
+      kit[8 + i] = { source: normalizeSource({ videoId: source.videoId, start: source.start + h.start, end: source.start + h.end, stems: source.stems, fx: source.fx }), srcBpm: bpm };
+    });
+    const pads = Object.keys(kit).map(Number);
+    const notes = plan.ticks.map((tick, i) => ({ pad: pads[i], tick, velocity: 100 }));
+    return notes.length ? { lengthTicks: plan.loopTicks, loopTicks: plan.loopTicks, notes, kit, name: "Slices", srcBpm: bpm } : null;
   }
 
   /** This board played kit pad `i`: the song hears it (an armed recording, CAPTURE) on the song's grid. */

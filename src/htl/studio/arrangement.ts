@@ -121,7 +121,7 @@ export function panOf(l: Pick<LaneView, "pan" | "autoPan" | "autoPanOff">, atTic
 /** Whether a track's level is being driven by its automation. */
 export const automated = (l: Pick<LaneView, "autoGain" | "autoOff">) => !!l.autoGain && !l.autoOff;
 
-export const putRegionBlock = (id: string, stamp: Stamp, v: { lane: string; startTick: number; lengthTicks: number; loopTicks?: number; offsetTicks?: number; source: SourceRef; gain?: number; srcBpm?: number; warp?: WarpMarkers }) =>
+export const putRegionBlock = (id: string, stamp: Stamp, v: { lane: string; startTick: number; lengthTicks: number; loopTicks?: number; offsetTicks?: number; source: SourceRef; gain?: number; srcBpm?: number; warp?: WarpMarkers; pitch?: number }) =>
   fields("block", id, stamp, { type: "region", ...v, warp: v.warp?.length ? v.warp : undefined });
 
 /** One pad of a pad clip's kit — what that pad SOUNDED like when the clip was recorded, so the clip
@@ -133,6 +133,8 @@ export interface KitPad {
   /** Semitones of varispeed repitch (the pad's PITCH). */
   pitch?: number;
   gain?: number;
+  /** TEMPO FREE: plays at its own speed (only its pitch changes it), not stretched to the song's tempo. */
+  free?: boolean;
 }
 
 /** A pad clip's notes, PACKED: "id,pad,tick,vel;…" (ticks relative to the clip start). One field, not
@@ -245,6 +247,7 @@ function regionOf(id: string, v: Record<string, unknown>): Block {
       offsetTicks: offsetOf(v),
       source: v.source as SourceRef,
       gain: v.gain as number | undefined,
+      pitch: typeof v.pitch === "number" && Number.isFinite(v.pitch) && v.pitch !== 0 ? Math.max(-48, Math.min(48, v.pitch)) : undefined,
       srcBpm: typeof v.srcBpm === "number" && v.srcBpm > 0 ? v.srcBpm : undefined,
       warp: typeof v.srcBpm === "number" && v.srcBpm > 0 ? normalizeWarp(v.warp) : undefined,
       z: v.__z as string | undefined,
@@ -556,6 +559,7 @@ const cleanKitPad = (e: unknown): KitPad | null => {
   if (bpm !== undefined) kp.srcBpm = bpm;
   if (pitch) kp.pitch = pitch;
   if (gain !== undefined && gain !== 1) kp.gain = gain;
+  if (o.free === true) kp.free = true;
   return kp;
 };
 
@@ -591,4 +595,4 @@ export function kitOf(doc: ArrangementDoc): Record<number, BoardPad> {
 }
 
 /** Every layer of a kit pad, layer 1 first. */
-export const padLayers = (p: BoardPad): KitPad[] => [{ source: p.source, srcBpm: p.srcBpm, pitch: p.pitch, gain: p.gain }, ...(p.layers ?? [])];
+export const padLayers = (p: BoardPad): KitPad[] => [{ source: p.source, srcBpm: p.srcBpm, pitch: p.pitch, gain: p.gain, ...(p.free ? { free: true } : {}) }, ...(p.layers ?? [])];

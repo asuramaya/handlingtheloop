@@ -22,7 +22,10 @@ export function WarpEditor({
   peaks,
   onsets,
   onClose,
+  onSample,
 }: {
+  /** Switch to the SAMPLE editor (trim, pitch, fades, reverse, slice). */
+  onSample?: () => void;
   studio: Studio;
   clip: Block & { srcBpm: number };
   locked: boolean;
@@ -39,7 +42,7 @@ export function WarpEditor({
   const width = Math.ceil(len * scale);
   const canvas = useRef<HTMLCanvasElement>(null);
   const head = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ sec: number; x0: number; t0: number } | null>(null);
+  const drag = useRef<{ sec: number; x0: number; t0: number; g: string } | null>(null);
   const [grid, setGrid] = useState(STEP);
 
   // The waveform, piece by piece of the map, and the grid.
@@ -117,14 +120,15 @@ export function WarpEditor({
     if (locked) return;
     e.stopPropagation();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    drag.current = { sec, x0: e.clientX, t0: tick };
+    // A gesture per DRAG (not per marker): two drags in quick succession are two undos.
+    drag.current = { sec, x0: e.clientX, t0: tick, g: `warp:${clip.id}:${sec}:${e.timeStamp}` };
   };
   const onMarkerMove = (e: React.PointerEvent) => {
     const d = drag.current;
     if (!d || locked) return;
     const raw = d.t0 + (e.clientX - d.x0) / scale;
     const tick = e.shiftKey ? raw : Math.round(raw / STEP) * STEP; // Shift: off the grid
-    studio.moveWarpMarker(clip.id, d.sec, tick, `warp:${clip.id}:${d.sec}`);
+    studio.moveWarpMarker(clip.id, d.sec, tick, d.g);
   };
   const onMarkerUp = () => {
     drag.current = null;
@@ -159,6 +163,11 @@ export function WarpEditor({
         <button disabled={locked || !markers.length} title="Take every marker out: the take plays straight at its tempo again" onClick={() => !locked && studio.setWarpMarkers(clip.id, [])}>
           Clear
         </button>
+        {onSample && (
+          <button title="The sample: trim, pitch, gain, fades, reverse, slice" onClick={onSample}>
+            Sample
+          </button>
+        )}
         <span className="hit-hint" />
         <button className="hit-close" onClick={onClose} aria-label="Close the warp view">
           ✕

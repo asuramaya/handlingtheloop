@@ -1493,3 +1493,18 @@
     box-shadow: 0 0 10px 1px color-mix(in srgb, #e5484d 55%, transparent);
   }
 }
+
+/* A track routed LIVE through a deck's channel / chain (LaneOut): its tag in the header. */
+.song-lane-out {
+  flex: none;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 22%, var(--panel));
+  color: var(--text);
+  font-size: 9px;
+  font-weight: 700;
+  white-space: nowrap;
+  max-width: 64px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

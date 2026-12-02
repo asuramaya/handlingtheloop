@@ -45,6 +45,8 @@ import {
   padLayers,
   putKitPad,
   type LaneMix,
+  type LaneOut,
+  putLaneOut,
   MAX_LANE_GAIN,
   type PatternView,
   putLane,
@@ -482,6 +484,12 @@ export class Studio {
    * Set a track's mixer (any of level, pan, mute, solo). A fader drag sends many of these: pass the
    * same `gesture` key for the whole drag and it is ONE undo.
    */
+  /** Send track `id` to the song bus or through a deck's channel (its rack, live). An edit: undoable, the room hears it. */
+  setLaneOut(id: string, out: LaneOut): void {
+    if (!this.lanes.some((l) => l.id === id)) return;
+    this.edit(putLaneOut(id, this.stamp(), out));
+  }
+
   setLaneMix(id: string, v: Partial<LaneMix>, gesture?: string): void {
     const lane = this.lanes.find((l) => l.id === id);
     if (!lane) return;

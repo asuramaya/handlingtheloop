@@ -2805,9 +2805,11 @@ export class Deck {
    * (not bypassed) — with their settings, in signal order. A grab carries this, and the bake prints
    * it into the audio. Undefined when nothing is shaping it (the raw track is what you hear).
    */
-  fxPrint(): { chain: { kind: string; params: Record<string, number> }[] } | undefined {
+  fxPrint(chainName?: string): { chain: { kind: string; params: Record<string, number> }[] } | undefined {
     const chain: { kind: string; params: Record<string, number> }[] = [];
-    for (const d of this.rack.master.devices) {
+    // A track routed to one CHAIN runs that chain's devices first, then the channel's (as live).
+    const via = chainName ? this.rack.chainList.find((c) => !c.master && c.name === chainName) : undefined;
+    for (const d of [...(via?.devices ?? []), ...this.rack.master.devices]) {
       if (d.bypassed && !d.throwing) continue;
       const params = { ...d.snapshotParams() };
       if (d.kind === "eq" && Object.entries(params).every(([k, v]) => Math.abs(v - d.paramDefault(k)) < 1e-6)) continue; // a flat EQ shapes nothing

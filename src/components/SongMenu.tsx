@@ -48,8 +48,13 @@ export function SongMenu({
   armed,
   chopDecks = [],
   onChop,
+  outs = [],
+  onOut,
   act,
 }: {
+  /** Where a track can play (the song bus, a deck's channel, one chain of a deck's rack) — the track menu's OUTPUT rows. */
+  outs?: { value: string; label: string }[];
+  onOut?: (out: string) => void;
   /** Decks that can be CHOPPED (a track with its audio here): "Chop deck A" rows. */
   chopDecks?: ("A" | "B")[];
   onChop?: (d: "A" | "B") => void;
@@ -110,6 +115,9 @@ export function SongMenu({
       row("Mute", "mute", act.mute, { on: !!lane?.mute }),
       row("Solo", "solo", act.solo, { on: !!lane?.solo }),
       row("Arm for recording", null, act.arm, { on: armed }),
+      sep("o"),
+      // OUTPUT: through the song bus, or LIVE through a deck's channel / one of its chains (its effects).
+      ...outs.map((o) => row(o.label, null, () => onOut?.(o.value), { on: (lane?.out ?? "master") === o.value })),
       sep("a"),
       row("New beat here", "newBeat", act.newBeat),
       ...chopDecks.map((d) => row(`Chop deck ${d} into a beat`, null, () => onChop?.(d))),

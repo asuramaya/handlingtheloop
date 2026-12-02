@@ -32,7 +32,7 @@ import { GateFx } from "./GateFx";
 import { NoiseFx } from "./NoiseFx";
 import { getCachedTrack } from "./trackCache";
 import { decodeAudio } from "./decode";
-import { KIT_NOTE0, type KitPad, laneLevels, type Op, padLayers } from "../studio/arrangement";
+import { KIT_NOTE0, type KitPad, type LaneOut, laneLevels, type Op, padLayers } from "../studio/arrangement";
 import { audibleCtxTime } from "../clock/scheduler";
 import type { StemName } from "../stems";
 import type { TakeOp } from "../studio/takeWire";
@@ -122,6 +122,22 @@ export async function printFx(channels: Float32Array[], sampleRate: number, fx: 
   if (!n || !fx.chain.length) return { channels, sampleRate };
   const tail = fx.chain.some((d) => RINGS.has(d.kind)) ? 2.5 : 0.02;
   const oc = new OfflineAudioContext(2, n + Math.round(tail * sampleRate), sampleRate);
+  await registerPrintWorklets(oc);
+  const buf = oc.createBuffer(2, n, sampleRate);
+  buf.copyToChannel(channels[0] as Float32Array<ArrayBuffer>, 0);
+  buf.copyToChannel((channels[1] ?? channels[0]) as Float32Array<ArrayBuffer>, 1);
+  const src = oc.createBufferSource();
+  src.buffer = buf;
+  const chain = buildPrintChain(oc, fx);
+  src.connect(chain.input);
+  chain.output.connect(oc.destination);
+  src.start(0);
+  const out = await oc.startRendering();
+  return { channels: [out.getChannelData(0).slice(), out.getChannelData(1).slice()], sampleRate };
+}
+/** Register the effects' worklet modules on an offline context (a device built without its module
+ *  runs degraded — a pass-through). */
+export async function registerPrintWorklets(oc: BaseAudioContext): Promise<void> {
   for (const [, src] of PRINT_WORKLETS) {
     const url = URL.createObjectURL(new Blob([src], { type: "application/javascript" }));
     try {
@@ -132,13 +148,12 @@ export async function printFx(channels: Float32Array[], sampleRate: number, fx: 
       URL.revokeObjectURL(url);
     }
   }
+}
+/** The printed devices, wired in order, on `oc`: in → … → out. */
+export function buildPrintChain(oc: BaseAudioContext, fx: FxPrint): { input: AudioNode; output: AudioNode } {
   const ctx = oc as unknown as AudioContext;
-  const buf = oc.createBuffer(2, n, sampleRate);
-  buf.copyToChannel(channels[0] as Float32Array<ArrayBuffer>, 0);
-  buf.copyToChannel((channels[1] ?? channels[0]) as Float32Array<ArrayBuffer>, 1);
-  const src = oc.createBufferSource();
-  src.buffer = buf;
-  let node: AudioNode = src;
+  const input = oc.createGain();
+  let node: AudioNode = input;
   for (const d of fx.chain) {
     const dev = makePrintDevice(d.kind, ctx);
     if (!dev) continue;
@@ -147,10 +162,7 @@ export async function printFx(channels: Float32Array[], sampleRate: number, fx: 
     node.connect(dev.input);
     node = dev.output;
   }
-  node.connect(oc.destination);
-  src.start(0);
-  const out = await oc.startRendering();
-  return { channels: [out.getChannelData(0).slice(), out.getChannelData(1).slice()], sampleRate };
+  return { input, output: node };
 }
 function makePrintDevice(kind: string, ctx: AudioContext): FxDevice | null {
   switch (kind) {
@@ -256,7 +268,7 @@ export class AudioEngine {
   /** How many warps were RENDERED (not loaded from the store) — for the acceptance harness. */
   private warpRenders = 0;
   /** Each song track's mixer strip: level → pan → studioBus. */
-  private readonly laneStrips = new Map<string, { gain: GainNode; pan: StereoPannerNode }>();
+  private readonly laneStrips = new Map<string, { gain: GainNode; pan: StereoPannerNode; out: LaneOut }>();
   /** Sound `pad` at ctx time `when` (0 = now). Null until the sampler hook binds it. */
   padVoice: ((pad: number, when: number) => (() => void) | void) | null = null;
   private padClockA: SongClockState | null = null;
@@ -1448,6 +1460,15 @@ export class AudioEngine {
       sampleRate: this.ctx.sampleRate,
       tailSec: 1,
       makeContext: (ch, len, sr) => new OfflineAudioContext(ch, len, sr),
+      // Tracks routed LIVE through a deck's rack (LaneOut) render through its effects as they are now.
+      prepare: (ctx) => (this.studio.lanes.some((l) => l.out !== "master") ? registerPrintWorklets(ctx as unknown as BaseAudioContext) : Promise.resolve()),
+      laneChain: (lane, ctx) => {
+        const out = this.studio.lanes.find((l) => l.id === lane)?.out ?? "master";
+        if (out === "master") return null;
+        const [deck, chain] = out.split(":") as ["A" | "B", string | undefined];
+        const fx = this.deck(deck).fxPrint(chain);
+        return fx ? buildPrintChain(ctx as unknown as BaseAudioContext, fx) : null;
+      },
     });
     return r.ok ? { ok: true, wav: bufferToWav(r.buffer), seconds: r.seconds } : r;
   }
@@ -1639,13 +1660,25 @@ export class AudioEngine {
     if (!s) {
       const gain = this.ctx.createGain();
       const pan = this.ctx.createStereoPanner();
-      gain.connect(pan).connect(this.studioBus);
+      gain.connect(pan);
+      const out = this.studio.lanes.find((l) => l.id === lane)?.out ?? "master";
+      pan.connect(this.laneDest(out));
       const m = laneLevels(this.studio.lanes).get(lane);
       gain.gain.value = this.studio.laneLevelAt(lane, this.serverAtCtx(this.ctx.currentTime)) ?? m?.gain ?? 1;
       pan.pan.value = m?.pan ?? 0;
-      this.laneStrips.set(lane, (s = { gain, pan }));
+      this.laneStrips.set(lane, (s = { gain, pan, out }));
     }
     return s.gain;
+  }
+
+  /** Where a track's strip plays: the song bus, or INTO a deck's channel rack (FxRack.inject — the
+   *  door the sampler and the scratch use, so it runs through that deck's EQ, its effects and its
+   *  fader, and then the crossfader: a song track mixed like the deck's own audio). */
+  private laneDest(out: LaneOut): AudioNode {
+    if (out === "master") return this.studioBus;
+    const [deck, chain] = out.split(":") as ["A" | "B", string | undefined];
+    // A CHAIN of the deck's rack (its own door, re-landed on every rack rebuild), or its whole channel.
+    return chain ? this.deck(deck).rack.chainInput(chain) : this.deck(deck).rack.inject;
   }
 
   /** The song's mix changed (or a track went): move every strip to its level — smoothly, so a fader
@@ -1714,6 +1747,13 @@ export class AudioEngine {
       }
       s.gain.gain.setTargetAtTime(m.gain, t, 0.012);
       s.pan.pan.setTargetAtTime(m.pan, t, 0.012);
+      // Re-routed: move the strip's output (sounding voices go with it — they feed the strip).
+      const out = this.studio.lanes.find((l) => l.id === id)?.out ?? "master";
+      if (out !== s.out) {
+        s.pan.disconnect();
+        s.pan.connect(this.laneDest(out));
+        s.out = out;
+      }
     }
   }
 

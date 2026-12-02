@@ -202,7 +202,18 @@ export interface LaneView extends LaneMix {
   /** PAN automation (−1 … +1), and its override. */
   autoPan: Envelope | null;
   autoPanOff: boolean;
+  /** ★ WHERE THE TRACK PLAYS (operator, 2026-12-02: "live effects processing … somehow routing to the
+   *  racks"): the song's own bus ("master"), or a DECK's channel — its EQ, its effects rack, its
+   *  fader and the crossfader, live, as the deck's own audio goes. */
+  out: LaneOut;
 }
+
+/** "master" (the song bus), a deck ("A"/"B": its whole channel), or ONE CHAIN of a deck's rack, by
+ *  name ("A:DRUMS") — the track enters that chain's devices, then the channel. */
+export type LaneOut = "master" | "A" | "B" | `${"A" | "B"}:${string}`;
+export const normalizeLaneOut = (v: unknown): LaneOut => (typeof v === "string" && /^(A|B)(:[^:]{1,32})?$/.test(v) ? (v as LaneOut) : "master");
+/** Route a track: the song bus, or a deck's channel (its rack, live). */
+export const putLaneOut = (id: string, stamp: Stamp, out: LaneOut) => fields("lane", id, stamp, { out });
 
 /** A track's launcher setpoint — one op per launch (session.ts). */
 export const putLanePlay = (id: string, stamp: Stamp, play: PlaySetpoint) => fields("lane", id, stamp, { play });
@@ -212,7 +223,7 @@ const num = (v: unknown, d: number, lo: number, hi: number) => (typeof v === "nu
 export function lanes(doc: ArrangementDoc): LaneView[] {
   return live(doc, "lane")
     .filter(([, v]) => typeof v.name === "string" && typeof v.order === "number")
-    .map(([id, v]) => ({ id, name: v.name as string, order: v.order as number, gain: num(v.gain, 1, 0, MAX_LANE_GAIN), pan: num(v.pan, 0, -1, 1), mute: v.mute === true, solo: v.solo === true, play: normalizePlay(v.play), autoGain: normalizeEnvelope(v.autoGain, MAX_LANE_GAIN), autoOff: v.autoOff === true, autoPan: normalizeEnvelope(v.autoPan, 1, -1), autoPanOff: v.autoPanOff === true }))
+    .map(([id, v]) => ({ id, name: v.name as string, order: v.order as number, gain: num(v.gain, 1, 0, MAX_LANE_GAIN), pan: num(v.pan, 0, -1, 1), mute: v.mute === true, solo: v.solo === true, play: normalizePlay(v.play), autoGain: normalizeEnvelope(v.autoGain, MAX_LANE_GAIN), autoOff: v.autoOff === true, autoPan: normalizeEnvelope(v.autoPan, 1, -1), autoPanOff: v.autoPanOff === true, out: normalizeLaneOut(v.out) }))
     .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
 }
 

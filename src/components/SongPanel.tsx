@@ -5,7 +5,7 @@ import { blockPhase } from "@htl/studio/block";
 import { type BlockCopy, naturalTicks } from "@htl/studio/studio";
 import { peakColumns } from "@htl/studio/peaks";
 import { PPQ } from "@htl/clock/songClock";
-import { type BoardPad, type LaneMix, MAX_LANE_GAIN } from "@htl/studio/arrangement";
+import { type BoardPad, type LaneMix, type LaneOut, MAX_LANE_GAIN } from "@htl/studio/arrangement";
 import { HitGrid } from "./HitGrid";
 import { WarpEditor } from "./WarpEditor";
 import { SoundShelf } from "./SoundShelf";
@@ -193,6 +193,16 @@ export function SongPanel({
   const grabDecks = (["A", "B"] as const).filter((d) => tray.shelf.some((x) => x.deck === d && !x.key.startsWith("pad:")));
   // Unchosen: the deck with a loop set (you zoomed in on it), else the first with a track.
   const grabFrom = grabDeck && grabDecks.includes(grabDeck) ? grabDeck : (grabDecks.find((d) => tray.shelf.some((x) => x.key === `${d}:loop`)) ?? grabDecks[0] ?? null);
+  /** Where a track can play: the song bus, each deck's channel, and each of a deck's rack chains. */
+  const laneOuts = () => {
+    const out: { value: string; label: string }[] = [{ value: "master", label: "Output: Song" }];
+    for (const d of ["A", "B"] as const) {
+      out.push({ value: d, label: `Output: Deck ${d} (its effects, live)` });
+      for (const c of engine.deck(d).rack.chainList) if (!c.master) out.push({ value: `${d}:${c.name}`, label: `Output: Deck ${d} ▸ ${c.name}` });
+    }
+    return out;
+  };
+  const outLabel = (o: string) => (o.includes(":") ? `deck ${o[0]}'s ${o.slice(2)} chain` : `deck ${o}'s channel`);
   /** A shelf sound as a kit pad, named by what it is ("drums hit", "kick"). */
   const padFrom = (item: ShelfItem): BoardPad => {
     if (item.key.startsWith("kit:") || item.key.startsWith("lib:")) return { source: item.source, srcBpm: item.srcBpm, name: item.label };
@@ -1191,6 +1201,11 @@ export function SongPanel({
                         {l.name}
                       </span>
                     )}
+                    {l.out !== "master" && (
+                      <span className="song-lane-out" title={`Plays LIVE through ${outLabel(l.out)} — its effects, its fader. Right-click the track to change.`}>
+                        → {l.out.replace(":", "·")}
+                      </span>
+                    )}
                     <button className={`song-ms ${l.mute ? "mute" : ""}`} title={l.mute ? "Unmute" : "Mute"} aria-pressed={l.mute} onClick={() => !locked && studio.setLaneMix(l.id, { mute: !l.mute })}>
                       M
                     </button>
@@ -1382,6 +1397,8 @@ export function SongPanel({
           }}
           armed={armed === menu.lane}
           chopDecks={grabDecks}
+          outs={laneOuts()}
+          onOut={(o) => menu.lane && studio.setLaneOut(menu.lane, o as LaneOut)}
           onChop={(d) => void chop(d)}
         />
       )}

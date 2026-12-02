@@ -1,0 +1,102 @@
+// THE DECKS' SMP PADS ARE THE KIT — acceptance on the real app (operator ruling 929a81ea: "Library feeds
+// kits, replace the 24 pads"). Deck A's 8 SMP pads are pads 1–8 of the kit bank on show, deck B's 9–16
+// (state/kitBank.ts); the kit is song data (studio/arrangement.ts), so:
+//   - a sound loaded into the kit (here: straight into the song, as the song panel or the room would)
+//     is on the deck pad — any track's sound, whatever the deck holds;
+//   - pressing the deck pad sounds THAT kit pad on the deck pad's own voice, through the deck, and the
+//     song hears the hit (CAPTURE);
+//   - SHIFT + pad clears the KIT pad (an edit — undo brings it back);
+//   - the SMP menu's Kit bank flips which 8 the deck plays, and the song panel's kit follows.
+//
+// Needs the dev server: `npx vite --port 5199` in this worktree. Then: node scripts/clocklab/kitdeckaccept.mjs
+import { existsSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { resolve } from "node:path";
+import { chromium } from "playwright-core";
+
+function findChromium() {
+  const root = resolve(homedir(), ".cache/ms-playwright");
+  if (existsSync(root))
+    for (const d of readdirSync(root).sort().reverse())
+      for (const p of [resolve(root, d, "chrome-linux/chrome"), resolve(root, d, "chrome-linux64/chrome")]) if (existsSync(p)) return p;
+  return undefined;
+}
+const BASE = process.argv.includes("--url") ? process.argv[process.argv.indexOf("--url") + 1] : "http://127.0.0.1:5199";
+
+const browser = await chromium.launch({ executablePath: findChromium() });
+const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+page.on("pageerror", (e) => console.error("[pageerror]", e.message));
+await page.route("**/api/library", (route) => route.fulfill({ json: { sounds: [] } }));
+await page.goto(`${BASE}/`);
+await page.waitForTimeout(3500);
+const checks = [];
+const check = (name, ok, got) => {
+  checks.push(ok);
+  console.log(`${ok ? "✓" : "✗"} ${name}${ok ? "" : `  — got ${JSON.stringify(got)}`}`);
+};
+
+// The engine, through the song panel's props; then the panel closes and the decks are in front.
+await page.locator("button:has-text('Song')").first().click();
+await page.waitForTimeout(400);
+await page.evaluate(() => {
+  const el = document.querySelector(".song-panel");
+  const key = Object.keys(el).find((k) => k.startsWith("__reactFiber$"));
+  let f = el[key];
+  while (f && !f.memoizedProps?.engine) f = f.return;
+  const e = (window.__engine = f.memoizedProps.engine);
+  window.__plays = [];
+  const real = e.playKitPad.bind(e);
+  e.playKitPad = (i, when, o) => (window.__plays.push([i, o?.voice ?? null, o?.route ?? null]), real(i, when, o));
+  // Kit pad 1 (bank A) = a kick, pad 9 = a snare, pad 17 (bank B, pad 1) = a hat: from tracks no deck holds.
+  e.studio.loadPad(0, { name: "kick", source: { videoId: "trkK", start: 3, end: 3.3 }, srcBpm: 100 });
+  e.studio.loadPad(8, { name: "snare", source: { videoId: "trkS", start: 5, end: 5.4 }, srcBpm: 100 });
+  e.studio.loadPad(16, { name: "hat", source: { videoId: "trkH", start: 7, end: 7.1 }, srcBpm: 100 });
+});
+await page.locator(".song-close").click();
+await page.waitForTimeout(300);
+
+const deck = (d) => page.locator(`.bank[data-deck="${d}"]`).first();
+for (const d of ["A", "B"]) await deck(d).locator(".pad-mode button", { hasText: "SMP" }).click();
+await page.waitForTimeout(300);
+const padText = async (d, n) => ((await deck(d).locator(`.smp-bank .pad[data-cue="${n}"]`).textContent()) ?? "").trim();
+const a1 = await padText("A", 1);
+const b1 = await padText("B", 1);
+check("deck A's pad 1 is the kit's pad 1 (a kick from a track no deck holds); deck B's pad 1 is kit pad 9", /kick/.test(a1) && /snare/.test(b1), { a1, b1 });
+
+const cap0 = await page.evaluate(() => window.__engine.studio.captured);
+await deck("A").locator('.smp-bank .pad[data-cue="1"]').dispatchEvent("pointerdown", { button: 0 });
+await deck("A").locator('.smp-bank .pad[data-cue="1"]').dispatchEvent("pointerup");
+await page.waitForTimeout(200);
+const r = await page.evaluate(() => ({ plays: window.__plays, cap: window.__engine.studio.captured }));
+check("press deck A's pad 1: kit pad 1 sounds on the deck pad's voice (8), through deck A", JSON.stringify(r.plays) === JSON.stringify([[0, 8, "A"]]), r.plays);
+check("…and the song hears the hit (CAPTURE)", r.cap === cap0 + 1, { before: cap0, after: r.cap });
+
+// SHIFT + pad = clear the KIT pad.
+await deck("A").locator("button", { hasText: "SHIFT" }).first().click();
+await page.waitForTimeout(100);
+await deck("A").locator('.smp-bank .pad[data-cue="1"]').dispatchEvent("pointerdown", { button: 0 });
+await deck("A").locator('.smp-bank .pad[data-cue="1"]').dispatchEvent("pointerup");
+await deck("A").locator("button", { hasText: "SHIFT" }).first().click();
+await page.waitForTimeout(200);
+const cleared = await page.evaluate(() => !window.__engine.studio.kit[0]);
+check("SHIFT + deck pad clears the KIT pad (song data)", cleared, cleared);
+await page.evaluate(() => window.__engine.studio.undo());
+await page.waitForTimeout(200);
+check("…an edit: undo brings the kick back", /kick/.test(await padText("A", 1)), await padText("A", 1));
+
+// The SMP menu's Kit bank: B → deck A's pad 1 is kit pad 17.
+await deck("A").locator(".pad-mode button", { hasText: "SMP" }).click({ button: "right" });
+await page.waitForTimeout(200);
+await page.locator("[data-kit-banks] button", { hasText: "B" }).click();
+await page.keyboard.press("Escape");
+await page.waitForTimeout(300);
+check("SMP ▸ Kit bank B: deck A's pad 1 is kit pad 17 (the hat)", /hat/.test(await padText("A", 1)), await padText("A", 1));
+await page.locator("button:has-text('Song')").first().click();
+await page.waitForTimeout(400);
+const shown = await page.locator(".kit-banks button.on").textContent();
+check("…and the song panel's kit is on bank B too (one bank, both views)", shown?.trim() === "B", shown);
+
+const ok = checks.every(Boolean);
+console.log(ok ? `PASS — the decks' pads are the kit (${checks.length} checks)` : "FAIL");
+await browser.close();
+process.exit(ok ? 0 : 1);

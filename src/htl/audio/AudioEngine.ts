@@ -20,7 +20,16 @@ import type { ShelfItem } from "../studio/shelf";
 import type { ClipSpec } from "../studio/studio";
 import { decode as decodeBake, encode as encodeBake } from "../studio/bake";
 import { ENGINE_RATE_MAX, ENGINE_RATE_MIN } from "./stretchWorklet";
-import type { SourceRef } from "../studio/source";
+import type { FxPrint, SourceRef } from "../studio/source";
+import { Eq3 } from "./Eq3";
+import type { FxDevice } from "./Fx";
+import { DelayFx } from "./DelayFx";
+import { ReverbFx } from "./ReverbFx";
+import { SaturatorFx } from "./SaturatorFx";
+import { CrushFx } from "./CrushFx";
+import { ModFx } from "./ModFx";
+import { GateFx } from "./GateFx";
+import { NoiseFx } from "./NoiseFx";
 import { getCachedTrack } from "./trackCache";
 import { decodeAudio } from "./decode";
 import { KIT_NOTE0, type KitPad, laneLevels, type Op, padLayers } from "../studio/arrangement";
@@ -38,7 +47,7 @@ import { CRUSH_WORKLET_SRC } from "./crushWorklet";
 import { MOD_DELAY_WORKLET_SRC } from "./modDelayWorklet";
 import { COMP_WORKLET_SRC } from "./compWorklet";
 import { TAPE_WORKLET_SRC } from "./tapeWorklet";
-import { makeMasterLimiter, makeDeckLimiter, type CompFx } from "./CompFx";
+import { CompFx, makeMasterLimiter, makeDeckLimiter } from "./CompFx";
 import { headroomGain } from "./masterHeadroom";
 import { RING_REC_WORKLET_SRC, RING_SECONDS } from "./ringRecorderWorklet";
 import { bufferToWav } from "./encodeWav";
@@ -93,6 +102,80 @@ export interface SyncDiag {
 //
 // The crossfader uses an equal-power curve so the perceived loudness stays
 // roughly constant across the sweep (no dip in the middle).
+
+/**
+ * PRINT a sound's effects into its audio (studio/source.ts FxPrint): an OFFLINE render of the same
+ * device classes the deck runs, set to the printed settings, with a tail long enough for an echo or
+ * a reverb to ring out. The worklet-backed devices get their modules registered on the offline
+ * context first (a device built without its worklet would pass the audio through untouched).
+ */
+const PRINT_WORKLETS: [string, string][] = [
+  ["reverb", REVERB_WORKLET_SRC],
+  ["crush", CRUSH_WORKLET_SRC],
+  ["moddelay", MOD_DELAY_WORKLET_SRC],
+  ["comp", COMP_WORKLET_SRC],
+  ["tape", TAPE_WORKLET_SRC],
+];
+const RINGS = new Set(["delay", "reverb", "mod"]);
+export async function printFx(channels: Float32Array[], sampleRate: number, fx: FxPrint): Promise<{ channels: Float32Array[]; sampleRate: number }> {
+  const n = channels[0]?.length ?? 0;
+  if (!n || !fx.chain.length) return { channels, sampleRate };
+  const tail = fx.chain.some((d) => RINGS.has(d.kind)) ? 2.5 : 0.02;
+  const oc = new OfflineAudioContext(2, n + Math.round(tail * sampleRate), sampleRate);
+  for (const [, src] of PRINT_WORKLETS) {
+    const url = URL.createObjectURL(new Blob([src], { type: "application/javascript" }));
+    try {
+      await oc.audioWorklet.addModule(url);
+    } catch {
+      /* that device will run degraded (a pass-through) */
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+  const ctx = oc as unknown as AudioContext;
+  const buf = oc.createBuffer(2, n, sampleRate);
+  buf.copyToChannel(channels[0] as Float32Array<ArrayBuffer>, 0);
+  buf.copyToChannel((channels[1] ?? channels[0]) as Float32Array<ArrayBuffer>, 1);
+  const src = oc.createBufferSource();
+  src.buffer = buf;
+  let node: AudioNode = src;
+  for (const d of fx.chain) {
+    const dev = makePrintDevice(d.kind, ctx);
+    if (!dev) continue;
+    dev.setBypass(false, true);
+    for (const [k, v] of Object.entries(d.params)) dev.setParam(k, v);
+    node.connect(dev.input);
+    node = dev.output;
+  }
+  node.connect(oc.destination);
+  src.start(0);
+  const out = await oc.startRendering();
+  return { channels: [out.getChannelData(0).slice(), out.getChannelData(1).slice()], sampleRate };
+}
+function makePrintDevice(kind: string, ctx: AudioContext): FxDevice | null {
+  switch (kind) {
+    case "eq":
+      return new Eq3(ctx);
+    case "delay":
+      return new DelayFx(ctx);
+    case "reverb":
+      return new ReverbFx(ctx);
+    case "saturator":
+      return new SaturatorFx(ctx);
+    case "crush":
+      return new CrushFx(ctx);
+    case "mod":
+      return new ModFx(ctx);
+    case "gate":
+      return new GateFx(ctx);
+    case "comp":
+      return new CompFx(ctx);
+    case "noise":
+      return new NoiseFx(ctx);
+    default:
+      return null;
+  }
+}
 
 /** Kit pads sound on sampler voices from here up (4 per pad, one per layer) — clear of the 24 pads. */
 const KIT_VOICE0 = 1000;
@@ -350,6 +433,7 @@ export class AudioEngine {
         channels.forEach((c, i) => b.copyToChannel(c as Float32Array<ArrayBuffer>, i));
         return b;
       },
+      print: (channels, sampleRate, fx) => printFx(channels, sampleRate, fx),
     });
     const serverNow = () => performance.now() + (this.serverOffset?.() ?? 0);
     this.studio = new Studio({

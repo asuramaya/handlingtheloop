@@ -62,8 +62,8 @@ export function fitTempo(seconds: number, bpm: number): number {
   return whole >= 1 && Math.abs(beats - whole) <= 0.08 * whole ? Math.round(((whole * 60) / seconds) * 1000) / 1000 : bpm;
 }
 
-export function shelfItem(key: string, deck: "A" | "B", label: string, name: string, videoId: string, span: { start: number; end: number }, bpm: number, stems?: SourceRef["stems"]): ShelfItem {
-  return { key, deck, label, name, source: normalizeSource({ videoId, start: span.start, end: span.end, stems }), srcBpm: fitTempo(span.end - span.start, bpm) };
+export function shelfItem(key: string, deck: "A" | "B", label: string, name: string, videoId: string, span: { start: number; end: number }, bpm: number, stems?: SourceRef["stems"], fx?: SourceRef["fx"]): ShelfItem {
+  return { key, deck, label, name, source: normalizeSource({ videoId, start: span.start, end: span.end, stems, fx }), srcBpm: fitTempo(span.end - span.start, bpm) };
 }
 
 const ALL_STEMS = ["drums", "bass", "vocals", "other"] as const;

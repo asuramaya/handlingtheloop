@@ -68,6 +68,12 @@ describe("the sound library (account-native REFERENCES)", () => {
     expect((await call("u1", "GET", "")).json.sounds).toEqual([]);
   });
 
+  it("a sound keeps its PRINTED EFFECTS (the way it was heard), canonical", async () => {
+    await call("u1", "POST", "", { ...kick, source: { ...kick.source, fx: { chain: [{ kind: "reverb", params: { mix: 0.3 } }, { kind: "nope", params: {} }] } } });
+    const s = ((await call("u1", "GET", "")).json.sounds as { source: { fx?: unknown } }[])[0];
+    expect(s.source.fx).toEqual({ chain: [{ kind: "reverb", params: { mix: 0.3 } }] });
+  });
+
   it("only real references: a video id, a span of 30 s at most, known stems, a name", () => {
     expect(cleanSound({ ...kick, source: { ...kick.source, videoId: "../etc" } })).toEqual({ ok: false, error: "source.videoId" });
     expect(cleanSound({ ...kick, source: { ...kick.source, end: 300 } })).toEqual({ ok: false, error: "source span" });

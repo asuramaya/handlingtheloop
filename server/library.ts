@@ -12,6 +12,7 @@
 import { readSessionId } from "./session";
 import { userBySession, type D1Database } from "./db";
 import { json } from "./http";
+import { normalizeFx } from "../src/htl/studio/source";
 
 export const MAX_LIBRARY = 2000; // sounds per account
 const MAX_NAME = 80;
@@ -36,7 +37,7 @@ interface Row {
 export interface LibrarySound {
   id: string;
   name: string;
-  source: { videoId: string; start: number; end: number; stems?: string[] };
+  source: { videoId: string; start: number; end: number; stems?: string[]; fx?: unknown };
   srcBpm?: number;
   tags: string[];
   createdAt: number;
@@ -79,7 +80,11 @@ export function cleanSound(v: unknown): { ok: true; name: string; source: Librar
   const srcBpm = Number.isFinite(bpm) && bpm >= 20 && bpm <= 400 ? Math.round(bpm * 1000) / 1000 : null;
   const tags = cleanTags(o.tags);
   const us = (x: number) => Math.round(x * 1e6) / 1e6;
-  return { ok: true, name, source: { videoId, start: us(start), end: us(end), ...(stems.length && stems.length < STEMS.length ? { stems } : {}) }, srcBpm, tags };
+  // The sound's printed effects (studio/source.ts FxPrint) — kept, canonical and bounded, so a saved
+  // sound plays back the way it was heard.
+  const fx = normalizeFx(s.fx);
+  if (fx && JSON.stringify(fx).length > 8192) return { ok: false, error: "source.fx" };
+  return { ok: true, name, source: { videoId, start: us(start), end: us(end), ...(stems.length && stems.length < STEMS.length ? { stems } : {}), ...(fx ? { fx } : {}) }, srcBpm, tags };
 }
 
 function cleanTags(v: unknown): string[] {

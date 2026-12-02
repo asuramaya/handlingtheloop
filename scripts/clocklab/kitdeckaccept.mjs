@@ -101,6 +101,18 @@ check("SHIFT + key 1 (= SHIFT + FLX4 pad 1) in SMP: clears it", gone, gone);
 await page.evaluate(() => window.__engine.studio.undo());
 await page.waitForTimeout(150);
 
+// THE DECK'S SOUND AS DATA (Deck.fxPrint): what a grab carries, printed at bake. A fresh deck shapes
+// nothing but what is ON; turn the low band down and the EQ is in the print, with that setting.
+const fp = await page.evaluate(() => {
+  const d = window.__engine.deck("A");
+  const before = d.fxPrint();
+  d.setEqLow(-20);
+  const after = d.fxPrint();
+  d.setEqLow(0);
+  return { before: before?.chain.map((x) => x.kind) ?? [], eq: after?.chain.find((x) => x.kind === "eq")?.params };
+});
+check("a grab carries the deck's effects: a flat EQ is left out, a cut low band is in, with its setting", !fp.before.includes("eq") && !!fp.eq && Object.values(fp.eq).some((v) => Math.abs(v + 20) < 0.01), fp);
+
 // The SMP menu's Kit bank: B → deck A's pad 1 is kit pad 17.
 await deck("A").locator(".pad-mode button", { hasText: "SMP" }).click({ button: "right" });
 await page.waitForTimeout(200);

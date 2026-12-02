@@ -2799,6 +2799,25 @@ export class Deck {
    *  add — because the trigger is now the cause. */
   onDegradedFx?: () => void;
 
+  /**
+   * THE DECK'S SOUND, AS DATA (studio/source.ts FxPrint): the master chain's devices that are
+   * actually shaping the sound right now — the EQ (if it is not flat), and every effect that is on
+   * (not bypassed) — with their settings, in signal order. A grab carries this, and the bake prints
+   * it into the audio. Undefined when nothing is shaping it (the raw track is what you hear).
+   */
+  fxPrint(): { chain: { kind: string; params: Record<string, number> }[] } | undefined {
+    const chain: { kind: string; params: Record<string, number> }[] = [];
+    for (const d of this.rack.master.devices) {
+      if (d.bypassed && !d.throwing) continue;
+      const params = { ...d.snapshotParams() };
+      if (d.kind === "eq" && Object.entries(params).every(([k, v]) => Math.abs(v - d.paramDefault(k)) < 1e-6)) continue; // a flat EQ shapes nothing
+      const mix = d.getParam("mix");
+      if (d.kind !== "eq" && Number.isFinite(mix)) params.mix = mix;
+      chain.push({ kind: d.kind, params });
+    }
+    return chain.length ? { chain } : undefined;
+  }
+
   private makeFx(kind: string, chainId = "master"): FxDevice | null {
     const d = this.makeFxRaw(kind, chainId);
     // Ask for a repair the moment a device admits it lost the worklet race. Idempotent and cheap

@@ -196,7 +196,10 @@ export function useSampler(
       const id = regionDeck(i);
       const d = engine.deck(id);
       const bpm = d.beatgrid?.bpm ? d.beatgrid.bpm * d.rate : undefined;
-      return engine.playKitPad(kitIdx(i), when ?? 0, { voice: i, route: id, bpm });
+      // A PRINTED sound already carries its deck's effects: through the deck's channel it would get
+      // them twice, so it plays on the master. A raw one goes through the deck, as region pads always did.
+      const printed = !!engine.studio.kit[kitIdx(i)]?.source.fx;
+      return engine.playKitPad(kitIdx(i), when ?? 0, { voice: i, route: printed ? "master" : id, bpm });
     },
     [engine, kitIdx],
   );
@@ -536,6 +539,7 @@ export function useSampler(
         const loop = d.loop ? { start: d.loop.start, end: d.loop.end } : null;
         const title = engine.deckTitle?.(id) || `Deck ${id}`;
         const stems = regionStems({ stems: d.activeStems() as StemName[] });
+        const fx = d.fxPrint(); // the deck's effects as heard now — the grab keeps them (printed at bake)
         // What the grab will hold, said on the card: "· drums only", "· no vocals" (stems are what you hear).
         const phrase = stemsPhrase(stems);
         const what = phrase ? ` · ${phrase}` : "";
@@ -544,11 +548,11 @@ export function useSampler(
           if (span) out.push(shelfItem(`${id}:loop`, id, title, (() => {
             const beats = ((span.end - span.start) * g.bpm) / 60;
             return beats < 0.9 ? `hit${what}` : `loop · ${Math.round(beats)} beat${Math.round(beats) > 1 ? "s" : ""}${what}`;
-          })(), vid, span, g.bpm, stems));
+          })(), vid, span, g.bpm, stems, fx));
         } else
           for (const bars of [1, 4]) {
             const span = deckGrab(g, d.position(), null, d.duration, bars);
-            if (span) out.push(shelfItem(`${id}:bars:${bars}`, id, title, `${bars} bar${bars > 1 ? "s" : ""}${what}`, vid, span, g.bpm, stems));
+            if (span) out.push(shelfItem(`${id}:bars:${bars}`, id, title, `${bars} bar${bars > 1 ? "s" : ""}${what}`, vid, span, g.bpm, stems, fx));
           }
       }
       return out;
@@ -570,10 +574,11 @@ export function useSampler(
       const dur = span.end - span.start;
       const srcBpm = fitTempo(dur, g.bpm);
       const plan = chopPlan(detectOnsets(x, sr), dur, srcBpm);
+      const fx = d.fxPrint(); // each hit sounds as the deck sounds now (printed at bake)
       const kit: Record<number, KitPad> = {};
       // Each hit a pad of the CLIP's own kit, in order (8…23: its sounds, whatever the deck's pads hold).
       plan.hits.forEach((h, i) => {
-        kit[8 + i] = { source: normalizeSource({ videoId: vid, start: span.start + h.start, end: span.start + h.end, stems }), srcBpm, pitch: 0, gain: 1 };
+        kit[8 + i] = { source: normalizeSource({ videoId: vid, start: span.start + h.start, end: span.start + h.end, stems, fx }), srcBpm, pitch: 0, gain: 1 };
       });
       const pads = Object.keys(kit).map(Number);
       const notes = plan.ticks.map((tick, i) => ({ pad: pads[i], tick, velocity: 100 }));
@@ -656,7 +661,9 @@ export function useSampler(
       const beats = g ? ((end - start) * g.bpm) / 60 : 4;
       const kind = beats < 0.9 ? "hit" : `${Math.round(beats)} beat${Math.round(beats) > 1 ? "s" : ""}`;
       const name = stems?.length === 1 ? `${stems[0]} ${kind}` : kind;
-      engine.studio.loadPad(kitIdx(i), { source: normalizeSource({ videoId: vid, start, end, stems }), srcBpm: g?.bpm, name });
+      // …with the deck's EFFECTS as they are now, printed into it (studio/source.ts FxPrint): the pad
+      // keeps the sound you grabbed, whatever the deck's knobs do next.
+      engine.studio.loadPad(kitIdx(i), { source: normalizeSource({ videoId: vid, start, end, stems, fx: d.fxPrint() }), srcBpm: g?.bpm, name });
       // Warm the slice now → the first tap is instant. This used to decide FOR the deck whether an
       // extract was even needed (`!stems ? d.buffer : d.stemBuffer(...)`, gated on ownStems) — which
       // is regionPcm's resident-vs-worklet choice, re-implemented in the caller, and therefore free

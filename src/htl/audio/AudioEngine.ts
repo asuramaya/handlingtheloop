@@ -28,7 +28,7 @@ import { audibleCtxTime } from "../clock/scheduler";
 import type { StemName } from "../stems";
 import type { TakeOp } from "../studio/takeWire";
 import { clockMoved } from "../clock/deckClock";
-import { bpmAt, msAtTick, type SongClockState, tickAt, ticksPerBar } from "../clock/songClock";
+import { bpmAt, msAtTick, PPQ, serverMsAtTick, type SongClockState, tickAt, ticksPerBar } from "../clock/songClock";
 import { MicInput, type MicRoute } from "./MicInput";
 import { Recorder, type RecordSource, type Take } from "./Recorder";
 import { SCRATCH_WORKLET_SRC } from "./scratchWorklet";
@@ -433,6 +433,7 @@ export class AudioEngine {
         this.mixLanes();
         this.onStudioChange?.();
         for (const f of this.studioListeners) f();
+        this.metronome();
       },
     });
     // Cue bus: both decks' pre-fader sends mix into cueMaster (unity). Its downstream
@@ -1682,6 +1683,49 @@ export class AudioEngine {
       dead = true;
       for (const s of stops) s();
     };
+  }
+
+  // ── THE METRONOME: a click on every beat while a pad clip is OVERDUBBING — its count-in too — the
+  // downbeat higher. On the song clock (the same one the clip loops on), scheduled a little ahead. LOCAL:
+  // it is this board's guide, not the room's music.
+  private metroTimer: ReturnType<typeof setInterval> | null = null;
+  private metroLast = -Infinity;
+  private metronome(): void {
+    const on = !!this.studio.overdubbing && this.studio.clock.playing;
+    if (on && !this.metroTimer) {
+      this.metroLast = -Infinity;
+      this.metroTimer = setInterval(() => this.metroTick(), 40);
+    } else if (!on && this.metroTimer) {
+      clearInterval(this.metroTimer);
+      this.metroTimer = null;
+    }
+  }
+  private metroTick(): void {
+    const c = this.studio.clock;
+    if (!c.playing) return;
+    const now = performance.now() + (this.serverOffset?.() ?? 0);
+    const from = tickAt(c, now);
+    const to = tickAt(c, now + 160);
+    const bar = ticksPerBar(c.timeSig);
+    for (let k = Math.ceil(from / PPQ) * PPQ; k < to; k += PPQ) {
+      if (k <= this.metroLast) continue;
+      this.metroLast = k;
+      const ms = serverMsAtTick(c, k);
+      if (ms === null) continue;
+      const at = this.ctx.currentTime + (ms - now) / 1000;
+      if (at < this.ctx.currentTime) continue;
+      const down = (((k - c.anchor.tick) % bar) + bar) % bar === 0;
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.frequency.value = down ? 1760 : 1175;
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.exponentialRampToValueAtTime(down ? 0.35 : 0.22, at + 0.002);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + 0.05);
+      o.connect(g).connect(this.master);
+      o.start(at);
+      o.stop(at + 0.06);
+      o.onended = () => (o.disconnect(), g.disconnect());
+    }
   }
 
   /** This board played kit pad `i`: the song hears it (an armed recording, CAPTURE) on the song's grid. */

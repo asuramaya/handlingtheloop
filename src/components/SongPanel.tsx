@@ -407,6 +407,24 @@ export function SongPanel({
       setEditing(id);
     }
   };
+  /**
+   * RECORD INTO A BEAT (the MPC's loop record, studio.overdub): the selected pad clip — or a new 1-bar
+   * beat — loops, counting in a bar if the song is stopped, and every pad you play lands in it,
+   * on the grid, heard from the next pass. Again (or Esc) stops recording; the song plays on.
+   */
+  const overdubSel = () => {
+    if (locked) return;
+    if (studio.overdubbing) return studio.stopOverdub();
+    const b = selBlocks.length === 1 && selBlocks[0].kind === "pads" ? selBlocks[0] : null;
+    let id = b?.id ?? null;
+    if (!id) {
+      const l = selLane() ?? studio.addLane("Beat");
+      const at = stackAt();
+      id = studio.insertPadClip(l, selBlocks.length ? at.startTick : Math.floor(studio.positionTick / bar) * bar, bar);
+    }
+    // The hit grid stays shut: it would cover the kit you are playing. The clip shows its hits landing.
+    if (id && studio.overdub(id)) setSel([id]);
+  };
   const quantizeSel = () => {
     if (locked) return;
     const pads = selBlocks.filter((b) => b.kind === "pads");
@@ -439,7 +457,7 @@ export function SongPanel({
     if (!k) return;
     e.preventDefault();
     e.stopPropagation();
-    if (k === "deselect") return editing ? setEditing(null) : setSel([]);
+    if (k === "deselect") return studio.overdubbing ? studio.stopOverdub() : editing ? setEditing(null) : setSel([]);
     if (k === "view") return switchView(view === "arr" ? "session" : "arr");
     if (k === "loop") {
       if (locked) return;
@@ -486,6 +504,8 @@ export function SongPanel({
         return newBeat();
       case "quantize":
         return quantizeSel();
+      case "overdub":
+        return overdubSel();
       case "edit":
         return editSel();
       case "rename":
@@ -1234,7 +1254,7 @@ export function SongPanel({
                     const trim = isSel ? preview?.trims?.[b.id] : undefined;
                     const [start, len] = trim ?? [b.startTick, b.lengthTicks];
                     const moving = isSel && preview && (preview.dTicks || preview.dLane) && !preview.trims;
-                    const cls = `song-block ${b.kind === "pads" ? "song-pads" : ""} ${isSel ? "sel" : ""}`;
+                    const cls = `song-block ${b.kind === "pads" ? "song-pads" : ""} ${isSel ? "sel" : ""} ${studio.overdubbing === b.id ? "overdub" : ""}`;
                     return (
                       <div key={b.id} style={{ display: "contents" }}>
                         <div
@@ -1310,6 +1330,7 @@ export function SongPanel({
             more: () => single && studio.resizeBlock(single.id, single.lengthTicks + (single.loopTicks ?? single.lengthTicks)),
             fewer: () => single && studio.resizeBlock(single.id, single.lengthTicks - (single.loopTicks ?? single.lengthTicks)),
             quantize: quantizeSel,
+            overdub: overdubSel,
             toSession: () => studio.batch(() => selBlocks.forEach((b) => studio.toSlot(b.id))),
             toScene: () => studio.rangeToScene(Math.min(...selBlocks.map((b) => b.startTick)), Math.max(...selBlocks.map((b) => b.startTick + b.lengthTicks))),
             rename: () => setRenaming(menu.lane),

@@ -96,6 +96,7 @@ export type SongKey =
   | "newTrack"
   | "newBeat"
   | "quantize"
+  | "overdub"
   | "edit"
   | "rename"
   | "mute"
@@ -125,6 +126,7 @@ export const SONG_KEY_LABEL: Partial<Record<SongKey, string>> = {
   newTrack: "T",
   newBeat: "N",
   quantize: "Q",
+  overdub: "R",
   edit: "Enter",
   rename: "F2",
   mute: "M",
@@ -175,6 +177,8 @@ export function songKey(e: { key: string; code: string; ctrlKey: boolean; metaKe
         return "newBeat";
       case "KeyQ":
         return "quantize";
+      case "KeyR":
+        return "overdub"; // the MPC's REC: loop the beat and play into it
       case "KeyM":
         return "mute";
       case "KeyS":

@@ -247,7 +247,7 @@ export class Studio {
       nowServerMs: d.nowServerMs,
       toCtxTime: d.toCtxTime,
       state: () => this.clock,
-      events: () => this.hits(),
+      events: () => (this.flushOverdub(false), this.hits()),
       // A hit the CHASE already voiced (it was under the playhead when the transport moved) is not
       // voiced again: the chase and the scheduler both see a hit that starts exactly now.
       fire: (h, ctxTime, serverMs) => (this.voices.has(h.id) ? undefined : this.voice(h, ctxTime, serverMs, 0)),
@@ -347,8 +347,10 @@ export class Studio {
 
   // ── transport (local) ──────────────────────────────────────────────────────────────────────────
 
-  play(fromTick?: number): void {
-    const at = this.earliest() + PLAY_LEAD_MS;
+  play(fromTick?: number, opts: { countInMs?: number } = {}): void {
+    // A COUNT-IN starts the transport that much later: the anchor sits in the future, and until then
+    // the clock reads the bars before it (the metronome counts them).
+    const at = this.earliest() + PLAY_LEAD_MS + Math.max(0, opts.countInMs ?? 0);
     let tick = fromTick ?? this.positionTick;
     // LOOP ON and the playhead already PAST the brace: playing from there would never loop (and is often
     // silence — found making a beat, 2026-12-01: loop set, ▶, nothing). Start at the brace instead.
@@ -361,6 +363,7 @@ export class Studio {
    * (Ableton): their tracks stay the launcher's — silent — until Back to Arrangement.
    */
   stop(): void {
+    if (this.od) this.stopOverdub();
     if (this.rec) this.stopRecording();
     if (this.arrRec) this.stopArrangementRecord();
     const now = this.d.nowServerMs();
@@ -734,8 +737,97 @@ export class Studio {
         r.notes.push({ n, pad, tick: Math.max(r.startTick, tick), velocity });
       }
     }
+    if (this.od) this.overdubHit(pad, atServerMs, velocity, kp);
     if (wasEmpty) this.d.onChange?.(); // CAPTURE just became possible
     return n;
+  }
+
+  // ── OVERDUB (the MPC's loop record): a pad clip loops and every pass adds what you play ─────────
+  //
+  // The clip's span becomes the loop brace; after a one-bar COUNT-IN (a stopped song) it loops, and
+  // each hit lands IN THE CLIP, Timing-Corrected — so the next pass plays it back while you add the
+  // next layer (kick, then snare over it, then hats). A hit is written only once its moment has gone by
+  // in this pass (so it is not voiced a second time on top of the one you just played) and from the
+  // next pass on it is part of the beat. Each hit is a NOTE entity (arrangement.ts): two people
+  // overdubbing one clip keep both.
+
+  private od: { clip: string; prevLoop: LoopBrace | null; pending: { pad: number; tick: number; velocity: number; kp: KitPad; due: number }[] } | null = null;
+
+  /** The pad clip being overdubbed, if any. */
+  get overdubbing(): string | null {
+    return this.od?.clip ?? null;
+  }
+
+  /**
+   * Start overdubbing pad clip `clip`: it loops (the brace on its span), counting in one bar first if
+   * the song is stopped. False when it is not a pad clip or something is already recording.
+   */
+  overdub(clip: string): boolean {
+    const p = this.padClip(clip);
+    if (!p || this.rec || this.od) return false;
+    const lp = this.loop;
+    this.od = { clip, prevLoop: lp ? { ...lp } : null, pending: [] };
+    this.setLoopBrace({ on: true, start: p.startTick, end: p.startTick + p.lengthTicks });
+    const c = this.clock;
+    const pos = this.positionTick;
+    if (!c.playing) this.play(p.startTick, { countInMs: (60000 / this.bpm) * (ticksPerBar(c.timeSig) / PPQ) });
+    else if (pos < p.startTick || pos >= p.startTick + p.lengthTicks) this.seek(p.startTick);
+    this.d.onChange?.();
+    return true;
+  }
+
+  /** Stop overdubbing: what was played is in the clip; the loop brace goes back to what it was. The song plays on. */
+  stopOverdub(): void {
+    const o = this.od;
+    if (!o) return;
+    this.flushOverdub(true);
+    this.od = null;
+    if (o.prevLoop) this.setLoopBrace(o.prevLoop);
+    else this.setLoopBrace({ on: false });
+    this.d.onChange?.();
+  }
+
+  private overdubHit(pad: number, atMs: number, velocity: number, kp: KitPad): void {
+    const o = this.od!;
+    const p = this.padClip(o.clip);
+    const c = this.clock;
+    if (!p || !c.playing || !(p.loopTicks > 0)) return;
+    // On the song's own line (not wrapped): the grid is the same there, and it says WHEN that tick sounds.
+    let lin = tickAt(c, atMs);
+    // The count-in's last sixteenth belongs to the downbeat (you came in a touch early); earlier is the count.
+    if (lin < c.anchor.tick) {
+      if (c.anchor.tick - lin > PPQ / 4) return;
+      lin = c.anchor.tick;
+    }
+    const q = quantizeTick(lin, TC_DEFAULT);
+    const pos = posOf(q, this.loop, c.anchor.tick);
+    const cs = p.startTick - blockPhase(p).offset; // where the clip's content tick 0 lands
+    const tick = (((pos - cs) % p.loopTicks) + p.loopTicks) % p.loopTicks;
+    o.pending.push({ pad, tick, velocity, kp, due: serverMsAtTick(c, q) ?? atMs });
+    this.flushOverdub(false);
+  }
+
+  /** Write the overdub's hits whose moment has passed in this pass (all of them, `force`). */
+  private flushOverdub(force: boolean): void {
+    const o = this.od;
+    if (!o?.pending.length) return;
+    const horizon = this.earliest();
+    const ready = force ? o.pending : o.pending.filter((x) => x.due < horizon);
+    if (!ready.length) return;
+    o.pending = force ? [] : o.pending.filter((x) => !(x.due < horizon));
+    const p = this.padClip(o.clip);
+    if (!p) return;
+    this.batch(() => {
+      const kit = { ...p.kit };
+      let kitChanged = false;
+      for (const x of ready) if (!kit[x.pad]) ((kit[x.pad] = x.kp), (kitChanged = true));
+      if (kitChanged) this.edit([{ kind: "block", id: o.clip, field: "kit", value: kit, stamp: this.stamp() }]);
+      for (const x of ready) {
+        // A hit already on that step (the loop came round and you played it again) is kept once.
+        if (this.padClip(o.clip)?.notes.some((n) => n.pad === x.pad && n.tick === x.tick)) continue;
+        this.addNote(o.clip, x.pad, x.tick, x.velocity);
+      }
+    });
   }
 
   unrecordHit(handle: number): void {

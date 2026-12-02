@@ -1433,3 +1433,18 @@
 .kit-pad.full:active {
   background: color-mix(in srgb, var(--accent) 40%, var(--panel));
 }
+
+/* A pad clip being OVERDUBBED (studio.overdub): recording into it, every pass. */
+.song-block.overdub {
+  outline: 2px solid #e5484d;
+  outline-offset: -1px;
+  animation: song-overdub 1s ease-in-out infinite alternate;
+}
+@keyframes song-overdub {
+  from {
+    box-shadow: 0 0 0 0 color-mix(in srgb, #e5484d 0%, transparent);
+  }
+  to {
+    box-shadow: 0 0 10px 1px color-mix(in srgb, #e5484d 55%, transparent);
+  }
+}

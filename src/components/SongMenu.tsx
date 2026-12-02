@@ -19,6 +19,7 @@ type Act = Record<
   | "more"
   | "fewer"
   | "quantize"
+  | "overdub"
   | "toSession"
   | "toScene"
   | "rename"
@@ -93,6 +94,7 @@ export function SongMenu({
       row(selCount > 1 ? "Loop these" : "Loop it", "loop", act.loop),
       repeats && row("One more repeat", null, act.more),
       repeats && row("One repeat fewer", null, act.fewer, { off: !single || single.lengthTicks <= (single.loopTicks ?? single.lengthTicks) }),
+      single?.kind === "pads" && row("Record into it", "overdub", act.overdub),
       single?.kind === "pads" && row("Quantize", "quantize", act.quantize),
       row("To Session", null, act.toSession),
       row("To a new scene", null, act.toScene),

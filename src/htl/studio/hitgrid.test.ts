@@ -125,17 +125,3 @@ describe("the hit grid", () => {
     expect(a.patterns[0].notes.map((n) => n.tick)).toEqual([0, 480, 1440, 1950]);
   });
 });
-
-describe("×2 — Ableton's duplicate loop", () => {
-  it("doubles the loop, copies its hits into the new half, grows a short clip; one undo", async () => {
-    const { doubleLoop } = await import("../../components/HitGrid");
-    const [s] = rig().boards;
-    clipOn(s);
-    doubleLoop(s, s.patterns[0]);
-    const p = s.patterns[0];
-    expect([p.loopTicks, p.lengthTicks]).toEqual([2 * BAR, 2 * BAR]);
-    expect(p.notes.map((n) => n.tick)).toEqual([0, 1950, BAR, BAR + 1950]);
-    s.undo();
-    expect([s.patterns[0].loopTicks, s.patterns[0].lengthTicks, s.patterns[0].notes.length]).toEqual([BAR, BAR, 2]);
-  });
-});

@@ -35,15 +35,16 @@ const check = (name, ok, got) => {
   console.log(`${ok ? "✓" : "✗"} ${name}${ok ? "" : `  — got ${JSON.stringify(got)}`}`);
 };
 
-// The engine, through the song panel's props; then the panel closes and the decks are in front.
-await page.locator("button:has-text('Song')").first().click();
-await page.waitForTimeout(400);
+// The engine: found in the board's React hooks (a deck element up to the component that holds it).
 await page.evaluate(() => {
-  const el = document.querySelector(".song-panel");
+  const el = document.querySelector(".bank");
   const key = Object.keys(el).find((k) => k.startsWith("__reactFiber$"));
-  let f = el[key];
-  while (f && !f.memoizedProps?.engine) f = f.return;
-  const e = (window.__engine = f.memoizedProps.engine);
+  let e = null;
+  for (let f = el[key]; f && !e; f = f.return)
+    for (let h = f.memoizedState; h && typeof h === "object" && "next" in h && !e; h = h.next)
+      for (const v of [h.memoizedState, h.memoizedState?.current])
+        if (v && typeof v === "object" && typeof v.playKitPad === "function") e = v;
+  window.__engine = e;
   window.__plays = [];
   const real = e.playKitPad.bind(e);
   e.playKitPad = (i, when, o) => (window.__plays.push([i, o?.voice ?? null, o?.route ?? null]), real(i, when, o));
@@ -52,8 +53,6 @@ await page.evaluate(() => {
   e.studio.loadPad(8, { name: "snare", source: { videoId: "trkS", start: 5, end: 5.4 }, srcBpm: 100 });
   e.studio.loadPad(16, { name: "hat", source: { videoId: "trkH", start: 7, end: 7.1 }, srcBpm: 100 });
 });
-await page.locator(".song-close").click();
-await page.waitForTimeout(300);
 
 const deck = (d) => page.locator(`.bank[data-deck="${d}"]`).first();
 for (const d of ["A", "B"]) await deck(d).locator(".pad-mode button", { hasText: "SMP" }).click();
@@ -120,10 +119,50 @@ await page.locator("[data-kit-banks] button", { hasText: "B" }).click();
 await page.keyboard.press("Escape");
 await page.waitForTimeout(300);
 check("SMP ▸ Kit bank B: deck A's pad 1 is kit pad 17 (the hat)", /hat/.test(await padText("A", 1)), await padText("A", 1));
-await page.locator("button:has-text('Song')").first().click();
-await page.waitForTimeout(400);
-const shown = await page.locator(".kit-banks button.on").textContent();
-check("…and the song panel's kit is on bank B too (one bank, both views)", shown?.trim() === "B", shown);
+
+// THE SAMPLE EDITOR on a deck pad (operator, 2026-12-05: "the sample editor … could be useful within
+// the dj setting"): right-click ▸ Edit sample; a transpose drag is a kit edit, and ONE undo.
+const setRange = (sel, v) =>
+  page.evaluate(
+    ([sel, v]) => {
+      const el = document.querySelector(sel);
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, String(v));
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    },
+    [sel, v],
+  );
+// (whatever still covers the board — the SMP menu's backdrop — closes first)
+for (let n = 0; n < 3; n++) {
+  const had = await page.evaluate(() => {
+    const el = document.querySelector(".fx-menu-backdrop, .modal-backdrop");
+    if (!el) return false;
+    el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    return true;
+  });
+  if (!had) break;
+  await page.waitForTimeout(150);
+}
+await deck("A").locator('.smp-bank .pad[data-cue="1"]').click({ button: "right" });
+await page.waitForTimeout(150);
+await page.locator('[role="menuitem"][title="Edit sample"]').click();
+await page.waitForTimeout(200);
+check("right-click a deck pad ▸ Edit sample: the editor floats over the board", (await page.locator(".smp-edit-pop [data-sample-editor]").count()) === 1, null);
+const before = await page.evaluate(() => window.__engine.studio.kit[16]?.pitch ?? 0);
+for (const v of [2, 4, 7]) await setRange("[data-ctl=st]", v);
+await page.locator("[data-ctl=rev]").click();
+await page.waitForTimeout(100);
+let kh = await page.evaluate(() => window.__engine.studio.kit[16]);
+check("TRANSPOSE +7 and REVERSE land on the kit pad (song data the room gets)", kh.pitch === 7 && kh.source.rev === true, { pitch: kh.pitch, rev: kh.source.rev });
+await page.evaluate(() => window.__engine.studio.undo());
+await page.evaluate(() => window.__engine.studio.undo());
+kh = await page.evaluate(() => window.__engine.studio.kit[16]);
+check("…the transpose drag was ONE undo (two undos: back where it was)", (kh.pitch ?? 0) === before && !kh.source.rev, { pitch: kh.pitch, rev: kh.source.rev });
+await page.keyboard.press("Escape");
+await page.waitForTimeout(150);
+check("Escape closes it", (await page.locator(".smp-edit-pop").count()) === 0, null);
+const songBtn = await page.locator(".chin-song").count();
+check("no Song button: the arranger is retired", songBtn === 0, songBtn);
 
 const ok = checks.every(Boolean);
 console.log(ok ? `PASS — the decks' pads are the kit (${checks.length} checks)` : "FAIL");

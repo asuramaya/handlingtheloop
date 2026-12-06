@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import type { SourceRef } from "@htl/studio/source";
 import { peakColumns } from "@htl/studio/peaks";
 
-// THE SAMPLE EDITOR (operator, 2026-12-02: "nuanced, powerful sample controls, that i can tap into
-// whether sequenced or dropped raw into the playlist … take inspiration from ableton live audio
-// tweaking and sampler controller for each pad"). Ableton's Simpler / clip view, one surface for every
-// sample: a KIT PAD, a sound inside a BEAT, an AUDIO CLIP on the timeline.
+// THE SAMPLE EDITOR (operator, 2026-12-02: "nuanced, powerful sample controls … take inspiration from
+// ableton live audio tweaking and sampler controller for each pad"). Ableton's Simpler for a deck's SMP
+// pad (the song arranger it was born in is retired, 2026-12-05: "the sample editor and the technology
+// for that could be useful within the dj setting").
 //
 //   the waveform, with START and END you drag — out as well as in (a sample is a reference into its
 //     track, so there is always more of it either side)
@@ -13,7 +13,7 @@ import { peakColumns } from "@htl/studio/peaks";
 //   FADE IN · FADE OUT · REVERSE (rendered into the sample, the same for everyone)
 //   pads: TEMPO (synced to the song, or free at its own speed) · MODE (one-shot / gate / loop)
 //
-// Every change is an edit of the song (the room gets it; a drag is one undo).
+// Every change is an edit of the kit pad (the room gets it; a drag is one undo).
 
 export interface SampleState {
   name: string;
@@ -32,12 +32,8 @@ export function SampleEditor({
   peaksOf,
   onChange,
   onPlay,
-  onSlice,
-  onWarp,
   onClose,
 }: {
-  /** Audio clips with a tempo: open the WARP view (markers pinned to beats). */
-  onWarp?: () => void;
   state: SampleState;
   locked: boolean;
   /** The waveform of any slice of the track (null while it is being made). */
@@ -45,8 +41,6 @@ export function SampleEditor({
   /** Apply a change; `gesture` joins a drag into one undo. */
   onChange: (next: Partial<SampleState>, gesture?: string) => void;
   onPlay?: () => void;
-  /** Audio clips: SLICE it at its hits into a pad beat (Ableton's "Slice to new MIDI track"). */
-  onSlice?: () => void;
   onClose: () => void;
 }) {
   const s = state.source;
@@ -117,8 +111,8 @@ export function SampleEditor({
   const shape = (v: Partial<Pick<SourceRef, "rev" | "fadeIn" | "fadeOut">>, gesture?: string) => onChange({ source: { ...s, ...v } }, gesture);
 
   return (
-    <div className="hit-grid samp" onPointerDown={(e) => e.stopPropagation()} data-sample-editor>
-      <div className="hit-bar">
+    <div className="samp" onPointerDown={(e) => e.stopPropagation()} data-sample-editor>
+      <div className="samp-bar">
         <b>{state.name}</b>
         <span className="samp-len">{ms(end - start)}</span>
         {onPlay && (
@@ -126,18 +120,8 @@ export function SampleEditor({
             ▶
           </button>
         )}
-        {onWarp && (
-          <button title="Warp: pin moments of the audio to beats" onClick={onWarp}>
-            Warp
-          </button>
-        )}
-        {onSlice && (
-          <button title="Slice it at its hits into a pad beat (Ableton's Slice to new MIDI track)" disabled={locked} onClick={onSlice}>
-            Slice to beat
-          </button>
-        )}
-        <span className="hit-hint" />
-        <button className="hit-close" onClick={onClose} aria-label="Close the sample editor">
+        <span className="samp-hint" />
+        <button className="samp-close" onClick={onClose} aria-label="Close the sample editor">
           ✕
         </button>
       </div>

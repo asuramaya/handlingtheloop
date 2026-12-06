@@ -12,7 +12,7 @@ import {
   type PanelPlacement,
 } from "./panelPlacement";
 
-const ALL: PanelKey[] = ["library", "settings", "people", "session", "song"];
+const ALL: PanelKey[] = ["library", "settings", "people", "session"];
 const MODES: DockMode[] = ["left", "right", "center", "bottom"];
 
 // The configuration this repo's own operator has saved, which is what made the bug reachable:
@@ -22,7 +22,6 @@ const OPERATOR_DOCKS: Record<PanelKey, DockMode> = {
   settings: "center",
   people: "center",
   session: "center",
-  song: "bottom",
 };
 
 describe("placementFor", () => {
@@ -46,9 +45,9 @@ describe("placementFor", () => {
     expect(placementFor("bottom", true)).not.toBe("bottom");
   });
 
-  it("resolves the operator's own saved config to five sheets (the song too)", () => {
+  it("resolves the operator's own saved config to four sheets", () => {
     const p = placementsFor(OPERATOR_DOCKS, true);
-    expect(Object.values(p)).toEqual(["sheet", "sheet", "sheet", "sheet", "sheet"]);
+    expect(Object.values(p)).toEqual(["sheet", "sheet", "sheet", "sheet"]);
   });
 
   it("leaves that same config untouched on a desktop", () => {
@@ -67,7 +66,7 @@ describe("panelsToClose", () => {
   // The phone rule must not leak the other way: on a desktop two edge docks are supported
   // stacking, not a collision, and closing one to open the other would be a regression.
   it("closes nothing when edge docks coexist on a desktop", () => {
-    const p = placementsFor({ library: "left", settings: "right", people: "left", session: "bottom", song: "bottom" }, false);
+    const p = placementsFor({ library: "left", settings: "right", people: "left", session: "bottom" }, false);
     for (const key of ALL) expect(panelsToClose(key, p)).toEqual([]);
   });
 
@@ -77,7 +76,6 @@ describe("panelsToClose", () => {
       settings: "center",
       people: "left",
       session: "bottom",
-      song: "bottom",
     };
     expect(panelsToClose("library", p)).toEqual(["settings"]);
     expect(panelsToClose("people", p)).toEqual([]);

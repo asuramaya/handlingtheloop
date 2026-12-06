@@ -21,7 +21,8 @@ import type { Me } from "@htl/account";
 import type { Division } from "@htl/clock/noteRepeat";
 import { chopPlan, deckGrab, fitTempo, type ShelfItem, shelfItem, stemsPhrase } from "../htl/studio/shelf";
 import { detectOnsets } from "../htl/studio/warp";
-import { normalizeSource } from "@htl/studio/source";
+import { normalizeSource, type SourceRef } from "@htl/studio/source";
+import type { SampleState } from "./SampleEditor";
 import { type BoardPad, KIT_NOTE0, type KitPad, padLayers } from "@htl/studio/arrangement";
 import { deckKitPad, useKitBank } from "@htl/state/kitBank";
 import type { GlobalPadSnapshot, PadsSnapshot, RegionPadSnapshot } from "@htl/state/session";
@@ -481,29 +482,31 @@ export function useSampler(
     [engine, kit, kitIdx],
   );
   /**
-   * Send a region pad to the SONG (studio mode): its slice becomes a block. It joins the lane that
-   * already holds this track (appended after the lane's last block), or a new lane. The first block
-   * of a song sets the song's tempo to what the deck is playing now. False if the pad cannot go.
-   * Every step is a studio edit, so it reaches the room like any other.
+   * THE SAMPLE EDITOR on deck pad `i` (SampleEditor.tsx): what it shows, and an edit of it. The pad's
+   * sound is a kit pad, so an edit is a song op the room gets; `gesture` makes a drag one undo.
    */
-  const sendToSong = useCallback(
-    (i: number): boolean => {
-      if (routeOf(i) === "master") return false;
-      const id = regionDeck(i);
+  const sampleOf = useCallback(
+    (i: number): SampleState | null => {
       const p = kit[kitIdx(i)];
-      const d = engine.deck(id);
-      const srcBpm = p?.srcBpm;
-      const src = p?.source;
-      const vid = src?.videoId;
-      if (!src || !srcBpm) return false;
-      const st = engine.studio;
-      if (st.blocks.length === 0) st.setTempo(Math.round(srcBpm * d.rate * 10) / 10);
-      const lane = st.blocks.find((b) => b.source.videoId === vid)?.lane ?? st.addLane(p?.name || vid || "lane");
-      const end = st.blocks.filter((b) => b.lane === lane).reduce((m, b) => Math.max(m, b.startTick + b.lengthTicks), 0);
-      return st.placeRegion(lane, end, src, srcBpm, 1) !== null;
+      if (!p) return null;
+      return { name: p.name ?? "sound", source: p.source, gain: p.gain ?? 1, pitch: p.pitch ?? 0, free: !!p.free, mode: p.mode === "bounce" ? "loop" : (p.mode ?? "oneshot") };
     },
-    [engine, kit, kitIdx],
+    [kit, kitIdx],
   );
+  const editSample = useCallback(
+    (i: number, v: Partial<SampleState>, gesture?: string) => {
+      const k = kitIdx(i);
+      const p = engine.studio.kit[k];
+      if (!p) return;
+      const { mode, free, name: _n, ...rest } = v;
+      const next: BoardPad = { ...p, ...rest };
+      if (free !== undefined) next.free = free || undefined;
+      if (mode !== undefined) next.mode = mode === "oneshot" ? undefined : mode;
+      engine.studio.loadPad(k, next, gesture);
+    },
+    [engine, kitIdx],
+  );
+  const peaksOf = useCallback((src: SourceRef) => engine.samplePeaks(src), [engine]);
 
   /** Stop repeating pad i. True if it WAS repeating (so the caller tells the room). */
   const releaseRepeat = useCallback(
@@ -1005,10 +1008,7 @@ export function useSampler(
   );
   applyRemoteRef.current = applyRemote;
 
-  /** Drop deck `id`'s take loop into the song (armed track, at the playhead's bar). */
-  const loopToSong = useCallback((id: "A" | "B") => engine.takeToSong(id) !== null, [engine]);
-
-  return { pads, error, clearError: () => setError(null), trigger, release, stop, holdRepeat, releaseRepeat, sendToSong, loopToSong, takes: engine.takes, applyRemote, snapshotPads, applyPadsSnapshot, assignRegion, assignFile, captureToGlobal, clearPad, setMode, setGain, setStems, setPitch };
+  return { pads, error, clearError: () => setError(null), trigger, release, stop, holdRepeat, releaseRepeat, sampleOf, editSample, peaksOf, takes: engine.takes, applyRemote, snapshotPads, applyPadsSnapshot, assignRegion, assignFile, captureToGlobal, clearPad, setMode, setGain, setStems, setPitch };
 }
 
 export type SamplerApi = ReturnType<typeof useSampler>;

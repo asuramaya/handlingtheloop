@@ -16,13 +16,12 @@ import { useFinePointer } from "../../htl/state/usePhone";
 
 const DOCK_MODES: DockMode[] = ["left", "right", "center", "bottom"];
 
-const PANEL_LABEL: Record<PanelKey, string> = { library: "Library", settings: "Settings", people: "People", session: "Session", song: "Song" };
-const PANEL_DOCK_FIELD: Record<PanelKey, "libraryDock" | "settingsDock" | "peopleDock" | "sessionDock" | "songDock"> = {
+const PANEL_LABEL: Record<PanelKey, string> = { library: "Library", settings: "Settings", people: "People", session: "Session" };
+const PANEL_DOCK_FIELD: Record<PanelKey, "libraryDock" | "settingsDock" | "peopleDock" | "sessionDock"> = {
   library: "libraryDock",
   settings: "settingsDock",
   people: "peopleDock",
   session: "sessionDock",
-  song: "songDock",
 };
 
 // A switch row in the shared grammar. Every toggle on this tab was the same nine lines of JSX

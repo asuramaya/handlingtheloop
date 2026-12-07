@@ -43,7 +43,7 @@ import { useChinHeight } from "./components/lib/useChinHeight";
 import { RoomBar } from "./components/RoomBar";
 import { PublicProfileScreen, handleFromPath } from "./components/PublicProfileScreen";
 import { initialDock } from "./App/initialDock";
-import { mayContributeAnalysis, mayReuseGrid, lostSections } from "./App/gridReuse";
+import { mayContributeAnalysis, mayReuseGrid } from "./App/gridReuse";
 import { event, formatEvent } from "@htl/debug/trace";
 import { EXIT_LABEL, exitHistory, lastExit } from "@htl/debug/lifecycle";
 import { setPerfAudioProbe } from "@htl/debug/perfCapture";
@@ -2492,11 +2492,6 @@ function AppBody() {
             if (verdict.ok) suppliedGrid = deserializeGrid(stored!.grid);
             // The verdict also decides whether we may contribute — see mayContributeAnalysis.
             mayContribute = mayContributeAnalysis(verdict.why);
-            // A pooled grid that lost its sections to the NaN-bar bug: re-derive, and contribute the fix.
-            if (lostSections(suppliedGrid)) {
-              suppliedGrid = null;
-              mayContribute = true;
-            }
             // ★ A CONTESTED TRACK IS NOW STABLE AND SILENT, AND SILENT IS THE HALF THAT NEEDS A
             // WITNESS. fa6b9b6 stopped two devices overwriting each other's pooled row, correctly —
             // but the survivor is whoever WROTE FIRST, with no tiebreak and no way to displace a row

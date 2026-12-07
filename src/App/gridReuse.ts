@@ -110,18 +110,3 @@ export function mayReuseGrid(
 export function mayContributeAnalysis(why: GridReuseWhy): boolean {
   return why !== "different-audio";
 }
-
-/** ★ A POOLED GRID THAT LOST ITS SECTIONS TO THE NaN BAR (fixed 2026-12-07, analysis/beats.ts): a grid
- *  whose first beat sat within a few ms of 0 s read bar 0's features at negative frames, and NaN made
- *  the boundary threshold NaN — so the track was pooled with NO sections (32 of 451 v7 rows). Its
- *  beats are fine; only the structure is missing. Rather than bump ANALYSIS_VERSION (every device
- *  re-deriving every track), a row with that exact signature is declined and re-derived — and
- *  contributed back, at the same version, which overwrites it. A track that genuinely has no
- *  sections AND starts on 0 s re-derives on each load (one pass, ~1 s); that is the price, and it
- *  is rare. */
-export function lostSections(g: { phrases?: ArrayLike<number> | null; beats?: ArrayLike<number> | null; firstBeat?: number } | null): boolean {
-  if (!g) return false;
-  if (g.phrases && g.phrases.length) return false;
-  const first = g.beats && g.beats.length ? g.beats[0] : g.firstBeat;
-  return typeof first === "number" && first < 0.05;
-}

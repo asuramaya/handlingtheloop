@@ -24,7 +24,7 @@
 //      sensible bpm/firstBeat/interval.
 import { FFT, hannPeriodic } from "../stems/fft";
 import type { AudioLike, Beatgrid } from "./analyze";
-import { buildSSM, l2normalize, labelSegments, multiScaleNovelty, pickBoundaries } from "./structure";
+import { type BarFeatures, l2normalize, segmentBars } from "./structure";
 
 const FFT_SIZE = 1024;
 const HOP = 512;
@@ -101,6 +101,23 @@ function buildChromaBinMap(fftSize: number, sr: number): Int8Array {
   return map;
 }
 
+// TIMBRE BANDS for structure: what a dance track's sections differ in is rarely the chord — it is the
+// kick and bass coming in or out, the hats, a filter opening. Six coarse bands (sub/kick, bass, low-mid,
+// mid, presence, air) of the SAME per-frame spectrum, one more accumulation per bin.
+export const TIMBRE_BANDS = 6;
+const BAND_EDGES_HZ = [120, 400, 1000, 3000, 7000]; // upper edges of bands 0..4; band 5 runs to Nyquist
+function buildBandMap(fftSize: number, sr: number): Uint8Array {
+  const bins = fftSize >> 1;
+  const map = new Uint8Array(bins);
+  for (let k = 0; k < bins; k++) {
+    const hz = (k * sr) / fftSize;
+    let b = 0;
+    while (b < BAND_EDGES_HZ.length && hz >= BAND_EDGES_HZ[b]) b++;
+    map[k] = b;
+  }
+  return map;
+}
+
 /** Spectral-flux onset strength. Returns the full-band (high-passed, unit-std)
  *  onset envelope used for tempo + beats, plus a LOW-BAND flux envelope (sub-~150
  *  Hz, raw) used for downbeat detection — kicks land on the "1" — plus a per-frame
@@ -109,7 +126,7 @@ function buildChromaBinMap(fftSize: number, sr: number): Int8Array {
  *  second FFT pass, just one more accumulation per bin using a precomputed bin→pitch-class map. */
 function onsetEnvelope(
   buffer: AudioLike,
-): { env: Float32Array; lowEnv: Float32Array; hiEnv: Float32Array; loudEnv: Float32Array; chroma: Float32Array; envRate: number; sig: Float32Array; sr: number } | null {
+): { env: Float32Array; lowEnv: Float32Array; hiEnv: Float32Array; loudEnv: Float32Array; chroma: Float32Array; bands: Float32Array; envRate: number; sig: Float32Array; sr: number } | null {
   const { sig, sr } = decimateMono(buffer);
   const n = sig.length;
   if (n < FFT_SIZE * 4) return null;
@@ -126,6 +143,7 @@ function onsetEnvelope(
   // EMA coefficient for the sustained-level tracker (~HARM_TAU_SEC at this frame rate).
   const harmA = 1 - Math.exp(-1 / (HARM_TAU_SEC * (sr / HOP)));
   const chromaMap = buildChromaBinMap(FFT_SIZE, sr);
+  const bandMap = buildBandMap(FFT_SIZE, sr);
 
   const frames = Math.floor((n - FFT_SIZE) / HOP) + 1;
   if (frames < 8) return null;
@@ -135,6 +153,7 @@ function onsetEnvelope(
   const hiCut = Math.max(2, Math.min(bins - 1, Math.round((2000 * FFT_SIZE) / sr)));
   const loudEnv = new Float32Array(frames); // broadband loudness → phrase structure
   const chroma = new Float32Array(frames * CHROMA_BINS); // per-frame pitch-class energy → structure
+  const bands = new Float32Array(frames * TIMBRE_BANDS); // per-frame energy in coarse bands → structure (timbre, kick/bass in or out)
 
   for (let f = 0; f < frames; f++) {
     const start = f * HOP;
@@ -148,11 +167,13 @@ function onsetEnvelope(
     let hiSum = 0;
     let loud = 0;
     const chromaBase = f * CHROMA_BINS;
+    const bandBase = f * TIMBRE_BANDS;
     for (let k = 1; k < bins; k++) {
       const raw = Math.sqrt(re[k] * re[k] + im[k] * im[k]);
       loud += raw; // sustained spectral magnitude ≈ loudness (drops/breakdowns) — stays RAW
       const pc = chromaMap[k];
       if (pc >= 0) chroma[chromaBase + pc] += raw; // same magnitude, no extra FFT — see buildChromaBinMap
+      bands[bandBase + bandMap[k]] += raw * raw; // energy (not magnitude): a band's level, for timbre
       // Transient-emphasised magnitude: measure the excess over this bin's sustained level (the
       // PRE-transient background — update the EMA after), so pads/vibrato/held tones don't drive
       // the flux. log-magnitude still tames the loud-vs-quiet dynamic range. See percussiveMag.
@@ -197,7 +218,7 @@ function onsetEnvelope(
   const std = Math.sqrt(varSum / frames) || 1;
   for (let f = 0; f < frames; f++) env[f] /= std;
 
-  return { env, lowEnv, hiEnv, loudEnv, chroma, envRate, sig, sr };
+  return { env, lowEnv, hiEnv, loudEnv, chroma, bands, envRate, sig, sr };
 }
 
 /** Low-band onset strength at a frame: the largest of the frame and its neighbours. */
@@ -278,106 +299,82 @@ function detectDownbeat(lowEnv: Float32Array, beatFrames: number[], beatsPerBar:
   return bestPhase;
 }
 
-// Checkerboard-novelty radii to try, in BARS (see structure.ts's multiScaleNovelty) — spans the
-// range DJ phrases actually come in (a short fill through a whole 32-bar section). Filtered down
-// to whatever fits the track's actual bar count at call time.
-const NOVELTY_RADII_BARS = [4, 8, 16, 32];
-// Minimum bars between two accepted section boundaries — short enough not to miss a real 8-bar
-// phrase, long enough that the checkerboard novelty's own local-maximum picking (already
-// spacing-aware) isn't fighting a second, redundant constraint at odds with it.
-const MIN_BOUNDARY_SPACING_BARS = 8;
-// Blend weight for the chroma (content) novelty vs. the loudness (energy) novelty — see
-// detectStructure. Chroma gets the larger share: it catches transitions loudness alone misses
-// (a verse→chorus at similar volume), which is the entire reason this replaced a loudness-only
-// detector. Loudness stays in the mix because a pure energy build/drop can happen with almost no
-// harmonic change (a filter sweep into a drop on the same chord), which chroma alone would miss.
-const CHROMA_NOVELTY_WEIGHT = 0.6;
 
-/** Structure (section) detection — Phase 2 + 3 from the design: a per-bar chroma self-similarity
- *  matrix + multi-scale checkerboard novelty finds VARIABLE-length section boundaries (replacing
- *  the old single-uniform-period comb fit, which could only ever describe a track as one fixed
- *  8/16/32-bar grid), blended with the loudness-novelty the old detector already used. The SAME
- *  matrix is then block-averaged between boundaries and greedily clustered (structure.ts's
- *  labelSegments) so a REPEATED section reuses its first letter — the rekordbox-style A/B/C/D
- *  labelling. Returns boundary times (s), their letters, and a representative bars-per-phrase
- *  (median segment length) for legacy consumers that jump by a fixed bar count when `phrases` is
- *  empty (Deck.phraseJump's fallback). Null on a track too short to assert any structure. */
+/** Structure (section) detection: per-bar FEATURES here (this file owns the spectrum), the
+ *  segmentation itself in structure.ts (segmentBars — pure, so scripts/structurelab can try variants
+ *  on real tracks). Returns boundary times (s), their letters, and a representative bars-per-phrase
+ *  (median segment length) for Deck.phraseJump's fallback. Null on a track too short to assert any
+ *  structure. */
 function detectStructure(
-  loudEnv: Float32Array,
-  chroma: Float32Array,
+  onset: { loudEnv: Float32Array; chroma: Float32Array; bands: Float32Array; env: Float32Array },
   beatFrames: number[],
   beats: Float32Array,
   downbeat: number,
   beatsPerBar: number,
 ): { phrases: Float32Array; phraseLabels: string[]; phraseBars: number } | null {
-  const m = beats.length;
-  const bpb = beatsPerBar;
-  // Bar start beat indices (downbeats).
+  const f = barFeatures(onset, beatFrames, beats.length, downbeat, beatsPerBar);
+  if (!f) return null;
+  lastBarFeatures = f;
+  const seg = segmentBars(f);
+  if (!seg) return null;
+  const phrases = Float32Array.from(seg.boundaries.map((b) => beats[f.barStart[b]]));
+  return { phrases, phraseLabels: seg.labels, phraseBars: seg.phraseBars };
+}
+
+/** The last track's per-bar features (scripts/structurelab reads it, like lastConstantFit). */
+export let lastBarFeatures: BarFeatures | null = null;
+
+/** Per-bar features over each bar's frame span: loudness, chroma, timbre bands, and the bar's rhythm
+ *  (onset strength in each 16th). Frames clamp at 0 — see the ★ below. */
+function barFeatures(
+  onset: { loudEnv: Float32Array; chroma: Float32Array; bands: Float32Array; env: Float32Array },
+  beatFrames: number[],
+  m: number,
+  downbeat: number,
+  bpb: number,
+): BarFeatures | null {
+  const { loudEnv, chroma, bands, env } = onset;
   const barStart: number[] = [];
   for (let i = downbeat; i < m; i += bpb) barStart.push(i);
   const numBars = barStart.length;
   if (numBars < 16) return null; // too short to assert section structure
-
-  // Per-bar mean loudness AND mean chroma over the bar's frame span — the same bar spans, two
-  // different features, so both novelty curves talk about exactly the same points in time.
-  const barEnergy = new Float64Array(numBars);
-  const barChroma: Float32Array[] = [];
+  const SLOTS = bpb * 4;
+  const energy = new Float32Array(numBars);
+  const chromaOut: Float32Array[] = [];
+  const bandOut: Float32Array[] = [];
+  const rhythm: Float32Array[] = [];
+  const L = loudEnv.length;
   for (let b = 0; b < numBars; b++) {
     // ★ CLAMPED AT FRAME 0. A constant grid can put its first beat a hair BEFORE 0 s (deadmau5 "Where
     // My Keys?": −0.0019 s), and a beat's frame is shifted back half an FFT besides — so bar 0's first
     // frame came out NEGATIVE, the loop read loudEnv[-1] / chroma[-12] (undefined → NaN), and one NaN
-    // bar made pickBoundaries' threshold NaN: no boundary could pass it and the track got NO sections
-    // at all (32 of 451 analysed tracks in the local cache, every one on a constant grid).
+    // bar made the boundary threshold NaN: the track got NO sections at all (32 of 451 analysed tracks
+    // in the local cache, every one on a constant grid).
     const startFrame = Math.max(0, beatFrames[barStart[b]]);
     const endBeat = b + 1 < numBars ? barStart[b + 1] : Math.min(m - 1, barStart[b] + bpb);
-    const endFrame = beatFrames[endBeat];
+    const endFrame = Math.min(L, Math.max(startFrame, beatFrames[endBeat]));
     let s = 0;
     let c = 0;
-    const chromaVec = new Float32Array(CHROMA_BINS);
-    for (let f = startFrame; f < endFrame && f < loudEnv.length; f++) {
-      s += loudEnv[f];
+    const cv = new Float32Array(CHROMA_BINS);
+    const bv = new Float32Array(TIMBRE_BANDS);
+    const rv = new Float32Array(SLOTS);
+    const span = Math.max(1, endFrame - startFrame);
+    for (let fr = startFrame; fr < endFrame; fr++) {
+      s += loudEnv[fr];
       c++;
-      const base = f * CHROMA_BINS;
-      for (let p = 0; p < CHROMA_BINS; p++) chromaVec[p] += chroma[base + p];
+      const cb = fr * CHROMA_BINS;
+      for (let p = 0; p < CHROMA_BINS; p++) cv[p] += chroma[cb + p];
+      const bb = fr * TIMBRE_BANDS;
+      for (let p = 0; p < TIMBRE_BANDS; p++) bv[p] += bands[bb + p];
+      rv[Math.min(SLOTS - 1, Math.floor(((fr - startFrame) * SLOTS) / span))] += env[fr];
     }
-    barEnergy[b] = c ? s / c : 0;
-    barChroma.push(l2normalize(chromaVec));
+    energy[b] = c ? s / c : 0;
+    for (let p = 0; p < TIMBRE_BANDS; p++) bv[p] = Math.log1p(c ? bv[p] / c : 0);
+    chromaOut.push(l2normalize(cv));
+    bandOut.push(bv);
+    rhythm.push(l2normalize(rv));
   }
-
-  // Loudness novelty (bar-to-bar absolute change, normalised to its own peak) — the old
-  // detector's whole signal, kept as one component of the blend (see CHROMA_NOVELTY_WEIGHT).
-  const loudNovelty = new Float32Array(numBars);
-  let loudPeak = 1e-9;
-  for (let b = 1; b < numBars; b++) {
-    loudNovelty[b] = Math.abs(barEnergy[b] - barEnergy[b - 1]);
-    if (loudNovelty[b] > loudPeak) loudPeak = loudNovelty[b];
-  }
-  for (let b = 0; b < numBars; b++) loudNovelty[b] /= loudPeak;
-
-  const ssm = buildSSM(barChroma);
-  const radii = NOVELTY_RADII_BARS.filter((L) => numBars >= 2 * L + 1);
-  const chromaNovelty = radii.length ? multiScaleNovelty(ssm, numBars, radii) : new Float32Array(numBars);
-
-  const combined = new Float32Array(numBars);
-  for (let b = 0; b < numBars; b++) {
-    combined[b] = CHROMA_NOVELTY_WEIGHT * chromaNovelty[b] + (1 - CHROMA_NOVELTY_WEIGHT) * loudNovelty[b];
-  }
-
-  const boundaries = pickBoundaries(combined, numBars, MIN_BOUNDARY_SPACING_BARS);
-  if (boundaries.length < 2) return null; // nothing distinguishable found beyond "the track starts"
-
-  const phraseLabels = labelSegments(ssm, numBars, boundaries);
-  const phrases = Float32Array.from(boundaries.map((b) => beats[barStart[b]]));
-
-  // Representative bars-per-phrase (median segment length) for Deck.phraseJump's fallback jump
-  // when `phrases` runs out — a diagnostic/legacy number now that sections are variable-length,
-  // not the single defining period the old detector produced.
-  const lens = boundaries.slice(1).map((b, i) => b - boundaries[i]);
-  lens.push(numBars - boundaries[boundaries.length - 1]);
-  lens.sort((a, b) => a - b);
-  const phraseBars = lens.length ? lens[lens.length >> 1] : 16;
-
-  return { phrases, phraseLabels, phraseBars };
+  return { barStart, energy, chroma: chromaOut, bands: bandOut, rhythm };
 }
 
 /** Tempo (BPM) from the onset envelope via prior-weighted autocorrelation. */
@@ -569,6 +566,7 @@ function fitConstantGrid(beatTimes: Float32Array): { firstBeat: number; interval
 /** Full dynamic beat analysis → a Beatgrid carrying both the tracked `beats[]`
  *  (the dynamic grid) and a best-fit constant bpm/firstBeat/interval. */
 export function detectBeats(buffer: AudioLike): Beatgrid | null {
+  lastBarFeatures = null; // never a previous track's (scripts/structurelab reads it after each run)
   const onset = onsetEnvelope(buffer);
   if (!onset) return null;
   const bpm0 = estimateTempo(onset.env, onset.envRate);
@@ -608,7 +606,7 @@ export function detectBeats(buffer: AudioLike): Beatgrid | null {
   const bpm = Math.round((60 / safeInterval) * 100) / 100;
   const beatsPerBar = 4;
   const downbeat = detectDownbeat(onset.lowEnv, frameBeats, beatsPerBar);
-  const structure = detectStructure(onset.loudEnv, onset.chroma, frameBeats, beats, downbeat, beatsPerBar);
+  const structure = detectStructure(onset, frameBeats, beats, downbeat, beatsPerBar);
   const bounds = contentBounds(onset.loudEnv, onset.envRate);
   return {
     bpm,

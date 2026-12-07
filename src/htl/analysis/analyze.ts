@@ -679,7 +679,12 @@ export const GRID_FORMAT_EPOCH = 1;
  *        off-beat for a minute of Stardust, a quarter of Summit's beats off by >25 ms — can no longer
  *        move a synced follower; and the grid says which it is (gridKind, gridMoved). A v6 grid of such
  *        a track is the wandering one, so it must not be reused. */
-export const ANALYSIS_VERSION = 7;
+/**    8 = SECTIONS, not beats (operator, 2026-12-07: "theres a few songs where it struggles to even get
+ *        phrases"). The beat grid is unchanged; the section boundaries and letters are new: four views
+ *        of each bar (harmony, timbre, rhythm, loudness) instead of two, scored against an answer key
+ *        made from stems (scripts/structurelab). A v7 row is re-derived once so its sections are
+ *        these; its beats come out the same, so two boards mid-rollout agree on every beat. */
+export const ANALYSIS_VERSION = 8;
 
 /** Serialize a Beatgrid to a compact JSON string for the crowdsourced analysis cache. The dynamic
  *  `beats`/`phrases` are Float32Arrays, which JSON.stringify mangles into `{0:..,1:..}` objects —

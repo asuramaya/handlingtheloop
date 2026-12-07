@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildSSM, checkerboardNovelty, l2normalize, labelSegments, multiScaleNovelty, pickBoundaries } from "./structure";
+import { type BarFeatures, buildSSM, checkerboardNovelty, l2normalize, labelSegments, multiScaleNovelty, phrasePhase, pickBoundaries, pickOnGrid, segmentBars } from "./structure";
 
 function vec(...xs: number[]): Float32Array {
   return l2normalize(Float32Array.from(xs));
@@ -167,5 +167,51 @@ describe("labelSegments", () => {
     expect(labelSegments(new Float32Array(0), 0, [])).toEqual([]);
     const ssm = buildSSM([vec(1, 0)]);
     expect(labelSegments(ssm, 1, [0])).toEqual(["A"]);
+  });
+});
+
+/** A synthetic track: `sections` = [bars, kind] — each kind its own chord, band balance and groove. */
+function track(sections: [number, number][]): BarFeatures {
+  const barStart: number[] = [];
+  const chroma: Float32Array[] = [];
+  const bands: Float32Array[] = [];
+  const rhythm: Float32Array[] = [];
+  const energy: number[] = [];
+  let beat = 0;
+  for (const [bars, kind] of sections)
+    for (let i = 0; i < bars; i++) {
+      barStart.push(beat);
+      beat += 4;
+      chroma.push(l2normalize(Float32Array.from({ length: 12 }, (_, p) => (p === (kind * 5) % 12 ? 1 : 0.05))));
+      bands.push(Float32Array.from({ length: 6 }, (_, j) => (j === kind % 6 ? 3 : 1) + 0.01 * Math.sin(i * 7 + j)));
+      rhythm.push(l2normalize(Float32Array.from({ length: 16 }, (_, j) => (j % (kind + 2) === 0 ? 1 : 0.1))));
+      energy.push(1 + kind * 0.3);
+    }
+  return { barStart, energy: Float32Array.from(energy), chroma, bands, rhythm };
+}
+
+describe("segmentBars — sections on the phrase grid", () => {
+  it("finds the changes of an intro / drop / break / drop track, on 8-bar lines, repeats lettered", () => {
+    const r = segmentBars(track([[16, 0], [32, 1], [16, 2], [32, 1]]))!;
+    expect(r.boundaries).toEqual([0, 16, 48, 64]);
+    expect(r.labels[1]).toBe(r.labels[3]); // the second drop is the first one again
+    expect(new Set(r.labels).size).toBe(3);
+  });
+  it("a change smeared a bar late still lands on its phrase line", () => {
+    const nov = new Float32Array(64);
+    nov[17] = 1; // the peak a bar after the line (a fill, a riser's tail)
+    nov[41] = 0.9;
+    expect(pickOnGrid(nov, 64, 0, 8, 1)).toEqual([0, 16, 40]);
+  });
+  it("the phrase phase follows a pickup intro only when the novelty clearly says so", () => {
+    const nov = new Float32Array(64);
+    for (const b of [2, 18, 34, 50]) nov[b] = 1; // every change 2 bars after the downbeat's lines
+    expect(phrasePhase(nov, 64)).toBe(2);
+    for (const b of [8, 16, 24, 32, 40, 48]) nov[b] = 0.9; // more on the downbeat's own lines: keep them
+    expect(phrasePhase(nov, 64)).toBe(0);
+  });
+  it("NEVER NOTHING: a track with no change at all still gets 16-bar phrases", () => {
+    const r = segmentBars(track([[64, 0]]))!;
+    expect(r.boundaries).toEqual([0, 16, 32, 48]);
   });
 });

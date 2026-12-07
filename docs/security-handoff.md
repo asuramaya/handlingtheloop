@@ -1,7 +1,9 @@
 # Security Handoff — xxit / Handling The Loop
 
 > **Re-verified 2026-12-07** against the code only (no production probes, no dashboard,
-> no network). The block below records each open item's status and two NEW findings.
+> no network). The block below records each open item's status and two NEW findings —
+> both **fixed the same day** (commit `577bcb4`), along with the further findings listed
+> under *Fixed 2026-12-07*.
 > "Resolved" means the code that makes it so was read; "unverifiable" means the answer
 > lives in production config or secrets this pass could not see. The 2026-09-01 and
 > 2026-09-09 passes below stand as dated history.
@@ -30,8 +32,8 @@ still knock); `jam=@handle` (mutual follow and no block either way, checked in t
 Worker before the upgrade); `chat-followers` (uses the Worker-stamped `fol` flag);
 public listen now refuses a blocked viewer (403).
 
-**NEW FINDING A — device ids are trusted as identity inside the room (open; read from
-code, not exercised).** `DjRoom.fetch` closes every existing socket that carries the
+**NEW FINDING A — device ids are trusted as identity inside the room (FIXED 2026-12-07,
+`577bcb4`; read from code, not exercised).** `DjRoom.fetch` closes every existing socket that carries the
 connecting `device` id (close 4004, terminal on the client) without checking that the
 new connection is the same account, and `grants` / `approved` / `banned` are keyed by
 that client-chosen id. Device ids are not secret by design, and the crowd receives
@@ -41,24 +43,49 @@ and knock the host's tab offline (the host's own anchor grace then runs); (2) an
 holding the session's invite code who learns an approved guest's device id can enter
 without knocking and with that guest's control grant. It cannot make anyone a host —
 `host` comes from the Worker and `isHostDevice` reads the socket's own attachment.
-Fix direction: refuse a replacement whose Worker-stamped `acct` (or, for anonymous
-sockets, `pub`) differs from the socket it would replace, and key grants/approvals by
-account where one exists.
+**Fix as built:** the room records the first Worker-stamped `acct` seen under each device
+id (`owners`, persisted, bounded at 512). Where there is something to take — an open
+socket, an approval, a grant, the anchor or its handover grace — a connection from any
+other account is refused before it can replace a socket (terminal close 4001, "device in
+use"). An id with nothing held on it stays free, so signing out on the same browser
+still gets back in. **Residual:** anonymous devices carry no account, so an anonymous
+guest's seat is still best-effort, like bans. Tests: `server/room.test.ts` "DjRoom device
+ids belong to accounts".
 
-**NEW FINDING B — a client-supplied fingerprint can trigger the stay-down purge (open;
-read from code, not exercised).** `POST /api/identify` (`worker/routes/catalog.ts`) is
+**NEW FINDING B — a client-supplied fingerprint can trigger the stay-down purge (FIXED
+2026-12-07, `577bcb4`; read from code, not exercised).** `POST /api/identify` (`worker/routes/catalog.ts`) is
 anonymous and accepts `fingerprint` + `duration` from the client. If AcoustID matches
 that fingerprint to an ISRC under an active takedown, the route deletes the community
 row and the R2 audio for the *submitted* `videoId`. Nothing ties the fingerprint to that
 video's audio, so a client can attribute any not-yet-fingerprinted pool track to a
 taken-down recording and purge it (and write a wrong ISRC into `track_identity`, which
 the usage ledger reads). Bounded by the global `RL_ACOUSTID` budget and by "fingerprint
-tried once per track". Fix direction: do not purge on a client-fingerprint verdict
-alone; queue it for the admin identification queue instead.
+tried once per track". **Fix as built:** the route deletes only when
+`corroboratedIsrc(verdict)` (`server/identify/engine.ts`) names the stored ISRC — a
+catalogue or MusicBrainz, queried by the server with the stored upload title, agreed. A
+fingerprint-only match is not deleted; `/api/audio` still refuses to serve it (451), and
+`/api/ident/run` re-identifies from server data. The route also gained a per-IP cap
+(`RL_WRITE`, key `ident:<ip>`) ahead of the global budget. **Residual:** a fingerprint-only
+verdict still writes `track_identity`, so a forged fingerprint can mislabel a
+never-fingerprinted track (wrong ISRC in the usage report, or a 451 until an admin
+corrects it). Binding the fingerprint to the audio would need the server to fingerprint
+the R2 copy itself.
 
-**Also noted (not security, a correctness defect):** `server/library.ts` creates a table
-named `user_library` that collides with the Collection blob table of the same name
-(migration 0018) — see [accounts.md](./accounts.md).
+**Also noted (not security, a correctness defect; FIXED 2026-12-07):** `server/library.ts`
+created a table named `user_library` that collided with the Collection blob table of the
+same name (migration 0018). It is `user_sounds` now — see [accounts.md](./accounts.md).
+
+**Fixed 2026-12-07 — further findings from the same day's doc pass:**
+
+| finding | fix | test |
+|---|---|---|
+| A private account's sets and follower/following lists were public: `userByHandle` never selected `private` (nor `hide_presence`, `status`), so every handle-keyed gate read "not private" | the columns are selected | `server/db/identity.sqlite.test.ts` |
+| A suspended / banned account could still open a room, `jam=`, sync playlists: the Worker's `sessionUser` skipped the status check `currentUser` keeps | `sessionUser` treats it as signed out | `worker/sessionUser.sqlite.test.ts` |
+| A block left pending follow requests, and approving one re-made the follow the block removed | `blockUser` clears requests both ways; `approveFollowRequest` refuses across a block | `server/db/social.sqlite.test.ts` |
+| Account deletion left `follow_requests` (both directions) and the user's sounds; bug reports kept the account id | cleared / unlinked in `purgeAccount` | `server/db/account.sqlite.test.ts` (every migration applied) |
+| `GET /api/lyrics/lookup?force=1` with any names overwrote the kept answer for a video, anonymously | a forced re-ask under other names is answered but not stored; same names may refresh | `server/lyricsLookup.sqlite.test.ts` |
+| `POST /api/lyrics` accepted `ver` up to 100, outranking every real client's row for good | capped at `MAX_LYRICS_VER` = the client's `LYRICS_VER` | `worker/routes/lyricsVer.test.ts` |
+| `isTakenDown`'s fallback query ignored `lifted_at`, reviving a lifted takedown when the identity join errored | the fallback honours `lifted_at` (older DBs without it fall back once more) | — |
 
 ---
 

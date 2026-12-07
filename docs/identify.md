@@ -108,14 +108,21 @@ video:
 
 Rate limits: one **global** budget for outbound identification, `RL_ACOUSTID`
 (30 per 10 s across the account, key `acoustid`; AcoustID's free tier is about
-3/s). Cache hits are not counted. There is no per-IP limit on the route.
+3/s). Cache hits are not counted. Ahead of it, since 2026-12-07, a **per-IP** cap
+(`RL_WRITE`, 30/min, key `ident:<ip>`) on the same outbound paths, so one anonymous
+client cannot spend everyone's budget.
 Throttled requests answer `{identity: null, throttled: true}`.
 
 **Stay-down.** After a verdict is saved, an upload found to carry a recording
-that was taken down leaves the catalogue and the R2 cache. The intent is
-**deletion only on a server-side corroborated identity**; that rule is being
-changed as of this writing — see the code (`worker/routes/catalog.ts`,
-`server/adminIdentify.ts` `stayDown`) for the exact rule. Independently, the
+that was taken down leaves the catalogue and the R2 cache — **only on a
+server-side corroborated identity** (2026-12-07). The public route deletes only
+when `corroboratedIsrc(verdict)` (`server/identify/engine.ts`) names the stored
+ISRC: some source other than AcoustID — a catalogue searched by the stored
+upload title, or MusicBrainz — agreed. The fingerprint comes from the client and
+nothing ties it to the video, so a fingerprint-only match is not enough to
+delete (before this, any caller could purge a not-yet-fingerprinted upload). The
+admin path (`server/adminIdentify.ts` `stayDown`) identifies from server data
+only and purges on any match. Independently, the
 public audio route refuses a cold fetch of any taken-down video or a video whose
 stored ISRC was taken down (`isTakenDown`, `server/db/admin.ts`; HTTP 451), and
 a counter-notice restore lifts exactly the takedowns it caused (`lifted_at`,
@@ -174,7 +181,11 @@ probes without a fingerprint for canonical names.
 
 - The AcoustID evidence is a fingerprint the client computed; the server cannot
   check it came from this video's audio, and AcoustID alone can meet the `isrc`
-  bar. The first fingerprint per video wins.
+  bar. The first fingerprint per video wins. Since 2026-12-07 that is no longer
+  enough to **delete** an upload (stay-down needs `corroboratedIsrc`), but it
+  still writes `track_identity`: a forged fingerprint can mislabel a
+  never-fingerprinted track (a wrong ISRC in the usage report, or a 451 until an
+  admin corrects it). Closing that needs the server to fingerprint its own R2 copy.
 - MusicBrainz's 1/s is honoured within one request, not across concurrent
   requests or isolates; `RL_ACOUSTID` is the only global brake.
 - The lyrics client's "cache probe — free, no decode" can trigger a full

@@ -53,7 +53,10 @@ every device asked LRCLIB itself, taking 4–9 s each time, and production's poo
 `GET /api/lyrics/lookup?v=&artist=&title=&duration=[&force=1]`:
 
 - A D1 hit is answered immediately and is not rate-limited. `synced` / `plain` / `instrumental` are
-  kept **for good**. A `miss` is asked again after 30 days (`MISS_RETRY_MS`), or sooner if the
+  kept **for good**. `force=1` asks LRCLIB again; under the **same** names the answer may replace
+  the row (LRCLIB was corrected), under **other** names the caller gets its answer and the kept
+  row stands (2026-12-07 — the route is anonymous, and a forced re-ask used to pin any song's
+  lyrics to any video). A `miss` is asked again after 30 days (`MISS_RETRY_MS`), or sooner if the
   caller arrives with different names (the identity may have been found since).
 - **A failure is not a miss.** A timeout, 429 or 5xx returns `status: "failed"` and **nothing is
   stored**. Caching a slow response as a month-long "no lyrics" is the starvation this route
@@ -119,7 +122,10 @@ label misreported provenance), IndexedDB (`putLyricsLocal`), and the D1 pool `ly
   serving the old bug from rows stamped as current.
 - The convergence contract, shared with `track_analysis`: reuse a stored copy if its `ver ≥ LYRICS_VER`,
   otherwise show it and re-derive underneath. The D1 upsert never moves a row backwards
-  (`WHERE excluded.ver >= lyrics.ver`).
+  (`WHERE excluded.ver >= lyrics.ver`). So the pool's write cap is `MAX_LYRICS_VER` in
+  `worker/routes/audio.ts`, **equal** to `LYRICS_VER` (it was 100 until 2026-12-07, which let an
+  anonymous post claim a version no real client could ever overwrite);
+  `worker/routes/lyricsVer.test.ts` fails if the two drift — bump both together.
 - **Below `FIRST_TRUSTWORTHY_VER = 6` the words are invented, not just stale.** Those rows are
   never shown. The server filters them on read, and the client deletes them on sight in IndexedDB
   and refuses them from the pool. Records with a non-LRCLIB provenance (YouTube) are deleted the same way.
@@ -167,15 +173,15 @@ for tracks that already have a shared R2 stem set. It never separates. Not re-ru
 
 ## Known limits (as of 2026-12-07)
 
-- **Anonymous writes can poison the shared answers.** Neither the code nor the security docs
-  covers this. (a) `/api/lyrics/lookup?force=1` with arbitrary `artist`/`title` re-asks LRCLIB
-  under those names and overwrites the stored row. A `synced` result for a different song is then
-  kept for good. (b) `POST /api/lyrics` accepts `ver` up to 100 (the clamp's own comment says this
-  prevents permanent rows), but `LYRICS_VER` is 11, so a row posted at ver 12–100 outranks and
-  blocks every real client write. Both are limited only per IP. Read from the code, not exercised.
-- **Guest caches are stamped with the guest's version.** `cacheRemoteLyrics` stores the host's lines
-  at the receiving client's `LYRICS_VER`. Lines from an older host are then never re-derived on that
-  device. This is the failure migration `0026` describes, reintroduced on the session path.
+- **Fixed 2026-12-07 — anonymous writes poisoning the shared answers.** A forced lookup under
+  other names no longer overwrites a kept answer, and `POST /api/lyrics` caps `ver` at the app's
+  own `LYRICS_VER` instead of 100 (see above). The *first* cold lookup for a video still uses the
+  caller's names, so whoever asks first decides which song is looked up — bounded by the per-IP
+  limit and by `force` with the same names being able to correct it.
+- **Fixed 2026-12-07 — guest caches stamped with the guest's version.** `cacheRemoteLyrics` stored a
+  host's lines at the receiving client's `LYRICS_VER`, so an older host's derivation was never
+  redone on that device (the failure migration `0026` fixed for the pool). It now stores them at
+  `FIRST_TRUSTWORTHY_VER`: kept and shown, re-derived underneath on a later load.
 - Plain-only words show nothing without a stem: a phone waits for a desktop to time them.
 - Speech in the vocal stem (interviews) looks like singing to the mask, and leaky stems
   inflate coverage. `decideShift` and the `voiced` check limit the damage but cannot fix the cause.

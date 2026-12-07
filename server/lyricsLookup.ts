@@ -95,6 +95,7 @@ export async function handleLyricsLookup(url: URL, req: Request, env: LookupEnv,
 
   let qArtist = cleanText(url.searchParams.get("artist"), 200);
   let qTitle = cleanText(url.searchParams.get("title"), 200);
+  const callerNamed = !!qArtist && !!qTitle;
   let duration = Math.round(Number(url.searchParams.get("duration")) || 0);
   if (!(duration > 0 && duration < 86_400)) duration = 0;
 
@@ -154,7 +155,14 @@ export async function handleLyricsLookup(url: URL, req: Request, env: LookupEnv,
             : "plain";
       const keep = (s: string | null | undefined) => (status === "miss" || status === "instrumental" ? null : (s ?? "").trim().slice(0, MAX_LYRICS_CHARS) || null);
       const rec = { videoId: v, status, ...names, duration: duration || null, synced: keep(row?.syncedLyrics), plain: keep(row?.plainLyrics), at: nowMs };
-      await putLookup(db, rec).catch(() => {});
+      // ★ A KEPT ANSWER IS NOT ANYONE'S TO REPLACE (2026-12-07). synced / plain / instrumental are
+      // kept for good and served to every device; this route is anonymous, and `force` + the caller's
+      // own names used to overwrite them — any names, so a wrong song's lyrics could be pinned to a
+      // video for good. A forced re-ask under the SAME names may refresh the row (LRCLIB was
+      // corrected); under other names the caller gets its answer, and the shared row stands.
+      const kept = stored && stored.status !== "miss";
+      const otherNames = kept && callerNamed && !(same(names.artist, stored.artist) && same(names.title, stored.title));
+      if (!otherNames) await putLookup(db, rec).catch(() => {});
       return { status, synced: rec.synced, plain: rec.plain, cached: false, checkedAt: nowMs, ...names };
     })();
     inflight.set(v, job);

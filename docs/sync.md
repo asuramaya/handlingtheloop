@@ -114,7 +114,8 @@ continuation, because unavailable videos still count toward its total.
 **What `truncated` buys.** A short read adds and never prunes (`749454e`): the re-sync
 reconciler takes it as an input and returns `removeIds: []`, because a track missing from
 a partial read is not evidence the user removed it. Getting this wrong destroyed real
-playlists once — see `htl-library-sync-dedupe`.
+playlists once — see [playlist-sync.md](./playlist-sync.md) (`749454e`, and the empty-read
+wipe `55286eb`).
 
 **Removals are asked, not inferred (2026-11-26).** A manual re-sync that would remove
 tracks lists them and asks; an automatic run (the once-a-day, additions-only refresh on

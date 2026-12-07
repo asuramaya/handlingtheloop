@@ -193,9 +193,11 @@ into one `'deleted'` listener); closed months are unaffected.
   token and country are established by the server.
 - One IP shares the `RL_WRITE` budget (30/min) per route key: a venue with many
   devices behind one NAT can be throttled, and a throttled flush is lost.
-- The client caches a token per track and day, not per listener. A device that
-  signs in or out mid-day keeps sending the old listener's token, which then
-  fails as `token` until the next UTC day or a reload. Not verified at runtime.
+- The client caches a token per track and day, not per listener. Signing out
+  reloads the page and signing in navigates away, so in one tab the cache is
+  always rebuilt for the new listener. The gap is another tab: if a second tab
+  signs in or out, this tab keeps the old listener's tokens, and its deltas fail
+  as `token` until the next UTC day or a reload. Not verified at runtime.
 - Usage is attributed to the receipt month; a play spanning midnight on the last
   day of a month is split across two periods.
 - The play threshold, the DSRF shape and the anomaly thresholds are judgement,

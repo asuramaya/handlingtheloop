@@ -72,9 +72,11 @@ so it is not re-added, and a once-a-day automatic refresh adds only. A playlist 
 ### The sync leg, and its scars
 
 The Collection + playlists ride the same last-write-wins blob contract as settings,
-on `/api/me/library` with a bigger cap. It has produced **two live data-loss bugs**,
-both of the same shape: a re-sync pruned local rows against a **page-capped read**
-of the remote, so anything past the cap looked deleted and was removed.
+on `/api/me/library` with a bigger cap. The **two live data-loss bugs** in this area's
+history were in the *provider re-sync* that feeds it, not in the blob itself (corrected
+2026-12-07): an empty read wiping a playlist (`55286eb`), and a re-sync pruning local
+rows against a **page-capped read** of the remote, so anything past the cap looked
+deleted (`749454e`). The full story is in [playlist-sync.md](./playlist-sync.md).
 
 > The caps are safe *now* but not *solved*. Before touching `resync.ts`, read its
 > header and the tests in `resync.test.ts`. The rule that keeps it safe: **never
@@ -90,16 +92,13 @@ in a room the way a kit pad does. GET/POST `/api/library`, PATCH/DELETE
 `/api/library/:id`; session-derived actor, every query scoped `AND user_id = ?`,
 2,000 sounds per account. It is routed from `worker/index.ts`, not `accounts.ts`.
 
-> ⚠ **Known defect, found 2026-12-07 while documenting (not fixed here).** The sound
-> library's `ensureLibrary` creates a table named **`user_library`** — the same name as
-> the Collection blob table (migration `0018`, `server/db/userdata.ts`), with an
-> incompatible schema (`id, user_id, name, source_json, …` vs
-> `user_id PK, data, updated_at`). On a database where 0018 exists, its
-> `CREATE TABLE IF NOT EXISTS` is a no-op and the following
-> `CREATE INDEX … ON user_library(user_id, created_at)` fails (no such column), so
-> `/api/library` cannot work there; on a fresh database where `/api/library` runs first,
-> `/api/me/library` breaks instead. `server/library.sqlite.test.ts` uses a fresh database
-> and does not cover the coexistence. Not verified against production.
+> **Fixed 2026-12-07 (`577bcb4`).** The sound library's table was first named
+> `user_library` — the name migration `0018` gives the Collection blob, with an
+> incompatible schema — so on any database with 0018 `/api/library` could never store a
+> sound (its index creation failed), and where it ran first `/api/me/library` broke. It
+> is **`user_sounds`** now, and `server/library.sqlite.test.ts` applies 0018 first and
+> uses both. Nothing in the app calls `/api/library` since the arranger's sound shelf was
+> pruned; the route is kept for the kit's library.
 
 ## Privacy surface
 
@@ -109,6 +108,7 @@ plus the R2 keys it returns), blocks, private accounts with follow requests
 (migration 0021), presence limited to friends and hideable, freed handles held 30 days
 (`reserved_handles`, 0022), moderation and takedown routes (on the separate
 Access-gated admin Worker), and a Workers-AI gate on avatar and profile writes that
-fails open (`server/moderation.ts`). The deletion cascade does **not** clear
-`follow_requests` rows (as of 2026-12-07). See
+fails open (`server/moderation.ts`). Since 2026-12-07 the deletion cascade also clears
+`follow_requests` both ways and the user's sounds, and unlinks their bug reports;
+`server/db/account.sqlite.test.ts` runs it over every migration. See
 [security-handoff.md](./security-handoff.md), re-walked 2026-12-07.

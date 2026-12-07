@@ -83,12 +83,10 @@ appears in suggestions or the popular fallback; its sets (`/api/u/:h/sets`) and 
 follower-only. Existing followers are kept when the switch is turned on. Turning it off does not
 approve pending requests.
 
-> **As of 2026-12-07 the last two gates do not fire.** `userByHandle` (`server/db/identity.ts`)
-> selects neither `private` nor `status`, so `owner.private` / `target.private` are always
-> undefined in `/api/u/:h/sets` and `/api/followers|following`, and `/api/u/:h` always returns
-> `private: false`. Follow approval still works (`followUser` reads `users.private` itself), and
-> so does search/suggest exclusion (SQL). On the client, the profile then shows "Follow" rather
-> than "Request", and no 🔒 note.
+> **Fixed 2026-12-07.** Until then the last two gates never fired: `userByHandle`
+> (`server/db/identity.ts`) selected neither `private` nor `status`, so a private account's sets
+> and follower/following lists were public and its profile said "Follow" with no 🔒 note. It now
+> selects `private`, `hide_presence` and `status` (`server/db/identity.sqlite.test.ts`).
 
 Every list row is a `PersonCard`: identity plus `online`, `live`, `following`, `followsYou`,
 `isSelf`, filled by `enrich()` in four bulk queries per page. `online` is only set when the
@@ -111,13 +109,13 @@ chat messages can be reported (`ChatPanel` → `fileReport({kind: "chat"})`); `f
 
 Moderation status (`users.status`, set from the admin Worker): `currentUser()` in
 `server/accounts.ts` treats `suspended` / `banned` as signed out, so none of the routes above
-work for them. Suspending or banning also deletes the R2 avatar. The room upgrade does **not**
-apply this: it uses `sessionUser` from `worker/shared.ts`, which has no status check, so a
-suspended account can still open its own room, use `jam=`, and be marked online.
+work for them. Suspending or banning also deletes the R2 avatar. Since 2026-12-07 the Worker's
+own `sessionUser` (`worker/shared.ts`: room upgrade, playlist sync, catalogue writes) applies the
+same rule; before, a suspended account could still open its own room, use `jam=`, and show online.
 
-A block does not touch `follow_requests`, and neither `listFollowRequests` nor
-`approveFollowRequest` checks blocks. A pending request from someone you later block stays in
-your inbox, and approving it creates the follow edge.
+A block clears any pending follow request in either direction, and `approveFollowRequest`
+refuses across a block (both since 2026-12-07; before, the request stayed in the inbox and
+approving it re-made the follow the block had removed).
 
 ## Search and suggestions
 
@@ -219,8 +217,8 @@ once the **Activity** tab is actually showing.
 
 Unknown kinds are treated as informational, so a new kind cannot jump to the top. No server
 code writes `stage_request` or `knock` yet; those requests go through the room's own "Waiting on
-you" list. `follow_accepted` is missing from `ActivityFeed`'s `VERB` map, so its row prints the
-raw kind name. Row actions:
+you" list. `follow_accepted` was missing from `ActivityFeed`'s `VERB` map, so its row printed the
+raw kind name (fixed 2026-12-07: "accepted your follow request"). Row actions:
 `invite` → Join (`jam=`), `follow` → Follow back. `follow_request` rows carry no buttons:
 approve and deny are in the Requests section of the People tab (`FollowRequests`).
 
@@ -290,6 +288,5 @@ notifications to or from you, the read cursor, presence, and invite grants in bo
 days, deletes the user row, and returns R2 keys (avatar, set logs, samples) for the route to
 delete. Usage-ledger rows are kept with `listener = 'deleted'`; lyrics keep their content with
 `contributor = NULL`; bug reports keep their diagnostics with `account_id = NULL`. The
-`follow_requests`, `user_sounds` and `bug_reports` lines were added on 2026-12-07 and are
-uncommitted in this worktree at the time of writing. social-layer.md still lists the
-`follow_requests` gap as open.
+`follow_requests`, `user_sounds` and `bug_reports` lines were added on 2026-12-07
+(`577bcb4`); `server/db/account.sqlite.test.ts` runs the purge over every migration.

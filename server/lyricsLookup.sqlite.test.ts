@@ -113,6 +113,24 @@ describe("lyrics lookup — what LRCLIB says is kept per video", () => {
     await ask(`v=${V}&artist=A&title=B&duration=180&force=1`);
     expect(calls.length).toBeGreaterThan(n);
   });
+
+  it("★ a forced re-ask under OTHER names gets its answer but never replaces the kept one (anonymous route)", async () => {
+    const OTHER = "[00:01.00] some other song entirely";
+    route = (u) => (u.pathname.endsWith("/get") ? { status: 200, body: { syncedLyrics: u.searchParams.get("artist_name") === "Rick Astley" ? LRC : OTHER } } : { status: 404 });
+    await ask(`v=${V}&artist=Rick%20Astley&title=Never%20Gonna%20Give%20You%20Up&duration=213`);
+    const forced = await ask(`v=${V}&artist=Someone%20Else&title=Wrong&duration=213&force=1`);
+    expect(forced.body).toMatchObject({ status: "synced", synced: OTHER }); // the caller still gets what it asked for
+    expect((await ask(`v=${V}`)).body).toMatchObject({ synced: LRC, cached: true }); // everyone else: unchanged
+  });
+
+  it("a forced re-ask under the SAME names may refresh the kept row (LRCLIB was corrected)", async () => {
+    let text = LRC;
+    route = (u) => (u.pathname.endsWith("/get") ? { status: 200, body: { syncedLyrics: text } } : { status: 404 });
+    await ask(`v=${V}&artist=A&title=B&duration=180`);
+    text = "[00:01.00] corrected";
+    await ask(`v=${V}&artist=A&title=B&duration=180&force=1`);
+    expect((await ask(`v=${V}`)).body).toMatchObject({ synced: "[00:01.00] corrected" });
+  });
 });
 
 describe("lyrics lookup — names the caller didn't give", () => {

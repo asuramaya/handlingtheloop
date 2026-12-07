@@ -190,4 +190,5 @@ them under the account-sync leg. They were in the provider re-sync, not in the `
 - `server/tidalData.ts` still says its endpoints are unverified against live TIDAL ("env-gated
   off until then"). It works in production (the 2026-11-26 commits came from production TIDAL
   screenshots), but the header was never updated. TIDAL is pinned to `countryCode=US`.
-- sync.md's pointer `htl-library-sync-dedupe` matches nothing in the repo or git history.
+- sync.md's pointer `htl-library-sync-dedupe` matched nothing in the repo or git history (fixed
+  2026-12-07: it points here now).

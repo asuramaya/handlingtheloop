@@ -50,10 +50,11 @@ D9 (cold-decode single-flight), relay-tier failover and crowd→DJ forwarding fr
 shards, a server-side directory keepalive, C4 (counts are still `COUNT(*)`), C5/M2
 (discoverability by email/graph), E5, L1 co-host mod grant, L4 follow-bot defence,
 I3 (batching / quiet hours / per-type prefs) and web push, K3 DND, N (mobile
-verification items), **O (no ToS / content-rules surface exists in the app)**, and
-two security findings from 2026-12-07 (device-id trust in the room; client-fingerprint
-stay-down purge) — see [security-handoff.md](./security-handoff.md). The account
-deletion cascade does not clear `follow_requests`.
+verification items), and **O (no ToS / content-rules surface exists in the app)**. The
+2026-12-07 findings — device-id trust in the room, the client-fingerprint stay-down
+purge, private accounts' lists being public, suspended accounts still using rooms, blocks
+leaving follow requests, deletion missing `follow_requests` — were fixed the same day;
+see [security-handoff.md](./security-handoff.md) and [people.md](./people.md).
 
 The social upgrade for htl: turn the room from a private multi-device control
 session into a **first-class social object** that scales from small parties to

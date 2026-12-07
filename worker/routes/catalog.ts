@@ -32,7 +32,7 @@ import {
   isTakenDown,
 } from "../../server/db";
 import { corroboratedIsrc, identifyTrack } from "../../server/identify/engine";
-import { allow } from "../../server/security";
+import { allow, clientIp } from "../../server/security";
 
 export async function handleCatalogRoutes(url: URL, req: Request, env: Env, ctx: ExecutionContext): Promise<Response | null> {
   switch (url.pathname) {
@@ -146,7 +146,8 @@ export async function handleCatalogRoutes(url: URL, req: Request, env: Env, ctx:
       // AcoustID named it (canonical artist / title) but MusicBrainz had no ISRC for that recording:
       // those canonical names are the best possible search hint, so the catalogues are asked once.
       if (cached?.source === "acoustid") {
-        if (cached.checked_at || !(await allow(env.RL_ACOUSTID, "acoustid"))) return json(200, { identity: asIdentity(cached), cached: true, needsFingerprint: false });
+        if (cached.checked_at || !(await allow(env.RL_WRITE, `ident:${clientIp(req)}`)) || !(await allow(env.RL_ACOUSTID, "acoustid")))
+          return json(200, { identity: asIdentity(cached), cached: true, needsFingerprint: false });
         const creds = tidalCreds(env);
         const r = await identifyTrack(
           { title: `${cached.artist ?? ""} - ${cached.title ?? ""}`, channel: cached.artist, duration: (await getCommunityTrack(env.DB, videoId).catch(() => null))?.duration || null },
@@ -163,7 +164,10 @@ export async function handleCatalogRoutes(url: URL, req: Request, env: Env, ctx:
         // Say false explicitly: the client fingerprints unless told it need not (usePrefetch.ts).
         return json(200, { identity: null, cached: true, needsFingerprint: canFingerprint });
       }
-      // One global budget for outbound identification (AcoustID's free tier and MusicBrainz's 1/s).
+      // One global budget for outbound identification (AcoustID's free tier and MusicBrainz's 1/s) —
+      // and, before it, a PER-IP cap (2026-12-07): this route is anonymous, and one client could
+      // otherwise spend the whole shared budget and starve every other device's identification.
+      if (!(await allow(env.RL_WRITE, `ident:${clientIp(req)}`))) return json(200, { identity: null, throttled: true });
       if (!(await allow(env.RL_ACOUSTID, "acoustid"))) return json(200, { identity: null, throttled: true });
       const row = await getCommunityTrack(env.DB, videoId).catch(() => null);
       const creds = tidalCreds(env);

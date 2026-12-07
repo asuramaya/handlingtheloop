@@ -29,67 +29,77 @@ Sizes are non-test files · lines.
 | `src/htl/audio` — engine, decks, FX devices, worklets | 64 · 20.1k | [fx-rack](./fx-rack.md) · [audio-io](./audio-io.md) | current; the **DSP of each device** is documented only in its own file header |
 | `src/components` — the whole UI | 161 · 36.9k | [app-architecture](./app-architecture.md) (App.tsx decomposition) | **thin** — no doc covers the deck UI, the waveform, or the library panel as a whole |
 | `src/styles` | 17 · 21.7k | — | **none**. Conventions live in the CSS comments |
-| `server/` + `worker/` — resolver, accounts, room, social, identify, usage, admin | 76 · 16.7k (server) | [rooms-server](./rooms-server.md) · [accounts](./accounts.md) · [youtube-relay](./youtube-relay.md) · [security-handoff](./security-handoff.md) | current; ⚠ see *Code problems found* below |
+| `server/` + `worker/` — resolver, accounts, room, social, identify, usage, admin | 76 · 16.7k (server) | [rooms-server](./rooms-server.md) · [accounts](./accounts.md) · [youtube-relay](./youtube-relay.md) · [security-handoff](./security-handoff.md) · [identify](./identify.md) · [usage-ledger](./usage-ledger.md) | current; see *Code problems found* below |
 | `src/htl/automix` — auto-DJ, queue | 14 · 5.9k | [automix](./automix.md) · [automix-redesign](./automix-redesign.md) · [smart-fader](./smart-fader.md) | current |
 | `src/htl/room` — session protocol + client | 30 · 5.1k | [shared-session](./shared-session.md) · [sync](./sync.md) | current (25 intent kinds + the `board` action registry) |
 | `src/htl/studio` — the kit, bake, take looper, the song document | 23 · 4.6k | [daw-layer](./daw-layer.md) | current; the arranger UI is retired, its engine pruned |
 | `src/App` — spine, 7 concern hooks, pure rule modules | 27 · 4.5k | [app-architecture](./app-architecture.md) · [deck-write-origin](./deck-write-origin.md) | current |
 | `src/htl/analysis` — LOD pyramid, beatgrid, sections, key, palette | 12 · 3.4k | [analysis](./analysis.md) · [analysis-reversioning](./analysis-reversioning.md) | current (`ANALYSIS_VERSION` 10) |
 | `src/htl/stems` — cache, separator worker, model registry, GPU queue | 12 · 3.1k | [stems](./stems.md) · [engine-stem-paging](./engine-stem-paging.md) (partly built) | current |
-| `src/htl/lyrics` — LRCLIB lookup, alignment to the vocal stem | 10 · 2.8k | — | **gap**. Whisper transcription is gone; LRCLIB + `lrcAlign.ts` replaced it |
+| `src/htl/lyrics` — LRCLIB lookup, alignment to the vocal stem | 10 · 2.8k | [lyrics](./lyrics.md) | current (2026-12-07). Whisper is gone; LRCLIB + `lrcAlign.ts` replaced it |
 | `src/htl/state` — settings, account sync, session snapshot, kit bank | 18 · 2.4k | [sync](./sync.md) | current |
-| `src/components/social` | 23 · 2.3k | [social-layer](./social-layer.md) (★ CURRENT STATE block) | current state summarised; newer pieces have no page of their own |
+| `src/components/social` | 23 · 2.3k | [people](./people.md) · [social-layer](./social-layer.md) (plan + ★ CURRENT STATE) | current (2026-12-07) |
 | `src/htl/midi` — layer + device profiles | 10 · 1.9k | [control-surfaces](./control-surfaces.md) · [ddj-flx4](./ddj-flx4.md) | current; each FLX4 mapping marked hardware- or code-verified |
 | `src/htl/debug` | 7 · 1.3k | — | small; Settings ▸ Debug |
-| `src/htl/library` — Collection, playlists, playlist sync | 8 · 1.1k | [accounts](./accounts.md) · [sync](./sync.md) | current — ⚠ two live data-loss bugs in its history; read before touching `resync.ts` |
-| `src/htl/account` — people, discover, activity | 6 · 1.1k | [social-layer](./social-layer.md) | summarised |
+| `src/htl/library` — Collection, playlists, playlist sync | 8 · 1.1k | [playlist-sync](./playlist-sync.md) · [sync](./sync.md) · [accounts](./accounts.md) | current — ⚠ two live data-loss bugs in its history; read [playlist-sync](./playlist-sync.md) before touching `resync.ts` |
+| `src/htl/account` — people, discover, activity | 6 · 1.1k | [people](./people.md) | current |
 | `src/htl/media` — YouTube source + OAuth headers | 11 · 1.1k | README "How it works" | adequate |
 | `src/htl/clock` — scheduler, deck clock, note repeat | 6 · 0.7k | [daw-layer](./daw-layer.md) | current |
-| `src/htl/gamepad` | 3 · 0.4k | [control-surfaces](./control-surfaces.md) | button map only in a code comment |
-| `src/htl/persistence`, `fingerprint`, `usage`, `replay`, `board`, `testing` | small | — | `usage` is a **gap** (see below) |
+| `src/htl/gamepad` | 3 · 0.4k | [input-reference](./input-reference.md) · [control-surfaces](./control-surfaces.md) | current; full button map + every keyboard action |
+| `src/htl/usage` — the listening-time meter | 2 · 0.3k | [usage-ledger](./usage-ledger.md) | current (server side too: tokens, reports, migrations 0030–0038) |
+| `src/htl/persistence`, `fingerprint`, `replay`, `board`, `testing` | small | — | `fingerprint` is covered by [identify](./identify.md) |
 | `migrations/` — 41 D1 migrations (latest `0041`) | — | [DEPLOY](../DEPLOY.md) (how to apply; not all are additive) | schema itself undocumented |
 | `scripts/` — 13 lab/harness folders + one-off scripts | 68 · 16.6k | [DEV](../DEV.md) (table of harnesses) | listed; several `clocklab` arranger harnesses not re-run since the prune |
 | `engine/` — Rust DSP spike | 8 · 0.6k | — | **PARKED**; nothing uses it |
 
-## Gaps — what no doc covers yet
+## Gaps — closed 2026-12-07
 
-Found by the 2026-12-07 pass, ranked by consequence:
+The gaps this pass found now have docs: [usage-ledger](./usage-ledger.md) (the
+listening-time meter, play tokens, rights reports), [identify](./identify.md) (track
+identity from fingerprint + catalogues), [playlist-sync](./playlist-sync.md) (Spotify /
+TIDAL / YouTube playlists, and the two data-loss bugs), [lyrics](./lyrics.md) (LRCLIB +
+alignment to the vocal stem), [people](./people.md) (accounts, follows, private
+accounts, presence, invites, notifications, Discover) and
+[input-reference](./input-reference.md) (every keyboard action, the gamepad map).
 
-- **The usage ledger** — `src/htl/usage`, `server/usageToken.ts`,
-  `server/db/usage*.ts`, `server/usageReport.ts`, migrations 0030–0038. Every
-  device reports seconds actually heard per track; the README's privacy section
-  now says so, but the design (tokens, GPC handling, rights reporting) has no doc.
-- **Track identification** — `server/identify/` (AcoustID fingerprint plus
-  catalogue searches corroborated against MusicBrainz). Only a mention in
-  accounts / analysis.
-- **Playlist sync with outside services** — `src/htl/library/resync.ts`,
-  `server/spotifyData.ts`, `server/tidalData.ts`. The rules are in
-  [sync](./sync.md); the integrations are not.
-- **Lyrics** — LRCLIB lookup (Worker, cached in D1) and alignment to the vocal
-  stem.
-- **The newer social pieces** — private accounts, follow requests, friend jams,
-  push invites, the notification feed, presence. Summarised only.
-- **Keyboard and gamepad references** — the full action list is `KEY_ACTIONS` in
-  `keybinds.ts`; the gamepad button map is a code comment.
-- Deliberately undocumented, as before: `src/styles`, each FX device's DSP (its
-  file header is the doc), individual components.
+Still deliberately undocumented: `src/styles`, each FX device's DSP (its file header is
+the doc), individual components.
 
 ## Code problems found during the pass
 
-Written up in the docs named, **not fixed** — read from the code, not exercised:
+Read from the code, not exercised. **Fixed 2026-12-07**, each with a test (details in
+[security-handoff](./security-handoff.md) ▸ *Fixed 2026-12-07*):
 
-1. **Room device ids are trusted as identity** (`server/room.ts`): a socket
-   arriving with an existing device id replaces the old one (close 4004) without
-   checking the account. → [security-handoff](./security-handoff.md)
-2. **`POST /api/identify` can purge a community track**: anonymous, and the
-   stay-down check acts on a client-supplied fingerprint not tied to the video.
-   → [security-handoff](./security-handoff.md)
-3. **Table-name collision**: `server/library.ts` (sound library, `/api/library`)
-   and migration 0018 (Collection blob) both create `user_library` with different
-   schemas. The sound library has had no client since the arranger was pruned.
-   → [accounts](./accounts.md)
-4. **Account deletion misses `follow_requests`** (`purgeAccount`).
-   → [accounts](./accounts.md)
+- Room device ids trusted as identity — another account can no longer replace a
+  socket or take a seat under a leaked device id (`server/room.ts`).
+- `/api/identify` could purge a track on a client fingerprint — deletion now needs a
+  server-corroborated identity; plus a per-IP cap.
+- The sound library's table collided with the Collection blob's (`user_sounds` now).
+- Account deletion missed `follow_requests` (and sounds, bug-report links).
+- Private accounts' sets and follower lists were public (`userByHandle`).
+- Suspended / banned accounts could still use rooms (`sessionUser`).
+- A block left follow requests that, approved, re-made the follow.
+- Anonymous lyrics writes could overwrite kept answers (`force=1`) or out-version
+  every real client (`ver` ≤ 100).
+- Session-received lyrics were stamped as current on the guest.
+- `isTakenDown`'s fallback ignored a lifted takedown.
+
+**Still open — need a decision, not just a fix:**
+
+- A fingerprint-only identity still *labels* a track (wrong ISRC in the usage report,
+  or a 451) — closing it needs server-side fingerprinting ([identify](./identify.md)).
+- Usage: compacting a closed month deletes the events a v2 reissue would rebuild
+  from; only YouTube plays reach the ledger (uploads, local files, TIDAL and Spotify
+  plays never do); a second tab signing in/out leaves this tab's play tokens stale
+  ([usage-ledger](./usage-ledger.md)).
+- Anonymous guests' seats in a room stay best-effort (no account to check).
+- People: "Newest" in Discover is re-sorted by relationship; only chat lines can be
+  reported from the app; `stage_request` / `knock` notifications are defined but
+  never sent ([people](./people.md)).
+- One-click playlist import accepts a "none"-confidence match the Sync tab leaves
+  unticked ([playlist-sync](./playlist-sync.md)).
+- Gamepad L3 CUE sends no release, so a cue preview never ends on its own
+  ([input-reference](./input-reference.md)).
 
 ### A note on method
 

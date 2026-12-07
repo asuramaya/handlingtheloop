@@ -6,7 +6,7 @@ import type { Beatgrid } from "../analysis/analyze";
 function grid(n: number): Beatgrid {
   const iv = 60 / 128;
   const beats = Float32Array.from({ length: n }, (_, i) => 0.137 + i * iv + (i % 3) * 0.0011);
-  return { bpm: 128, firstBeat: 0.137, interval: iv, beats, downbeat: 1, beatsPerBar: 4, phrases: Float32Array.from([0.137, 30.1, 60.2]), phraseLabels: ["A", "B", "A"], phraseBars: 16, firstSound: 0.1, lastSound: 299 };
+  return { bpm: 128, firstBeat: 0.137, interval: iv, beats, downbeat: 1, beatsPerBar: 4, phrases: Float32Array.from([0.137, 30.1, 60.2]), phraseLabels: ["A", "B", "A"], phraseNames: ["Intro", "Chorus", "Outro"], phraseBars: 16, firstSound: 0.1, lastSound: 299 };
 }
 
 describe("gridWire", () => {
@@ -17,6 +17,7 @@ describe("gridWire", () => {
     expect(back.beats!.length).toBe(640);
     for (let i = 0; i < 640; i++) expect(Math.abs(back.beats![i] - g.beats![i])).toBeLessThan(0.0006);
     expect(back.phraseLabels).toEqual(["A", "B", "A"]);
+    expect(back.phraseNames).toEqual(["Intro", "Chorus", "Outro"]);
     expect(back.downbeat).toBe(1);
   });
   it("is stable: an adopted grid matches the wire form that carried it (no endless re-adoption)", () => {

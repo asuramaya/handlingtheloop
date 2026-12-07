@@ -22,6 +22,7 @@
 //   4. A best-fit constant grid (linear regression of the tracked beats) is
 //      derived too, so every legacy consumer (loops, snap, sync fallback) keeps a
 //      sensible bpm/firstBeat/interval.
+import { nameSections, type SectionName } from "./sectionNames";
 import { FFT, hannPeriodic } from "../stems/fft";
 import type { AudioLike, Beatgrid } from "./analyze";
 import { type BarFeatures, l2normalize, segmentBars } from "./structure";
@@ -311,14 +312,14 @@ function detectStructure(
   beats: Float32Array,
   downbeat: number,
   beatsPerBar: number,
-): { phrases: Float32Array; phraseLabels: string[]; phraseBars: number } | null {
+): { phrases: Float32Array; phraseLabels: string[]; phraseNames: SectionName[]; phraseBars: number } | null {
   const f = barFeatures(onset, beatFrames, beats.length, downbeat, beatsPerBar);
   if (!f) return null;
   lastBarFeatures = f;
   const seg = segmentBars(f);
   if (!seg) return null;
   const phrases = Float32Array.from(seg.boundaries.map((b) => beats[f.barStart[b]]));
-  return { phrases, phraseLabels: seg.labels, phraseBars: seg.phraseBars };
+  return { phrases, phraseLabels: seg.labels, phraseNames: nameSections(f, seg.boundaries, seg.labels), phraseBars: seg.phraseBars };
 }
 
 /** The last track's per-bar features (scripts/structurelab reads it, like lastConstantFit). */
@@ -617,6 +618,7 @@ export function detectBeats(buffer: AudioLike): Beatgrid | null {
     beatsPerBar,
     phrases: structure?.phrases,
     phraseLabels: structure?.phraseLabels,
+    phraseNames: structure?.phraseNames,
     phraseBars: structure?.phraseBars,
     firstSound: bounds?.firstSound,
     lastSound: bounds?.lastSound,

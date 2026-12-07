@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { SECTION_SHORT } from "@htl/analysis/sectionNames";
 import type { Deck } from "@htl/audio";
 import type { Pyramid, PyramidLevel } from "@htl/analysis";
 import type { TrackMeta } from "@htl/library";
@@ -524,6 +525,7 @@ export function SongOverview(props: SongOverviewProps) {
     // P-number for an older-format cached grid with no phraseLabels yet).
     const phrases = deck.beatgrid?.phrases;
     const phraseLabels = deck.beatgrid?.phraseLabels;
+    const phraseNames = deck.beatgrid?.phraseNames;
     if (phrases) {
       for (let i = 0; i < phrases.length; i++) {
         // ★ THE GRID'S COLOUR, NOT THE DECK'S. A phrase boundary was drawn in the deck accent —
@@ -535,7 +537,8 @@ export function SongOverview(props: SongOverviewProps) {
         // has been about. Phrases are already the strongest tier of the beat grid by WEIGHT
         // (gridLod.ts); this makes them the strongest tier by colour too, which is the same
         // statement said once instead of twice.
-        tick(phrases[i], rgba(p.markerColor, 0.95), phraseLabels?.[i] ?? `P${i + 1}`, 1.6, "phrase");
+        const nm = phraseNames?.[i];
+        tick(phrases[i], rgba(p.markerColor, 0.95), nm ? SECTION_SHORT[nm] : phraseLabels?.[i] ?? `P${i + 1}`, 1.6, "phrase");
       }
     }
     // ★ SAVED LOOPS (pads 1-8) ARE ON THE RAIL TOO. They share the pad slots with hot cues —

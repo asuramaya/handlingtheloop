@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { SECTION_COLOR } from "@htl/analysis/sectionNames";
 import type { Deck } from "@htl/audio";
 import type { Pyramid } from "@htl/analysis";
 import { hexRGB, bandRamp, tiltLuma, debrick, sampleBands } from "@htl/analysis";
@@ -1347,13 +1348,16 @@ export function WaveformViewport(props: WaveformViewportProps) {
           // over a bright master read as "dim and transparent, hard to read". A short dark halo
           // plus a full-strength fill costs about a pixel around each glyph and makes the section
           // letter legible over anything the track throws under it.
-          const lbl = beatgrid.phraseLabels?.[i] ?? `P${i + 1}`;
+          // The NAME when the grid has one (Intro / Verse / Chorus …, in its own colour); the letter
+          // for a grid analysed before names existed.
+          const nm = beatgrid.phraseNames?.[i];
+          const lbl = nm ?? beatgrid.phraseLabels?.[i] ?? `P${i + 1}`;
           ctx.lineJoin = "round";
           ctx.miterLimit = 2;
           ctx.lineWidth = 3.5 * dpr;
           ctx.strokeStyle = "rgba(4,6,10,0.92)";
           ctx.strokeText(lbl, x + 4 * dpr, 11 * dpr);
-          ctx.fillStyle = p.markerColor;
+          ctx.fillStyle = nm ? SECTION_COLOR[nm] : p.markerColor;
           ctx.fillText(lbl, x + 4 * dpr, 11 * dpr);
         }
       }

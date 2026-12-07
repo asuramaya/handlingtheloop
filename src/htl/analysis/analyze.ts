@@ -3,6 +3,7 @@
 //     viewport can zoom continuously from the whole track down to a few samples
 //   - a beatgrid (bpm + first-beat phase + interval) for sync / loops / grid
 // All single-pass / O(n) so it stays snappy even for long mixes.
+import { isSectionName, type SectionName } from "./sectionNames";
 import { FFT, hannPeriodic } from "../stems/fft";
 import { detectBeats } from "./beats";
 
@@ -56,6 +57,9 @@ export interface Beatgrid {
   // kept only as Deck.phraseJump's fallback jump distance once `phrases` runs out.
   phrases?: Float32Array;
   phraseLabels?: string[];
+  /** What each section IS (sectionNames.ts): Intro / Verse / Build / Chorus / Break / Bridge / Outro.
+   *  Parallel to `phrases`. Absent on grids from before v9 (the lane shows the letter then). */
+  phraseNames?: SectionName[];
   phraseBars?: number;
   // Loudness-trimmed CONTENT bounds (seconds): where real energy starts after a quiet
   // intro and ends before a fade/dead tail — derived from the broadband loudness envelope.
@@ -684,7 +688,9 @@ export const GRID_FORMAT_EPOCH = 1;
  *        of each bar (harmony, timbre, rhythm, loudness) instead of two, scored against an answer key
  *        made from stems (scripts/structurelab). A v7 row is re-derived once so its sections are
  *        these; its beats come out the same, so two boards mid-rollout agree on every beat. */
-export const ANALYSIS_VERSION = 8;
+/**    9 = section NAMES (operator, 2026-12-07: "still shows only a/b/c need names for sections"):
+ *        Intro / Verse / Build / Chorus / Break / Bridge / Outro beside the letters. Beats unchanged. */
+export const ANALYSIS_VERSION = 9;
 
 /** Serialize a Beatgrid to a compact JSON string for the crowdsourced analysis cache. The dynamic
  *  `beats`/`phrases` are Float32Arrays, which JSON.stringify mangles into `{0:..,1:..}` objects —
@@ -701,6 +707,7 @@ export function serializeGrid(g: Beatgrid): string {
     beatsPerBar: g.beatsPerBar,
     phrases: g.phrases ? Array.from(g.phrases) : undefined,
     phraseLabels: g.phraseLabels,
+    phraseNames: g.phraseNames,
     phraseBars: g.phraseBars,
     firstSound: g.firstSound,
     lastSound: g.lastSound,
@@ -733,6 +740,7 @@ export function deserializeGrid(s: string | null | undefined): Beatgrid | null {
     if (Array.isArray(o.phraseLabels) && o.phraseLabels.every((v) => typeof v === "string")) {
       g.phraseLabels = o.phraseLabels as string[];
     }
+    if (Array.isArray(o.phraseNames) && o.phraseNames.every(isSectionName)) g.phraseNames = o.phraseNames as SectionName[];
     if (num(o.phraseBars) != null) g.phraseBars = o.phraseBars as number;
     if (num(o.firstSound) != null) g.firstSound = o.firstSound as number;
     if (num(o.lastSound) != null) g.lastSound = o.lastSound as number;

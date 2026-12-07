@@ -9,6 +9,9 @@ import { StemPicker, stemsToMask, maskToStems } from "./StemPicker";
 import { stemRowState } from "./stemRowState";
 import { Menu } from "./ContextMenu";
 import { SampleEditor } from "./SampleEditor";
+import { sectionAt } from "@htl/analysis/sectionCues";
+import { cueSectionsOnPads } from "./sectionCuePads";
+import { SECTION_COLOR } from "@htl/analysis/sectionNames";
 import { useDeckStackHeight } from "./lib/useDeckStackHeight";
 import type { StemName } from "@htl/stems";
 import { nextSkip, skipLabel, skipTitle, TEMPO_RANGES, PITCH_RANGES } from "@htl/state";
@@ -285,6 +288,19 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
   // 2026-12-01: "doesn't work for the ui, needs to be removed and reworked elsewhere").
   const [smpOpts, setSmpOpts] = useState<{ x: number; y: number } | null>(null);
   const smpOptsLong = useLongPress<null>((_v, x, y) => { if (!locked) setSmpOpts({ x, y }); });
+  // The CUE button's own menu (right-click / long-press): the track's SECTIONS, and one act that puts
+  // them on the empty cue pads.
+  const [cueOpts, setCueOpts] = useState<{ x: number; y: number } | null>(null);
+  const cueOptsLong = useLongPress<null>((_v, x, y) => { if (!locked) setCueOpts({ x, y }); });
+  /** SECTION CUES: each section start on an EMPTY pad of the bank on show (never over the DJ's own),
+   *  sent to the room as a cue save, exactly as a hand-set cue is. */
+  const cueSections = () => {
+    if (locked) return;
+    const base = cueBankBase(deck.padMode === "cue2" ? "cue2" : "cue");
+    const slots = Array.from({ length: HOT_CUE_BANK }, (_, p) => base + p);
+    cueSectionsOnPads(deck, deck.beatgrid, id, slots, emit);
+    refresh();
+  };
   const takeRecPress = () => {
     if (locked || !take) return;
     if (shift) take.undo();
@@ -556,6 +572,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
                 title={reserved ? `${shiftLabel} — coming soon` : activeIsPeer ? `In ${shiftLabel} (shifted) mode` : isSmp ? "Right-click / long-press: note repeat & loop recording" : undefined}
                 onClick={() => { if (!reserved) changePadMode(eff); }}
                 {...(isSmp ? { onContextMenu: (e: React.MouseEvent) => { e.preventDefault(); if (!locked) setSmpOpts({ x: e.clientX, y: e.clientY }); }, ...smpOptsLong.bind(null) } : {})}
+                {...(base === "cue" ? { onContextMenu: (e: React.MouseEvent) => { e.preventDefault(); if (!locked) setCueOpts({ x: e.clientX, y: e.clientY }); }, ...cueOptsLong.bind(null) } : {})}
               >
                 {lbl}<span className="kbd">{kbd}</span>
                 {isSmp && repeatDiv && <span className="pad-mode-badge">{repeatDiv}{repeatTriplet ? "T" : ""}</span>}
@@ -638,6 +655,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
                 }}
               >
                 {shift && set ? <span className="pad-clr">CLR</span> : isLoop ? "↻" : i + 1}
+                {!shift && !isLoop && set && sectionAt(deck.beatgrid, deck.hotCues[i]) && <span className="pad-sec">{sectionAt(deck.beatgrid, deck.hotCues[i])}</span>}
               </button>
             );
           })}
@@ -759,6 +777,34 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             </button>
           ))}
         </div>
+        )}
+
+        {cueOpts && (
+          <Menu
+            x={cueOpts.x}
+            y={cueOpts.y}
+            head={`CUE ${id}`}
+            cover={`.bank[data-deck="${id}"]`}
+            onClose={() => setCueOpts(null)}
+            acts={[{ glyph: "§", title: "Cue the sections (empty pads only)", onClick: () => { cueSections(); setCueOpts(null); } }]}
+          >
+            <div className="ctx-label">Sections</div>
+            <div className="cue-sections" data-cue-sections>
+              {deck.beatgrid?.phrases && deck.beatgrid.phrases.length ? (
+                Array.from(deck.beatgrid.phrases, (t, k) => {
+                  const nm = deck.beatgrid?.phraseNames?.[k];
+                  return (
+                    <span key={k} className="cue-sec" style={nm ? { color: SECTION_COLOR[nm] } : undefined}>
+                      {nm ?? deck.beatgrid?.phraseLabels?.[k] ?? `P${k + 1}`}
+                      <i>{`${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`}</i>
+                    </span>
+                  );
+                })
+              ) : (
+                <span className="cue-sec">—</span>
+              )}
+            </div>
+          </Menu>
         )}
 
         {smpOpts && sampler && (

@@ -304,3 +304,31 @@ body:not(.no-glow) .pad.fx2.latched {
   border-color: var(--danger, #ff6b6b);
   box-shadow: inset 0 0 0 1px var(--danger, #ff6b6b);
 }
+
+/* A cue pad that sits on a section start says which (DeckControls: sectionAt) — IN, VS, CH … */
+.pad-sec {
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  opacity: 0.8;
+  line-height: 1;
+}
+/* The CUE menu's section list: each section in its colour, with where it starts. */
+.cue-sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 2px 8px 8px;
+  font-size: 11px;
+  font-weight: 800;
+}
+.cue-sec i {
+  margin-left: 4px;
+  font-style: normal;
+  font-weight: 500;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}

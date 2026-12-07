@@ -2720,6 +2720,7 @@ export class AutoMixer {
     return {
       starts: grid?.phrases ? Array.from(grid.phrases) : [],
       labels: grid?.phraseLabels ?? [],
+      names: grid?.phraseNames,
       firstSound: grid?.firstSound ?? 0,
       lastSound,
       duration: dur,

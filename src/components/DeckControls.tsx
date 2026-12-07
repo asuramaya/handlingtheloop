@@ -1210,7 +1210,7 @@ function SampleEditPop({ at, sampler, locked, onClose }: { at: { i: number; x: n
   }, [onClose]);
   if (!state) return null;
   const W = Math.min(640, window.innerWidth * 0.96);
-  const H = 240;
+  const H = 270;
   const left = Math.max(8, Math.min(at.x - W / 2, window.innerWidth - W - 8));
   const top = at.y + 12 + H <= window.innerHeight - 8 ? at.y + 12 : Math.max(8, at.y - H - 12);
   return (

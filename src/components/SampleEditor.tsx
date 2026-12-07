@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { SourceRef } from "@htl/studio/source";
 import { peakColumns } from "@htl/studio/peaks";
+import { ValueCell } from "./ValueCell";
 
 // THE SAMPLE EDITOR (operator, 2026-12-02: "nuanced, powerful sample controls … take inspiration from
 // ableton live audio tweaking and sampler controller for each pad"). Ableton's Simpler for a deck's SMP
@@ -73,14 +74,47 @@ export function SampleEditor({
     const cols = peakColumns(peaks, 0, 1, w);
     const mid = h / 2;
     const css = getComputedStyle(c);
+    const fi = Math.min(s.fadeIn ?? 0, end - start);
+    const fo = Math.min(s.fadeOut ?? 0, end - start);
+    // The fades are drawn INTO the waveform (what you will hear), not as a separate curve.
+    const env = (t: number) => {
+      let k = 1;
+      if (fi > 0 && t < start + fi) k = Math.min(k, (t - start) / fi);
+      if (fo > 0 && t > end - fo) k = Math.min(k, (end - t) / fo);
+      return Math.max(0, k);
+    };
+    const cin = css.getPropertyValue("--samp-in").trim() || "#cfd6e4";
+    const cout = css.getPropertyValue("--samp-out").trim() || "#3a4150";
     for (let i = 0; i < w; i++) {
       const t = win.a + (i / w) * W;
       const inside = t >= start && t <= end;
-      g.fillStyle = inside ? css.getPropertyValue("--samp-in") || "#cfd6e4" : css.getPropertyValue("--samp-out") || "#3a4150";
-      const amp = Math.max(0.5, Math.min(1, cols[i]) * (mid - 2));
-      g.fillRect(i, mid - amp, 1, amp * 2);
+      const a = Math.min(1, cols[i]) * (mid - 2);
+      if (inside) {
+        const k = env(t);
+        if (k < 1) {
+          g.fillStyle = cout;
+          g.fillRect(i, mid - a, 1, a * 2);
+        }
+        g.fillStyle = cin;
+        const ak = Math.max(0.5, a * k);
+        g.fillRect(i, mid - ak, 1, ak * 2);
+      } else {
+        g.fillStyle = cout;
+        const ao = Math.max(0.5, a);
+        g.fillRect(i, mid - ao, 1, ao * 2);
+      }
     }
-  }, [peaks, win.a, win.b, start, end]); // eslint-disable-line react-hooks/exhaustive-deps
+    // The fade ramps themselves: a thin line from silence up to full, at the top edge.
+    const xs = (t: number) => ((t - win.a) / W) * w;
+    g.strokeStyle = css.getPropertyValue("--samp-edge").trim() || "#b07cff";
+    g.lineWidth = Math.max(1, devicePixelRatio);
+    g.beginPath();
+    g.moveTo(xs(start), h - 1);
+    g.lineTo(xs(start + fi), 1);
+    g.lineTo(xs(end - fo), 1);
+    g.lineTo(xs(end), h - 1);
+    if (fi > 0 || fo > 0) g.stroke();
+  }, [peaks, win.a, win.b, start, end, s.fadeIn, s.fadeOut]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const tAt = (clientX: number) => {
     const r = box.current!.getBoundingClientRect();
@@ -134,11 +168,13 @@ export function SampleEditor({
         <button className="samp-edge end" style={{ left: xOf(end) }} title="END — drag" onPointerDown={down("end")} data-edge="end" />
       </div>
       <div className="samp-ctl">
-        <Knob label="Transpose" value={st} min={-24} max={24} step={1} fmt={(v) => `${v > 0 ? "+" : ""}${v} st`} locked={locked} onChange={(v, g) => onChange({ pitch: v + cents / 100 }, g)} id="st" />
-        <Knob label="Detune" value={cents} min={-50} max={50} step={1} fmt={(v) => `${v > 0 ? "+" : ""}${v} ct`} locked={locked} onChange={(v, g) => onChange({ pitch: st + v / 100 }, g)} id="ct" />
-        <Knob label="Gain" value={Math.round(db * 10) / 10} min={-36} max={12} step={0.5} fmt={(v) => `${v > 0 ? "+" : ""}${v.toFixed(1)} dB`} locked={locked} onChange={(v, g) => onChange({ gain: 10 ** (v / 20) }, g)} id="db" />
-        <Knob label="Fade in" value={Math.round((s.fadeIn ?? 0) * 1000)} min={0} max={Math.min(2000, Math.round(len * 1000))} step={1} fmt={(v) => `${v} ms`} locked={locked} onChange={(v, g) => shape({ fadeIn: v / 1000 }, g)} id="fi" />
-        <Knob label="Fade out" value={Math.round((s.fadeOut ?? 0) * 1000)} min={0} max={Math.min(4000, Math.round(len * 1000))} step={1} fmt={(v) => `${v} ms`} locked={locked} onChange={(v, g) => shape({ fadeOut: v / 1000 }, g)} id="fo" />
+        <Cell label="Transpose" value={st} min={-24} max={24} step={1} pivot={0} fmt={(v) => `${v > 0 ? "+" : ""}${v} st`} locked={locked} onChange={(v, g) => onChange({ pitch: v + cents / 100 }, g)} id="st" />
+        <Cell label="Detune" value={cents} min={-50} max={50} step={1} pivot={0} fmt={(v) => `${v > 0 ? "+" : ""}${v} ct`} locked={locked} onChange={(v, g) => onChange({ pitch: st + v / 100 }, g)} id="ct" />
+        <Cell label="Gain" value={Math.round(db * 2) / 2} min={-36} max={12} step={0.5} pivot={0} fmt={(v) => `${v > 0 ? "+" : ""}${v.toFixed(1)} dB`} locked={locked} onChange={(v, g) => onChange({ gain: 10 ** (v / 20) }, g)} id="db" />
+        <Cell label="Fade in" value={Math.round((s.fadeIn ?? 0) * 1000)} min={0} max={Math.max(1, Math.min(2000, Math.round(len * 1000)))} step={1} fmt={(v) => `${v} ms`} locked={locked} onChange={(v, g) => shape({ fadeIn: v / 1000 }, g)} id="fi" />
+        <Cell label="Fade out" value={Math.round((s.fadeOut ?? 0) * 1000)} min={0} max={Math.max(1, Math.min(4000, Math.round(len * 1000)))} step={1} fmt={(v) => `${v} ms`} locked={locked} onChange={(v, g) => shape({ fadeOut: v / 1000 }, g)} id="fo" />
+      </div>
+      <div className="samp-row">
         <button className={`samp-tog ${s.rev ? "on" : ""}`} aria-pressed={!!s.rev} disabled={locked} onClick={() => shape({ rev: !s.rev })} data-ctl="rev">
           Reverse
         </button>
@@ -166,14 +202,12 @@ export function SampleEditor({
   );
 }
 
-/** A slider with its label and value: drag (one undo), double-click to reset. */
-function Knob({ label, value, min, max, step, fmt, locked, onChange, id }: { label: string; value: number; min: number; max: number; step: number; fmt: (v: number) => string; locked: boolean; onChange: (v: number, gesture?: string) => void; id: string }) {
-  const def = Math.min(max, Math.max(min, 0));
+/** One control: the board's own knob cell (drag up/down or wheel; double-click resets). A drag is
+ *  one undo (`samp:<id>` joins its edits). */
+function Cell({ label, value, min, max, step, pivot, fmt, locked, onChange, id }: { label: string; value: number; min: number; max: number; step: number; pivot?: number; fmt: (v: number) => string; locked: boolean; onChange: (v: number, gesture?: string) => void; id: string }) {
   return (
-    <label className="samp-knob" onDoubleClick={() => !locked && onChange(def)} title="Double-click: reset">
-      <span>{label}</span>
-      <input type="range" min={min} max={max} step={step} value={value} disabled={locked} onChange={(e) => !locked && onChange(Number(e.target.value), `samp:${id}`)} data-ctl={id} />
-      <b>{fmt(value)}</b>
-    </label>
+    <div className="samp-cell" data-ctl={id}>
+      <ValueCell label={label} value={value} min={min} max={max} step={step} pivot={pivot} reset={min} disabled={locked} format={fmt} onChange={(v) => !locked && onChange(v, `samp:${id}`)} />
+    </div>
   );
 }

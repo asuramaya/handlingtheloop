@@ -122,15 +122,6 @@ check("SMP ▸ Kit bank B: deck A's pad 1 is kit pad 17 (the hat)", /hat/.test(a
 
 // THE SAMPLE EDITOR on a deck pad (operator, 2026-12-05: "the sample editor … could be useful within
 // the dj setting"): right-click ▸ Edit sample; a transpose drag is a kit edit, and ONE undo.
-const setRange = (sel, v) =>
-  page.evaluate(
-    ([sel, v]) => {
-      const el = document.querySelector(sel);
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, String(v));
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-    },
-    [sel, v],
-  );
 // (whatever still covers the board — the SMP menu's backdrop — closes first)
 for (let n = 0; n < 3; n++) {
   const had = await page.evaluate(() => {
@@ -147,13 +138,22 @@ await deck("A").locator('.smp-bank .pad[data-cue="1"]').click({ button: "right" 
 await page.waitForTimeout(150);
 await page.locator('[role="menuitem"][title="Edit sample"]').click();
 await page.waitForTimeout(200);
+if (process.argv.includes("--shot")) await page.locator(".smp-edit-pop").screenshot({ path: process.argv[process.argv.indexOf("--shot") + 1] });
 check("right-click a deck pad ▸ Edit sample: the editor floats over the board", (await page.locator(".smp-edit-pop [data-sample-editor]").count()) === 1, null);
 const before = await page.evaluate(() => window.__engine.studio.kit[16]?.pitch ?? 0);
-for (const v of [2, 4, 7]) await setRange("[data-ctl=st]", v);
+// A real drag on the TRANSPOSE cell (the board's value cell: up = more), in three moves.
+{
+  const b = await page.locator("[data-ctl=st] .vcell").boundingBox();
+  const x = b.x + b.width / 2, y = b.y + b.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (const dy of [10, 20, 30]) await page.mouse.move(x, y - dy, { steps: 3 });
+  await page.mouse.up();
+}
 await page.locator("[data-ctl=rev]").click();
 await page.waitForTimeout(100);
 let kh = await page.evaluate(() => window.__engine.studio.kit[16]);
-check("TRANSPOSE +7 and REVERSE land on the kit pad (song data the room gets)", kh.pitch === 7 && kh.source.rev === true, { pitch: kh.pitch, rev: kh.source.rev });
+check("a TRANSPOSE drag up and REVERSE land on the kit pad (song data the room gets)", kh.pitch > before && Number.isInteger(kh.pitch) && kh.source.rev === true, { pitch: kh.pitch, rev: kh.source.rev });
 await page.evaluate(() => window.__engine.studio.undo());
 await page.evaluate(() => window.__engine.studio.undo());
 kh = await page.evaluate(() => window.__engine.studio.kit[16]);

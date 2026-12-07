@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { ANALYSIS_VERSION } from "../htl/analysis";
-import { GRID_DURATION_TOLERANCE_S, type GridReuseWhy, mayContributeAnalysis, mayReuseGrid, GRID_DURATION_TOLERANCE_PRECISE_S, toleranceFor } from "./gridReuse";
+import { GRID_DURATION_TOLERANCE_S, type GridReuseWhy, mayContributeAnalysis, mayReuseGrid, GRID_DURATION_TOLERANCE_PRECISE_S, toleranceFor, lostSections } from "./gridReuse";
 
 const V = 4;
 
@@ -123,5 +123,17 @@ describe("a third-party lookup row heals the first time anyone plays the track",
   it("the measured contribution outranks it under the server's `>=` guard", () => {
     // Strictly greater, so the measured row wins outright rather than by a tie.
     expect(ANALYSIS_VERSION).toBeGreaterThan(thirdParty);
+  });
+});
+
+describe("lostSections — a pooled grid the NaN-bar bug left with no sections", () => {
+  it("first beat on ~0 s and no sections: decline it (re-derive, re-contribute)", () => {
+    expect(lostSections({ phrases: [], beats: [-0.0019, 0.47] })).toBe(true);
+    expect(lostSections({ beats: [0.012, 0.5] })).toBe(true);
+  });
+  it("a grid WITH sections, or whose first beat is later, is reused as before", () => {
+    expect(lostSections({ phrases: [0, 30], beats: [0, 0.5] })).toBe(false);
+    expect(lostSections({ phrases: [], beats: [0.4, 0.9] })).toBe(false);
+    expect(lostSections(null)).toBe(false);
   });
 });

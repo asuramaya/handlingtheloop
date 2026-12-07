@@ -115,6 +115,9 @@ export function multiScaleNovelty(ssm: Float32Array, n: number, radii: number[])
  *  indices, ascending. */
 export function pickBoundaries(novelty: Float32Array, n: number, minSpacing: number): number[] {
   if (n <= 0) return [0];
+  // A non-finite value (NaN, ±∞) anywhere would make the median/MAD threshold NaN and silently reject
+  // EVERY candidate — one bad bar erasing a whole track's structure. It reads as "no change" instead.
+  if (novelty.subarray(0, n).some((x) => !Number.isFinite(x))) novelty = novelty.map((x) => (Number.isFinite(x) ? x : 0));
   const sorted = Float32Array.from(novelty.subarray(0, n)).sort();
   const median = sorted[sorted.length >> 1] ?? 0;
   let madSum = 0;

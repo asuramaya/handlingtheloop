@@ -96,6 +96,15 @@ describe("pickBoundaries", () => {
     expect(near10.length).toBeLessThanOrEqual(1);
     if (near10.length === 1) expect(near10[0]).toBe(13);
   });
+  it("★ one NaN bar does not erase the whole track's structure (it made the threshold NaN)", () => {
+    // 32 of 451 tracks in the local cache got NO sections: a constant grid's first beat a hair
+    // before 0 s put bar 0's frames at negative indices → NaN features → a NaN threshold.
+    const novelty = new Float32Array(40);
+    novelty[0] = NaN;
+    novelty[12] = 5;
+    novelty[30] = 6;
+    expect(pickBoundaries(novelty, 40, 8)).toEqual([0, 12, 30]);
+  });
 });
 
 describe("labelSegments", () => {

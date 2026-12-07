@@ -323,7 +323,12 @@ function detectStructure(
   const barEnergy = new Float64Array(numBars);
   const barChroma: Float32Array[] = [];
   for (let b = 0; b < numBars; b++) {
-    const startFrame = beatFrames[barStart[b]];
+    // ★ CLAMPED AT FRAME 0. A constant grid can put its first beat a hair BEFORE 0 s (deadmau5 "Where
+    // My Keys?": −0.0019 s), and a beat's frame is shifted back half an FFT besides — so bar 0's first
+    // frame came out NEGATIVE, the loop read loudEnv[-1] / chroma[-12] (undefined → NaN), and one NaN
+    // bar made pickBoundaries' threshold NaN: no boundary could pass it and the track got NO sections
+    // at all (32 of 451 analysed tracks in the local cache, every one on a constant grid).
+    const startFrame = Math.max(0, beatFrames[barStart[b]]);
     const endBeat = b + 1 < numBars ? barStart[b + 1] : Math.min(m - 1, barStart[b] + bpb);
     const endFrame = beatFrames[endBeat];
     let s = 0;

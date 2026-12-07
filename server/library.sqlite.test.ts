@@ -1,6 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { D1Database } from "./db/core";
+import { readFileSync } from "node:fs";
+import { getUserLibrary, putUserLibrary } from "./db/userdata";
 import { _resetLibraryEnsured, cleanSound, libraryRoute } from "./library";
 
 function d1(): D1Database {
@@ -81,5 +83,18 @@ describe("the sound library (account-native REFERENCES)", () => {
     const c = cleanSound({ ...kick, source: { ...kick.source, stems: ["drums", "kazoo"] }, srcBpm: 9999 });
     expect(c.ok && c.source.stems).toEqual(["drums"]);
     expect(c.ok && c.srcBpm).toBeNull();
+  });
+
+  it("★ shares a database with the Collection blob (migration 0018) — both work, neither breaks the other", async () => {
+    // The sound library's table was once ALSO named user_library: on a database with 0018 it could
+    // never store a sound, and where it ran first, library sync broke. Apply the real migration first.
+    const mig = readFileSync(new URL("../migrations/0018_user_library.sql", import.meta.url), "utf8").replace(/--.*$/gm, "");
+    await db.prepare("CREATE TABLE users (id TEXT PRIMARY KEY)").run(); // 0018's FK target
+    await db.prepare("INSERT INTO users (id) VALUES ('u1')").run();
+    for (const stmt of mig.split(";").map((x) => x.trim()).filter(Boolean)) await db.prepare(stmt).run();
+    await putUserLibrary(db, "u1", '{"collection":[]}', 5);
+    expect((await call("u1", "POST", "", kick)).status).toBe(200);
+    expect(((await call("u1", "GET", "")).json.sounds as unknown[]).length).toBe(1);
+    expect(await getUserLibrary(db, "u1")).toEqual({ data: '{"collection":[]}', updated_at: 5 });
   });
 });

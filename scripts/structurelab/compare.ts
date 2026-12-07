@@ -99,7 +99,6 @@ function run(name: string, o: SegmentOptions) {
   const t = h.reduce((x, y) => x + y, 0);
   console.log(`first-version peaks by bar mod 4: ${h.map((x, i) => `${i}: ${Math.round((100 * x) / t)}%`).join("  ")}  (${t} boundaries)`);
 }
-const D = SEGMENT_DEFAULTS;
 run("v1 (chroma+loud, free)", SEGMENT_V1);
 run("v1 + grid", { ...SEGMENT_V1, grid: true, k: 1.0 });
 run("new default", SEGMENT_DEFAULTS);

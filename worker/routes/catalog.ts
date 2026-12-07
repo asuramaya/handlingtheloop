@@ -31,7 +31,7 @@ import {
   deleteCommunityTrack,
   isTakenDown,
 } from "../../server/db";
-import { identifyTrack } from "../../server/identify/engine";
+import { corroboratedIsrc, identifyTrack } from "../../server/identify/engine";
 import { allow } from "../../server/security";
 
 export async function handleCatalogRoutes(url: URL, req: Request, env: Env, ctx: ExecutionContext): Promise<Response | null> {
@@ -179,8 +179,15 @@ export async function handleCatalogRoutes(url: URL, req: Request, env: Env, ctx:
       }
       await saveIdentification(env.DB, videoId, result).catch(() => {});
       const saved = await getTrackId(env.DB, videoId).catch(() => null);
-      // Stay-down: this upload turns out to carry a recording that was taken down.
-      if (saved?.isrc && (await isTakenDown(env.DB, videoId))) {
+      // Stay-down: this upload turns out to carry a recording that was taken down — DELETED only when
+      // the server corroborated that recording itself (2026-12-07). This route is anonymous and the
+      // fingerprint is the client's, untied to the video: before, any caller could name a taken-down
+      // recording's fingerprint against any not-yet-fingerprinted upload and purge it from the
+      // catalogue and R2. An uncorroborated match is not deleted; /api/audio still refuses to serve
+      // it (451, isTakenDown reads the stored identity), which an admin can undo by correcting the
+      // identity — and /api/ident/run re-identifies from server data and purges if it holds.
+      const corroborated = corroboratedIsrc(result.verdict);
+      if (saved?.isrc && corroborated === saved.isrc && (await isTakenDown(env.DB, videoId))) {
         ctx.waitUntil(
           Promise.all([deleteCommunityTrack(env.DB, videoId), env.AUDIO.delete(`a/${videoId}`), env.AUDIO.delete(`m/${videoId}`)]).catch(() => {}),
         );

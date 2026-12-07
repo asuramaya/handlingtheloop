@@ -88,3 +88,13 @@ export async function identifyTrack(input: IdentifyInput, deps: IdentifyDeps = {
     .slice(0, 10);
   return { hint, verdict, candidates, tried };
 }
+
+/** The recording a verdict names ONLY IF something the server asked itself agrees — a catalogue
+ *  searched by the upload's stored title, or MusicBrainz — not the fingerprint alone. The fingerprint
+ *  arrives from the client and nothing ties it to the video it is sent for, so an AcoustID-only
+ *  answer is anyone's claim: fine to show and to queue for review, not enough to DELETE an upload
+ *  for (the public route's stay-down — worker/routes/catalog.ts, 2026-12-07). */
+export function corroboratedIsrc(v: IdVerdict): string | null {
+  if (v.decision !== "isrc" || !v.chosen) return null;
+  return v.chosen.sources.some((s) => s !== "acoustid") ? v.chosen.isrc : null;
+}

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { identifyTrack } from "./engine";
+import { corroboratedIsrc, identifyTrack } from "./engine";
+import type { IdSource, IdVerdict } from "./consensus";
 
 // Recorded-shape responses (trimmed from real MusicBrainz / Deezer answers).
 function fakeFetch(routes: [RegExp, unknown][]): typeof fetch {
@@ -83,4 +84,22 @@ describe.skipIf(!process.env.HTL_LIVE)("identifyTrack (live)", () => {
       expect(["isrc", "review"]).toContain(r.verdict.decision);
     }
   }, 60_000);
+});
+
+describe("corroboratedIsrc — what the public stay-down may DELETE on", () => {
+  const verdict = (sources: IdSource[], decision: IdVerdict["decision"] = "isrc"): IdVerdict => {
+    const g = { isrc: "GBDUW0000053", confidence: 0.9, sources, best: { source: sources[0], isrc: "GBDUW0000053", artist: "Daft Punk", title: "One More Time" }, durationAgrees: true } as IdVerdict["groups"][number];
+    return { decision, chosen: g, groups: [g] };
+  };
+  it("a fingerprint alone (the client's, untied to the video) is not enough", () => {
+    expect(corroboratedIsrc(verdict(["acoustid"]))).toBeNull();
+  });
+  it("a source the server asked itself makes it so", () => {
+    expect(corroboratedIsrc(verdict(["acoustid", "deezer"]))).toBe("GBDUW0000053");
+    expect(corroboratedIsrc(verdict(["musicbrainz"]))).toBe("GBDUW0000053");
+  });
+  it("a verdict short of an answer never is", () => {
+    expect(corroboratedIsrc(verdict(["deezer", "musicbrainz"], "review"))).toBeNull();
+    expect(corroboratedIsrc({ decision: "none", chosen: null, groups: [] })).toBeNull();
+  });
 });

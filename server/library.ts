@@ -43,17 +43,22 @@ export interface LibrarySound {
   createdAt: number;
 }
 
+// ★ `user_sounds`, NOT `user_library` (2026-12-07). This table was first named user_library — the
+// name migration 0018 already gives the Collection blob (user_id PRIMARY KEY, data, updated_at).
+// CREATE TABLE IF NOT EXISTS then silently kept 0018's table, and the index on (user_id, created_at)
+// failed, so on any database with 0018 this route could never store a sound; on a fresh one where
+// this ran first, library sync broke instead. Its own name, and a test that builds 0018 first.
 let ensured = false;
 export async function ensureLibrary(db: D1Database): Promise<void> {
   if (ensured) return;
   await db
     .prepare(
-      `CREATE TABLE IF NOT EXISTS user_library (
+      `CREATE TABLE IF NOT EXISTS user_sounds (
          id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, source_json TEXT NOT NULL,
          src_bpm REAL, tags TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)`,
     )
     .run();
-  await db.prepare("CREATE INDEX IF NOT EXISTS idx_user_library_user ON user_library(user_id, created_at)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_user_sounds_user ON user_sounds(user_id, created_at)").run();
   ensured = true;
 }
 /** Tests reset the once-per-instance guard (each test has a fresh database). */
@@ -104,34 +109,34 @@ export async function libraryRoute(db: D1Database, userId: string, method: strin
   const id = sub.split("/").filter(Boolean)[0];
   if (!id) {
     if (method === "GET") {
-      const r = await db.prepare("SELECT id, name, source_json, src_bpm, tags, created_at FROM user_library WHERE user_id = ? ORDER BY created_at DESC LIMIT ?").bind(userId, MAX_LIBRARY).all<Row>();
+      const r = await db.prepare("SELECT id, name, source_json, src_bpm, tags, created_at FROM user_sounds WHERE user_id = ? ORDER BY created_at DESC LIMIT ?").bind(userId, MAX_LIBRARY).all<Row>();
       return json(200, { sounds: (r.results ?? []).map(dto) });
     }
     if (method === "POST") {
       const c = cleanSound(await body().catch(() => null));
       if (!c.ok) return json(400, { error: `bad ${c.error}` });
-      const n = await db.prepare("SELECT COUNT(*) AS n FROM user_library WHERE user_id = ?").bind(userId).first<{ n: number }>();
+      const n = await db.prepare("SELECT COUNT(*) AS n FROM user_sounds WHERE user_id = ?").bind(userId).first<{ n: number }>();
       if ((n?.n ?? 0) >= MAX_LIBRARY) return json(409, { error: "library full" });
       const sid = newId();
       await db
-        .prepare("INSERT INTO user_library (id, user_id, name, source_json, src_bpm, tags, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .prepare("INSERT INTO user_sounds (id, user_id, name, source_json, src_bpm, tags, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
         .bind(sid, userId, c.name, JSON.stringify(c.source), c.srcBpm, c.tags.join(","), now)
         .run();
       return json(200, { sound: dto({ id: sid, name: c.name, source_json: JSON.stringify(c.source), src_bpm: c.srcBpm, tags: c.tags.join(","), created_at: now }) });
     }
     return json(405, { error: "GET or POST" });
   }
-  const row = await db.prepare("SELECT id, name, source_json, src_bpm, tags, created_at FROM user_library WHERE id = ? AND user_id = ?").bind(id, userId).first<Row>();
+  const row = await db.prepare("SELECT id, name, source_json, src_bpm, tags, created_at FROM user_sounds WHERE id = ? AND user_id = ?").bind(id, userId).first<Row>();
   if (!row) return json(404, { error: "not found" });
   if (method === "DELETE") {
-    await db.prepare("DELETE FROM user_library WHERE id = ? AND user_id = ?").bind(id, userId).run();
+    await db.prepare("DELETE FROM user_sounds WHERE id = ? AND user_id = ?").bind(id, userId).run();
     return json(200, { ok: true });
   }
   if (method === "PATCH") {
     const o = ((await body().catch(() => null)) ?? {}) as Record<string, unknown>;
     const name = typeof o.name === "string" && o.name.trim() ? o.name.trim().slice(0, MAX_NAME) : row.name;
     const tags = o.tags !== undefined ? cleanTags(o.tags).join(",") : row.tags;
-    await db.prepare("UPDATE user_library SET name = ?, tags = ? WHERE id = ? AND user_id = ?").bind(name, tags, id, userId).run();
+    await db.prepare("UPDATE user_sounds SET name = ?, tags = ? WHERE id = ? AND user_id = ?").bind(name, tags, id, userId).run();
     return json(200, { sound: dto({ ...row, name, tags }) });
   }
   return json(405, { error: "PATCH or DELETE" });

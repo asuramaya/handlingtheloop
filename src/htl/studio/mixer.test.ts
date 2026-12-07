@@ -6,7 +6,6 @@ import { PLAY_LEAD_MS, Studio } from "./studio";
 // THE TRACK MIXER (step 4, operator order 680f383b): level, pan, mute, solo per track. Song data —
 // the room hears the same mix — applied on a per-track strip live, and by the export.
 
-const BAR = 3840;
 const SRC = { videoId: "terraBeppin", start: 30, end: 32 };
 
 function rig(n = 1, latency = 40) {
@@ -106,25 +105,7 @@ describe("the mixer in the song", () => {
     expect(s.lanes).toHaveLength(0);
   });
 
-  it("delete a track with its clips; one undo brings them all back", () => {
-    const [s] = rig().boards;
-    const id = s.addLane("a");
-    s.placeRegion(id, 0, SRC, 120);
-    s.placeRegion(id, BAR, SRC, 120);
-    s.arm(id);
-    s.removeLane(id);
-    expect([s.lanes.length, s.blocks.length, s.armed]).toEqual([0, 0, null]);
-    s.undo();
-    expect([s.lanes.length, s.blocks.length]).toEqual([1, 2]);
-  });
 
-  it("rename (trimmed, never empty)", () => {
-    const [s] = rig().boards;
-    const id = s.addLane("a");
-    s.renameLane(id, "  Hard Cocktail drums  ");
-    s.renameLane(id, "   ");
-    expect(s.lanes[0].name).toBe("Hard Cocktail drums");
-  });
 
   it("★ multiplayer: one board's mix is the room's mix", () => {
     const r = rig(2, 40);

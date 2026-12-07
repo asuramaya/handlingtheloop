@@ -3,8 +3,7 @@
 // (state/kitBank.ts); the kit is song data (studio/arrangement.ts), so:
 //   - a sound loaded into the kit (here: straight into the song, as the song panel or the room would)
 //     is on the deck pad — any track's sound, whatever the deck holds;
-//   - pressing the deck pad sounds THAT kit pad on the deck pad's own voice, through the deck, and the
-//     song hears the hit (CAPTURE);
+//   - pressing the deck pad sounds THAT kit pad on the deck pad's own voice, through the deck;
 //   - SHIFT + pad clears the KIT pad (an edit — undo brings it back);
 //   - the SMP menu's Kit bank flips which 8 the deck plays, and the song panel's kit follows.
 //
@@ -62,13 +61,11 @@ const a1 = await padText("A", 1);
 const b1 = await padText("B", 1);
 check("deck A's pad 1 is the kit's pad 1 (a kick from a track no deck holds); deck B's pad 1 is kit pad 9", /kick/.test(a1) && /snare/.test(b1), { a1, b1 });
 
-const cap0 = await page.evaluate(() => window.__engine.studio.captured);
 await deck("A").locator('.smp-bank .pad[data-cue="1"]').dispatchEvent("pointerdown", { button: 0 });
 await deck("A").locator('.smp-bank .pad[data-cue="1"]').dispatchEvent("pointerup");
 await page.waitForTimeout(200);
-const r = await page.evaluate(() => ({ plays: window.__plays, cap: window.__engine.studio.captured }));
+const r = await page.evaluate(() => ({ plays: window.__plays }));
 check("press deck A's pad 1: kit pad 1 sounds on the deck pad's voice (8), through deck A", JSON.stringify(r.plays) === JSON.stringify([[0, 8, "A"]]), r.plays);
-check("…and the song hears the hit (CAPTURE)", r.cap === cap0 + 1, { before: cap0, after: r.cap });
 
 // SHIFT + pad = clear the KIT pad.
 await deck("A").locator("button", { hasText: "SHIFT" }).first().click();

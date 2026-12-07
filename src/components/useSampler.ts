@@ -431,7 +431,6 @@ export function useSampler(
         if (!engine.studio.kit[k]) return;
         playKit(i); // the kit pad: its layers, on this pad's voice, through this deck, at its tempo
         engine.takes[id].strike(i); // a recording take on this deck keeps the hit (quantized; it already sounded)
-        engine.notePad(i, id); // …and the song hears it (an armed recording, and CAPTURE)
         // Carry WHICH kit pad — every board has the kit (song data) and sounds its own copy of it.
         emit?.({ kind: "sample", pad: i, route, action: "trigger", kit: k });
       }
@@ -803,17 +802,6 @@ export function useSampler(
     },
     [engine, globals, kitIdx],
   );
-
-  useEffect(() => {
-    // THE PAD BANK (the song panel's pad grid): the deck's region pads, through the sampler's own verbs.
-    // A KIT pad pressed (the song panel's kit): heard here, recorded by the song, and sent — the room
-    // sounds the same pad off its own copy of the kit (no audio on the wire).
-    engine.kitPress = (i) => {
-      engine.playKitPad(i);
-      engine.noteKitPad(i);
-      emit?.({ kind: "sample", pad: KIT_NOTE0 + i, route: "master", action: "trigger", kit: i });
-    };
-  }, [engine, regions, loaded.A, loaded.B, assignRegion, clearPad, trigger, emit]);
 
   const setMode = useCallback(
     (i: number, mode: SampleMode) => {

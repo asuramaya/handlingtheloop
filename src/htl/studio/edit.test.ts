@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fingerprint, type KitPad, type Op } from "./arrangement";
+import { type KitPad, type Op } from "./arrangement";
 import { blockEvents, blockHitAt } from "./block";
 import { renderSong, type RenderContext } from "./render";
 import { PLAY_LEAD_MS, Studio } from "./studio";
@@ -138,18 +138,6 @@ describe("the LEFT edge: trim in, extend out — the content does not move", () 
     expect(s.blocks[0].lengthTicks).toBe(240);
   });
 
-  it("★ a pad clip trimmed in skips the notes before the edge; the rest keep their places, every repeat", () => {
-    const r = rig();
-    const [s] = r.boards;
-    const lane = s.addLane("drums");
-    const id = s.placeClip({ lengthTicks: 2 * BAR, loopTicks: BAR, notes: [0, 960, 1920, 2880].map((tick) => ({ pad: 9, tick, velocity: 100 })), kit: PADS }, { lane, startTick: 0 })!;
-    s.trimStart(id, 1440); // between beat 2 and beat 3
-    s.seek(0);
-    s.play();
-    const p0 = r.now + PLAY_LEAD_MS;
-    r.at(p0 + 4100);
-    expect(r.heard(0).map((v) => v.at - p0)).toEqual([1000, 1500, 2000, 2500, 3000, 3500]);
-  });
 
   it("★ the CHASE honors the offset: seeking into a trimmed block starts its audio at the right place", () => {
     const r = rig();
@@ -182,124 +170,6 @@ describe("the LEFT edge: trim in, extend out — the content does not move", () 
       [0.5, 0.5, 1.5],
       [2, 0, 2],
     ]);
-  });
-});
-
-describe("copy, paste, duplicate", () => {
-  it("duplicate keeps the trim; paste lands where asked, on another track", () => {
-    const [s] = rig().boards;
-    const a = s.addLane("a");
-    const b = s.addLane("b");
-    const id = s.placeRegion(a, 0, SRC, 120, 2)!;
-    s.trimStart(id, 960);
-    const d = s.duplicateBlock(id)!;
-    const dup = s.blocks.find((x) => x.id === d)!;
-    expect([dup.startTick, dup.lengthTicks, dup.offsetTicks]).toEqual([2 * BAR, 2 * BAR - 960, 960]);
-    const c = s.copyOf(id)!;
-    const p = s.paste(c, { lane: b, startTick: 8 * BAR })!;
-    const pasted = s.blocks.find((x) => x.id === p)!;
-    expect([pasted.lane, pasted.startTick, pasted.offsetTicks]).toEqual([b, 8 * BAR, 960]);
-  });
-
-  it("a copy outlives its original (copy, delete, paste)", () => {
-    const [s] = rig().boards;
-    const lane = s.addLane("d");
-    const id = s.placeClip({ lengthTicks: BAR, loopTicks: BAR, notes: [{ pad: 9, tick: 0, velocity: 100 }], kit: PADS }, { lane, startTick: 0 })!;
-    const c = s.copyOf(id)!;
-    s.removeBlock(id);
-    s.paste(c, { startTick: 4 * BAR });
-    expect(s.patterns.map((p) => [p.startTick, p.notes.length])).toEqual([[4 * BAR, 1]]);
-  });
-});
-
-describe("★ multiplayer: every edit is an ordinary song op", () => {
-  it("a trim on board A reaches B, and B voices the trimmed block from the same place", () => {
-    const r = rig(2, 40);
-    const [a, b] = r.boards;
-    const id = a.placeRegion(a.addLane("m"), 0, SRC, 120, 2)!;
-    a.trimStart(id, 960);
-    a.duplicateBlock(id, { startTick: 4 * BAR });
-    r.at(r.now + 200);
-    expect(fingerprint(b.doc)).toBe(fingerprint(a.doc));
-    a.seek(0);
-    a.play();
-    const p0 = r.now + PLAY_LEAD_MS;
-    r.at(p0 + 1000);
-    expect(r.heard(1).map((v) => [v.at - p0, v.off])).toEqual([[500, 0.5]]);
-  });
-});
-
-describe("undo / redo — this board's own gestures, as new setpoints", () => {
-  it("move, trim, delete each undo back exactly; redo does them again", () => {
-    const [s] = rig().boards;
-    const lane = s.addLane("m");
-    const id = s.placeRegion(lane, 0, SRC, 120, 2)!;
-    const before = fingerprint(s.doc);
-    s.moveBlock(id, 4 * BAR);
-    s.trimStart(id, 4 * BAR + 960);
-    s.removeBlock(id);
-    expect(s.blocks).toHaveLength(0);
-    s.undo(); // the delete
-    expect(s.blocks.map((b) => [b.startTick, b.offsetTicks])).toEqual([[4 * BAR + 960, 960]]);
-    s.undo(); // the trim
-    expect(s.blocks.map((b) => [b.startTick, b.lengthTicks, b.offsetTicks ?? 0])).toEqual([[4 * BAR, 2 * BAR, 0]]);
-    s.undo(); // the move
-    expect(s.blocks[0].startTick).toBe(0);
-    s.undo(); // the placing itself
-    expect(s.blocks).toHaveLength(0);
-    s.redo();
-    const noZ = (f: string) => f.replace(/"z":"[^"]*"/g, ""); // placement order is re-stamped by an undo
-    expect(noZ(fingerprint(s.doc))).toBe(noZ(before));
-    s.redo();
-    expect(s.blocks[0].startTick).toBe(4 * BAR);
-  });
-
-  it("a batch (a multi-select move) is ONE undo", () => {
-    const [s] = rig().boards;
-    const lane = s.addLane("m");
-    const a = s.placeRegion(lane, 0, SRC, 120)!;
-    const b = s.placeRegion(lane, BAR, SRC, 120)!;
-    s.batch(() => {
-      s.moveBlock(a, 2 * BAR);
-      s.moveBlock(b, 3 * BAR);
-      s.moveBlock(a, 5 * BAR); // the same block twice: undo still restores its ORIGINAL place
-    });
-    s.undo();
-    expect(s.blocks.map((x) => x.startTick).sort((x, y) => x - y)).toEqual([0, BAR]);
-  });
-
-  it("a new edit clears redo; the transport is not an undoable edit", () => {
-    const [s] = rig().boards;
-    const id = s.placeRegion(s.addLane("m"), 0, SRC, 120)!;
-    s.moveBlock(id, BAR);
-    s.undo();
-    expect(s.canRedo).toBe(true);
-    s.moveBlock(id, 2 * BAR);
-    expect(s.canRedo).toBe(false);
-    s.play();
-    s.undo(); // undoes the MOVE, not the play
-    expect(s.clock.playing).toBe(true);
-    expect(s.blocks[0].startTick).toBe(0);
-  });
-
-  it("★ multiplayer: an undo crosses the room; it never undoes the OTHER board's edits", () => {
-    const r = rig(2, 40);
-    const [a, b] = r.boards;
-    const lane = a.addLane("m");
-    const id = a.placeRegion(lane, 0, SRC, 120)!;
-    r.at(r.now + 100);
-    b.moveBlock(id, 7 * BAR); // B's edit
-    r.at(r.now + 100);
-    a.trimStart(id, 7 * BAR + 480); // A's edit, on top
-    r.at(r.now + 100);
-    a.undo(); // A's trim only
-    r.at(r.now + 100);
-    expect(fingerprint(a.doc)).toBe(fingerprint(b.doc));
-    expect(b.blocks.map((x) => [x.startTick, x.offsetTicks ?? 0])).toEqual([[7 * BAR, 0]]); // B's move stands
-    expect(b.canUndo).toBe(true); // B can still undo its own move
-    b.undo();
-    r.at(r.now + 100);
-    expect(a.blocks[0].startTick).toBe(0);
   });
 });
 

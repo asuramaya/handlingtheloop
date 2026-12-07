@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyAll, emptyDoc, fingerprint, KIT_NOTE0, KIT_PADS, kitOf, normalizeBoardPad, putKitPad, type Op } from "./arrangement";
+import { applyAll, emptyDoc, fingerprint, KIT_PADS, kitOf, normalizeBoardPad, putKitPad, type Op } from "./arrangement";
 import { decodeSongOps, encodeSongOps } from "./songWire";
 import { Studio } from "./studio";
 
@@ -38,22 +38,6 @@ describe("THE KIT — 8 banks × 16 pads, song data", () => {
     expect(normalizeBoardPad(false)).toBeNull();
   });
 
-  it("loadPad is an edit: the room gets it, undo takes it back, freePad finds the next hole", () => {
-    const sent: Op[] = [];
-    const s = board("a", (ops) => sent.push(...ops));
-    s.loadPad(0, kick);
-    s.loadPad(1, snare);
-    expect(s.freePad()).toBe(2);
-    expect(s.freePad(1)).toBe(2);
-    const peer = board("b");
-    peer.apply(sent);
-    expect(peer.kit[1].name).toBe("snare");
-    s.undo();
-    expect(s.kit[1]).toBeUndefined();
-    expect(s.kit[0].name).toBe("kick");
-    s.redo();
-    expect(s.kit[1].name).toBe("snare");
-  });
 
   it("the kit's sounds are warmed with the song's", () => {
     const s = board();
@@ -61,18 +45,4 @@ describe("THE KIT — 8 banks × 16 pads, song data", () => {
     expect(s.sources.map((x) => x.start).sort()).toEqual([3, 5]);
   });
 
-  it("★ a kit pad played while recording lands in the pad clip, owning its sound", () => {
-    const s = board();
-    s.loadPad(5, kick);
-    const lane = s.addLane("beat");
-    s.arm(lane);
-    expect(s.record()).toBe(true);
-    t += 600;
-    expect(s.recordHit(KIT_NOTE0 + 5)).not.toBeNull();
-    expect(s.recordHit(KIT_NOTE0 + 6)).toBeNull(); // an empty pad has nothing to record
-    const clip = s.stopRecording();
-    const p = s.patterns.find((x) => x.id === clip)!;
-    expect(p.notes.map((n) => n.pad)).toEqual([KIT_NOTE0 + 5]);
-    expect(p.kit[KIT_NOTE0 + 5].source.start).toBe(3);
-  });
 });

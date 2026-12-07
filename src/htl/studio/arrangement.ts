@@ -505,8 +505,6 @@ export function sessionOf(doc: ArrangementDoc): SessionSettings {
   return { rows: typeof rows === "number" && rows >= 1 ? Math.min(MAX_SCENES, Math.round(rows)) : 8, quant: typeof quant === "number" && quant >= 0 ? Math.round(quant) : null, tempos };
 }
 export const putSession = (stamp: Stamp, v: Partial<Omit<SessionSettings, "tempos">>) => fields("song", SESSION_ID, stamp, v);
-/** A scene's tempo (null clears it). */
-export const putSceneTempo = (stamp: Stamp, row: number, bpm: number | null): Op[] => [{ kind: "song", id: SESSION_ID, field: `tempo${row}`, value: bpm ?? 0, stamp }];
 
 function normalizeKit(k: unknown): Record<number, KitPad> {
   const out: Record<number, KitPad> = {};

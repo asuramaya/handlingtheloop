@@ -8,7 +8,7 @@ import { cachedBytes } from "./trackCache";
 import { Sampler } from "./Sampler";
 import { PadPerformer } from "../studio/padPerformer";
 import { TakeLooper } from "../studio/takeLooper";
-import { type ClipTarget, clipFromTake, edgeFades, FADE_SEC, Studio } from "../studio/studio";
+import { edgeFades, FADE_SEC, Studio } from "../studio/studio";
 import { Baker } from "../studio/bake";
 import { idbBakeKv } from "../studio/bakeStore";
 import { SourceAcquirer } from "../studio/acquire";
@@ -16,11 +16,11 @@ import { renderSong } from "../studio/render";
 import { bufferPeaks } from "../studio/peaks";
 import { detectOnsets, onsetIndex, stitchPieces, WARP_CAL_AT_SEC, WARP_PAD_SEC, WARP_GUARD_SEC, WARP_XFADE, warpBakePlan, warpKey, type WarpMarkers, warpSpeed, warpStoreKey, warpTrim } from "../studio/warp";
 import { hash32 } from "../studio/groove";
-import { chopPlan, fitTempo, type ShelfItem } from "../studio/shelf";
+import { type ShelfItem } from "../studio/shelf";
 import type { ClipSpec } from "../studio/studio";
 import { decode as decodeBake, encode as encodeBake } from "../studio/bake";
 import { ENGINE_RATE_MAX, ENGINE_RATE_MIN } from "./stretchWorklet";
-import { type FxPrint, normalizeSource, type SourceRef } from "../studio/source";
+import { type FxPrint, type SourceRef } from "../studio/source";
 import { Eq3 } from "./Eq3";
 import type { FxDevice } from "./Fx";
 import { DelayFx } from "./DelayFx";
@@ -32,12 +32,12 @@ import { GateFx } from "./GateFx";
 import { NoiseFx } from "./NoiseFx";
 import { getCachedTrack } from "./trackCache";
 import { decodeAudio } from "./decode";
-import { KIT_NOTE0, type KitPad, type LaneOut, laneLevels, type Op, padLayers } from "../studio/arrangement";
+import { type KitPad, type LaneOut, laneLevels, type Op, padLayers } from "../studio/arrangement";
 import { audibleCtxTime } from "../clock/scheduler";
 import type { StemName } from "../stems";
 import type { TakeOp } from "../studio/takeWire";
 import { clockMoved } from "../clock/deckClock";
-import { bpmAt, msAtTick, PPQ, serverMsAtTick, type SongClockState, tickAt, ticksPerBar } from "../clock/songClock";
+import { msAtTick, type SongClockState, ticksPerBar } from "../clock/songClock";
 import { MicInput, type MicRoute } from "./MicInput";
 import { Recorder, type RecordSource, type Take } from "./Recorder";
 import { SCRATCH_WORKLET_SRC } from "./scratchWorklet";
@@ -243,8 +243,6 @@ export class AudioEngine {
    *  cut at its hits into a pad clip — or null (nothing loaded, no audio here, silence). Set by the
    *  sampler (it knows the loads). */
   chop: ((id: "A" | "B") => Promise<(ClipSpec & { srcBpm: number; title: string }) | null>) | null = null;
-  /** Play KIT pad i as a performance (set by the sampler hook): sounds it, the song hears it, the room too. */
-  kitPress: ((i: number) => void) | null = null;
   /** Toggle (or with `solo`, solo) a deck's stem AS THE DECK'S OWN BUTTON DOES — the intent reaches the
    *  room. Set by the app (it owns the room's emit); the song panel's shelf uses it. */
   stemToggle: ((id: "A" | "B", stem: "drums" | "bass" | "vocals" | "other", solo: boolean) => void) | null = null;
@@ -398,14 +396,11 @@ export class AudioEngine {
         // recording is withdrawn with it: a take keeps only hits that were heard.
         const take = this.takes[deck];
         const id = record ? take.strike(pad, 100, when > 0 ? when * 1000 : this.ctx.currentTime * 1000) : null;
-        // …and the song hears it too (a recording into an armed track, and CAPTURE), at the moment it sounds.
-        const songHit = record ? this.notePad(pad, deck, when) : null;
         const stop = this.padVoice?.(pad, when);
-        if (!id && songHit === null) return stop;
+        if (!id) return stop;
         return () => {
           stop?.();
-          if (id) take.retract(id);
-          if (songHit !== null) this.studio.unrecordHit(songHit);
+          take.retract(id);
         };
       },
     });
@@ -529,7 +524,6 @@ export class AudioEngine {
         this.mixLanes();
         this.onStudioChange?.();
         for (const f of this.studioListeners) f();
-        this.metronome();
       },
     });
     // Cue bus: both decks' pre-fader sends mix into cueMaster (unity). Its downstream
@@ -1671,11 +1665,6 @@ export class AudioEngine {
     return null;
   }
 
-  clipPeaks(source: SourceRef): Float32Array | null {
-    const k = this.bakeKeys.get(JSON.stringify(source));
-    const buf = typeof k === "string" ? this.baker.voice(k) : null;
-    return buf ? bufferPeaks(buf) : null;
-  }
 
   /** Track `lane`'s mixer strip (level → pan → the song bus), made on first use. */
   private laneStrip(lane: string): AudioNode {
@@ -1833,118 +1822,11 @@ export class AudioEngine {
     };
   }
 
-  // ── THE METRONOME: a click on every beat while a pad clip is OVERDUBBING — its count-in too — the
-  // downbeat higher. On the song clock (the same one the clip loops on), scheduled a little ahead. LOCAL:
-  // it is this board's guide, not the room's music.
-  private metroTimer: ReturnType<typeof setInterval> | null = null;
-  private metroLast = -Infinity;
-  /** The METRONOME toggle (this device's, remembered): click whenever the song plays. Recording (and its
-   *  count-in) clicks regardless — you need the beat to play into an empty bar. */
-  metronomeOn = (() => {
-    try {
-      return localStorage.getItem("htl:metronome") === "1";
-    } catch {
-      return false;
-    }
-  })();
-  setMetronome(on: boolean): void {
-    this.metronomeOn = on;
-    try {
-      localStorage.setItem("htl:metronome", on ? "1" : "0");
-    } catch {
-      /* private mode */
-    }
-    this.metronome();
-  }
-  private metronome(): void {
-    const on = this.studio.clock.playing && (this.metronomeOn || !!this.studio.overdubbing);
-    if (on && !this.metroTimer) {
-      this.metroLast = -Infinity;
-      this.metroTimer = setInterval(() => this.metroTick(), 40);
-    } else if (!on && this.metroTimer) {
-      clearInterval(this.metroTimer);
-      this.metroTimer = null;
-    }
-  }
-  private metroTick(): void {
-    const c = this.studio.clock;
-    if (!c.playing) return;
-    const now = performance.now() + (this.serverOffset?.() ?? 0);
-    const from = tickAt(c, now);
-    const to = tickAt(c, now + 160);
-    const bar = ticksPerBar(c.timeSig);
-    for (let k = Math.ceil(from / PPQ) * PPQ; k < to; k += PPQ) {
-      if (k <= this.metroLast) continue;
-      this.metroLast = k;
-      const ms = serverMsAtTick(c, k);
-      if (ms === null) continue;
-      const at = this.ctx.currentTime + (ms - now) / 1000;
-      if (at < this.ctx.currentTime) continue;
-      const down = (((k - c.anchor.tick) % bar) + bar) % bar === 0;
-      const o = this.ctx.createOscillator();
-      const g = this.ctx.createGain();
-      o.frequency.value = down ? 1760 : 1175;
-      g.gain.setValueAtTime(0.0001, at);
-      g.gain.exponentialRampToValueAtTime(down ? 0.35 : 0.22, at + 0.002);
-      g.gain.exponentialRampToValueAtTime(0.0001, at + 0.05);
-      o.connect(g).connect(this.master);
-      o.start(at);
-      o.stop(at + 0.06);
-      o.onended = () => (o.disconnect(), g.disconnect());
-    }
-  }
 
-  /**
-   * SLICE an audio clip's sound at its hits into a pad beat (Ableton's "Slice to new MIDI track"; the
-   * same plan as a deck's Chop): each hit a pad of the beat's own kit, its notes where they fell. From
-   * this board's bake of the sound — null until it is baked, or when nothing in it is a hit.
-   */
-  sliceSource(source: SourceRef, srcBpm: number): (ClipSpec & { srcBpm: number }) | null {
-    const k = this.bakeKeys.get(JSON.stringify(source));
-    const buf = typeof k === "string" ? this.baker.voice(k) : null;
-    if (!buf) return null;
-    const dur = source.end - source.start;
-    const bpm = fitTempo(dur, srcBpm);
-    const plan = chopPlan(detectOnsets(buf.getChannelData(0).subarray(0, Math.round(dur * buf.sampleRate)), buf.sampleRate), dur, bpm);
-    const kit: Record<number, KitPad> = {};
-    // Each slice keeps the sound's stems and printed effects (not its reverse / fades — a slice is a hit).
-    plan.hits.forEach((h, i) => {
-      kit[8 + i] = { source: normalizeSource({ videoId: source.videoId, start: source.start + h.start, end: source.start + h.end, stems: source.stems, fx: source.fx }), srcBpm: bpm };
-    });
-    const pads = Object.keys(kit).map(Number);
-    const notes = plan.ticks.map((tick, i) => ({ pad: pads[i], tick, velocity: 100 }));
-    return notes.length ? { lengthTicks: plan.loopTicks, loopTicks: plan.loopTicks, notes, kit, name: "Slices", srcBpm: bpm } : null;
-  }
 
-  /** This board played kit pad `i`: the song hears it (an armed recording, CAPTURE) on the song's grid. */
-  noteKitPad(i: number): number | null {
-    return this.studio.recordHit(KIT_NOTE0 + i);
-  }
 
-  notePad(pad: number, deck: "A" | "B", when = 0): number | null {
-    const at = Math.max(when, this.ctx.currentTime);
-    const serverMs = performance.now() + (this.serverOffset?.() ?? 0) + (at - this.ctx.currentTime) * 1000;
-    const c = deck === "A" ? this.padClockA : this.padClockB;
-    const tick = c?.playing ? tickAt(c, at * 1000) : null;
-    const grid = c && tick !== null ? { key: deck, tick, bpm: bpmAt(c, tick) } : null;
-    return this.studio.recordHit(pad, serverMs, { grid });
-  }
 
-  /**
-   * Drop `deck`'s take loop into the song as a pad clip (on `at.lane`/`at.startTick`, else the armed
-   * track at the playhead's bar). Each pad keeps the sound it has NOW. Null when the deck has no take.
-   */
-  takeToSong(deck: "A" | "B", at: ClipTarget = {}): string | null {
-    const t = this.takes[deck];
-    const loop = t.loop;
-    if (!loop) return null;
-    const spec = clipFromTake(loop.loopTicks, t.events, (pad) => this.padSource?.(pad) ?? null, `Deck ${deck} loop`);
-    if (!spec) return null;
-    // The first thing in an empty song takes the tempo the loop was played at.
-    const c = deck === "A" ? this.padClockA : this.padClockB;
-    if (c && this.studio.isEmpty && !this.studio.clock.playing) this.studio.setTempo(Math.round(bpmAt(c, loop.startTick) * 10) / 10);
-    return this.studio.placeClip(spec, at);
-  }
+
 
   pushPadClocks(): void {
     const now = this.ctx.currentTime * 1000;

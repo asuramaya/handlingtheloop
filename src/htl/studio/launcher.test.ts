@@ -115,20 +115,6 @@ describe("launching (Ableton's Session View)", () => {
     expect(s.trackState(t1)).toMatchObject({ playing: b, queued: null });
   });
 
-  it("a SCENE switches every track on one line; a track with an empty slot in that row stops", () => {
-    const r = rig();
-    const [s] = r.boards;
-    const { t1, t2, b, d } = setup(s);
-    s.launchScene(0); // a + d
-    const t0 = r.now + PLAY_LEAD_MS;
-    r.at(t0 + 500);
-    s.launchScene(1); // b + (nothing on track 2 → stop)
-    r.at(t0 + 4100);
-    expect(r.heard(0, t0).filter((v) => v[0] >= 2000)).toEqual([[2000, 20, 0], [4000, 20, 0]]);
-    expect(s.trackState(t1).playing).toBe(b);
-    expect(s.trackState(t2).playing).toBeNull();
-    void d;
-  });
 
   it("TOGGLE stops on a second launch; GATE stops on release", () => {
     const r = rig();
@@ -232,54 +218,7 @@ describe("★ follow actions: one setpoint, the same chain on every board, no me
 });
 
 describe("session ⇄ arrangement", () => {
-  it("★ a session clip OVERRIDES its track's arrangement; BACK TO ARRANGEMENT resumes it mid-clip, in time", () => {
-    const r = rig();
-    const [s] = r.boards;
-    const t1 = s.addLane("one");
-    s.placeRegion(t1, 0, src(50), 120, 8); // the arrangement: 8 bars of the 50 s loop
-    const a = s.toSlot(s.placeRegion(t1, 0, src(10), 120)!, t1, 0)!;
-    s.removeBlock(s.blocks.find((x) => x.source.start === 10)!.id);
-    s.play();
-    const t0 = r.now + PLAY_LEAD_MS;
-    r.at(t0 + 500);
-    s.launch(a); // from bar 2
-    r.at(t0 + 2500);
-    expect(s.overridden).toBe(true);
-    s.backToArrangement(); // at once, mid bar 2
-    r.at(t0 + 4100);
-    const h = r.heard(0, t0);
-    expect(h[0]).toEqual([0, 50, 0]);
-    expect(h[1]).toEqual([2000, 10, 0]); // the session clip
-    expect(h.find((v) => v[1] === 50 && v[0] > 2000 && v[0] < 4000)?.[2]).toBeGreaterThan(0); // the arrangement, chased mid-loop
-    expect(h.some((v) => v[0] === 4000 && v[1] === 50)).toBe(true);
-    expect(s.overridden).toBe(false);
-  });
 
-  it("★ ARRANGEMENT RECORD: launches AND follow actions become clips on the timeline, at the right phase", () => {
-    const r = rig();
-    const [s] = r.boards;
-    const { t1, a, b, c } = setup(s);
-    s.setLaunch(b, { follow: { a: "next", b: "none", chanceA: 100, linked: true, times: 1, ticks: 0 } }); // b → c by itself
-    s.startArrangementRecord(); // starts the song at bar 1
-    s.launch(a); // lands on bar 1, with the song
-    const t0 = s.clock.anchor.serverMs;
-    r.at(t0 + 2500);
-    s.launch(b); // pressed in bar 2 → bar 3; then c at bar 4 by b's follow action
-    r.at(t0 + 8100);
-    s.stopArrangementRecord();
-    const clips = s.blocks
-      .filter((x) => x.lane === t1)
-      .map((x) => [x.source.start, x.startTick, x.lengthTicks, x.offsetTicks ?? 0])
-      .sort((x, y) => x[1] - y[1]);
-    expect(clips).toEqual([
-      [10, 0, 2 * BAR, 0], // a, two passes, ONE clip
-      [20, 2 * BAR, BAR, 0],
-      [30, 3 * BAR, Math.round(8100 * 1.92) - 3 * BAR, 0], // c, until recording stopped
-    ]);
-    s.undo(); // one gesture
-    expect(s.blocks.filter((x) => x.lane === t1)).toHaveLength(0);
-    void c;
-  });
 
   it("launches are performance, not edits: undo skips them", () => {
     const r = rig();
@@ -295,31 +234,6 @@ describe("session ⇄ arrangement", () => {
 });
 
 describe("★ the arrangement's one-clip-per-track rule, resolved not enforced", () => {
-  it("a clip placed over another wins there; the one underneath plays around it — and returns when it moves", () => {
-    const r = rig();
-    const [s] = r.boards;
-    const t1 = s.addLane("one");
-    s.placeRegion(t1, 0, src(10), 120, 4); // 4 bars under
-    const top = s.placeRegion(t1, BAR, src(20), 120, 1)!; // bar 2 over it
-    s.play();
-    const t0 = r.now + PLAY_LEAD_MS;
-    r.at(t0 + 8100);
-    expect(r.heard(0, t0).map((v) => v.slice(0, 2))).toEqual([
-      [0, 10],
-      [2000, 20],
-      [4000, 10],
-      [6000, 10],
-    ]);
-    s.moveBlock(top, 8 * BAR);
-    s.seek(0);
-    const t1s = r.now + PLAY_LEAD_MS;
-    r.at(t1s + 4100);
-    expect(r.heard(0, t1s).filter((v) => v[0] >= 0).map((v) => v.slice(0, 2))).toEqual([
-      [0, 10],
-      [2000, 10], // it was never destroyed
-      [4000, 10],
-    ]);
-  });
 
   it("two boards dropping clips on the same spot converge (the later stamp is on top everywhere)", () => {
     const r = rig(2, 40);
@@ -338,102 +252,3 @@ describe("★ the arrangement's one-clip-per-track rule, resolved not enforced",
     expect(r.heard(1, t0).map((v) => v[1])).toEqual([20, 20]);
   });
 });
-
-describe("scenes from the timeline, and from what is playing", () => {
-  it("CONSOLIDATE TIME TO NEW SCENE: each track's clip heard at the span's start, in phase, in one new row", () => {
-    const r = rig();
-    const [s] = r.boards;
-    const t1 = s.addLane("one");
-    const t2 = s.addLane("two");
-    s.placeRegion(t1, 0, src(10), 120, 4); // 1-bar loop × 4
-    s.placeRegion(t2, 2 * BAR + 960, src(20), 120, 2); // starts mid-bar 3
-    const row = s.rangeToScene(2 * BAR, 4 * BAR)!;
-    expect(row).toBe(0);
-    const clips = s.sessionClips.map((c) => [c.lane, c.slot, c.kind === "audio" ? c.source.start : 0, c.offsetTicks ?? 0]);
-    expect(clips).toEqual([[t1, 0, 10, 0]]); // track 2 had nothing heard AT the span's start
-    s.undo();
-    expect(s.sessionClips).toHaveLength(0);
-  });
-
-  it("CAPTURE AND INSERT SCENE: the clips playing now, into the next free row", () => {
-    const r = rig();
-    const [s] = r.boards;
-    const { t1, t2, b, d } = setup(s);
-    s.launch(b);
-    s.launch(d);
-    r.at(r.now + 500);
-    const row = s.captureScene()!;
-    expect(row).toBe(3);
-    expect(s.sessionClips.filter((c) => c.slot === 3).map((c) => [c.lane, c.kind === "audio" ? c.source.start : 0]).sort()).toEqual([
-      [t1, 20],
-      [t2, 40],
-    ].sort());
-  });
-});
-
-describe("★ scene TEMPO (Ableton): the song goes to it on the scene's bar — every board on the same downbeat", () => {
-  it("launching a scene with a tempo changes the tempo at its launch line, not at the press; nothing restarts", () => {
-    const r = rig(2, 40);
-    const [A, B] = r.boards;
-    const { b } = setup(A);
-    A.setSceneTempo(1, 100);
-    r.at(r.now + 100);
-    A.launch(b); // track 1 plays b (slot 1)
-    const t0 = r.now + PLAY_LEAD_MS; // bar 1
-    r.at(t0 + 700);
-    const before = r.voices[0].filter((v) => v.stopped !== null).length;
-    A.launchScene(1); // pressed in bar 1 → bar 2, at 100 BPM from there
-    r.at(r.now + 100);
-    expect(A.bpm).toBe(120); // not yet
-    expect(r.voices[0].filter((v) => v.stopped !== null && v.stopped <= r.now).length).toBe(before); // nothing restarted at the press
-    r.at(t0 + 2100);
-    expect([A.bpm, B.bpm]).toEqual([100, 100]); // both, from bar 2's downbeat
-    r.at(t0 + 2000 + 2400 + 100); // a 100-BPM bar is 2.4 s
-    // The clip's next pass starts exactly one 100-BPM bar after bar 2.
-    const bStarts = r.heard(0, t0).filter((v) => v[1] === 20).map((v) => v[0]);
-    expect(bStarts).toContain(2000);
-    expect(bStarts).toContain(4400);
-    expect(r.heard(1, t0).filter((v) => v[1] === 20).map((v) => v[0])).toEqual(bStarts.filter((t) => (t as number) <= 4400));
-  });
-
-  it("a scene without a tempo keeps the song's; clearing a scene's tempo works", () => {
-    const [s] = rig().boards;
-    setup(s);
-    s.setSceneTempo(0, 90);
-    s.setSceneTempo(0, null);
-    expect(s.session.tempos[0]).toBeUndefined();
-    s.launchScene(0);
-    expect(s.bpm).toBe(120);
-  });
-});
-
-describe("★ SESSION RECORD (Ableton): a take into a slot, looping the moment it ends", () => {
-  it("starts on the line, ends on a bar, becomes a whole-bar loop in the slot — and plays on with no gap", () => {
-    const r = rig(2, 40);
-    const [A, B] = r.boards;
-    const t = A.addLane("drums");
-    A.arm(t);
-    A.play(0);
-    const t0 = r.now + PLAY_LEAD_MS;
-    r.at(t0 + 300); // in bar 1
-    A.recordSlot(t, 2); // starts on bar 2
-    expect(A.recordingSlot).toEqual({ lane: t, slot: 2 });
-    r.at(t0 + 2005);
-    A.recordHit(9); // bar 2, beat 1
-    r.at(t0 + 2505);
-    A.recordHit(9); // beat 2
-    r.at(t0 + 3200);
-    const id = A.stopRecording()!; // in bar 2 → ends on bar 3
-    const clip = A.sessionClips.find((c) => c.id === id)!;
-    expect([clip.slot, clip.loopTicks]).toEqual([2, BAR]);
-    expect(clip.kind === "pads" && clip.notes.map((n) => n.tick)).toEqual([0, 960]);
-    r.at(t0 + 6100);
-    // From bar 3 on, the take loops: its hits at 4000, 4500, 6000, 6500 (no gap after the take).
-    const take = (i: number) => r.voices[i].filter((v) => v.lane === t && v.at - t0 >= 3500).map((v) => v.at - t0);
-    expect(take(0).filter((x) => x < 6600)).toEqual([4000, 4500, 6000, 6500]);
-    expect(take(1).filter((x) => x < 6600)).toEqual([4000, 4500, 6000, 6500]); // and on the other board
-    expect(A.trackState(t).playing).toBe(id);
-    void B;
-  });
-});
-

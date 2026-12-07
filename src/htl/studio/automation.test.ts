@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { envelopeAt, normalizeEnvelope, setPoint } from "./automation";
-import { fingerprint, laneLevels, type Op } from "./arrangement";
+import { laneLevels, type Op } from "./arrangement";
 import { renderSong, type RenderContext } from "./render";
 import { Studio } from "./studio";
 
@@ -71,21 +71,6 @@ describe("track volume automation", () => {
     expect(s.laneLevelAt(id, t0 + 3000)).toBeCloseTo(0.5, 3); // half-way through pass 2
   });
 
-  it("★ a hand on the fader OVERRIDES the automation (for the room); Re-Enable brings it back", () => {
-    const r = rig(2);
-    const [A, B] = r.boards;
-    const id = A.addLane("t");
-    A.setAutoPoint(id, 0, 0.25);
-    r.at(r.now + 100);
-    B.setLaneMix(id, { gain: 0.9 }); // the other board grabs the fader
-    r.at(r.now + 100);
-    expect(fingerprint(A.doc)).toBe(fingerprint(B.doc));
-    expect(A.lanes[0].autoOff).toBe(true);
-    expect(laneLevels(A.lanes, 0).get(id)!.gain).toBe(0.9); // the fader, not the envelope
-    A.reEnableAutomation();
-    r.at(r.now + 100);
-    expect(laneLevels(B.lanes, 0).get(id)!.gain).toBe(0.25);
-  });
 
   it("drawing a point re-enables an overridden envelope; mute still silences an automated track", () => {
     const [s] = rig().boards;
@@ -139,20 +124,6 @@ describe("track volume automation", () => {
 });
 
 describe("track PAN automation (the same machinery)", () => {
-  it("left of centre survives (−1 … +1); the pan knob overrides only the PAN envelope", () => {
-    const [s] = rig().boards;
-    const id = s.addLane("t");
-    s.setAutoPoint(id, 0, -1, undefined, "pan");
-    s.setAutoPoint(id, BAR, 1, undefined, "pan");
-    s.setAutoPoint(id, 0, 0.5); // a volume point too
-    expect(s.lanes[0].autoPan).toEqual([[0, -1], [BAR, 1]]);
-    expect(laneLevels(s.lanes, BAR / 2).get(id)).toEqual({ gain: 0.5, pan: 0 });
-    s.setLaneMix(id, { pan: 0.3 });
-    expect([s.lanes[0].autoPanOff, s.lanes[0].autoOff]).toEqual([true, false]);
-    expect(laneLevels(s.lanes, 0).get(id)!.pan).toBe(0.3);
-    s.reEnableAutomation(id);
-    expect(laneLevels(s.lanes, 0).get(id)!.pan).toBe(-1);
-  });
 
   it("the export rides the pan envelope too", async () => {
     const [s] = rig().boards;

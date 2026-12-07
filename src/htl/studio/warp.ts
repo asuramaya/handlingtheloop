@@ -131,9 +131,6 @@ export function warpPieces(srcBpm: number, markers: WarpMarkers | undefined, fro
   return out;
 }
 
-/** A clip's natural length on the grid: where the END of its audio lands. */
-export const warpedTicks = (srcBpm: number, markers: WarpMarkers | undefined, durSec: number) => Math.round(tickAtSec(srcBpm, markers, durSec));
-
 /** A short stable key for a marker list (bake keys, voice signatures). */
 export const warpKey = (markers: WarpMarkers | undefined) => (markers?.length ? markers.map(([s, t]) => `${s}@${t}`).join(",") : "");
 

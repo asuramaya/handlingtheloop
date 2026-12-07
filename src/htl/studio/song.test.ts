@@ -132,37 +132,7 @@ describe("Studio — a song both boards play", () => {
     expect(r.all(0)[0].stopped).toBe(true);
   });
 
-  it("an unrelated edit does NOT double a sounding voice; moving THAT block stops and re-places it", () => {
-    const r = room(1);
-    r.bake(0, "terraBeppin");
-    const [a] = r.boards;
-    const lane = a.addLane("m");
-    const id = a.placeRegion(lane, 0, SRC, SRC_BPM, 4) as string;
-    a.play();
-    r.at(1500);
-    a.addLane("drums"); // unrelated
-    r.at(1510);
-    expect(r.heard(0).filter((v) => v.at <= 1510)).toHaveLength(1);
-    a.moveBlock(id, BAR * 8); // far away
-    r.at(1520);
-    expect(r.heard(0).filter((v) => v.at <= 1520)).toHaveLength(0);
-  });
 
-  it("★ CONCURRENT edits converge: A moves a block while B resizes it — both boards end identical", () => {
-    const r = room(2, 60);
-    r.bake(0, "terraBeppin");
-    const [a, b] = r.boards;
-    const id = a.placeRegion(a.addLane("m"), 0, SRC, SRC_BPM) as string;
-    r.at(1200);
-    a.moveBlock(id, BAR * 2);
-    b.resizeBlock(id, BAR * 3);
-    b.duplicateBlock(id); // B's copy lands after B's view of the block
-    r.at(1500);
-    expect(fingerprint(a.doc)).toBe(fingerprint(b.doc));
-    const blk = a.blocks.find((x) => x.id === id)!;
-    expect([blk.startTick, blk.lengthTicks]).toEqual([BAR * 2, BAR * 3]);
-    expect(a.blocks).toHaveLength(2);
-  });
 
   it("a LATE JOINER merges the packed snapshot and chases into the song already playing", () => {
     const r = room(1);

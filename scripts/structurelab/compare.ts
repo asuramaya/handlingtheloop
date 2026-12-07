@@ -20,7 +20,7 @@ const dir = process.argv[2];
 const man: { id: string; kind: string; title: string }[] = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
 const cache = join(dir, "features.json");
 
-type Ser = { barStart: number[]; beats?: number[]; energy: number[]; chroma: number[][]; bands: number[][]; rhythm: number[][] };
+type Ser = { barStart: number[]; beats?: number[]; energy: number[]; chroma: number[][]; bands: number[][]; rhythm: number[][]; lowFloor?: number[] };
 let feats: Record<string, Ser> = existsSync(cache) ? JSON.parse(readFileSync(cache, "utf8")) : {};
 for (const m of man) {
   if (feats[m.id]) continue;
@@ -28,12 +28,12 @@ for (const m of man) {
   const g = detectBeatgrid(loadFrom(dir, m.id));
   const f = lastBarFeatures;
   if (!f || !g?.beats) continue;
-  feats[m.id] = { barStart: f.barStart, beats: Array.from(g.beats, (t) => Math.round(t * 1000) / 1000), energy: Array.from(f.energy), chroma: f.chroma.map((v) => Array.from(v)), bands: f.bands.map((v) => Array.from(v)), rhythm: f.rhythm.map((v) => Array.from(v)) };
+  feats[m.id] = { barStart: f.barStart, beats: Array.from(g.beats, (t) => Math.round(t * 1000) / 1000), energy: Array.from(f.energy), chroma: f.chroma.map((v) => Array.from(v)), bands: f.bands.map((v) => Array.from(v)), rhythm: f.rhythm.map((v) => Array.from(v)), lowFloor: f.lowFloor ? Array.from(f.lowFloor, (x) => Math.round(x * 1e4) / 1e4) : undefined };
   writeFileSync(cache, JSON.stringify(feats));
   process.stderr.write(".");
 }
 if (process.argv.includes("--extract")) process.exit(0);
-const F = (s: Ser): BarFeatures => ({ barStart: s.barStart, energy: Float32Array.from(s.energy), chroma: s.chroma.map((v) => Float32Array.from(v)), bands: s.bands.map((v) => Float32Array.from(v)), rhythm: s.rhythm.map((v) => Float32Array.from(v)) });
+const F = (s: Ser): BarFeatures => ({ barStart: s.barStart, energy: Float32Array.from(s.energy), chroma: s.chroma.map((v) => Float32Array.from(v)), bands: s.bands.map((v) => Float32Array.from(v)), rhythm: s.rhythm.map((v) => Float32Array.from(v)), lowFloor: s.lowFloor ? Float32Array.from(s.lowFloor) : undefined });
 
 /** Contrast at bar b: 1 − cosine of the mean (all-view) feature of bars [b−4, b) and [b, b+4). */
 function contrastFn(f: BarFeatures) {

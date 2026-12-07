@@ -690,7 +690,10 @@ export const GRID_FORMAT_EPOCH = 1;
  *        these; its beats come out the same, so two boards mid-rollout agree on every beat. */
 /**    9 = section NAMES (operator, 2026-12-07: "still shows only a/b/c need names for sections"):
  *        Intro / Verse / Build / Chorus / Break / Bridge / Outro beside the letters. Beats unchanged. */
-export const ANALYSIS_VERSION = 9;
+/**   10 = a bassline entering under a kick already playing is a section change: each bar's low end
+ *        BETWEEN the hits (its 25th-percentile low-band frame) joins the timbre view. Found within a bar
+ *        30% → 34% of such entries (held-out stems). Beats unchanged. */
+export const ANALYSIS_VERSION = 10;
 
 /** Serialize a Beatgrid to a compact JSON string for the crowdsourced analysis cache. The dynamic
  *  `beats`/`phrases` are Float32Arrays, which JSON.stringify mangles into `{0:..,1:..}` objects —

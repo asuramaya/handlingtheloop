@@ -271,6 +271,9 @@ export interface BarFeatures {
   bands: Float32Array[];
   /** L2-normalised onset strength per 16th. */
   rhythm: Float32Array[];
+  /** log(1 + the bar's 25th-percentile low-band frame energy): the low end between the kicks — a held
+   *  bassline, not the kick's spikes. Absent in features saved before it existed. */
+  lowFloor?: Float32Array;
 }
 
 export interface SegmentOptions {
@@ -301,6 +304,9 @@ export interface SegmentOptions {
   /** Timbre vectors shorter than this (log units ≈ 4.3 dB each) are not stretched to unit length:
    *  a band balance that barely moves says little, instead of being blown up to a full direction. */
   soft: number;
+  /** The sustained low end (lowFloor) joins the timbre view as one more dimension, at this weight
+   *  (log units, like the bands). 0 = left out. */
+  sustain?: number;
 }
 
 /** Chosen on an answer key made from STEMS (scripts/structurelab/stemtruth.ts: an instrument entering
@@ -319,6 +325,9 @@ export const SEGMENT_DEFAULTS: SegmentOptions = {
   scaleQ: 0.9,
   snap: 0.75,
   soft: 1,
+  // A bassline entering under a kick already playing: found within a bar 30% → 34% of the time
+  // (held-out stems, 357 such entries); every other score the same or better.
+  sustain: 1,
 };
 
 /** The first version's settings (harmony + loudness, free peaks) — kept for the lab's comparison. */
@@ -403,6 +412,18 @@ export function phrasePhase(novelty: Float32Array, n: number): number {
   return at[best] > 1.25 * at[0] ? best : 0;
 }
 
+/** The timbre view's rows: the bands, plus the sustained low end when asked for and present. */
+export function timbreRows(f: BarFeatures, sustain: number): Float32Array[] {
+  if (!(sustain > 0) || !f.lowFloor) return f.bands;
+  const lf = f.lowFloor;
+  return f.bands.map((v, b) => {
+    const r = new Float32Array(v.length + 1);
+    r.set(v);
+    r[v.length] = sustain * lf[b];
+    return r;
+  });
+}
+
 /** The least absolute novelty a view must reach to speak (a real chord change reads ~0.06). */
 export const MIN_VIEW_PEAK = 0.02;
 
@@ -412,7 +433,7 @@ export function segmentBars(f: BarFeatures, o: SegmentOptions = SEGMENT_DEFAULTS
   const radii = o.radii.filter((L) => n >= 2 * L + 1);
   const views: { w: number; ssm: Float32Array; spoke?: boolean }[] = [];
   if (o.weights.chroma > 0) views.push({ w: o.weights.chroma, ssm: buildSSM(f.chroma) });
-  if (o.weights.timbre > 0) views.push({ w: o.weights.timbre, ssm: buildSSM(centerRows(f.bands, o.soft)) });
+  if (o.weights.timbre > 0) views.push({ w: o.weights.timbre, ssm: buildSSM(centerRows(timbreRows(f, o.sustain ?? 0), o.soft)) });
   if (o.weights.rhythm > 0) views.push({ w: o.weights.rhythm, ssm: buildSSM(f.rhythm) });
   const novelty = new Float32Array(n);
   const legacy = o === SEGMENT_V1 || (!o.grid && o.gate === 0); // the first version, exactly

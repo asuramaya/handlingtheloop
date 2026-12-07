@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type BarFeatures, buildSSM, checkerboardNovelty, l2normalize, labelSegments, multiScaleNovelty, phrasePhase, pickBoundaries, pickOnGrid, segmentBars } from "./structure";
+import { type BarFeatures, buildSSM, checkerboardNovelty, l2normalize, labelSegments, multiScaleNovelty, phrasePhase, pickBoundaries, pickOnGrid, SEGMENT_DEFAULTS, segmentBars } from "./structure";
 
 function vec(...xs: number[]): Float32Array {
   return l2normalize(Float32Array.from(xs));
@@ -213,5 +213,28 @@ describe("segmentBars — sections on the phrase grid", () => {
   it("NEVER NOTHING: a track with no change at all still gets 16-bar phrases", () => {
     const r = segmentBars(track([[64, 0]]))!;
     expect(r.boundaries).toEqual([0, 16, 32, 48]);
+  });
+});
+
+describe("sustained low end (a bassline under a kick already playing)", () => {
+  // Every bar the same — chords, band levels, rhythm, loudness — except the low end BETWEEN the kicks,
+  // which steps up at bar 24 (the bass comes in). Only the sustain dimension can see it.
+  const n = 64;
+  const one = (k: number, i: number) => Float32Array.from({ length: k }, (_, j) => (j === i ? 1 : 0));
+  const f: BarFeatures = {
+    barStart: Array.from({ length: n }, (_, b) => b * 4),
+    energy: new Float32Array(n).fill(1),
+    chroma: Array.from({ length: n }, () => one(12, 0)),
+    bands: Array.from({ length: n }, () => Float32Array.from([3, 2, 1, 1, 0.5, 0.2])),
+    rhythm: Array.from({ length: n }, () => one(16, 0)),
+    lowFloor: Float32Array.from({ length: n }, (_, b) => (b < 24 ? 0.2 : 2.2)),
+  };
+  it("is a section change with sustain on, invisible without it", () => {
+    expect(segmentBars(f, { ...SEGMENT_DEFAULTS, sustain: 1 })!.boundaries).toContain(24);
+    expect(segmentBars(f, { ...SEGMENT_DEFAULTS, sustain: 0 })!.boundaries).not.toContain(24);
+  });
+  it("features saved before it existed segment as before", () => {
+    const old = { ...f, lowFloor: undefined };
+    expect(segmentBars(old, SEGMENT_DEFAULTS)!.boundaries).toEqual(segmentBars(f, { ...SEGMENT_DEFAULTS, sustain: 0 })!.boundaries);
   });
 });

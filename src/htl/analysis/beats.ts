@@ -344,6 +344,8 @@ function barFeatures(
   const chromaOut: Float32Array[] = [];
   const bandOut: Float32Array[] = [];
   const rhythm: Float32Array[] = [];
+  const lowFloor = new Float32Array(numBars);
+  const lowScratch: number[] = [];
   const L = loudEnv.length;
   for (let b = 0; b < numBars; b++) {
     // ★ CLAMPED AT FRAME 0. A constant grid can put its first beat a hair BEFORE 0 s (deadmau5 "Where
@@ -360,6 +362,7 @@ function barFeatures(
     const bv = new Float32Array(TIMBRE_BANDS);
     const rv = new Float32Array(SLOTS);
     const span = Math.max(1, endFrame - startFrame);
+    lowScratch.length = 0;
     for (let fr = startFrame; fr < endFrame; fr++) {
       s += loudEnv[fr];
       c++;
@@ -367,15 +370,23 @@ function barFeatures(
       for (let p = 0; p < CHROMA_BINS; p++) cv[p] += chroma[cb + p];
       const bb = fr * TIMBRE_BANDS;
       for (let p = 0; p < TIMBRE_BANDS; p++) bv[p] += bands[bb + p];
+      lowScratch.push(bands[bb] + bands[bb + 1]);
       rv[Math.min(SLOTS - 1, Math.floor(((fr - startFrame) * SLOTS) / span))] += env[fr];
     }
     energy[b] = c ? s / c : 0;
     for (let p = 0; p < TIMBRE_BANDS; p++) bv[p] = Math.log1p(c ? bv[p] / c : 0);
+    // The low end BETWEEN the hits: a kick is a spike that decays to nothing before the next one; a
+    // bassline holds. The bar's 25th-percentile low-band frame tells them apart where the mean (bands
+    // 0+1) cannot — a bass entering under a kick already playing barely moves the mean.
+    if (lowScratch.length) {
+      lowScratch.sort((x, y) => x - y);
+      lowFloor[b] = Math.log1p(lowScratch[Math.floor(lowScratch.length * 0.25)]);
+    }
     chromaOut.push(l2normalize(cv));
     bandOut.push(bv);
     rhythm.push(l2normalize(rv));
   }
-  return { barStart, energy, chroma: chromaOut, bands: bandOut, rhythm };
+  return { barStart, energy, chroma: chromaOut, bands: bandOut, rhythm, lowFloor };
 }
 
 /** Tempo (BPM) from the onset envelope via prior-weighted autocorrelation. */

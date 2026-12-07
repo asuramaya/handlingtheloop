@@ -11,7 +11,7 @@ import { nameSections, SECTION_NAMES } from "../../src/htl/analysis/sectionNames
 
 const dir = process.argv[2];
 const show = process.argv.includes("--show");
-type Ser = { barStart: number[]; beats: number[]; energy: number[]; chroma: number[][]; bands: number[][]; rhythm: number[][] };
+type Ser = { barStart: number[]; beats: number[]; energy: number[]; chroma: number[][]; bands: number[][]; rhythm: number[][]; lowFloor?: number[] };
 const feats: Record<string, Ser> = JSON.parse(readFileSync(join(dir, "features.json"), "utf8"));
 let titles: Record<string, string> = {};
 try {
@@ -28,7 +28,7 @@ let tracks = 0;
 for (const id of Object.keys(feats)) {
   if (!files.has(`${id}.stems.json`)) continue;
   const s = feats[id];
-  const f: BarFeatures = { barStart: s.barStart, energy: Float32Array.from(s.energy), chroma: s.chroma.map((v) => Float32Array.from(v)), bands: s.bands.map((v) => Float32Array.from(v)), rhythm: s.rhythm.map((v) => Float32Array.from(v)) };
+  const f: BarFeatures = { barStart: s.barStart, energy: Float32Array.from(s.energy), chroma: s.chroma.map((v) => Float32Array.from(v)), bands: s.bands.map((v) => Float32Array.from(v)), rhythm: s.rhythm.map((v) => Float32Array.from(v)), lowFloor: s.lowFloor ? Float32Array.from(s.lowFloor) : undefined };
   const seg = segmentBars(f, SEGMENT_DEFAULTS);
   if (!seg) continue;
   const iv = s.beats.slice(1).map((t, i) => t - s.beats[i]).sort((a, b) => a - b);

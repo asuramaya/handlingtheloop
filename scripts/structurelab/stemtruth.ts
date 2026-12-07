@@ -17,10 +17,10 @@ import { join } from "node:path";
 import { type BarFeatures, type SegmentOptions, SEGMENT_DEFAULTS, SEGMENT_V1, segmentBars } from "../../src/htl/analysis/structure";
 
 const dir = process.argv[2];
-type Ser = { barStart: number[]; beats?: number[]; energy: number[]; chroma: number[][]; bands: number[][]; rhythm: number[][] };
+type Ser = { barStart: number[]; beats?: number[]; energy: number[]; chroma: number[][]; bands: number[][]; rhythm: number[][]; lowFloor?: number[] };
 type Stems = { rate: number; vocals: number[]; drums: number[]; bass: number[]; other: number[] };
 const feats: Record<string, Ser> = JSON.parse(readFileSync(join(dir, "features.json"), "utf8"));
-const F = (s: Ser): BarFeatures => ({ barStart: s.barStart, energy: Float32Array.from(s.energy), chroma: s.chroma.map((v) => Float32Array.from(v)), bands: s.bands.map((v) => Float32Array.from(v)), rhythm: s.rhythm.map((v) => Float32Array.from(v)) });
+const F = (s: Ser): BarFeatures => ({ barStart: s.barStart, energy: Float32Array.from(s.energy), chroma: s.chroma.map((v) => Float32Array.from(v)), bands: s.bands.map((v) => Float32Array.from(v)), rhythm: s.rhythm.map((v) => Float32Array.from(v)), lowFloor: s.lowFloor ? Float32Array.from(s.lowFloor) : undefined });
 
 const ALL_STEMS = ["vocals", "drums", "bass", "other"] as const;
 // --stems drums,bass: only those instruments' entries/exits count (what a DJ phrases on).
@@ -129,3 +129,5 @@ score("NEW DEFAULT", D);
 score("  forced grid", { ...D, grid: true });
 score("  no snap", { ...D, snap: 0 });
 score("  chroma+loud only", { ...D, weights: { chroma: 0.6, timbre: 0, rhythm: 0, loud: 0.4 } });
+// The sustained low end (lowFloor) in the timbre view: a bassline entering under a kick already playing.
+for (const w of [0.5, 1, 2]) score(`  + sustain ${w}`, { ...D, sustain: w });

@@ -1,8 +1,33 @@
 # Engine spec — cross-platform sliding-window stem paging
 
-**Status:** design, not yet built. **Owner:** engine/audio.
-**Supersedes:** the `DESKTOP_FREE_STEMS_SECONDS` length cap (Deck.ts:1000) and the
-"pack everything in RAM" model that OOMs on long stem-separated tracks.
+**Status (as of 2026-12-07):** the pager itself is not built. Steps 0a and 0b of §10 shipped, and
+the Step 1 spike exists, with no recorded verdict. **Owner:** engine/audio.
+**Supersedes:** the `DESKTOP_FREE_STEMS_SECONDS` length cap (still in `Deck.ts`, 480 s; desktop
+frees its float32 stem buffers past it, mobile always does) and the "pack everything in RAM" model
+that OOMs on long stem-separated tracks.
+
+What exists today, checked against the code:
+
+- **Step 0a, streaming pack: built for the cached path.** `beec1bd` (2026-06-22) added
+  `loadStemsPackedInt16`, which downloads, decodes and packs one stem at a time. `0e8ffe0`
+  (2026-11-10) went further: an Opus stem packs to int16 frame by frame inside the decode worker
+  (`StemPacker`, `src/htl/stems/stemPack.ts`), so no full-length float32 stem exists on either
+  thread. Measured in headless mobile Chromium with two long stemmed tracks: peak 3943 MB before,
+  1982 MB after. `loadStemsLocalPacked` does the same from this device's own IndexedDB copy. A
+  44.1 kHz context or a WAV stem still goes through the AudioBuffer route. A fresh local
+  separation still hands back four float32 stems together, but phones never separate.
+- **Step 0b, the byte seatbelt: built.** `7351071` (2026-07-02). `Deck.stemBytes` counts the
+  resident int16 stem bytes. On mobile, `useStemPipeline` projects the incoming set (16 B/sample ×
+  length) plus the other deck's bytes against `MOBILE_STEM_BYTE_BUDGET` (600 MB combined). Over
+  budget, the deck plays the mix and says so: "Both tracks exceed the on-device stem budget — this
+  deck plays the mix."
+- **Step 1, the SAB-ring spike: the page exists, no verdict is recorded.**
+  `engine/test/sab-ring-spike.html` streams a tone through an SPSC SharedArrayBuffer ring into an
+  AudioWorklet. The physical-iPhone run that decides GO/NO-GO is not recorded anywhere in the repo.
+- **Steps 2–4 have not been built:** no pager worker, no OPFS backing, no SAB ring, no floor, no
+  forced-paging mode. `stretchWorklet` still holds whole-track int16 per stem.
+
+Line references below (`Deck.ts:602`, `:862`, `:1000`) are as of the draft and have drifted.
 
 ## 1. The problem, stated correctly
 

@@ -1,7 +1,30 @@
 # An origin on the deck write path
 
-**Status: DRAFT, for Metron to knock down.** Nothing here is built. Thread `ba5eb70e`; both names
-are on the reframing (DM 13780 → 13782), neither is on a shape yet.
+**Status (as of 2026-12-07): partly built, in a different shape than ruled below.** The draft was
+thread `ba5eb70e` (DM 13780 → 13782); the sections after "Why the question changed" are the record of
+that discussion and are left as written. What shipped:
+
+- **The applier extraction** (2026-09-23, `5a86a6a`). `deckSnapshot`, `applyDeckStems`,
+  `applyDeckRack` and `applyDeckControls` live in `src/App/deckApply.ts`, typed against its own
+  structural `SnapshotDeck` and importing nothing from `src/htl/audio`. The bound is the narrowed
+  interface, not the module. `src/htl/audio/deckSurfaceBound.test.ts` enforces it over a derived
+  population: any module that declares its own `*Deck` method surface must not also import the wide
+  `Deck`.
+- **The guard moved into an accessor** (2026-11-14, `110ac98`, ruling `199f51bc`).
+  `src/App/deckAccess.ts` hands input paths three separately named kinds of access:
+  `drive(id)` returns the deck, or `null` when this device may not drive it (the permission is
+  `canDriveDeck` in `src/App/drivePermission.ts`, read at the moment of access); `local(id)` returns
+  a `LocalDeck` (`Pick<Deck, …>` of jog physics, bend, vinyl speed, backspin, slip, ending its own
+  grab) and is never gated; the engine's raw `deck(id)` is for appliers only. This is shape A's
+  idea, but `engine.driveDeck` was not built and `drive()` returns the full `Deck`, so an ungated
+  originating write is **not** a compile error. `src/App/deckAccess.test.ts` scans `App.tsx` and
+  `useMidiRouting.ts` to check that the input modules never reach around the accessor.
+- The server gate is at `server/room.ts:1014` now, and a refused intent is **answered**
+  (`this.refuse(...)`) instead of dropped silently (2026-11-11). `canDriveIntent` is at
+  `src/htl/room/protocol.ts:443`.
+- A correction to the counts below, recorded in `deckApply.ts`: the "136 sites, all in App.tsx"
+  figure came from a scan that reads only `App.tsx`. Counted across `src/`, deck writers are touched
+  in ten files, and App.tsx holds 130 of 528.
 
 ## Why the question changed
 
@@ -152,6 +175,8 @@ C's insight is that "the origin is already legible per module, because the code 
 | `applyDeckRack` | line 320 |
 | `applyDeckControls` | line 347 |
 | `AppBody` (the 91 originating sites) | line 388 |
+
+*(Line numbers as of the draft. The four appliers have since moved to `src/App/deckApply.ts`.)*
 
 The appliers and the driving surface are separated by a *function* boundary in one file — and a
 function-level boundary is precisely what Metron's first knockdown killed: the same method is reached

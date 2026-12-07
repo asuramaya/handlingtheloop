@@ -1,11 +1,13 @@
 // THE DECKS' SMP PADS ARE THE KIT — acceptance on the real app (operator ruling 929a81ea: "Library feeds
 // kits, replace the 24 pads"). Deck A's 8 SMP pads are pads 1–8 of the kit bank on show, deck B's 9–16
 // (state/kitBank.ts); the kit is song data (studio/arrangement.ts), so:
-//   - a sound loaded into the kit (here: straight into the song, as the song panel or the room would)
-//     is on the deck pad — any track's sound, whatever the deck holds;
+//   - a sound loaded into the kit (here: straight into the song document, as the room would) is on the
+//     deck pad — any track's sound, whatever the deck holds;
 //   - pressing the deck pad sounds THAT kit pad on the deck pad's own voice, through the deck;
 //   - SHIFT + pad clears the KIT pad (an edit — undo brings it back);
-//   - the SMP menu's Kit bank flips which 8 the deck plays, and the song panel's kit follows.
+//   - the SMP menu's Kit bank flips which 8 the deck plays;
+//   - the SMP pad's Edit sample opens the sample editor, and a knob drag edits the pad.
+// (The song panel that once showed the same kit was retired 2026-12-05; the kit stays song data.)
 //
 // Needs the dev server: `npx vite --port 5199` in this worktree. Then: node scripts/clocklab/kitdeckaccept.mjs
 import { existsSync, readdirSync } from "node:fs";

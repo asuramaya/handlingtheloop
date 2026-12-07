@@ -1,6 +1,9 @@
 # Residential YouTube-fetch relay (FortiGate + cloudflared)
 
-Built 2026-06-22. Solves the "every uncached song intermittently fails" problem: YouTube
+Built 2026-06-22. **Status (as of 2026-12-07):** the Worker hook, rate limit and Access
+service-token support are in the code (`af64585`, `77ddf61`, `8669b6f`, `6eadc86`);
+whether the relay, tunnel and Access app are up is production state this doc cannot
+check — use the diagnostic under **Operate**. Solves the "every uncached song intermittently fails" problem: YouTube
 bot-walls Cloudflare's datacenter egress (`LOGIN_REQUIRED` / `player 403`), but only
 *intermittently* and *per-IP*. A residential IP isn't flagged. So cold loads the datacenter
 can't get after retries are re-routed through a relay on a home FortiGate's residential line.
@@ -20,8 +23,8 @@ can't get after retries are re-routed through a relay on a home FortiGate's resi
 ## Architecture
 
 ```
-Worker (/api/audio cold path)
-  └─ datacenter resolve, 6 retries (server/youtube.ts playerWithRetry)  ← usually succeeds
+Worker (/api/audio cold path, worker/routes/audio.ts)
+  └─ datacenter resolve, 6 attempts on the VISIONOS client (server/youtube.ts playerWithRetry)  ← usually succeeds
        └─ on exhaustion + YT_RELAY_* set:  resolveAudio(v, auth, relayFetch)   ← FALLBACK
             POST https://relay-b.handlingtheloop.com/fetch  (Cloudflare edge)
               └─ cloudflared tunnel (outbound-only) → fgb :8088
@@ -56,7 +59,10 @@ A thin, locked-down forward relay — **all resolve logic stays in the Worker**:
   Now uses its own dnsmasq. Reversible: `--accept-dns=true`. SSH to fgb rides Tailscale
   (100.x), so don't break Tailscale connectivity.
 - Public egress IP `98.195.95.58` (Houston). Double-NAT behind a Google Nest — fine for
-  cloudflared (outbound-only). VERIFIED clean for YouTube (8/8 ANDROID_VR OK, byte-probe 206).
+  cloudflared (outbound-only). VERIFIED clean for YouTube on 2026-06-22 (8/8 ANDROID_VR OK,
+  byte-probe 206). *(ANDROID_VR has since left the client cascade — 2026-09-01/05; the
+  Worker now resolves with VISIONOS only, so that probe no longer describes what the relay
+  carries.)*
 - `curl` installed (for testing; relay binary is dependency-free).
 
 ## Services (procd, boot-persistent, respawn)
@@ -69,14 +75,16 @@ A thin, locked-down forward relay — **all resolve logic stays in the Worker**:
   `http://127.0.0.1:8088`, else `http_status:404` (scoped to the one port).
 - DNS: CNAME `relay-b.handlingtheloop.com` → `73ba5e75….cfargotunnel.com` (no home IP in DNS).
 
-## Worker hook (committed `af64585`, LIVE — secrets set, serving)
+## Worker hook (committed `af64585`; LIVE as of 2026-06-22)
 
-- `server/youtube.ts`: `type Fetcher`, `makeRelayFetch(url, secret)`, threaded through
-  getVisitorData/rawPlayer/playerWithRetry/resolveAudio/fetchRange/audioChunks (default =
-  direct fetch → no behaviour change).
-- `worker/index.ts` `/api/audio`: on resolve-exhausted, if `YT_RELAY_URL`+`YT_RELAY_SECRET`
-  set, retry resolve + stream via the relay (`via` fetcher reused for bytes). Env type +
-  import added.
+- `server/youtube.ts`: `type Fetcher`, `makeRelayFetch(url, secret, access?)`, threaded
+  through getVisitorData/rawPlayer/playerWithRetry/resolveAudio/fetchRange/audioChunks
+  (default = direct fetch → no behaviour change). It has **no direct-fetch fallback**: a
+  relay failure is a failure, and an Access rejection is reported as such (`8669b6f`).
+- `worker/routes/audio.ts` `/api/audio` *(moved out of `worker/index.ts`)*: on
+  resolve-exhausted, if `YT_RELAY_URL`+`YT_RELAY_SECRET` are set, retry resolve + stream via
+  the relay (`via` fetcher reused for bytes). The response carries `x-htl-via: relay|direct`,
+  and `wrangler tail` logs `[htl] relay served <id>`. Env types live in `worker/shared.ts`.
 
 ## To ACTIVATE (user)
 
@@ -89,7 +97,10 @@ tr -d '\n\r' < /tmp/relay/secret.txt | npx wrangler secret put YT_RELAY_SECRET  
 
 ## Operate
 
-- Health: `curl -s https://relay-b.handlingtheloop.com/fetch` → 403 (no secret = good). Local:
+- End-to-end: `/api/audio/diag?v=<id>&relay=1` (signed in, rate-limited) forces a resolve +
+  byte-probe through the relay; `relay.resolve.ok === true` proves every hop (`6eadc86`).
+- Health: `curl -s https://relay-b.handlingtheloop.com/fetch` → 403 (no secret = good; with
+  Access on, an Access challenge instead). Local:
   `ssh fortigate-b 'curl -s localhost:8088/healthz'` → ok.
 - Logs: `ssh fortigate-b 'logread | grep -iE "cloudflared|htl-relay" | tail'`.
 - Rotate secret: regen → update `/etc/htl-relay.env` + `/etc/init.d/htl-relay restart` + re-put `YT_RELAY_SECRET`.
@@ -99,7 +110,8 @@ tr -d '\n\r' < /tmp/relay/secret.txt | npx wrangler secret put YT_RELAY_SECRET  
 ## Security hardening (Tier 2)
 
 - ✅ **Per-time rate limit** — DONE (token bucket in `relay/main.go`, `RELAY_RPM`, verified on fgb 2026-06-22).
-- **Cloudflare Access (service token)** on `relay-b.handlingtheloop.com` — the second gate so the
+- ✅ **Cloudflare Access (service token)** — code DONE (`77ddf61`); security-handoff.md records it
+  LIVE on 2026-06-22. Not re-verified since (dashboard state). On `relay-b.handlingtheloop.com` — the second gate so the
   hostname isn't reachable with the shared secret alone. Setup (Zero Trust dashboard):
   1. Access → Applications → Add → **Self-hosted**, domain `relay-b.handlingtheloop.com` (path `/`).
   2. Access → Service Auth → **Service Tokens** → create one → copy the **Client ID** + **Client Secret**.

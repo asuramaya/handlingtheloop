@@ -1,5 +1,5 @@
-// Which KIT BANK (A–H) the pads show — this device's view, shared by the song panel's kit and the
-// decks' SMP pads (deck A plays pads 1–8 of the bank, deck B pads 9–16). Not song data: two people
+// Which KIT BANK (A–H) the pads show — this device's view, for the decks' SMP pads (deck A plays
+// pads 1–8 of the bank, deck B pads 9–16; the song panel that also showed it was retired 2026-12-05). Not song data: two people
 // in a room can each be on their own bank, as two MPC players would be.
 import { useSyncExternalStore } from "react";
 

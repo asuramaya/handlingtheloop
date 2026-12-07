@@ -2,6 +2,13 @@
 // (docs/daw-layer.md §3.2 "studio mode", stage 2). Multiplayer from its first line (operator ruling
 // fab0a232: "multiplayer has to work for everything being built end to end").
 //
+// ★ STATUS (2026-12-07). The song PANEL that drove this was retired 2026-12-05, and song record /
+// overdub / capture / clip editing / the metronome were pruned 2026-12-07 (db241f5). What still has a
+// live caller is the KIT: the decks' SMP pads read and write the kit pads in this document (loadPad),
+// and the document, its room wire (songWire) and its snapshot path stay so those edits reach every
+// board. Apart from App's stop() on reload, the transport, lanes, launcher, automation, warp and tempo
+// methods below are reached only by tests and lab harnesses now — see docs/daw-layer.md "Retired".
+//
 // ★ ONE DOCUMENT, ONE MERGE RULE. Everything — lanes, blocks, AND the transport — lives in the
 // arrangement CRDT (arrangement.ts): per-field last-writer-wins on server-time stamps, deletes as
 // tombstones. A local edit produces ops that are applied here AND handed to the room (onOps); a

@@ -52,7 +52,7 @@ function ortVendor() {
   };
 }
 
-// Dev-time /api/*: YouTube search / playlist / metadata / audio, all via yt-dlp.
+// Dev-time /api/*: YouTube search / playlist / metadata / audio, via youtubei.js and server/youtube.ts.
 // DEV-ONLY: this dispatcher (server/api.ts) runs solely as Vite middleware and fakes
 // auth via devStore — it must NEVER be bundled into the Worker. In production the
 // Cloudflare Worker (worker/index.ts, the wrangler `main`) serves /api/* with real

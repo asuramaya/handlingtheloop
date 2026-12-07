@@ -1,8 +1,59 @@
 # Social Layer — Project Plan
 
-> ⚠ **Written as a project PLAN; the epics in it are live (2026-09-01).** Read the
-> ★ CURRENT STATE block before the roadmap prose, and treat future-tense wording
-> as historical.
+> ⚠ **Written as a project PLAN; most of its epics are live.** Read the ★ CURRENT
+> STATE block (as of 2026-12-07) directly below before the roadmap prose, and treat
+> future-tense wording and unticked boxes further down as historical unless the
+> CURRENT STATE block says the item is still open.
+
+## ★ CURRENT STATE (as of 2026-12-07, from the code)
+
+**Shipped:**
+
+- **Identity (A):** handles (`[A-Za-z0-9_]`, 3–20, folded-unique), claim/rename with a
+  7-day cooldown, public `/@handle`, reserved-handle list, and **A10 tombstoning** — a
+  freed or renamed-away handle is held 30 days (`reserved_handles`, migration 0022).
+- **Profile (B):** public/private split, display name + bio + uploaded avatar (R2,
+  Workers-AI-gated), live badge, top songs, follower counts, sets history.
+- **Graph (C):** follow / block, friends = mutual, **private accounts with follow
+  requests** (0021), user search and suggestions (rate-limited), block enforced on
+  profile, public listen and jam.
+- **Broadcast (D):** public listen by `@handle`; the listener digest (D1 roll-up:
+  `jog`/`reqStems`/`stemsAck` dropped, sweeps coalesced to ~20 Hz); late-join catch-up
+  (D3); **clock sync (D4)** — shared room clock, timestamped ticks and intents; reconnect
+  with jitter (D10); engine-version pinning (D5). The **relay tier (D2) is built but
+  dormant** unless `RELAY_SHARDS` > 0 (not set in `wrangler.jsonc`).
+- **Rooms (E):** directory with a client heartbeat (still no server keepalive), stage
+  gate (request/open/closed), per-deck stage DJs, host grace, 500-listener cap with
+  close 4003 (E10), and **friend jams** — `?jam=@handle` for mutuals, with push-invites
+  that auto-admit (`session_invites`, 0020). Guests can be allowed to pass the invite on.
+- **Crowd (F):** requests with votes, reactions + hype, chat with slow mode,
+  **followers-only chat**, mute/ban (persisted per room), @mention notifications (max
+  3 handles per line).
+- **Sets (G1–G5):** capture, lifecycle, replay, Discover + profile surfaces, tracklists,
+  moments, share links with OG cards.
+- **Notifications (I):** an in-app bell polled every 30 s; durable events `follow`,
+  `follow_request`, `follow_accepted`, `invite`, `mention`; "people you follow are live"
+  computed on read; a server-side read cursor (0019).
+- **Presence (K):** friends-only online status, transition-written (online at upgrade,
+  offline via the DO alarm after 20 s), hideable (`hide_presence`).
+- **Safety (L):** reports to the admin Worker (0015, `target_user` since 0021), chat
+  blocklist, HTTP rate limits on follow/block/invite/avatar (L5), listener count read
+  from the DO rather than the host client (part of L4), account moderation status
+  (active/suspended/banned).
+- **Privacy (M):** self-serve deletion (`/api/me/delete`, `purgeAccount`) across the
+  social tables + R2 blobs; usage-ledger rows anonymised, not deleted.
+- **Discover (J):** one ranked list where each row says why it is there
+  (`discoverRank.ts`: friend / following / popular / fresh).
+
+**Still open (as of 2026-12-07):** D6 (gesture snap-to-grid), D7 (geo-block divergence),
+D9 (cold-decode single-flight), relay-tier failover and crowd→DJ forwarding from
+shards, a server-side directory keepalive, C4 (counts are still `COUNT(*)`), C5/M2
+(discoverability by email/graph), E5, L1 co-host mod grant, L4 follow-bot defence,
+I3 (batching / quiet hours / per-type prefs) and web push, K3 DND, N (mobile
+verification items), **O (no ToS / content-rules surface exists in the app)**, and
+two security findings from 2026-12-07 (device-id trust in the room; client-fingerprint
+stay-down purge) — see [security-handoff.md](./security-handoff.md). The account
+deletion cascade does not clear `follow_requests`.
 
 The social upgrade for htl: turn the room from a private multi-device control
 session into a **first-class social object** that scales from small parties to
@@ -290,8 +341,8 @@ Critical path: **A → D → E**. B/C can run parallel to D once A lands.
       enforced in `setUserHandle` + dev `setHandle`; first claim free; message shows in
       the editor). *(Still TODO when graphs land: don't instantly free the old handle;
       store mentions/links by user `id` and render the current handle.)*
-- [ ] **A10. Recycle policy on deletion:** tombstone (don't recycle) or long
-      quarantine. (See M3 deletion cascade.)
+- [x] **A10. Recycle policy on deletion:** tombstone — DONE: a freed or renamed-away
+      handle is held 30 days (`reserved_handles`, 0022); the prior owner may re-claim.
 - [x] **A11. Multi-provider future-proofing — satisfied by design.** The handle
       lives on the `users` row (keyed by account `id`), independent of the
       `connections` table, so it already survives any future provider link/merge.
@@ -314,7 +365,7 @@ Critical path: **A → D → E**. B/C can run parallel to D once A lands.
       `/@handle` (PublicProfileScreen). Own side: a pulsing "● Live now · N listening" badge on
       the Profile hero (taps through to the Session dock), fed by `room.roomPublic`/`listenerCount`.
 - [x] **B4. Top songs** (existing play counts) — shown on own + public profile.
-- [ ] **B5. Past sets / venues hosted** list (depends on G).
+- [x] **B5. Past sets / venues hosted** list — done via G1d (sets history).
 - [x] **B6. Follower / following counts** on own + public profile (Epic C).
       *(List UI deferred — `/api/{followers,following}` endpoints exist.)*
 - [x] **B7. Never leak email or Google legal name publicly.** `/api/u/:handle` now
@@ -453,10 +504,12 @@ Critical path: **A → D → E**. B/C can run parallel to D once A lands.
 > - **Hard parts (why real load matters):** relay liveness/failover, the master discovering how
 >   many relays to push to, count aggregation across relays, and the extra hop's latency on the
 >   clock. Don't build these blind.
-- [ ] **D3. Late-join snapshot path:** full current-state snapshot to reconstruct
+- [x] **D3. Late-join snapshot path:** *(done — `sendCatchUp`; see Tier 3.)* full current-state snapshot to reconstruct
       *now* — incl. the auto-mix queue (distinct from the steady event stream). The
       existing `state` snapshot + per-guest queue stream is the seed of this.
-- [ ] **D4. Clock sync:** NTP-style offset/RTT estimation per client + resync cadence.
+- [x] **D4. Clock sync:** NTP-style offset/RTT estimation per client + resync cadence.
+      *(Done 2026-11-10: `src/htl/room/clockSync.ts`, ping/pong, ticks and intents
+      stamped in room-clock ms.)*
 - [x] **D5. Engine-version pinning per room** — DONE. `ENGINE_VERSION` (protocol.ts) is the
       single reconstruction-engine version; client reports it on connect (`?ev=`), the room stamps
       the ANCHOR's into `welcome`/`presence` (`engineVersion`), the client self-detects a mismatch
@@ -468,7 +521,7 @@ Critical path: **A → D → E**. B/C can run parallel to D once A lands.
       graceful fallback.
 - [ ] **D8. Local catch-up policy** for drifting listeners (skip-to-live vs slow-pull).
 - [ ] **D9. Single-flight cold-decode dedup** at the edge (thundering-herd guard).
-- [ ] **D10. Reconnect storm handling:** backoff + jitter, fast snapshot rehydrate.
+- [x] **D10. Reconnect storm handling:** backoff + jitter, fast snapshot rehydrate. *(Done.)*
 
 ## E. Rooms as first-class objects + lifecycle + seat UX  *(P2, critical path)*
 
@@ -566,8 +619,10 @@ Critical path: **A → D → E**. B/C can run parallel to D once A lands.
       public/gate/grants/mutes/stemviews/lyrics before handling; roster = platform-restored
       hibernated sockets. Only ephemeral crowd state (reactions/hype/requests) intentionally not
       persisted (transient; dodges the DO write-quota).
-- [ ] **E9. Co-controller disconnect mid-control** (deck freeze vs auto-release).
-- [ ] **E10. Max room-size cap** + at-cap failure mode (decision in Open Decisions).
+- [x] **E9. Co-controller disconnect mid-control** (deck freeze vs auto-release). *(Covered
+      by design — see Tier 3.)*
+- [x] **E10. Max room-size cap** + at-cap failure mode — `MAX_LISTENERS` = 500, then
+      `kicked` + close 4003.
 - [~] **E11. Zombie/orphan cleanup** — directory freshness filter (`last_seen > now-90s`)
       ages out a vanished host now; physical row sweep = later (lazy).
 - [x] **E12. Private→public transition** — host-only `public` toggle (un-forgeable; the DO
@@ -614,23 +669,26 @@ Critical path: **A → D → E**. B/C can run parallel to D once A lands.
 > Discard; Profile owns history (B5); Discover owns the published browse. D5→D6 gate
 > deterministic replay.
 
-- [ ] **G1. Recorded sets** as first-class objects — tee the broadcast digest to R2/D1,
+*(G1–G5 all shipped — see Tier 1 above; boxes ticked 2026-12-07.)*
+
+- [x] **G1. Recorded sets** as first-class objects — tee the broadcast digest to R2/D1,
       replay deterministically (commands-only; device re-renders from source). Cheap;
       respects D5 engine-version pinning + D6 baked-gesture contract.
-- [ ] **G2. Auto-generated tracklists** (from track metadata + play history) as
+- [x] **G2. Auto-generated tracklists** (from track metadata + play history) as
       the shareable set artifact.
-- [ ] **G3. Clips / moments:** capture a drop/transition.
-- [ ] **G4. External shareability:** share links, OG cards, embeds (the viral loop
+- [x] **G3. Clips / moments:** capture a drop/transition.
+- [x] **G4. External shareability:** share links, OG cards, embeds (the viral loop
       — how htl content escapes htl).
-- [ ] **G5. Recording lifecycle:** ownership (host? co-DJs?), R2 storage,
+- [x] **G5. Recording lifecycle:** ownership (host? co-DJs?), R2 storage,
       retention, deletion, replay-with-version-skew handling.
 
 ## I. Notifications  *(P5)*
 
-- [ ] **I1. Event types:** go-live, new follower, mention, request-accepted, invited-up.
-- [ ] **I2. Fan-out strategy** (write vs read) — celebrity go-live = 100k pushes.
-- [ ] **I3. Batching + dedup + quiet hours + per-type prefs.**
-- [ ] **I4. Delivery channels** (in-app; web push later).
+- [x] **I1. Event types:** follow, follow_request, follow_accepted, invite, mention
+      (`server/db/notifications.ts`); go-live is computed on read.
+- [x] **I2. Fan-out strategy** — on-write for 1:1 events, on-read for "followed and live".
+- [ ] **I3. Batching + dedup + quiet hours + per-type prefs.** *(Open.)*
+- [~] **I4. Delivery channels** — in-app bell (30 s poll); no web push.
 
 ## J. Discovery & cold-start  *(P4)*
 
@@ -645,11 +703,11 @@ Critical path: **A → D → E**. B/C can run parallel to D once A lands.
 
 ## K. Presence & status  *(P5)*
 
-- [ ] **K1. Status semantics:** online / live / listening-to-X.
-- [ ] **K2. Accurate presence count:** heartbeats + stale-connection reaping (a
-      socket ≠ a listener — backgrounded/muted/dead).
-- [ ] **K3. Invisible/ghost mode + DND.**
-- [ ] **K4. Privacy of "currently in room X" / "listening to Y"** (broadcast or not).
+- [~] **K1. Status semantics:** online (friends-only) + live; no listening-to-X.
+- [~] **K2. Accurate presence count:** transition-written online/offline with a 20 s
+      alarm grace; the room evicts a silent anchor after 4 s.
+- [~] **K3. Invisible/ghost mode + DND.** `hide_presence` ships; no DND.
+- [~] **K4. Privacy of "currently in room X"** — presence is friends-only and hideable.
 
 ## L. Moderation & safety  *(P5)*
 
@@ -666,17 +724,21 @@ Critical path: **A → D → E**. B/C can run parallel to D once A lands.
       leetspeak fold + plural, Scunthorpe-safe (grape/therapy untouched), applied in the `Chat`
       unit so every line is filtered. *(Multi-char-spacing evasion + a fuller list = later.)*
 - [ ] **L4. Anti-sybil:** fake-listener count inflation, follow bots corrupting J2.
-- [~] **L5. Social-action rate limits** — the in-DO crowd channels are all rate-limited now
-      (reactions token-bucket, requests 15s, chat 1s floor + host slow-mode). *(Follow/mention
-      HTTP-side limits via the `allow()` bindings still later.)*
+- [x] **L5. Social-action rate limits** — the in-DO crowd channels are all rate-limited
+      (reactions token-bucket, requests 15s, chat 1s floor + host slow-mode); HTTP side,
+      follow/block/invite/avatar are limited per account on `RL_WRITE`, search on
+      `RL_SEARCH`, and a chat line bridges at most 3 @mentions.
 
 ## M. Privacy & data lifecycle  *(P5)*
 
-- [ ] **M1. Public-vs-private field matrix** (handle/display/avatar/bio public;
-      email/connections/legal name private).
+- [x] **M1. Public-vs-private field matrix** (handle/display/avatar/bio public;
+      email/connections/legal name private) — B7 + private accounts (0021).
 - [ ] **M2. Discoverability opt-in** (mirror of C5).
-- [ ] **M3. Account-deletion cascade:** sessions, follows (both directions), owned
-      rooms, recordings, chat, mentions; handle tombstone (A10).
+- [x] **M3. Account-deletion cascade** — `purgeAccount` (`server/db/account.ts`):
+      sessions, connections, settings, library, follows and blocks both ways, rooms,
+      sets + R2 logs, samples, filed reports, notifications (as recipient and actor),
+      presence, invites, lyrics attribution; handle tombstoned 30 days. *(Misses
+      `follow_requests` as of 2026-12-07.)*
 
 ## N. Mobile & cross-device  *(P5)*
 

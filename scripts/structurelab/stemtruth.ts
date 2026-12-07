@@ -63,7 +63,10 @@ function stemEvents(s: Ser, st: Stems): number[] {
   return out;
 }
 
-const ids = Object.keys(feats).filter((id) => feats[id].beats && readdirSync(dir).includes(`${id}.stems.json`));
+// --exclude <file>: leave out the tracks listed in it (one id per line) — the tuning set, for a
+// held-out score.
+const exclude = process.argv.includes("--exclude") ? new Set(readFileSync(process.argv[process.argv.indexOf("--exclude") + 1], "utf8").split("\n").filter(Boolean)) : new Set<string>();
+const ids = Object.keys(feats).filter((id) => feats[id].beats && !exclude.has(id) && readdirSync(dir).includes(`${id}.stems.json`));
 const truth = new Map<string, number[]>();
 for (const id of ids) truth.set(id, stemEvents(feats[id], JSON.parse(readFileSync(join(dir, `${id}.stems.json`), "utf8"))));
 // Per track: the share of its events on its OWN most common 4-bar offset, against the same measure on
@@ -122,9 +125,7 @@ score("v1 (chroma+loud, free)", SEGMENT_V1);
 score("v1 + grid", { ...SEGMENT_V1, grid: true, k: 1.0 });
 score("all views, free", { ...D, grid: false, k: 1.5 });
 score("all views + grid", D);
-const FREE = { ...D, grid: false, k: 1.5, radii: [4, 8, 16], scaleQ: 0.9 };
-score("free r4-16 q0.9", FREE);
-for (const snap of [0.6, 0.75, 0.9]) score(`  + snap ${snap}`, { ...FREE, snap });
-score("  k 1.25", { ...FREE, k: 1.25 });
-score("  k 1.25 snap 0.75", { ...FREE, k: 1.25, snap: 0.75 });
-score("  k 1", { ...FREE, k: 1 });
+score("NEW DEFAULT", D);
+score("  forced grid", { ...D, grid: true });
+score("  no snap", { ...D, snap: 0 });
+score("  chroma+loud only", { ...D, weights: { chroma: 0.6, timbre: 0, rhythm: 0, loud: 0.4 } });

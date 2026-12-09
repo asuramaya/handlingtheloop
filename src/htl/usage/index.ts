@@ -76,6 +76,12 @@ export function prefetchPlayToken(videoId: string | null): Promise<void> {
   return p;
 }
 
+/** Forget every held token (the server says the listener changed). Exported for tests. */
+export function forgetPlayTokens(): void {
+  tokens.clear();
+  failures.clear();
+}
+
 function tokenFor(videoId: string): string | undefined {
   // Today's token, else yesterday's (a play that started before midnight UTC).
   for (const day of [utcDay(), new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)]) {
@@ -105,7 +111,16 @@ function post(deltas: UsageDeltaOut[], beacon: boolean): void {
         keepalive: true,
         headers: { "content-type": "text/plain" },
         body,
-      }).catch(() => {
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j: { rejected?: Record<string, number> } | null) => {
+          // ★ A REJECTED TOKEN MEANS THE LISTENER CHANGED (2026-12-08). Tokens are per listener, and
+          // the cache is not: another tab signing in or out switches the cookie under this one, and
+          // every delta then failed as `token` until the next UTC day. Drop them; the next flush
+          // fetches tokens for whoever is listening now.
+          if (j?.rejected?.token) forgetPlayTokens();
+        })
+        .catch(() => {
         /* best effort: a lost minute is a lost minute, never a broken deck */
       });
     } catch {

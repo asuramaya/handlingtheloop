@@ -125,6 +125,16 @@ export class DjRoom {
   // Guest device ids the host has approved into the session (the handshake). Persisted so
   // an approved guest who refreshes re-enters without knocking again. Cleared on deny/kick.
   private approved = new Set<string>();
+  // ★ WHICH ACCOUNT A DEVICE ID BELONGS TO, here (2026-12-07). Device ids are chosen by the client
+  // and not secret — every relayed intent carries its sender's (`from`) and chat lines carry `dev` —
+  // and approvals, grants and the 4004 replace are all keyed by them. So anyone who read one could
+  // connect under it: knock that tab offline, or walk into an approved guest's seat and drive. The
+  // account (`acct`) is not the client's to choose — the Worker stamps it from the session — so the
+  // first account seen under a device id owns it in this room, and another account's claim on it is
+  // refused. Anonymous devices have no account to check: for them this stays best-effort, as bans are.
+  // Bounded (oldest dropped); persisted, so an approved guest's seat stays theirs across an eviction.
+  private owners = new Map<string, string>();
+  private static MAX_OWNERS = 512;
   // Coalesce storage WRITES. A busy session updates snapshot/stemview/lyrics many times a second;
   // persisting EACH one burned the DO write quota (it blew Cloudflare's free-tier daily cap). The
   // in-memory copies are always current for live relay + catch-up; disk is only a cold-restart
@@ -290,6 +300,7 @@ export class DjRoom {
     }
     this.grants = new Set((await this.state.storage.get<string[]>("grants")) ?? []);
     this.approved = new Set((await this.state.storage.get<string[]>("approved")) ?? []);
+    this.owners = new Map(Object.entries((await this.state.storage.get<Record<string, string>>("owners")) ?? {}));
     this.isPublic = (await this.state.storage.get<boolean>("public")) ?? false;
     this.stageGate = (await this.state.storage.get<StageGate>("stageGate")) ?? "request";
     this.chatSlow = (await this.state.storage.get<number>("chatSlow")) ?? 0;
@@ -315,6 +326,28 @@ export class DjRoom {
 
   private async saveBanned(): Promise<void> {
     await this.state.storage.put("banned", [...this.banned]);
+  }
+
+  /** Whether `acct` may connect under `device`. The check bites only where there is something to
+   *  TAKE — an open socket, an approval, a control grant, the anchor slot or its handover grace: there
+   *  the device's owning account (or, with none on record, the account of its open socket) must be
+   *  this one. Elsewhere the id is free, so a person who signed out (or into another account) on the
+   *  same browser still gets back into a room their old account once used, as a stranger would.
+   *  Records a signed-in claim as the owner. Exposed for tests. */
+  async claimDevice(device: string, acct: string): Promise<boolean> {
+    const live = this.sockets(device)
+      .filter((w) => !this.dead.has(w))
+      .map((w) => (w.deserializeAttachment() as Attachment | null)?.acct ?? "");
+    const owner = this.owners.get(device);
+    const held = live.length > 0 || this.approved.has(device) || this.grants.has(device) || this.anchorId === device || this.graceFor?.device === device;
+    if (held && (owner !== undefined ? owner !== acct : live.some((a) => a !== acct))) return false;
+    if (owner !== (acct || undefined)) {
+      if (acct) this.owners.set(device, acct);
+      else this.owners.delete(device);
+      while (this.owners.size > DjRoom.MAX_OWNERS) this.owners.delete(this.owners.keys().next().value as string);
+      await this.state.storage.put("owners", Object.fromEntries(this.owners));
+    }
+    return true;
   }
 
   private async saveApproved(): Promise<void> {
@@ -564,6 +597,21 @@ export class DjRoom {
     // is best-effort — the same posture as the rest of this anon system.
     if (this.banned.has(device)) {
       return new Response("you were removed from this room", { status: 403 });
+    }
+    // Another account's device id: refused before it can replace a socket or inherit a seat (see
+    // `owners`). Accepted just long enough to say why, then a terminal close the client won't
+    // reconnect into — the same shape as "room full".
+    if (!(await this.claimDevice(device, acct))) {
+      console.warn(`[htl-room] refused a claim on device=${device} by another account`);
+      const no = new WebSocketPair();
+      this.state.acceptWebSocket(no[1], []);
+      try {
+        no[1].send(JSON.stringify({ t: "kicked", reason: "This device is already in the room under another account." } satisfies ServerMsg));
+      } catch {
+        /* socket already gone */
+      }
+      no[1].close(4001, "device in use");
+      return new Response(null, { status: 101, webSocket: no[0] } as unknown as ResponseInit);
     }
     // A public listener may only enter an OPEN room, and only ever as read-only audio.
     if (pub && !this.isPublic) {

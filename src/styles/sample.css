@@ -1,0 +1,178 @@
+/* THE SAMPLE EDITOR (components/SampleEditor.tsx), opened from a deck's SMP pad: the waveform with
+   its edges, then the controls. It floats over the board (.smp-edit-pop), like the deck's menus. */
+.smp-edit-pop {
+  position: fixed;
+  z-index: 60;
+  width: min(640px, 96vw);
+  height: 270px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+.samp {
+  --samp-in: #cfd6e4;
+  --samp-out: #343a47;
+  --samp-edge: #b07cff;
+  --accent: #b07cff;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  border-top: 2px solid color-mix(in srgb, #b07cff 60%, var(--line));
+  background: var(--panel);
+}
+.samp-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px 8px;
+  flex-wrap: wrap;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--text);
+}
+.samp-bar button {
+  height: 24px;
+  min-width: 28px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--muted);
+  border-radius: 4px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.samp-bar button:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.samp-hint {
+  margin-left: auto;
+}
+.samp-len {
+  color: var(--muted);
+  font-size: 11px;
+}
+.samp-wave {
+  position: relative;
+  flex: 1 1 90px;
+  min-height: 70px;
+  margin: 6px 8px 0;
+  border-radius: 4px;
+  background: var(--surface, #0b0d12);
+  overflow: hidden;
+  touch-action: none;
+}
+.samp-wave canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.samp-wait {
+  position: absolute;
+  left: 8px;
+  top: 4px;
+  color: var(--muted);
+}
+.samp-shade {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+.samp-edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  margin-left: -6px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: ew-resize;
+}
+.samp-edge::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 5px;
+  width: 2px;
+  background: #b07cff;
+}
+/* The five knobs: one even row of the board's own value cells, never wrapping into an orphan. */
+.samp-ctl {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  padding: 8px 8px 0;
+}
+.samp-cell .vcell {
+  width: 100%;
+  height: 42px;
+}
+/* The switches: grouped, evenly spread, the same pill buttons as the FX racks' mode rows. */
+.samp-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+}
+.samp-row > * {
+  flex: 1 1 0;
+}
+.samp-tog,
+.samp-seg button {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  background: var(--panel-2, var(--panel));
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.samp-tog {
+  border-radius: 6px;
+}
+.samp-tog:hover,
+.samp-seg button:hover {
+  color: var(--text);
+}
+.samp-tog.on,
+.samp-seg button.on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 24%, var(--panel));
+  color: var(--text);
+}
+.samp-seg {
+  display: flex;
+}
+.samp-seg button {
+  flex: 1 1 0;
+  border-radius: 0;
+  margin-left: -1px;
+}
+.samp-seg button:first-child {
+  border-radius: 6px 0 0 6px;
+  margin-left: 0;
+}
+.samp-seg button:last-child {
+  border-radius: 0 6px 6px 0;
+}
+.samp-seg button.on {
+  position: relative;
+  z-index: 1;
+}
+/* A phone: the knobs keep one row (they shrink); the switches may stack. */
+@media (max-width: 520px) {
+  .samp-row {
+    flex-wrap: wrap;
+  }
+  .samp-cell .vcell {
+    min-width: 0;
+  }
+}

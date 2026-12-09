@@ -369,6 +369,24 @@ export class FxRack {
 
   /** How to reach a stem tap (Deck supplies it; null while no stretch node is attached). Setting
    *  it does not turn anything on — only a chain that asks for a stem subset ever calls it. */
+  // ★ NAMED DOORS INTO CHAINS (operator, 2026-12-02: "point them to specific chains too"): a song track
+  // routed to "DRUMS" on this deck enters through a PERSISTENT node per chain name — a chain's head
+  // is rebuilt on every change, so nothing outside the rack could hold on to it. Every rebuild re-lands
+  // each door on its chain's head; a name with no chain (removed, renamed) lands where `inject` does,
+  // so a routed track is never silenced by an edit to the rack. Names, not ids: names are what
+  // survive a trip between boards (protocol.ts FxChainSlot).
+  private readonly namedIns = new Map<string, GainNode>();
+  /** The door into chain `name` (a song track routed there). */
+  chainInput(name: string): GainNode {
+    let g = this.namedIns.get(name);
+    if (!g) {
+      g = this.output.context.createGain();
+      this.namedIns.set(name, g);
+      this.rebuild();
+    }
+    return g;
+  }
+
   setStemSource(fn: ((index: number) => AudioNode | null) | null) {
     this.stemTap = fn;
     this.rebuild();
@@ -408,6 +426,13 @@ export class FxRack {
       this.micIn.disconnect();
     } catch {
       /* nothing connected yet */
+    }
+    for (const g of this.namedIns.values()) {
+      try {
+        g.disconnect();
+      } catch {
+        /* nothing connected yet */
+      }
     }
     // The fader's own edges; preFader keeps its OTHER edge (the deck's cue tap) across rebuilds.
     try {
@@ -473,6 +498,7 @@ export class FxRack {
       this.inject.connect(this.chainIn); // scratch / sampler join the channel here
       // No non-master chains at all, so there is no MIC chain to route into by construction.
       this.micIn.connect(this.chainIn);
+      for (const g of this.namedIns.values()) g.connect(this.chainIn); // only the master: every door is the channel
       runMaster(this.chainIn).connect(this.output);
       return;
     }
@@ -499,8 +525,11 @@ export class FxRack {
       }
       // The MIC chain is fed by the mic, not by a tap — remember its head so micIn can land on it.
       if (c.name === "MIC") micHead = head;
+      this.namedIns.get(c.name)?.connect(head); // a song track routed to this chain
       runDevices(c.devices, head).connect(sum);
     }
+    // Doors whose chain is not here (the MASTER's, a removed one): the channel, like the injected voices.
+    for (const [name, g] of this.namedIns) if (!stemChains.some((c) => c.name === name)) g.connect(sum);
     // A stem NO chain claimed still has to be heard: it runs dry into the sum, so building a
     // drums-only chain never silently drops the rest of the track.
     for (let i = 0; i < 4; i++) {

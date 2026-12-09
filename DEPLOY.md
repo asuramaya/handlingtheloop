@@ -9,7 +9,9 @@ Two Cloudflare Workers off one repo, sharing one D1 (`htl-db`) and one R2 (`htl-
 
 ## Public worker
 
-**Always deploy with `./deploy.sh`, never `pnpm deploy`.** Vite copies the stem model weights (~950 MB) into `dist/models/`, and individual weight files exceed Cloudflare's 25 MiB asset cap. `deploy.sh` runs the pre-deploy gate (worker typecheck + the full test suite — `SKIP_TESTS=1` exists and should stay unused), builds, `rm -rf dist/models` (weights load cross-origin from HuggingFace at runtime), then deploys.
+**Always deploy with `./deploy.sh`, never `pnpm deploy`.** Vite copies the stem model weights (~950 MB) into `dist/models/`, and individual weight files exceed Cloudflare's 25 MiB asset cap. `deploy.sh` runs the pre-deploy gate (`pnpm typecheck` — all three tsc projects — + `pnpm test`; `SKIP_TESTS=1` exists and should stay unused), builds, `rm -rf dist/models` (weights load cross-origin from HuggingFace at runtime), then deploys.
+
+Before the gate it echoes the age of the streaming-client tripwire receipt (`scripts/ytclient-watch.last.json`). `server/youtube.ts` has exactly one streaming client (VISIONOS) and no eligible second one; `node scripts/ytclient-watch.mjs --record` compares it against yt-dlp's client table and writes the receipt. The echo never fails the deploy.
 
 ```bash
 ./deploy.sh
@@ -21,7 +23,9 @@ Two Cloudflare Workers off one repo, sharing one D1 (`htl-db`) and one R2 (`htl-
 pnpm deploy:admin          # = wrangler deploy -c wrangler.admin.jsonc
 ```
 
-No `vite build` (it serves inline HTML). `workers_dev:false` — reachable only via the Access-gated custom domain.
+No `vite build` (it serves inline HTML, `server/adminPage.ts`). `workers_dev:false` — reachable only via the Access-gated custom domain. Tabs (as of 2026-12-07): Health, Bugs, Community, Takedowns, Reports, Accounts, Rooms & sets, Identify, Usage, Audit. Every privileged action is written to the audit log (`admin_actions`).
+
+Optional admin secrets: `HF_TOKEN` (write-scoped HuggingFace token; without it **Export → HF** fails), `HF_DATASET` (defaults to `asuramaya/htl-analysis`), `TIDAL_CLIENT_ID` / `TIDAL_CLIENT_SECRET` (lets the Identify engine ask TIDAL too). Set them with `-c wrangler.admin.jsonc`.
 
 ### One-time Access setup
 1. Cloudflare dashboard → **Zero Trust → Access → Applications** → add a **Self-hosted** app for `admin.handlingtheloop.com` with a **policy** that Includes your email. (One-Time PIN login is fine.) Note its **Audience (AUD) tag**.
@@ -46,12 +50,24 @@ your own copy. Non-secret config lives in `wrangler.jsonc`'s `vars` block; that 
 | `INTERNAL_SECRET` | secret | nothing: the DO→Worker bridge falls back to `TOKEN_ENC_KEY`. **Set it anyway** — the fallback puts the at-rest encryption key in a request header on every @mention |
 | `PUBLIC_ORIGIN` | var | nothing visible: the room DO captures its bridge origin from the first connect URL and pins it forever. Set it to whichever origin serves `/api` |
 | `APP_HOST` | var | nothing: unset means one origin serves everything (see below) |
-| `SITE_HOST` | var | nothing visible, but apex and www both answer and each claims itself canonical in its own share card. **Worth setting today**, split or no split |
+| `SITE_HOST` | var | nothing visible, but apex and www both answer and each claims itself canonical in its own share card. **Set** in `wrangler.jsonc` to `handlingtheloop.com` (as of 2026-12-07): www 301s to the apex |
+| `GOOGLE_OAUTH_CLIENT_ID` / `_SECRET` | secret | Sign in with Google (account login refuses to start without them). The YouTube device-code flow falls back to the public TV client values |
+| `SPOTIFY_CLIENT_ID` / `_SECRET`, `TIDAL_CLIENT_ID` / `_SECRET` | secret | connecting Spotify / TIDAL and their playlist sync |
+| `ACOUSTID_API_KEY` | secret | nothing visible: identification skips the fingerprint path |
+| `USAGE_SECRET` | secret | nothing: usage play tokens fall back to a key derived from `TOKEN_ENC_KEY`. Without either, play tokens are not required |
+| `YT_RELAY_URL`, `YT_RELAY_SECRET`, `CF_ACCESS_CLIENT_ID` / `_SECRET` | secret | the residential relay fallback for cold YouTube loads (see docs/youtube-relay.md) |
+| `RELAY_SHARDS` | var | nothing: the RelayRoom crowd-shard tier stays off unless it is > 0 |
+| `WS_ALLOWED_ORIGINS` | var | nothing: the room socket accepts only the request's own origin |
+| `DEV_LOGIN` | `.dev.vars` only | **never set in production** — enables `/api/auth/dev` |
+
+Bindings in `wrangler.jsonc` besides D1/R2/DOs: Workers AI (`AI`, moderation of avatar/profile writes; fails open if absent) and five rate limiters (`RL_WRITE`, `RL_AUDIO`, `RL_ACOUSTID`, `RL_SEARCH`, `RL_LYRICS`).
 
 ### Root or www?
 
 Two arrangements work, and they are the same code with different values. Choose by what the
 landing is FOR.
+
+**What runs today (2026-12-07):** `APP_HOST` unset, `SITE_HOST=handlingtheloop.com` — one origin, the app on the apex, www redirected to it. No landing split.
 
 **A — app on the apex, landing on www** (`APP_HOST=handlingtheloop.com`,
 `SITE_HOST=www.handlingtheloop.com`). The app never moves, so **every migration cost is zero**: no
@@ -74,7 +90,7 @@ YouTube embeds, widgets and analytics that the app's isolation headers make impo
 
 ## Splitting the landing site off the app (optional)
 
-Unset `APP_HOST` and one origin serves everything — the shape this has always run in. Set it and
+Unset `APP_HOST` and one origin serves everything — the shape this has always run in, and still runs in. Set it and
 the bare domain becomes a landing site while the app moves to its own hostname.
 
 **Why bother:** the app stamps `COOP: same-origin` + `COEP: credentialless` on every document so
@@ -123,7 +139,7 @@ Schema lives in `migrations/`. Order matters; `wrangler` tracks what's applied.
 wrangler d1 migrations apply htl-db --local    # dev / wrangler dev
 wrangler d1 migrations apply htl-db --remote    # production
 ```
-Migrations are additive (`CREATE TABLE IF NOT EXISTS`); safe to re-run. The community/analysis endpoints fall back gracefully if a table isn't migrated yet, so deploy order vs migrate order doesn't matter.
+`wrangler` records what it has applied, so run `apply` rather than executing a file by hand: most migrations are `CREATE TABLE IF NOT EXISTS`, but 12 are `ALTER TABLE … ADD COLUMN` (fails on a second run) and `0027` drops `user_cookies`. Most tables also have a runtime `ensure*` helper in `server/db/` that mirrors its migration (guarded once per isolate by `server/db/once.ts`), so a deploy that lands before its migration mostly self-heals; still migrate before or with the deploy. As of 2026-12-07 the latest migration is `0041_lyrics_lookup.sql`.
 
 ## First-run
 
@@ -138,4 +154,8 @@ wrangler d1 migrations apply htl-db --remote  # prod schema
 wrangler tail htl --format pretty             # live logs (public)
 wrangler tail htl-admin --format pretty       # live logs (admin)
 wrangler d1 execute htl-db --remote --command "SELECT COUNT(*) FROM community_tracks"
+node scripts/ytclient-watch.mjs --record      # streaming-client tripwire (read-only, records a receipt)
+pnpm feed:prod                                # dry run: what local dev data would be copied INTO prod
 ```
+
+`pnpm feed:prod` (`scripts/feed-prod.mjs`) copies community tracks, analysis, lyrics and cached audio/stems/art from the local dev store into production, insert-or-ignore, skipping taken-down tracks. It is a dry run unless given `--go`, and it writes to prod with your wrangler login: run it only on purpose.

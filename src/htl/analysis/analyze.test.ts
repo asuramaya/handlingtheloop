@@ -647,6 +647,7 @@ describe("grid codec (serialize/deserialize)", () => {
     beatsPerBar: 4,
     phrases: new Float32Array([0.123, 30.5]),
     phraseLabels: ["A", "B"],
+    phraseNames: ["Intro", "Chorus"],
     phraseBars: 16,
     firstSound: 0.1,
     lastSound: 200.4,
@@ -663,6 +664,7 @@ describe("grid codec (serialize/deserialize)", () => {
     expect(g.beatsPerBar).toBe(4);
     expect(g.phrases).toBeInstanceOf(Float32Array);
     expect(g.phraseLabels).toEqual(["A", "B"]);
+    expect(g.phraseNames).toEqual(["Intro", "Chorus"]);
     expect(g.phraseBars).toBe(16);
     expect(g.firstSound).toBeCloseTo(0.1, 6);
     expect(g.lastSound).toBeCloseTo(200.4, 4);

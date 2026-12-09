@@ -59,10 +59,17 @@ describe("every edge dock is capped against the viewport it is pinned to", () =>
 
   it("still sizes the bottom dock from the remembered var, between its own bounds", () => {
     const d = declarationsFor(BOARD, ".modal-backdrop.dock-bottom")!;
-    expect(d).toMatch(/height:\s*clamp\(\s*var\(--dock-h-min\)/);
-    expect(d).toMatch(/var\(--dock-h-bottom/);
-    expect(d).toMatch(/var\(--dock-h-max\)/);
+    // ONE variable sizes the dock AND the board's reserve for it (the split), so they cannot disagree.
+    expect(d).toMatch(/height:\s*var\(--dock-bottom-h\)/);
     expect(d).toMatch(/inset:\s*auto 0 0 0/); // pinned to the bottom — the reason the cap matters
+    const root = /--dock-bottom-h:\s*([^;]+);/.exec(BOARD)?.[1] ?? "";
+    expect(root).toMatch(/^min\(\s*clamp\(\s*var\(--dock-h-min\),\s*var\(--dock-h-bottom/);
+    expect(root).toMatch(/var\(--dock-h-max\)/);
+  });
+
+  it("★ a bottom dock is drawn OVER the board — Library and Song alike; nothing reserves room for it", () => {
+    // (a split for the song was tried and reverted, operator 2026-12-01: "it should not dock it should be drawn over")
+    expect(BOARD).not.toMatch(/:has\([^)]*dock-bottom[^)]*\)[^{]*\.workspace\s*\{[^}]*padding-bottom/);
   });
 
   // The ceiling is enforced in ONE place. Restating the viewport figure in the drag handler is

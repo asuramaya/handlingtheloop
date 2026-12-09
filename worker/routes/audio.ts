@@ -16,6 +16,9 @@ import { upsertCommunityTrack, getLyrics, putLyrics, isTakenDown } from "../../s
 import { handleLyricsLookup } from "../../server/lyricsLookup";
 import { allow, clientIp, cleanText, clampNum, sniffImage } from "../../server/security";
 
+/** The highest transcript-format version a real client posts (= LYRICS_VER in src/htl/lyrics/client.ts). */
+export const MAX_LYRICS_VER = 11;
+
 // Where a pooled transcript's WORDS came from. "aligned"/"estimated"/"lrclib" = a real lyrics
 // database + our own timing. The Whisper ids are gone: they produced INVENTED words, and rows
 // carrying them are refused on read (see getLyrics) rather than ranked. Anything not on this list
@@ -297,9 +300,11 @@ export async function handleAudioRoutes(url: URL, req: Request, env: Env, ctx: E
         // real line clock. An unknown provenance is refused.
         if (!LYRIC_SOURCES.includes(b.model ?? "")) return json(400, { error: "unknown lyrics model" });
         const model = b.model as string;
-        // Transcript-format version (client LYRICS_VER). Bounded so a poster can't claim an absurd
-        // version to make their row permanently un-overwritable by the don't-downgrade guard.
-        const ver = Math.max(1, Math.min(100, Math.floor(Number(b.ver) || 1)));
+        // Transcript-format version (client LYRICS_VER). Capped AT the app's current version
+        // (2026-12-07; it was 100): the don't-downgrade guard keeps a row against any lower `ver`, so
+        // a post claiming 12–100 outranked every real client's write for good. Keep in step with
+        // src/htl/lyrics/client.ts — lyricsVer.test.ts fails if they drift.
+        const ver = Math.max(1, Math.min(MAX_LYRICS_VER, Math.floor(Number(b.ver) || 1)));
         // Shape-validate + bound the payload so no anonymous poster can store garbage or an
         // oversized blob: {start,end,text, words?:[{t,w}]} clamped, capped at 2000 lines /
         // 40 words. The optional per-word timings drive the karaoke highlight.

@@ -21,6 +21,7 @@ const VERB: Record<string, string> = {
   mention: "mentioned you in chat",
   invite: "invited you to jam",
   follow_request: "asked to follow you",
+  follow_accepted: "accepted your follow request",
   stage_request: "wants to step up to the decks",
   knock: "wants to join your session",
 };

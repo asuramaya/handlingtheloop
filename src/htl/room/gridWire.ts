@@ -13,6 +13,7 @@
 // is far below anything a beat-quantized action can hear. Round-trip stable: decode → encode gives
 // the same wire form, so an adopted grid is never "different" from the snapshot that carried it.
 import type { Beatgrid } from "../analysis/analyze";
+import { isSectionName, type SectionName } from "../analysis/sectionNames";
 
 export interface WireGrid {
   bpm: number;
@@ -23,6 +24,7 @@ export interface WireGrid {
   bpb?: number; // beats per bar
   ph?: number[]; // phrase starts: ms, first absolute then deltas
   pl?: string[]; // phrase labels
+  pn?: string[]; // phrase NAMES (Intro / Verse / Chorus …)
   pb?: number; // phraseBars
   fs?: number; // firstSound (s)
   ls?: number; // lastSound (s)
@@ -61,6 +63,7 @@ export function encodeGrid(g: Beatgrid | null | undefined): WireGrid | undefined
   if (fin(g.beatsPerBar)) w.bpb = g.beatsPerBar;
   if (g.phrases && g.phrases.length) w.ph = packMs(g.phrases);
   if (g.phraseLabels && g.phraseLabels.length) w.pl = [...g.phraseLabels];
+  if (g.phraseNames && g.phraseNames.length) w.pn = [...g.phraseNames];
   if (fin(g.phraseBars)) w.pb = g.phraseBars;
   if (fin(g.firstSound)) w.fs = g.firstSound;
   if (fin(g.lastSound)) w.ls = g.lastSound;
@@ -81,6 +84,7 @@ export function decodeGrid(w: unknown): Beatgrid | null {
   if (fin(o.bpb)) g.beatsPerBar = o.bpb;
   if (nums(o.ph) && o.ph.length) g.phrases = unpackMs(o.ph);
   if (Array.isArray(o.pl) && o.pl.every((s) => typeof s === "string")) g.phraseLabels = o.pl as string[];
+  if (Array.isArray(o.pn) && o.pn.every(isSectionName)) g.phraseNames = o.pn as SectionName[];
   if (fin(o.pb)) g.phraseBars = o.pb;
   if (fin(o.fs)) g.firstSound = o.fs;
   if (fin(o.ls)) g.lastSound = o.ls;

@@ -25,7 +25,7 @@
 // so losing one is always safe.
 
 import type { SourceRef } from "./source";
-import { bakeKey, normalizeSource } from "./source";
+import { bakeKey, normalizeSource, shapeChannels } from "./source";
 
 /** One channel per entry, Float32 PCM. */
 export interface BakeKv {
@@ -44,6 +44,9 @@ export interface BakeDeps {
   release(videoId: string): void;
   /** Build an AudioBuffer from stored channels (ctx.createBuffer + copyToChannel). */
   toBuffer(channels: Float32Array[], sampleRate: number): AudioBuffer;
+  /** PRINT a source's effects into its audio (SourceRef.fx) — an offline render of the chain, tail
+   *  included. Absent: a print is ignored (raw audio). */
+  print?(channels: Float32Array[], sampleRate: number, fx: NonNullable<SourceRef["fx"]>): Promise<{ channels: Float32Array[]; sampleRate: number }>;
 }
 
 export interface RegionPcmLike {
@@ -166,7 +169,11 @@ export class Baker {
             this.state.set(key, "unavailable");
             continue;
           }
-          const { channels, sampleRate } = copyRegion(pcm); // ★ never keep a shared slice
+          let { channels, sampleRate } = copyRegion(pcm); // ★ never keep a shared slice
+          // The sample's SHAPE (reverse, fades — the sample editor), then its effects (whose tails ring past it).
+          if (src.rev || src.fadeIn || src.fadeOut) shapeChannels(channels, sampleRate, src);
+          // The sound as it was heard: its effects printed in (a failed print falls back to the raw audio).
+          if (src.fx && this.deps.print) ({ channels, sampleRate } = await this.deps.print(channels, sampleRate, src.fx).catch(() => ({ channels, sampleRate })));
           await this.kv.put(key, encode(channels, sampleRate)).catch(() => {}); // a lost bake is re-derivable
           this.admit(key, this.deps.toBuffer(channels, sampleRate));
         }

@@ -22,12 +22,19 @@ export async function searchYouTube(
   return results;
 }
 
+/** A playlist read is never left hanging: generous, since the server budgets its own read. */
+export const PLAYLIST_TIMEOUT_MS = 60_000;
+
 export async function fetchPlaylist(
   listOrUrl: string,
   signal?: AbortSignal,
 ): Promise<{ title: string; tracks: TrackMeta[]; truncated?: boolean }> {
   // Send auth so the user's PRIVATE playlists resolve too (public ones don't need it).
-  return getJson(`/api/playlist?list=${encodeURIComponent(listOrUrl)}`, signal, await ytAuthHeaders());
+  // ★ BOUNDED (2026-12-08). The server stops its own read at 8–9 s, but this had no client timeout at
+  // all, so a hung connection left a re-sync "running" — and holding the busy guard — for good.
+  const limit = AbortSignal.timeout(PLAYLIST_TIMEOUT_MS);
+  const both = signal && typeof AbortSignal.any === "function" ? AbortSignal.any([signal, limit]) : (signal ?? limit);
+  return getJson(`/api/playlist?list=${encodeURIComponent(listOrUrl)}`, both, await ytAuthHeaders());
 }
 
 /** A YouTube playlist the signed-in user owns/follows. */

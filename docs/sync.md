@@ -24,8 +24,10 @@ localStorage first, because the UI and the hardware preset browse read it
 mirror of that, not the other way round.
 
 What rides it: settings, the FX **preset banks** (all ten, chains included), MIDI
-maps, colour themes, keymaps. The Collection + playlists ride the same contract on
-a separate endpoint (`/api/me/library`) with a bigger cap.
+maps, colour themes, keyboard profiles, audio profiles. The Collection + playlists ride the same contract on
+a separate endpoint (`/api/me/library`) with a bigger cap (2 MB). *(Not to be confused
+with `/api/library`, the per-row **sound** library added 2026-12-01 — `server/library.ts`;
+see [accounts.md](./accounts.md).)*
 
 ### The contract
 
@@ -98,6 +100,7 @@ shares its hazard: a read that comes back SHORT must never be mistaken for the t
 | YouTube, signed in (`server/ytdata.ts`) | 12 pages **or** 9 s | ~600 items |
 | YouTube, public (`server/innertube.ts`) | 12 continuations **or** 8 s | ~1200 items |
 | TIDAL playlist items (`server/tidalData.ts`) | 60 pages | ~1200+ items |
+| Spotify playlist items (`server/spotifyData.ts`) | 40 pages **or** 9 s (since 2026-12-08; unbounded before) | ~2000 items |
 | TIDAL playlist list | 30 pages (a loop guard, not a cap) | every real collection |
 
 The page budget is subrequest arithmetic, not superstition: a YouTube page costs one
@@ -112,7 +115,15 @@ continuation, because unavailable videos still count toward its total.
 **What `truncated` buys.** A short read adds and never prunes (`749454e`): the re-sync
 reconciler takes it as an input and returns `removeIds: []`, because a track missing from
 a partial read is not evidence the user removed it. Getting this wrong destroyed real
-playlists once — see `htl-library-sync-dedupe`.
+playlists once — see [playlist-sync.md](./playlist-sync.md) (`749454e`, and the empty-read
+wipe `55286eb`).
+
+**Removals are asked, not inferred (2026-11-26).** A manual re-sync that would remove
+tracks lists them and asks; an automatic run (the once-a-day, additions-only refresh on
+the first library open, at most six playlists) never removes and holds what the source
+dropped for the next manual re-sync. A track the user removes from a synced playlist is
+marked in the source map (`SKIP_MATCH`) so a re-sync does not re-match and re-add it.
+Every sync request fails after 2 minutes rather than hanging.
 
 **What is still disclosed rather than solved.** A playlist past the budget imports
 partially, forever, and says so in the toast. Matched (Spotify/TIDAL) re-syncs also report
@@ -123,23 +134,23 @@ the songs they could not find a video for — silence there meant a playlist tha
 
 ## 2. Session sync — playing together
 
-Not a shared state blob: a stream of **intents** (28 kinds — control, load, seek,
-queue, sample, …) plus periodic snapshots and playhead ticks, over a WebSocket
-into one `DjRoom` Durable Object per room.
+Not a shared state blob: a stream of **intents** (25 kinds as of 2026-12-07 — control,
+load, transport, queue, sample, board, … — the earlier "28" was a miscount) plus
+periodic snapshots and timestamped playhead ticks on a shared room clock, over a
+WebSocket into one `DjRoom` Durable Object per host.
 
 - **The anchor is authority, not "the controller".** Whoever holds it owns the
   playhead; everyone else follows and corrects drift.
 - **Your own devices** are a silent control-extension of one rig. Visiting someone
   else's is an `attach()` with snapshot/restore at the boundary.
-- **Going live** promotes the room to a broadcast; past ~500 listeners a
-  `RelayRoom` crowd-shard tier fans out (validated to N=1000).
-- **Dispatch matters**: a DM-style direct message wakes a peer; a reply on a
-  broadcast thread takes the slow sweep lane. The same distinction bites in the
-  app's own notification path.
+- **Going live** promotes the room to a broadcast. One DO admits up to 500
+  anonymous listeners (`MAX_LISTENERS`); the `RelayRoom` crowd-shard tier (validated
+  to N=1000 in June) is **dormant unless `RELAY_SHARDS` > 0**, and `wrangler.jsonc`
+  does not set it.
 
-Full protocol, roles and lifecycle: **[shared-session.md](./shared-session.md)** —
-whose *header* is stale (it says phases 2–3 are unwired; they shipped) but whose
-body is accurate.
+Full protocol, roles and lifecycle: **[shared-session.md](./shared-session.md)** (its
+§ Current state is the as-built summary); the server is
+**[rooms-server.md](./rooms-server.md)**.
 
 ### ★ THE ADDRESSING LAW
 

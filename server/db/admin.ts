@@ -58,11 +58,19 @@ export async function isTakenDown(db: D1Database, videoId: string): Promise<bool
     return !!r;
   } catch {
     try {
-      // A DB without the isrc column / identity table still honours per-video takedowns.
-      const r = await db.prepare("SELECT 1 AS x FROM takedowns WHERE video_id = ? LIMIT 1").bind(videoId).first<{ x: number }>();
+      // A DB without the isrc column / identity table still honours per-video takedowns — and still
+      // honours a counter-notice restore (2026-12-07: this fallback ignored lifted_at, so a lifted
+      // takedown came back whenever the identity join errored).
+      const r = await db.prepare("SELECT 1 AS x FROM takedowns WHERE video_id = ? AND lifted_at IS NULL LIMIT 1").bind(videoId).first<{ x: number }>();
       return !!r;
     } catch {
-      return false;
+      try {
+        // Older still: no lifted_at column (before 0037), so nothing can have been lifted.
+        const r = await db.prepare("SELECT 1 AS x FROM takedowns WHERE video_id = ? LIMIT 1").bind(videoId).first<{ x: number }>();
+        return !!r;
+      } catch {
+        return false;
+      }
     }
   }
 }

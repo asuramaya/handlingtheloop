@@ -8,7 +8,7 @@ import { cachedBytes } from "./trackCache";
 import { Sampler } from "./Sampler";
 import { PadPerformer } from "../studio/padPerformer";
 import { TakeLooper } from "../studio/takeLooper";
-import { type ClipTarget, clipFromTake, edgeFades, FADE_SEC, Studio } from "../studio/studio";
+import { edgeFades, FADE_SEC, Studio } from "../studio/studio";
 import { Baker } from "../studio/bake";
 import { idbBakeKv } from "../studio/bakeStore";
 import { SourceAcquirer } from "../studio/acquire";
@@ -16,18 +16,28 @@ import { renderSong } from "../studio/render";
 import { bufferPeaks } from "../studio/peaks";
 import { detectOnsets, onsetIndex, stitchPieces, WARP_CAL_AT_SEC, WARP_PAD_SEC, WARP_GUARD_SEC, WARP_XFADE, warpBakePlan, warpKey, type WarpMarkers, warpSpeed, warpStoreKey, warpTrim } from "../studio/warp";
 import { hash32 } from "../studio/groove";
-import type { ShelfItem } from "../studio/shelf";
+import { type ShelfItem } from "../studio/shelf";
+import type { ClipSpec } from "../studio/studio";
 import { decode as decodeBake, encode as encodeBake } from "../studio/bake";
 import { ENGINE_RATE_MAX, ENGINE_RATE_MIN } from "./stretchWorklet";
-import type { SourceRef } from "../studio/source";
+import { type FxPrint, type SourceRef } from "../studio/source";
+import { Eq3 } from "./Eq3";
+import type { FxDevice } from "./Fx";
+import { DelayFx } from "./DelayFx";
+import { ReverbFx } from "./ReverbFx";
+import { SaturatorFx } from "./SaturatorFx";
+import { CrushFx } from "./CrushFx";
+import { ModFx } from "./ModFx";
+import { GateFx } from "./GateFx";
+import { NoiseFx } from "./NoiseFx";
 import { getCachedTrack } from "./trackCache";
 import { decodeAudio } from "./decode";
-import { type KitPad, laneLevels, type Op } from "../studio/arrangement";
+import { type KitPad, type LaneOut, laneLevels, type Op, padLayers } from "../studio/arrangement";
 import { audibleCtxTime } from "../clock/scheduler";
 import type { StemName } from "../stems";
 import type { TakeOp } from "../studio/takeWire";
 import { clockMoved } from "../clock/deckClock";
-import { bpmAt, msAtTick, type SongClockState, tickAt, ticksPerBar } from "../clock/songClock";
+import { msAtTick, type SongClockState, ticksPerBar } from "../clock/songClock";
 import { MicInput, type MicRoute } from "./MicInput";
 import { Recorder, type RecordSource, type Take } from "./Recorder";
 import { SCRATCH_WORKLET_SRC } from "./scratchWorklet";
@@ -37,7 +47,7 @@ import { CRUSH_WORKLET_SRC } from "./crushWorklet";
 import { MOD_DELAY_WORKLET_SRC } from "./modDelayWorklet";
 import { COMP_WORKLET_SRC } from "./compWorklet";
 import { TAPE_WORKLET_SRC } from "./tapeWorklet";
-import { makeMasterLimiter, makeDeckLimiter, type CompFx } from "./CompFx";
+import { CompFx, makeMasterLimiter, makeDeckLimiter } from "./CompFx";
 import { headroomGain } from "./masterHeadroom";
 import { RING_REC_WORKLET_SRC, RING_SECONDS } from "./ringRecorderWorklet";
 import { bufferToWav } from "./encodeWav";
@@ -93,6 +103,95 @@ export interface SyncDiag {
 // The crossfader uses an equal-power curve so the perceived loudness stays
 // roughly constant across the sweep (no dip in the middle).
 
+/**
+ * PRINT a sound's effects into its audio (studio/source.ts FxPrint): an OFFLINE render of the same
+ * device classes the deck runs, set to the printed settings, with a tail long enough for an echo or
+ * a reverb to ring out. The worklet-backed devices get their modules registered on the offline
+ * context first (a device built without its worklet would pass the audio through untouched).
+ */
+const PRINT_WORKLETS: [string, string][] = [
+  ["reverb", REVERB_WORKLET_SRC],
+  ["crush", CRUSH_WORKLET_SRC],
+  ["moddelay", MOD_DELAY_WORKLET_SRC],
+  ["comp", COMP_WORKLET_SRC],
+  ["tape", TAPE_WORKLET_SRC],
+];
+const RINGS = new Set(["delay", "reverb", "mod"]);
+export async function printFx(channels: Float32Array[], sampleRate: number, fx: FxPrint): Promise<{ channels: Float32Array[]; sampleRate: number }> {
+  const n = channels[0]?.length ?? 0;
+  if (!n || !fx.chain.length) return { channels, sampleRate };
+  const tail = fx.chain.some((d) => RINGS.has(d.kind)) ? 2.5 : 0.02;
+  const oc = new OfflineAudioContext(2, n + Math.round(tail * sampleRate), sampleRate);
+  await registerPrintWorklets(oc);
+  const buf = oc.createBuffer(2, n, sampleRate);
+  buf.copyToChannel(channels[0] as Float32Array<ArrayBuffer>, 0);
+  buf.copyToChannel((channels[1] ?? channels[0]) as Float32Array<ArrayBuffer>, 1);
+  const src = oc.createBufferSource();
+  src.buffer = buf;
+  const chain = buildPrintChain(oc, fx);
+  src.connect(chain.input);
+  chain.output.connect(oc.destination);
+  src.start(0);
+  const out = await oc.startRendering();
+  return { channels: [out.getChannelData(0).slice(), out.getChannelData(1).slice()], sampleRate };
+}
+/** Register the effects' worklet modules on an offline context (a device built without its module
+ *  runs degraded — a pass-through). */
+export async function registerPrintWorklets(oc: BaseAudioContext): Promise<void> {
+  for (const [, src] of PRINT_WORKLETS) {
+    const url = URL.createObjectURL(new Blob([src], { type: "application/javascript" }));
+    try {
+      await oc.audioWorklet.addModule(url);
+    } catch {
+      /* that device will run degraded (a pass-through) */
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+}
+/** The printed devices, wired in order, on `oc`: in → … → out. */
+export function buildPrintChain(oc: BaseAudioContext, fx: FxPrint): { input: AudioNode; output: AudioNode } {
+  const ctx = oc as unknown as AudioContext;
+  const input = oc.createGain();
+  let node: AudioNode = input;
+  for (const d of fx.chain) {
+    const dev = makePrintDevice(d.kind, ctx);
+    if (!dev) continue;
+    dev.setBypass(false, true);
+    for (const [k, v] of Object.entries(d.params)) dev.setParam(k, v);
+    node.connect(dev.input);
+    node = dev.output;
+  }
+  return { input, output: node };
+}
+function makePrintDevice(kind: string, ctx: AudioContext): FxDevice | null {
+  switch (kind) {
+    case "eq":
+      return new Eq3(ctx);
+    case "delay":
+      return new DelayFx(ctx);
+    case "reverb":
+      return new ReverbFx(ctx);
+    case "saturator":
+      return new SaturatorFx(ctx);
+    case "crush":
+      return new CrushFx(ctx);
+    case "mod":
+      return new ModFx(ctx);
+    case "gate":
+      return new GateFx(ctx);
+    case "comp":
+      return new CompFx(ctx);
+    case "noise":
+      return new NoiseFx(ctx);
+    default:
+      return null;
+  }
+}
+
+/** Kit pads sound on sampler voices from here up (4 per pad, one per layer) — clear of the 24 pads. */
+const KIT_VOICE0 = 1000;
+
 export class AudioEngine {
   readonly ctx: AudioContext;
   readonly deckA: Deck;
@@ -140,10 +239,19 @@ export class AudioEngine {
   shelf: (() => ShelfItem[]) | null = null;
   /** The title of the track on a deck (the app's deck metadata) — how the shelf and new tracks name it. */
   deckTitle: ((id: "A" | "B") => string | null) | null = null;
+  /** CHOP a deck (studio/shelf.ts chopPlan): its loop / the bar it is in, with the stems that are on,
+   *  cut at its hits into a pad clip — or null (nothing loaded, no audio here, silence). Set by the
+   *  sampler (it knows the loads). */
+  chop: ((id: "A" | "B") => Promise<(ClipSpec & { srcBpm: number; title: string }) | null>) | null = null;
+  /** Toggle (or with `solo`, solo) a deck's stem AS THE DECK'S OWN BUTTON DOES — the intent reaches the
+   *  room. Set by the app (it owns the room's emit); the song panel's shelf uses it. */
+  stemToggle: ((id: "A" | "B", stem: "drums" | "bass" | "vocals" | "other", solo: boolean) => void) | null = null;
   /** Local song edits → the room (App emits them as a board intent). */
   onStudioOps: ((ops: Op[]) => void) | null = null;
   /** The song changed (local or remote) — the UI re-renders. */
   onStudioChange: (() => void) | null = null;
+  /** More listeners to the song changing (the sampler hook follows the KIT through this). */
+  readonly studioListeners = new Set<() => void>();
   /** The song's output bus (into the master) — public as a TAP point, like sampler.taps. */
   readonly studioBus: GainNode;
   private readonly bakeKeys = new Map<string, string | Promise<string>>();
@@ -158,7 +266,7 @@ export class AudioEngine {
   /** How many warps were RENDERED (not loaded from the store) — for the acceptance harness. */
   private warpRenders = 0;
   /** Each song track's mixer strip: level → pan → studioBus. */
-  private readonly laneStrips = new Map<string, { gain: GainNode; pan: StereoPannerNode }>();
+  private readonly laneStrips = new Map<string, { gain: GainNode; pan: StereoPannerNode; out: LaneOut }>();
   /** Sound `pad` at ctx time `when` (0 = now). Null until the sampler hook binds it. */
   padVoice: ((pad: number, when: number) => (() => void) | void) | null = null;
   private padClockA: SongClockState | null = null;
@@ -288,14 +396,11 @@ export class AudioEngine {
         // recording is withdrawn with it: a take keeps only hits that were heard.
         const take = this.takes[deck];
         const id = record ? take.strike(pad, 100, when > 0 ? when * 1000 : this.ctx.currentTime * 1000) : null;
-        // …and the song hears it too (a recording into an armed track, and CAPTURE), at the moment it sounds.
-        const songHit = record ? this.notePad(pad, deck, when) : null;
         const stop = this.padVoice?.(pad, when);
-        if (!id && songHit === null) return stop;
+        if (!id) return stop;
         return () => {
           stop?.();
-          if (id) take.retract(id);
-          if (songHit !== null) this.studio.unrecordHit(songHit);
+          take.retract(id);
         };
       },
     });
@@ -335,6 +440,7 @@ export class AudioEngine {
         channels.forEach((c, i) => b.copyToChannel(c as Float32Array<ArrayBuffer>, i));
         return b;
       },
+      print: (channels, sampleRate, fx) => printFx(channels, sampleRate, fx),
     });
     const serverNow = () => performance.now() + (this.serverOffset?.() ?? 0);
     this.studio = new Studio({
@@ -417,6 +523,7 @@ export class AudioEngine {
         this.warmStudio();
         this.mixLanes();
         this.onStudioChange?.();
+        for (const f of this.studioListeners) f();
       },
     });
     // Cue bus: both decks' pre-fader sends mix into cueMaster (unity). Its downstream
@@ -1347,6 +1454,15 @@ export class AudioEngine {
       sampleRate: this.ctx.sampleRate,
       tailSec: 1,
       makeContext: (ch, len, sr) => new OfflineAudioContext(ch, len, sr),
+      // Tracks routed LIVE through a deck's rack (LaneOut) render through its effects as they are now.
+      prepare: (ctx) => (this.studio.lanes.some((l) => l.out !== "master") ? registerPrintWorklets(ctx as unknown as BaseAudioContext) : Promise.resolve()),
+      laneChain: (lane, ctx) => {
+        const out = this.studio.lanes.find((l) => l.id === lane)?.out ?? "master";
+        if (out === "master") return null;
+        const [deck, chain] = out.split(":") as ["A" | "B", string | undefined];
+        const fx = this.deck(deck).fxPrint(chain);
+        return fx ? buildPrintChain(ctx as unknown as BaseAudioContext, fx) : null;
+      },
     });
     return r.ok ? { ok: true, wav: bufferToWav(r.buffer), seconds: r.seconds } : r;
   }
@@ -1526,11 +1642,29 @@ export class AudioEngine {
   }
 
   /** A clip source's waveform peaks, from THIS board's bake — null until it is baked here (drawing only). */
-  clipPeaks(source: SourceRef): Float32Array | null {
-    const k = this.bakeKeys.get(JSON.stringify(source));
-    const buf = typeof k === "string" ? this.baker.voice(k) : null;
-    return buf ? bufferPeaks(buf) : null;
+  /**
+   * The waveform of ANY slice of a track (the sample editor's window, wider than the sample so its
+   * edges can be dragged OUT as well as in): baked on demand — the song re-renders when it lands.
+   */
+  private peekKeys = new Map<string, string | Promise<string>>();
+  samplePeaks(source: SourceRef): Float32Array | null {
+    const id = JSON.stringify(source);
+    const k = this.peekKeys.get(id);
+    if (typeof k === "string") {
+      const buf = this.baker.voice(k);
+      if (buf) return bufferPeaks(buf);
+    }
+    if (!k) {
+      const p = this.baker.keyOf(source).then((key) => {
+        this.peekKeys.set(id, key);
+        return key;
+      });
+      this.peekKeys.set(id, p);
+      void p.then(() => this.baker.warm([source])).then(() => this.onStudioChange?.());
+    }
+    return null;
   }
+
 
   /** Track `lane`'s mixer strip (level → pan → the song bus), made on first use. */
   private laneStrip(lane: string): AudioNode {
@@ -1538,13 +1672,25 @@ export class AudioEngine {
     if (!s) {
       const gain = this.ctx.createGain();
       const pan = this.ctx.createStereoPanner();
-      gain.connect(pan).connect(this.studioBus);
+      gain.connect(pan);
+      const out = this.studio.lanes.find((l) => l.id === lane)?.out ?? "master";
+      pan.connect(this.laneDest(out));
       const m = laneLevels(this.studio.lanes).get(lane);
       gain.gain.value = this.studio.laneLevelAt(lane, this.serverAtCtx(this.ctx.currentTime)) ?? m?.gain ?? 1;
       pan.pan.value = m?.pan ?? 0;
-      this.laneStrips.set(lane, (s = { gain, pan }));
+      this.laneStrips.set(lane, (s = { gain, pan, out }));
     }
     return s.gain;
+  }
+
+  /** Where a track's strip plays: the song bus, or INTO a deck's channel rack (FxRack.inject — the
+   *  door the sampler and the scratch use, so it runs through that deck's EQ, its effects and its
+   *  fader, and then the crossfader: a song track mixed like the deck's own audio). */
+  private laneDest(out: LaneOut): AudioNode {
+    if (out === "master") return this.studioBus;
+    const [deck, chain] = out.split(":") as ["A" | "B", string | undefined];
+    // A CHAIN of the deck's rack (its own door, re-landed on every rack rebuild), or its whole channel.
+    return chain ? this.deck(deck).rack.chainInput(chain) : this.deck(deck).rack.inject;
   }
 
   /** The song's mix changed (or a track went): move every strip to its level — smoothly, so a fader
@@ -1613,6 +1759,13 @@ export class AudioEngine {
       }
       s.gain.gain.setTargetAtTime(m.gain, t, 0.012);
       s.pan.pan.setTargetAtTime(m.pan, t, 0.012);
+      // Re-routed: move the strip's output (sounding voices go with it — they feed the strip).
+      const out = this.studio.lanes.find((l) => l.id === id)?.out ?? "master";
+      if (out !== s.out) {
+        s.pan.disconnect();
+        s.pan.connect(this.laneDest(out));
+        s.out = out;
+      }
     }
   }
 
@@ -1636,30 +1789,44 @@ export class AudioEngine {
    * capture made with the song stopped still lands on the beat it was played on. Returns the song's
    * handle (for unrecordHit), or null if the pad cannot be recorded.
    */
-  notePad(pad: number, deck: "A" | "B", when = 0): number | null {
-    const at = Math.max(when, this.ctx.currentTime);
-    const serverMs = performance.now() + (this.serverOffset?.() ?? 0) + (at - this.ctx.currentTime) * 1000;
-    const c = deck === "A" ? this.padClockA : this.padClockB;
-    const tick = c?.playing ? tickAt(c, at * 1000) : null;
-    const grid = c && tick !== null ? { key: deck, tick, bpm: bpmAt(c, tick) } : null;
-    return this.studio.recordHit(pad, serverMs, { grid });
+  /**
+   * Sound KIT pad `i` (arrangement.ts): every layer, from this board's baked copy of its sound — else
+   * cut from a deck holding its track — at the song's tempo over the sound's (as a pad clip plays it),
+   * repitched by the pad's pitch. Returns a stop (a gate pad's release). Silent if nothing has it yet.
+   */
+  playKitPad(i: number, when = 0, o: { voice?: number; route?: "A" | "B" | "master"; bpm?: number } = {}): () => void {
+    const p = this.studio.kit[i];
+    if (!p) return () => {};
+    this.resume();
+    const stops: (() => void)[] = [];
+    let dead = false;
+    padLayers(p).forEach((l, layer) => {
+      // Its own voice per layer: a retrigger chokes the pad, never its other layers. A DECK's pad
+      // sounds layer 1 on the deck pad's own voice (`o.voice`), so its light, gate and stop work.
+      const voice = layer === 0 && o.voice !== undefined ? o.voice : KIT_VOICE0 + i * 4 + layer;
+      // At the tempo it is played against: the deck's (a deck pad), else the song's.
+      // TEMPO: stretched to the deck's / song's tempo, or FREE at its own speed; PITCH on top (varispeed).
+      const rate = (l.srcBpm && !l.free ? (o.bpm ?? this.studio.bpm) / l.srcBpm : 1) * 2 ** ((l.pitch ?? 0) / 12);
+      const opts = { route: o.route ?? ("master" as const), mode: p.mode ?? ("oneshot" as const), gain: l.gain ?? 1, rate, when: when > 0 ? when : undefined };
+      const k = this.bakeKeys.get(JSON.stringify(l.source));
+      const baked = typeof k === "string" ? this.baker.voice(k) : null;
+      if (baked) return void stops.push(this.sampler.play(voice, { buffer: baked, offset: 0, duration: baked.duration, ...opts }));
+      const s = l.source;
+      void this.acquirer.regionPcm(s.videoId, s.start, s.end, s.stems).then((got) => {
+        if (got && !dead) stops.push(this.sampler.play(voice, { buffer: got.buffer, offset: got.offset, duration: got.duration, ...opts }));
+      });
+    });
+    return () => {
+      dead = true;
+      for (const s of stops) s();
+    };
   }
 
-  /**
-   * Drop `deck`'s take loop into the song as a pad clip (on `at.lane`/`at.startTick`, else the armed
-   * track at the playhead's bar). Each pad keeps the sound it has NOW. Null when the deck has no take.
-   */
-  takeToSong(deck: "A" | "B", at: ClipTarget = {}): string | null {
-    const t = this.takes[deck];
-    const loop = t.loop;
-    if (!loop) return null;
-    const spec = clipFromTake(loop.loopTicks, t.events, (pad) => this.padSource?.(pad) ?? null, `Deck ${deck} loop`);
-    if (!spec) return null;
-    // The first thing in an empty song takes the tempo the loop was played at.
-    const c = deck === "A" ? this.padClockA : this.padClockB;
-    if (c && this.studio.isEmpty && !this.studio.clock.playing) this.studio.setTempo(Math.round(bpmAt(c, loop.startTick) * 10) / 10);
-    return this.studio.placeClip(spec, at);
-  }
+
+
+
+
+
 
   pushPadClocks(): void {
     const now = this.ctx.currentTime * 1000;

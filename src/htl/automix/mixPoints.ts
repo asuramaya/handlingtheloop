@@ -22,6 +22,9 @@ export interface Sections {
   starts: readonly number[];
   /** Parallel repeat labels ("A", "B", …). Same length as `starts` when present. */
   labels: readonly string[];
+  /** Parallel section NAMES (sectionNames.ts: Intro / Verse / Build / Chorus / Break / Bridge / Outro),
+   *  when the grid has them. They say outright what the letters only let us infer. */
+  names?: readonly string[];
   /** Where real content begins (loudness-trimmed), and the musical end before any dead tail. */
   firstSound: number;
   lastSound: number;
@@ -78,6 +81,15 @@ export function chooseMixOut(s: Sections, barsSeconds: number, endGuard: number,
   const arithmetic = s.lastSound - barsSeconds - endGuard;
   const usable = (t: number) => t <= latest && t >= earliest;
 
+  // NAMES first (analysis v9+): leave at the end of the last CHORUS; failing that, where the OUTRO
+  // starts — the part of a track made to be mixed over.
+  if (s.names && s.names.length === s.starts.length) {
+    const lastChorus = s.names.lastIndexOf("Chorus");
+    if (lastChorus >= 0 && usable(sectionEnd(s, lastChorus))) return sectionEnd(s, lastChorus);
+    const outro = s.names.lastIndexOf("Outro");
+    if (outro > 0 && usable(s.starts[outro])) return s.starts[outro];
+  }
+
   if (s.starts.length && s.labels.length === s.starts.length) {
     const hook = dominantLabel(s);
     if (hook) {
@@ -122,7 +134,9 @@ export function firstBodySection(s: Sections): number | null {
  *  result to a beat. A body section closer to the start than the blend is long simply plays from
  *  the floor: there is nothing to trim. */
 export function chooseMixIn(s: Sections, barsSeconds: number, floor: number): number {
-  const bodyIdx = firstBodySection(s);
+  // NAMES first: the body starts where the INTRO ends (the first section not named Intro).
+  const named = s.names && s.names.length === s.starts.length && s.names[0] === "Intro" ? s.names.findIndex((n) => n !== "Intro") : -1;
+  const bodyIdx = named > 0 ? named : firstBodySection(s);
   let body: number | null = bodyIdx != null ? s.starts[bodyIdx] : null;
 
   // No repeat structure: fall back to the first boundary at/after the content start, which is

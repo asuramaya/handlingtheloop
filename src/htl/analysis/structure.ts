@@ -41,7 +41,7 @@ export function buildSSM(vectors: Float32Array[]): Float32Array {
   const n = vectors.length;
   const ssm = new Float32Array(n * n);
   for (let i = 0; i < n; i++) {
-    ssm[i * n + i] = 1;
+    ssm[i * n + i] = dot(vectors[i], vectors[i]); // 1 for a unit vector; less for a softly-normalised short one (centerRows)
     for (let j = i + 1; j < n; j++) {
       const s = dot(vectors[i], vectors[j]);
       ssm[i * n + j] = s;
@@ -115,6 +115,9 @@ export function multiScaleNovelty(ssm: Float32Array, n: number, radii: number[])
  *  indices, ascending. */
 export function pickBoundaries(novelty: Float32Array, n: number, minSpacing: number): number[] {
   if (n <= 0) return [0];
+  // A non-finite value (NaN, ±∞) anywhere would make the median/MAD threshold NaN and silently reject
+  // EVERY candidate — one bad bar erasing a whole track's structure. It reads as "no change" instead.
+  if (novelty.subarray(0, n).some((x) => !Number.isFinite(x))) novelty = novelty.map((x) => (Number.isFinite(x) ? x : 0));
   const sorted = Float32Array.from(novelty.subarray(0, n)).sort();
   const median = sorted[sorted.length >> 1] ?? 0;
   let madSum = 0;
@@ -236,4 +239,262 @@ export function labelSegments(ssm: Float32Array, n: number, boundaries: number[]
     }
   }
   return labels;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+// SEGMENT A TRACK'S BARS (operator, 2026-12-07: "theres a few songs where it struggles to even get
+// phrases … research better tech that still runs on mobile"). Pure: per-bar features in, boundaries
+// and letters out. scripts/structurelab runs it on real tracks.
+//
+//   WHAT A SECTION CHANGE IS. The first version listened to harmony (chroma) and loudness only. In a
+//   lot of club music neither changes between sections — the chord stays, the master stays loud — and
+//   what changes is the kick and bass coming in or out, the hats, the groove. So three views of each
+//   bar, each with its own self-similarity matrix and novelty: HARMONY (chroma), TIMBRE (coarse band
+//   levels, z-scored per track), RHYTHM (onset strength per 16th). Plus loudness jumps.
+//
+//   WHERE A SECTION STARTS. DJ music changes on 4/8/16-bar lines from the downbeat. A raw novelty peak
+//   wanders a bar either way (a fill, a riser's tail), so boundaries are chosen AMONG THE 4-BAR LINES,
+//   each scored by the strongest novelty within a bar of it, 8-bar lines preferred. The phrase phase
+//   is the downbeat's unless another phase carries clearly more of the novelty (a pickup intro).
+//
+//   NEVER NOTHING. A track with no clear change still gets 16-bar phrases, lettered by similarity.
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+
+export interface BarFeatures {
+  /** Beat index each bar starts on. */
+  barStart: number[];
+  /** Mean broadband loudness. */
+  energy: Float32Array;
+  /** L2-normalised 12-bin chroma. */
+  chroma: Float32Array[];
+  /** log(1 + band energy) per timbre band (raw; z-scored here). */
+  bands: Float32Array[];
+  /** L2-normalised onset strength per 16th. */
+  rhythm: Float32Array[];
+  /** log(1 + the bar's 25th-percentile low-band frame energy): the low end between the kicks — a held
+   *  bassline, not the kick's spikes. Absent in features saved before it existed. */
+  lowFloor?: Float32Array;
+}
+
+export interface SegmentOptions {
+  /** Novelty blend: harmony, timbre, rhythm, loudness. */
+  weights: { chroma: number; timbre: number; rhythm: number; loud: number };
+  /** Choose boundaries on the 4/8-bar phrase lines (else: free peak-picking, the first version). */
+  grid: boolean;
+  /** Checkerboard radii, bars. */
+  radii: number[];
+  /** Minimum bars between boundaries. */
+  minSpacing: number;
+  /** Threshold: median + k·MAD of the candidate scores. */
+  k: number;
+  /** A view speaks only if its novelty PEAK stands this many times above its own median: a real
+   *  change sticks out of the view's typical level; a view with no real change in it is all wobble
+   *  (peak ≈ 2–3× median), and normalising it to its peak would make that wobble a section change.
+   *  Scale-free, so it needs no per-view number (absolute scales differ by view: a real chord change
+   *  reads ~0.06, a click track's rhythm wobble ~0.04). 0 = every view speaks. */
+  gate: number;
+  /** Free picking only: a boundary one bar off a 4-bar phrase line moves ONTO it when the novelty there
+   *  is at least this fraction of its own (a change smeared a bar by a fill or a riser lands on its
+   *  line; a change that really is off the line stays). 0 = never. */
+  snap: number;
+  /** Each view's novelty is scaled by this quantile of itself (then capped at 2): 1 = its peak (one huge
+   *  change — a breakdown — then flattens every other change in the track to nothing); lower = the
+   *  ordinary changes keep their size. */
+  scaleQ: number;
+  /** Timbre vectors shorter than this (log units ≈ 4.3 dB each) are not stretched to unit length:
+   *  a band balance that barely moves says little, instead of being blown up to a full direction. */
+  soft: number;
+  /** The sustained low end (lowFloor) joins the timbre view as one more dimension, at this weight
+   *  (log units, like the bands). 0 = left out. */
+  sustain?: number;
+}
+
+/** Chosen on an answer key made from STEMS (scripts/structurelab/stemtruth.ts: an instrument entering
+ *  or leaving is a section change), over the first version: all four views, free peaks nudged onto a
+ *  phrase line one bar away when it is nearly as strong, no 32-bar window (it turned a big change into
+ *  a long ramp that drowned its neighbours), each view scaled by its 90th percentile, not its peak (one
+ *  breakdown no longer flattens every other change). Forcing every boundary onto the grid measured
+ *  WORSE at the exact bar (the changes themselves are not that regular in this library). */
+export const SEGMENT_DEFAULTS: SegmentOptions = {
+  weights: { chroma: 0.3, timbre: 0.3, rhythm: 0.15, loud: 0.25 },
+  grid: false,
+  radii: [4, 8, 16],
+  minSpacing: 8,
+  k: 1.0,
+  gate: 4,
+  scaleQ: 0.9,
+  snap: 0.75,
+  soft: 1,
+  // A bassline entering under a kick already playing: found within a bar 30% → 34% of the time
+  // (held-out stems, 357 such entries); every other score the same or better.
+  sustain: 1,
+};
+
+/** The first version's settings (harmony + loudness, free peaks) — kept for the lab's comparison. */
+export const SEGMENT_V1: SegmentOptions = { weights: { chroma: 0.6, timbre: 0, rhythm: 0, loud: 0.4 }, grid: false, radii: [4, 8, 16, 32], minSpacing: 8, k: 1.5, gate: 0, scaleQ: 1, snap: 0, soft: 0 };
+
+/** Centre each dimension on the track's mean, then normalise each bar SOFTLY (by max(norm, soft)): a
+ *  band's level relative to the rest of THIS track, in log (dB-like) units. Not z-scored — dividing by
+ *  each band's spread blew a band that barely moves up to full weight, noise and all (two identical
+ *  sections came out dissimilar, cosine −0.03, on a synthetic drop/break/drop). And not stretched to
+ *  unit length when it is short, for the same reason: a steady track should say nothing. */
+export function centerRows(rows: Float32Array[], soft = 0): Float32Array[] {
+  const n = rows.length;
+  const d = n ? rows[0].length : 0;
+  const mean = new Float64Array(d);
+  for (const r of rows) for (let j = 0; j < d; j++) mean[j] += r[j] / n;
+  return rows.map((r) => {
+    const v = Float32Array.from(r, (x, j) => x - mean[j]);
+    let s = 0;
+    for (const x of v) s += x * x;
+    const norm = Math.max(Math.sqrt(s), soft, 1e-9);
+    return v.map((x) => x / norm);
+  });
+}
+
+/** Checkerboard novelty on an ABSOLUTE scale: divided by the kernel's total weight, so it reads as
+ *  (similarity within the two blocks − similarity across them), comparable across radii and tracks —
+ *  unlike multiScaleNovelty's per-scale peak normalisation, which makes the faintest wobble of a flat
+ *  track look like a section change. Max over the radii. */
+export function absoluteNovelty(ssm: Float32Array, n: number, radii: number[]): Float32Array {
+  const out = new Float32Array(n);
+  for (const L of radii) {
+    const k = checkerboardKernel(L);
+    let w = 0;
+    for (const x of k) w += Math.abs(x);
+    const nv = checkerboardNovelty(ssm, n, L);
+    for (let b = 0; b < n; b++) out[b] = Math.max(out[b], nv[b] / w);
+  }
+  return out;
+}
+
+/** Choose boundaries on the phrase grid: every 4-bar line from `phase` is a candidate, scored by the
+ *  strongest novelty within a bar of it (8-bar lines in full, 4-bar lines at 85%). A line must beat
+ *  its neighbouring lines (the slope up to a change is not a change) and clear median + k·MAD of the
+ *  lines; the strongest go first, at least `minSpacing` apart. Bar 0 always. */
+export function pickOnGrid(novelty: Float32Array, n: number, phase: number, minSpacing: number, k: number): number[] {
+  const lines: { b: number; score: number }[] = [];
+  for (let g = phase; g < n - 1; g += 4) {
+    if (g < 1) continue;
+    const s = Math.max(novelty[g - 1] ?? 0, novelty[g], novelty[g + 1] ?? 0);
+    lines.push({ b: g, score: (g - phase) % 8 === 0 ? s : 0.85 * s });
+  }
+  if (!lines.length) return [0];
+  const sorted = lines.map((l) => l.score).sort((a, b) => a - b);
+  const med = sorted[sorted.length >> 1];
+  const mad = sorted.reduce((s, x) => s + Math.abs(x - med), 0) / sorted.length;
+  const bar = med + k * mad;
+  const peaks = lines.filter((l, i) => l.score > bar && l.score >= (lines[i - 1]?.score ?? 0) && l.score >= (lines[i + 1]?.score ?? 0));
+  const chosen = [0];
+  for (const c of peaks.sort((a, b) => b.score - a.score)) if (chosen.every((x) => Math.abs(x - c.b) >= minSpacing)) chosen.push(c.b);
+  return chosen.sort((a, b) => a - b);
+}
+
+/** Move each boundary that sits one bar off a 4-bar line onto the line, when the novelty at the line
+ *  is at least `ratio` of the boundary's own. Bar 0 stays; duplicates collapse. */
+export function snapToLines(boundaries: number[], novelty: Float32Array, ratio: number): number[] {
+  const out = boundaries.map((b) => {
+    if (b === 0 || b % 4 === 0) return b;
+    const line = b % 4 === 1 ? b - 1 : b % 4 === 3 ? b + 1 : -1;
+    return line > 0 && line < novelty.length && novelty[line] >= ratio * novelty[b] ? line : b;
+  });
+  return [...new Set(out)].sort((a, b) => a - b);
+}
+
+/** The phrase phase (0–7 bars from the downbeat): the downbeat's own, unless another phase carries
+ *  clearly more of the novelty (a pickup intro shifts every phrase). A bar counts in full for its own
+ *  phase and half for its neighbours' (a change smeared a bar either way). */
+export function phrasePhase(novelty: Float32Array, n: number): number {
+  const at = new Float64Array(8);
+  for (let b = 1; b < n; b++) at[b % 8] += novelty[b] + 0.5 * Math.max(novelty[b - 1] ?? 0, novelty[b + 1] ?? 0);
+  let best = 0;
+  for (let p = 1; p < 8; p++) if (at[p] > at[best]) best = p;
+  return at[best] > 1.25 * at[0] ? best : 0;
+}
+
+/** The timbre view's rows: the bands, plus the sustained low end when asked for and present. */
+export function timbreRows(f: BarFeatures, sustain: number): Float32Array[] {
+  if (!(sustain > 0) || !f.lowFloor) return f.bands;
+  const lf = f.lowFloor;
+  return f.bands.map((v, b) => {
+    const r = new Float32Array(v.length + 1);
+    r.set(v);
+    r[v.length] = sustain * lf[b];
+    return r;
+  });
+}
+
+/** The least absolute novelty a view must reach to speak (a real chord change reads ~0.06). */
+export const MIN_VIEW_PEAK = 0.02;
+
+export function segmentBars(f: BarFeatures, o: SegmentOptions = SEGMENT_DEFAULTS): { boundaries: number[]; labels: string[]; phraseBars: number; novelty: Float32Array } | null {
+  const n = f.barStart.length;
+  if (n < 16) return null;
+  const radii = o.radii.filter((L) => n >= 2 * L + 1);
+  const views: { w: number; ssm: Float32Array; spoke?: boolean }[] = [];
+  if (o.weights.chroma > 0) views.push({ w: o.weights.chroma, ssm: buildSSM(f.chroma) });
+  if (o.weights.timbre > 0) views.push({ w: o.weights.timbre, ssm: buildSSM(centerRows(timbreRows(f, o.sustain ?? 0), o.soft)) });
+  if (o.weights.rhythm > 0) views.push({ w: o.weights.rhythm, ssm: buildSSM(f.rhythm) });
+  const novelty = new Float32Array(n);
+  const legacy = o === SEGMENT_V1 || (!o.grid && o.gate === 0); // the first version, exactly
+  for (const v of views) {
+    if (!radii.length) break;
+    if (legacy) {
+      const nv = multiScaleNovelty(v.ssm, n, radii);
+      for (let b = 0; b < n; b++) novelty[b] += v.w * nv[b];
+      continue;
+    }
+    const nv = absoluteNovelty(v.ssm, n, radii);
+    let peak = 0;
+    for (const x of nv) if (x > peak) peak = x;
+    const inner = Array.from(nv.subarray(radii[0], n - radii[0])).sort((a, b) => a - b); // the kernel's blind edges excluded
+    const typical = inner[inner.length >> 1] ?? 0;
+    // No real change in this view: its peak neither stands out of its own typical level, nor reaches
+    // MIN_VIEW_PEAK at all (a near-silent view — soft-normalised timbre of a track whose band balance
+    // never moves — can have a tall-looking peak over a median of almost nothing).
+    if (peak < MIN_VIEW_PEAK || (o.gate > 0 && peak < o.gate * typical)) continue;
+    v.spoke = true;
+    const scale = o.scaleQ >= 1 ? peak : Math.max(1e-9, inner[Math.min(inner.length - 1, Math.floor(inner.length * o.scaleQ))] ?? peak);
+    for (let b = 0; b < n; b++) novelty[b] += v.w * Math.min(2, nv[b] / scale);
+  }
+  if (o.weights.loud > 0) {
+    // Loudness: the bar-to-bar change, normalised to its own peak.
+    const loud = new Float32Array(n);
+    const med = [...f.energy].sort((a, b) => a - b)[n >> 1] || 1;
+    let peak = 1e-12;
+    for (let b = 1; b < n; b++) peak = Math.max(peak, (loud[b] = Math.abs(f.energy[b] - f.energy[b - 1])));
+    // Gated like the views: a level that never moves by more than 5% of the track's median is flat.
+    if (legacy || peak / med >= 0.05) for (let b = 0; b < n; b++) novelty[b] += (o.weights.loud * loud[b]) / peak;
+  }
+  for (let b = 0; b < n; b++) if (!Number.isFinite(novelty[b])) novelty[b] = 0;
+
+  let boundaries: number[];
+  let phase = 0;
+  if (o.grid) {
+    phase = phrasePhase(novelty, n);
+    boundaries = pickOnGrid(novelty, n, phase, o.minSpacing, o.k);
+  } else {
+    boundaries = pickBoundaries(novelty, n, o.minSpacing);
+    if (o.snap > 0) boundaries = snapToLines(boundaries, novelty, o.snap);
+  }
+  // NEVER NOTHING: no clear change → plain 16-bar phrases from the phrase phase.
+  if (boundaries.length < 2) {
+    boundaries = [0];
+    for (let b = phase || 16; b < n - 4; b += 16) if (b > 0) boundaries.push(b);
+    if (boundaries.length < 2) return null;
+  }
+  // Letters from the views that SPOKE: a repeat is a repeat in every way this track varies (a view
+  // with nothing in it would only drag every similarity toward its own noise).
+  const speaking = legacy ? views : views.filter((v) => v.spoke);
+  let ssm = speaking[0]?.ssm ?? buildSSM(f.chroma);
+  if (speaking.length > 1) {
+    const tot = speaking.reduce((s, v) => s + v.w, 0);
+    ssm = new Float32Array(n * n);
+    for (const v of speaking) for (let i = 0; i < ssm.length; i++) ssm[i] += (v.w / tot) * v.ssm[i];
+  }
+  const labels = labelSegments(ssm, n, boundaries);
+  const lens = boundaries.slice(1).map((b, i) => b - boundaries[i]);
+  lens.push(n - boundaries[boundaries.length - 1]);
+  lens.sort((a, b) => a - b);
+  return { boundaries, labels, phraseBars: lens[lens.length >> 1] ?? 16, novelty };
 }

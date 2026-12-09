@@ -9,7 +9,8 @@ pnpm dev          # Vite on http://localhost:5173, HMR
 ```
 
 Vite serves the UI and mounts `server/api.ts` as middleware for `/api/*`. The media
-routes (YouTube search/playlist/audio/stems/captions) hit real yt-dlp/Innertube.
+routes (YouTube search/playlist/audio/stems/analysis/art) hit the real Innertube
+resolver in `server/` — the same pure-JS code the Worker runs.
 
 The **account layer is emulated** (`server/devStore.ts`, file-backed under `.dev-data/`,
 gitignored) so you can exercise it with zero config:
@@ -18,12 +19,15 @@ gitignored) so you can exercise it with zero config:
 - `/api/me`, `/api/me/profile`, `/api/me/play` → the dev user + locally-logged top songs.
 - `/api/me/settings` → **really persists** to `.dev-data/settings.json`, so cross-device
   settings sync (themes / keymaps / MIDI maps) round-trips and is testable.
-- `/api/lyrics` → a file-backed pool under `.dev-data/lyrics/`.
+- `/api/lyrics` → a file-backed pool under `.dev-data/lyrics/`. There is no
+  `/api/lyrics/lookup` here, so the browser falls back to asking LRCLIB itself.
+- `/api/bug-report` → appended to `.htl-reports.log`.
 
 What this path **can't** do: real Google/Spotify/TIDAL OAuth, and the real-time
 shared-session / social (knock·approve·kick) which runs on a Durable Object. For those,
-use `wrangler dev` below. (The Social screen still renders under `pnpm dev`; the live
-relay just isn't wired.) Reset local account state by deleting `.dev-data/`.
+use `wrangler dev` below. (The People dock still renders under `pnpm dev` against
+single-user stubs; the live relay just isn't wired.) Reset local account state by
+deleting `.dev-data/`.
 
 ## `pnpm worker` — full backend (real OAuth + social DO)
 
@@ -61,8 +65,10 @@ This route is gated on `DEV_LOGIN`, which is **never set in production**, so it 
 there. (A *public broadcast listener* needs no login at all — just open the room.)
 
 To test **shared sessions / social**: open two browser tabs against `:8787`, start a
-session in one, knock from the other. For the **broadcast plane**: dev-login, then
-**Session → ● Go live**, and open an incognito window as the anonymous listener.
+session in one, knock from the other. For the **broadcast plane**: dev-login, then turn on
+**Public** in the session panel (or **● Go live** in the People dock), and open an incognito
+window as the anonymous listener. `node scripts/seed-social.mjs` prints SQL that seeds the
+local D1 with a fake social graph (see its header for the apply command).
 
 ### Join from a phone on the LAN
 
@@ -139,12 +145,37 @@ Playwright's mouse teleports — one event at the destination, no intermediate
 elements, no unmounts under a moving pointer. When a bug report survives a passing
 test, suspect the path, not the report.
 
+### The other harnesses (as of 2026-12-07)
+
+Each lives under `scripts/` and documents its own usage in its header comment. Most
+drive the real app or the real worklets in headless Chromium and need a dev server
+(several expect `npx vite --port 5199`; check the header).
+
+| Directory / script | What it measures |
+|---|---|
+| `clocklab/` | acceptance runs in the real engine from the DAW-layer work: note repeat (`padaccept`), the kit on the SMP pads + sample editor (`kitdeckaccept`), FX print, gate timing. `autoaccept`, `exportaccept`, `launchaccept`, `mixaccept`, `loopaccept` test the retired song arranger's engine, much of which was pruned 2026-12-07 — not re-checked since |
+| `joglab/` | jog throws, backspins and micro-jogs rendered to WAV through the real JogEngine + scratch worklet |
+| `synclab/` | beatgrid and sync accuracy on real grids (`combfit`, `earlab`, `listenlab`) |
+| `structurelab/` | section segmentation variants scored against a stem-derived answer key (`stemtruth.ts`) |
+| `stemlab/` | stem Opus encode/decode and what the main thread does meanwhile |
+| `phonelab/` | phone and dock layouts across viewport sizes, restore, landscape |
+| `libresumelab/` | board-only library navigation from a fake DDJ-FLX4 |
+| `followlab/` | what a phone listener's screen does while a host mixes |
+| `perflab/perfreport.mjs` | reads a Settings ▸ Debug ▸ Performance capture |
+| `deckscan/` | coverage of the both-deck action scan |
+| `lyrics/` | the LRCLIB backfill (operator-run, writes to prod; see its header) |
+| `sessionsim.mjs`, `loadtest-room.mjs`, `test-host-drop.mjs` | the room DO over a real socket (`pnpm worker` running) |
+| `liveprune.mjs` | whether a live AudioContext stops running a bypassed device |
+| `ytclient-watch.mjs` | the tripwire on the one streaming client (see DEPLOY.md) |
+
 ## Production
 
 **`./deploy.sh`, not `pnpm deploy`** — see [DEPLOY.md](./DEPLOY.md) for why (model
 weights would blow Cloudflare's asset cap) and for the admin worker, D1 migrations
-and Access setup. `deploy.sh` runs the worker typecheck + the full test suite
-before it touches the edge; `SKIP_TESTS=1` exists and should stay unused.
+and Access setup. `deploy.sh` runs `pnpm typecheck` (all three tsc projects: src,
+server/worker, scripts) + the full test suite before it touches the edge;
+`SKIP_TESTS=1` exists and should stay unused. `pnpm check` is the lighter local gate
+(src + server/worker, no scripts project).
 
 Secrets are set with `wrangler secret put <NAME>` and are write-only — no CLI call
 reads one back. Never committed. **Do not deploy unless asked.**

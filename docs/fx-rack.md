@@ -3,21 +3,51 @@
 Two per-deck performance subsystems added on top of the audio engine. Both are
 client-side only (no extra server load beyond the sampler's optional file storage) and
 sync across a shared session through the existing intent/snapshot protocol.
+Current-state sections were checked against the code on 2026-12-07. The dated measurement
+sections (fxlab) are left as measured.
 
 ## FX rack — an Ableton-style channel-strip
 
 Each deck owns an ordered **device chain** (`FxRack`, `src/htl/audio/Fx.ts`) spliced into
-its signal path:
+its signal path. As of 2026-12-07 the channel fader sits **inside** the master chain, right
+after the EQ:
 
 ```
-source → rack.input → [dev0] → [dev1] → … → [devN] → rack.output → trim → fader → crossfader
+source → rack.input → [EQ] → preFader → fader → [devices after the EQ] → rack.output → trim → CUT → output → crossfader
+                                  └─→ cueTrim → cueSend (headphone PFL, heard with the fader down)
 ```
+
+Devices after the fader keep ringing when the fader closes. With no EQ in the chain the fader
+goes at its head. `CUT` (FX2) has its own gain between trim and output, so the cue still hears
+a cut deck.
+
+### The devices (as of 2026-12-07)
+
+Nine kinds (`FxKind` still lists a vestigial `"chorus"`; no factory builds it — chorus is a MOD
+mode). Panels are in `src/components/<Name>Panel.tsx` + `<Name>Viz.tsx`.
+
+| Kind | File | What it is | Worklet |
+|---|---|---|---|
+| `eq` | `Eq3.ts` | 5-node parametric (HP · LOW · MID · HIGH · LP), the channel EQ | — |
+| `delay` | `DelayFx.ts` | stereo dub delay, H-Delay × Delay Eternity | — |
+| `reverb` | `ReverbFx.ts` | Jot FDN tank in native peripherals | `reverbWorklet` |
+| `saturator` | `SaturatorFx.ts` | multiband (LR4) waveshaper; TAPE style has hysteresis | `tapeWorklet` (TAPE only) |
+| `crush` | `CrushFx.ts` | bit/sample-rate crush + resonant DAC filter | `crushWorklet` |
+| `mod` | `ModFx.ts` | chorus / flanger / phaser / barber off one LFO + envelope | `modDelayWorklet` (chorus/flanger) |
+| `gate` | `GateFx.ts` | tempo-synced trance gate | — |
+| `noise` | `NoiseFx.ts` | a generator: swept noise riser added on top (send-style) | — |
+| `comp` | `CompFx.ts` | GLUE / FET / OPTO / LIMIT, sidechain from INT · other deck · MIC · SMP pads (`scSrc` 0–3) | `compWorklet` |
+
+The comp in LIMIT mode is also the master brickwall (see [audio-io.md](./audio-io.md)). The
+deck **pushes** tempo, bar grid and key into Gate, Noise and Mod (2026-11-30); the panels no
+longer pull them. A rack is restored only once its worklets exist. A device whose module failed
+to load runs as a pass-through and is rebuilt when the module arrives (`rebuildDegraded`).
 
 - **`FxDevice`** is the contract every device implements: `input`/`output` gain nodes, a
   `bypass`, a generic string-addressed param bus (`setParam`/`getParam`/`snapshotParams`),
   `reset()`, and an optional `dispose()`. The single seam that session-sync, automix, and
   MIDI all address.
-- **`BaseFxDevice`** is the base for wet/dry effects (delay/reverb/chorus): a dry
+- **`BaseFxDevice`** is the base for every device except the EQ: a dry
   pass-through in parallel with the subclass's wet graph, summed at `output`, with a `mix`
   param and click-free bypass.
 - **`FxRack`** wires `chainIn → dev0 → … → output` and re-wires on add/remove/reorder
@@ -32,52 +62,64 @@ its *presence + position* ride the FX sync.
 
 ### UI — the tabbed strip (`FxStrip.tsx`)
 
-A tab bar over one full-size device panel (so the EQ curve keeps its height), plus a shared
-**BYPASS / RESET / COPY** toolbar that acts on the selected device (COPY mirrors it to the
-other deck, adding it there if missing). Add a device from the `+` palette, **remove by
-right-clicking its tab**, **drag a tab to reorder** the chain. Device bodies are
-height-anchored to a shared `--fx-body-h` so every tab and both decks stay aligned (the var
-lives on `.eq-pro` / `.fx-panel`; the EQ curve and the delay's `DelayViz` are the flexible
-surplus-absorbers inside it).
+A row of chains, each folding open to its device tabs, over one full-size device panel (so
+the EQ curve keeps its height). Under the panel is a shared **foot** that acts on the selected
+device: **↺** reset (the device's params, not its mix or on/off), the **MIX** fader (wet/dry,
+in the same place for every device), and **⏻** power (bypass; SHIFT = hard kill, no ring-out —
+the button fades with the tail while it rings out). Add a device from the `+` picker, **drag a
+tab to reorder**. **Right-click a tab** for its preset menu, which also holds **⇄ copy to the
+other deck** (bringing the chain with it if the other deck lacks it) and **✕ remove**. A
+chain's own right-click menu has the same verbs for the whole chain. Device bodies are
+height-anchored to a shared `--fx-body-h` (on `.eq-pro`) so every tab and both decks stay
+aligned.
+
+**On the controller** (FLX4 BEAT FX section, `FxStripCtl` + `fxBoardMenu.ts`): BEAT ◀▶ moves
+the selected tab, SHIFT+BEAT ◀▶ reorders it, and FX SELECT opens the **same** preset menu and
+add picker the mouse opens. A menu opens on PRESS. Landing on a preset auditions it; backing
+out restores the device. SHIFT+FX SELECT arms a remove that a second press within 2 s
+confirms.
 
 ### EQ — the parametric curve (`EqCurve.tsx` + `Eq3.ts`)
 
 Five nodes dragged in 2D over a live spectrum (HP-cut · LOW shelf · MID bell · HIGH shelf ·
-LP-cut). Drag = freq (X) + gain/Q (Y); shift-wheel = Q. Under the curve sits a **Pro-Q-style
-band-edit subrow** — a numeric companion for the **selected** node (click any node to select;
-it gets a brighter ring). The subrow shows that band's **buttonoids** (ValueCell scrollers):
-HP/LP → `FREQ`·`RES`; LOW/MID/HIGH → `FREQ`·`GAIN`·`Q` plus a **SHAPE** *switch button*.
+LP-cut). **Every control is on the curve** (2026-11-29). The band-edit subrow that used to sit
+under it (SHAPE · FREQ · GAIN · Q) is gone, and the curve takes its height.
 
-- **SHAPE** (a discrete cycler, not a scroller) flips each of LOW/MID/HIGH between **bell /
-  lo-shelf / hi-shelf / notch** — it just swaps the biquad `type`, so the curve renderer
-  (`getFrequencyResponse`) reflects it for free. Switching a shelf to bell/notch makes **Q
-  live** (Web-Audio honours Q only for `peaking`/`notch`; shelves ignore it), so LOW/HIGH gain
-  a real width control to match MID. Cells grey by shape: `Q` greys in shelf modes, `GAIN`
-  greys in notch.
+- **Drag a node:** X = frequency, Y = gain (a cut's Y is its resonance). Past the graph's floor
+  the drag keeps going to the full cut (−40 dB). SHIFT = fine.
+- **Wheel over a node:** its width (Q), no modifier.
+- **Shape:** each node draws its response in miniature (bell, shelves, notch, cuts). A tap on
+  the node that is **already selected** steps LOW/MID/HIGH through **bell / lo-shelf / hi-shelf
+  / notch** (a first tap only selects). It swaps the biquad `type`, so the curve
+  (`getFrequencyResponse`) follows for free.
+- **Width:** a selected bell or notch shows two slim handles on the curve at its band edges;
+  drag outward to widen. Shelves show none (Web Audio ignores Q there).
+- **Keys** on a focused node: ←/→ a semitone, ↑/↓ 0.5 dB, `[` / `]` width, Enter/Space steps
+  the shape. Double-click / right-click resets the band.
+- The dB scale is one smooth warp (plain to −6 dB, then compressing), with no separate kill
+  strip, and a notch's node sits at the tip of its own dip.
 - Shapes ride the `eq*Shape` / `eqLowQ` / `eqHighQ` ControlParams (the same per-EQ sync path as
   the rest of the band params — see Session sync below), so they persist + sync 1:1.
-- Deferred: **SLOPE** for the HP/LP cuts (12/24/48 dB-oct) — the one secondary param that needs
-  cascaded biquads + curve-math changes, not just a `type` swap.
-- **Colour:** the band cells (FREQ/GAIN/Q) carry the **deck** accent; only the band **select
-  chip** (the `MID`/`LOW`/… label) carries the node's hue. The subrow sets `--band` (not
-  `--accent`) so the buttonoids read as the deck and the select indicator reads as the band.
-- **Sizing gotcha:** the subrow cells sit at the `.eq-subrow` height (≈38px), the deck's
-  foot-row `ValueCell`s at 50px. Because `FxStrip` is wrapped in `.eq-row`, the deck rule
-  `.eq-row .vcell{height:50px}` *leaks* onto these (and onto the delay's `.fx-knobs .vcell`)
-  via the descendant combinator — they overflow their row. Guard with the device's own
-  selector at higher specificity: `.eq-row .eq-subrow .vcell` / `.eq-row .fx-knobs .vcell`
-  `{height:100%}` (0,3,0 beats 0,2,0). Touch any per-band cell height through those, not the
-  shared rule.
+- Not built: **SLOPE** for the HP/LP cuts (12/24/48 dB-oct) — it needs cascaded biquads +
+  curve-math changes, not just a `type` swap.
+- The curve takes the watch-only lock from `FxStrip` and refuses every gesture under it.
 
 ### Delay (`DelayFx.ts` + `DelayPanel.tsx` + `DelayViz.tsx`)
 
 A stereo dub/DJ delay modelled on the Waves H-Delay (character) and Arturia Delay Eternity
 (architecture): two delay lines with band-pass'd feedback, **Mono / Ping-Pong** topologies,
 **Repitch / Digital / Fade** time-change modes, **Freeze** (infinite hold), filtered
-feedback (HP+LP+LINK), analog **DRIVE** + **LoFi** bitcrush (worklet-free waveshapers),
+feedback (resonant HP + LP), analog **DRIVE** (a worklet-free waveshaper),
 **modulation** (LFO → delay time), **ducking** (pure-Web-Audio sidechain), and **WIDTH**
-(L/R time offset for organic stereo). The panel is a 5×2 knob grid under an **echo-tap
-visualization** (`DelayViz.tsx`).
+(L/R time offset for organic stereo). There is no LoFi/bitcrush stage in the delay.
+
+**The viz is the control surface** (2026-07, `DelayViz.tsx`); there is no knob grid. Grab an
+echo tap: sideways sets TIME (SYNC snaps to the note grid), up/down sets FEEDBACK. The bar
+below the axis is the right channel, and dragging it sideways sets WIDTH. The two gutter lanes
+are DUCK (left) and DRIVE (right). The filter ribbon sets HP/LP, and dragging the band's body
+sweeps both, which is why the LINK button is gone (the `link` param survives for old
+presets). The LFO wobble (depth × rate) is one gesture on the viz too. What remains as chips
+in `DelayPanel.tsx` is SYNC, RPT/DIG/FADE, MONO/PING and ❄ FREEZE.
 
 `DelayViz` is **three layers sharing one viewport** (imperative canvas) so the otherwise-
 invisible character params can be seen:
@@ -93,17 +135,44 @@ invisible character params can be seen:
 It only runs an animation loop while the LFO is active (`depth>0 && rate>0`); otherwise it's a
 single static draw (no idle rAF), and the canvas re-allocates only on real resize.
 
-### Session sync (`protocol.ts` + `App.tsx`)
+### Session sync (`protocol.ts` + `src/htl/room/fxWire.ts`)
 
 Additive, no server change (the room relays intents generically and stores the snapshot
-opaquely):
+opaquely). Every emit site builds its intent through `fxWire.ts` (`fxParamIntent`,
+`fxBypassIntent`, `fxRackIntent`), so sender and receiver cannot drift:
 
-- `{ kind: "fxParam", deck, slot, param, value }` — a live knob move (slot = rack index).
-- `{ kind: "fxBypass", deck, slot, value }` — device bypass.
-- `{ kind: "fxRack", deck, rack: FxSlot[] }` — add/remove/reorder + late-joiner catch-up.
-- `DeckSnapshot.fx?: FxSlot[]` — the whole chain (order + presence + per-effect params;
+- `{ kind: "fxParam", deck, slot, param, value, chain?, fx? }` — a live knob move.
+- `{ kind: "fxBypass", deck, slot, value, chain?, fx? }` — device bypass.
+- `{ kind: "fxRack", deck, rack: FxSlot[], chains?: FxChainSlot[] }` — add/remove/reorder,
+  chain edits and chain-preset recalls, + late-joiner catch-up. `rack` is the master chain;
+  `chains` carries the stem chains.
+- ★ `slot` is **not** an address any more. It indexes `chains.flatMap(devices)`, which
+  differs between two boards the moment their chains do. `chain` (the chain's NAME) + `fx`
+  (the device kind, unique within a chain) is the real address; `slot` stays for older
+  peers.
+- `DeckSnapshot.fx?: FxSlot[]` — the master chain (order + presence + per-effect params;
   the EQ slot carries empty params). `applyFxSnapshot(undefined)` is a no-op so an older
   snapshot can't wipe a guest's EQ.
+
+## Pad FX — the FX and FX2 banks (`fxPads.ts`, `movePads.ts`)
+
+- **FX** pads are the **focused chain's devices in order** (`Deck.padChain`, else the
+  master): slot *i* is device *i*, so moving a device moves its pad. Each kind has a throw
+  (ECHO, VERB, SAT, CRUSH, MOD, EQ curve throw, GATE, NOISE). A device with no throw (COMP,
+  a stem chain's EQ) gets a generic pad whose throw is its bypass. A plain press is live
+  while held; SHIFT+press latches.
+- **FX2** is the **deck-moves bank** (since 2026-11-06), not a chain: FREEZE · SPIN · BRAKE
+  · CUT on top (plain = slip, lands on the beat; SHIFT = commit, the track stays where the
+  move took it), and the four stems on pads 5–8 (DRUMS · BASS · VOCAL · INST: tap toggles,
+  SHIFT solos). Moves run on the deck's move stack: the last pressed wins.
+
+## Printing effects into a sample (`SourceRef.fx`, 2026-12-02)
+
+A grab onto an SMP pad records the deck's EQ and master-chain devices **as data**
+(`Deck.fxPrint()` → `FxPrint { chain: {kind, params}[] }`, `src/htl/studio/source.ts`), and
+the bake renders them into the audio offline, on every device. Turning the deck's knobs
+afterwards does not change the pad. A printed sound plays on the master, so it is not
+processed by the deck's effects a second time. See [audio-io.md](./audio-io.md).
 
 ## Sampler — 24 pads, three banks
 
@@ -114,16 +183,20 @@ opaquely):
 | Index | Bank | Route | What a pad holds |
 | --- | --- | --- | --- |
 | 0–7 | **GLBL** (global) | master, post-crossfade | an uploaded/recorded clip, account-stored |
-| 8–15 | **SMP**, deck A | `deckA.rack.input` — the deck's FX shape it | a region of deck A's track |
-| 16–23 | **SMP**, deck B | deck B's channel | a region of deck B's track |
+| 8–15 | **SMP**, deck A | `deckA.rack.inject` — joins the master chain, so the deck's FX shape it | kit pads 1–8 of the bank on show |
+| 16–23 | **SMP**, deck B | `deckB.rack.inject` | kit pads 9–16 of the bank on show |
 
-On a deck, **SMP** is the pad-mode showing that deck's 8 region pads and **GLBL** is its
+On a deck, **SMP** is the pad-mode showing that deck's 8 pads and **GLBL** is its
 shift peer showing the 8 global ones — so a deck's 8 physical pads reach both banks.
-Stems are a *mix*, not triggers: they live in the stem mixer and never on a pad.
 
-- **Region pads (SMP)** capture a slice of the loaded track (the active loop, else 4 beats
-  from the playhead) — positions into `deck.buffer`, stored client-side per videoId, plus a
-  per-pad **pitch**.
+- **SMP pads are the kit** (as of 2026-12-07; ruling 929a81ea). A press plays a kit pad
+  (`engine.studio.kit`, 8 banks of 16, `kitBank.ts`). A grab is a kit edit the room gets:
+  a reference to a slice of the track (the active loop, else 4 beats from the playhead),
+  carrying the stems you could hear and the deck's printed effects (see above). Every board
+  bakes it from its own copy of the track. A printed sound plays on the master instead of
+  `rack.inject`. **Right-click ▸ Edit sample** opens the sample editor (`SampleEditor.tsx`,
+  moved here from the retired song panel on 2026-12-05). The old per-videoId region store is
+  migrated into kit bank A once per track and then dropped.
 - **Global pads (GLBL)** are uploaded or recorded clips (≤30 s, ≤12 MB — `MAX_SAMPLE_MS` /
   `MAX_SAMPLE_BYTES`), account-stored in R2+D1 (`server/samples.ts` `handleSampleRoute`,
   wired in `worker/index.ts`; the table self-creates via `ensureUserSamples`, so the
@@ -159,6 +232,15 @@ every slot-indexed caller kept working — `rack.list` is the master's devices, 
   an old bug report.
 - Chain **ids are not restored** across a reload: they are per-deck sequence numbers
   that mean nothing afterwards. The NAME is what a DJ recognises and what is preserved.
+- **Reserved chains** (as of 2026-12-07) are keyed by name and pinned to the right of the
+  row, in fixed order: `AUTO` (seeded the first time AUTO runs a transition), `MIC`
+  (seeded the first time the mic points at this deck; fed through `rack.micIn`, claims no
+  stems), then the master. The user's chains sit to the left and reorder freely. Deleting
+  a seeded chain turns that seeding off.
+- A stem chain on a deck without stems shows **WAIT** (`chainWaitingForStems`) instead of
+  silently doing nothing.
+- `rack.inject` (the scratch voice and the SMP pads) always reaches the channel sum,
+  whatever the stem taps do.
 
 ## Preset banks — an arrangement, not a list
 

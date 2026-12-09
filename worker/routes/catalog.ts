@@ -30,9 +30,10 @@ import {
   getCommunityTrack,
   deleteCommunityTrack,
   isTakenDown,
+  videosForIsrc,
 } from "../../server/db";
-import { identifyTrack } from "../../server/identify/engine";
-import { allow } from "../../server/security";
+import { corroboratedIsrc, identifyTrack } from "../../server/identify/engine";
+import { allow, clientIp } from "../../server/security";
 
 export async function handleCatalogRoutes(url: URL, req: Request, env: Env, ctx: ExecutionContext): Promise<Response | null> {
   switch (url.pathname) {
@@ -107,8 +108,14 @@ export async function handleCatalogRoutes(url: URL, req: Request, env: Env, ctx:
       // Cache to the shared dataset keyed by videoId when we know it. THIRD_PARTY_ANALYSIS_VERSION
       // (not an omitted version, which defaults to 1 and TIES with every default-version row under a
       // `>=` guard) — see the constant for what a tie was measured to do to such a row.
+      // ★ ONLY FOR A PAIRING THE SERVER ALREADY KNOWS (2026-12-08). This is an anonymous GET, and the
+      // caller names both the ISRC and the video: it could pin any recording's BPM/key onto any
+      // video's row (and its `ref_*` reference, which the public export carries). The app only ever
+      // asks for pairs the server made itself — TIDAL radio's ISRC→video memo, or a fingerprinted
+      // identity — so the write is limited to those (`videosForIsrc`); anything else is answered
+      // and not stored.
       const v = url.searchParams.get("v");
-      if (f && (f.bpm != null || f.key != null) && v && isVideoId(v) && env.DB) {
+      if (f && (f.bpm != null || f.key != null) && v && isVideoId(v) && env.DB && (await videosForIsrc(env.DB, isrc).catch((): string[] => [])).includes(v)) {
         ctx.waitUntil(
           upsertAnalysis(env.DB, { videoId: v, bpm: f.bpm, key: f.key, version: THIRD_PARTY_ANALYSIS_VERSION })
             // Kept beside the row whoever owns the main fields: a measurement wins those, and the
@@ -146,7 +153,8 @@ export async function handleCatalogRoutes(url: URL, req: Request, env: Env, ctx:
       // AcoustID named it (canonical artist / title) but MusicBrainz had no ISRC for that recording:
       // those canonical names are the best possible search hint, so the catalogues are asked once.
       if (cached?.source === "acoustid") {
-        if (cached.checked_at || !(await allow(env.RL_ACOUSTID, "acoustid"))) return json(200, { identity: asIdentity(cached), cached: true, needsFingerprint: false });
+        if (cached.checked_at || !(await allow(env.RL_WRITE, `ident:${clientIp(req)}`)) || !(await allow(env.RL_ACOUSTID, "acoustid")))
+          return json(200, { identity: asIdentity(cached), cached: true, needsFingerprint: false });
         const creds = tidalCreds(env);
         const r = await identifyTrack(
           { title: `${cached.artist ?? ""} - ${cached.title ?? ""}`, channel: cached.artist, duration: (await getCommunityTrack(env.DB, videoId).catch(() => null))?.duration || null },
@@ -163,7 +171,10 @@ export async function handleCatalogRoutes(url: URL, req: Request, env: Env, ctx:
         // Say false explicitly: the client fingerprints unless told it need not (usePrefetch.ts).
         return json(200, { identity: null, cached: true, needsFingerprint: canFingerprint });
       }
-      // One global budget for outbound identification (AcoustID's free tier and MusicBrainz's 1/s).
+      // One global budget for outbound identification (AcoustID's free tier and MusicBrainz's 1/s) —
+      // and, before it, a PER-IP cap (2026-12-07): this route is anonymous, and one client could
+      // otherwise spend the whole shared budget and starve every other device's identification.
+      if (!(await allow(env.RL_WRITE, `ident:${clientIp(req)}`))) return json(200, { identity: null, throttled: true });
       if (!(await allow(env.RL_ACOUSTID, "acoustid"))) return json(200, { identity: null, throttled: true });
       const row = await getCommunityTrack(env.DB, videoId).catch(() => null);
       const creds = tidalCreds(env);
@@ -179,8 +190,15 @@ export async function handleCatalogRoutes(url: URL, req: Request, env: Env, ctx:
       }
       await saveIdentification(env.DB, videoId, result).catch(() => {});
       const saved = await getTrackId(env.DB, videoId).catch(() => null);
-      // Stay-down: this upload turns out to carry a recording that was taken down.
-      if (saved?.isrc && (await isTakenDown(env.DB, videoId))) {
+      // Stay-down: this upload turns out to carry a recording that was taken down — DELETED only when
+      // the server corroborated that recording itself (2026-12-07). This route is anonymous and the
+      // fingerprint is the client's, untied to the video: before, any caller could name a taken-down
+      // recording's fingerprint against any not-yet-fingerprinted upload and purge it from the
+      // catalogue and R2. An uncorroborated match is not deleted; /api/audio still refuses to serve
+      // it (451, isTakenDown reads the stored identity), which an admin can undo by correcting the
+      // identity — and /api/ident/run re-identifies from server data and purges if it holds.
+      const corroborated = corroboratedIsrc(result.verdict);
+      if (saved?.isrc && corroborated === saved.isrc && (await isTakenDown(env.DB, videoId))) {
         ctx.waitUntil(
           Promise.all([deleteCommunityTrack(env.DB, videoId), env.AUDIO.delete(`a/${videoId}`), env.AUDIO.delete(`m/${videoId}`)]).catch(() => {}),
         );

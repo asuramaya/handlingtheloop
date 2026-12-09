@@ -95,6 +95,8 @@ function PlacementRow({
   );
 }
 
+const ALL_PANELS = Object.keys(PANEL_LABEL) as PanelKey[];
+
 export function ControlsTab({
   settings,
   set,
@@ -249,6 +251,8 @@ export function PanelPlacementSection({
    *  controls are hidden rather than shown-and-inert — see the block below. */
   onePanel?: boolean;
 }) {
+  // A panel added after this install saved its order (the Song) is listed too, at the bottom.
+  const panelOrder = [...settings.panelOrder.filter((k) => k in PANEL_LABEL), ...ALL_PANELS.filter((k) => !settings.panelOrder.includes(k))];
   return (
     <>
       {/* Where each floating panel sits. Every option is an overlay — none of them push or
@@ -285,7 +289,7 @@ export function PanelPlacementSection({
           </p>
         )}
         {!onePanel &&
-          settings.panelOrder.map((key, i) => (
+          panelOrder.map((key, i) => (
           <PlacementRow
             key={key}
             label={PANEL_LABEL[key]}
@@ -294,16 +298,16 @@ export function PanelPlacementSection({
             onMoveUp={
               i > 0
                 ? () => {
-                    const order = [...settings.panelOrder];
+                    const order = [...panelOrder];
                     [order[i - 1], order[i]] = [order[i], order[i - 1]];
                     set({ panelOrder: order });
                   }
                 : undefined
             }
             onMoveDown={
-              i < settings.panelOrder.length - 1
+              i < panelOrder.length - 1
                 ? () => {
-                    const order = [...settings.panelOrder];
+                    const order = [...panelOrder];
                     [order[i], order[i + 1]] = [order[i + 1], order[i]];
                     set({ panelOrder: order });
                   }

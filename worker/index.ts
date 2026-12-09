@@ -13,6 +13,7 @@ import { handleReportRoutes } from "./routes/report";
 import { handleAuthRoutes } from "./routes/auth";
 import { handleAccountRoute } from "../server/accounts";
 import { handleSampleRoute } from "../server/samples";
+import { handleLibraryRoute } from "../server/library";
 import {
   isFollowing,
   blockedEither,
@@ -28,13 +29,23 @@ import {
   ensureSetsTable,
   getSet,
 } from "../server/db";
-import { SECURITY_HEADERS, foldHandle } from "../server/security";
+import { SECURITY_HEADERS, crossSiteWrite, foldHandle } from "../server/security";
 import { routeForHost, shareBridgeHtml } from "../server/hosts";
+
+/** Origins other than the request's own that may write: the app's two faces, and any embedder. */
+function writeOrigins(env: Env): string[] {
+  const hosts = [env.APP_HOST, env.SITE_HOST].filter((h): h is string => !!h).map((h) => `https://${h}`);
+  const extra = (env.WS_ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean);
+  return [...hosts, ...extra];
+}
 
 async function handleApi(url: URL, req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: { allow: "GET, POST, PUT, OPTIONS" } });
   }
+  // Cross-site writes are refused before any route sees them (server/security.ts crossSiteWrite).
+  // The app's other faces (APP_HOST / SITE_HOST) and WS_ALLOWED_ORIGINS stay allowed.
+  if (crossSiteWrite(req, writeOrigins(env))) return json(403, { error: "cross-site request refused" });
   try {
     // SaaS account / connected-service routes (D1-backed) get first refusal.
     const accountRes = await handleAccountRoute(url, req, env);
@@ -43,6 +54,10 @@ async function handleApi(url: URL, req: Request, env: Env, ctx: ExecutionContext
     // Sampler global-pad clips (D1 index + R2 bytes), account-gated. Null when not its path.
     const sampleRes = await handleSampleRoute(url, req, env);
     if (sampleRes) return sampleRes;
+
+    // The SOUND LIBRARY (server/library.ts): an account's sounds, as references. Null when not its path.
+    const libRes = await handleLibraryRoute(url, req, env);
+    if (libRes) return libRes;
 
     // /api/* route groups — each returns a Response for its own paths, else null. Order is
     // irrelevant (exact-pathname match), so this is just a flat chain; the first hit wins.

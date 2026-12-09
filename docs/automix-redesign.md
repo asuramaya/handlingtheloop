@@ -5,6 +5,11 @@ describes the machine as designed) — this is the audit that preceded the rewor
 why AUTO felt lacklustre, and what was changed. §1–§3 describe the code **as it
 was**, and are kept as the record of the diagnosis; §6 records what shipped.
 
+Re-checked against the code **as of 2026-12-07**: every row of §6 and every
+mechanism in §7 is still in the tree. Three have since been superseded, and §8
+lists what changed after this document was written. Line numbers and constants in
+§1–§2 are the September code, not today's.
+
 The goal: **AUTO on = sit back and watch.** The deck picks the next record,
 beatmatches it, and performs the transition using the controls a human would use.
 At the time of the audit it did about a third of that.
@@ -392,6 +397,14 @@ All nine steps in §4 landed in one session. Everything below is in the tree.
 | 8 | Seven-gesture vocabulary + anti-repetition (`resolveStyle`) | `mixability.ts`, `autoMixer.ts` |
 | 9 | Micro-performance behind Settings ▸ Auto-DJ performance | `autoMixer.ts`, `ControlsTab.tsx` |
 
+Verified 2026-12-07: `selector.ts`, `server/providerRadio.ts`, `mixPoints.ts`,
+migrations `0028_isrc_video.sql` / `0029_analysis_energy.sql`, `resolveStyle`,
+`gainTrim` and the Settings ▸ Controls "Auto-DJ performance" control all exist.
+Superseded since: row 1's fixed reference is now only the fallback (the track
+playing when AUTO is pressed sets the level, 2026-11-25); row 6 reads section
+**names** before letters (2026-12-07); row 8's seven gestures are now twelve (see
+§8).
+
 ### Measured, not assumed
 
 - **The candidate supply was the hidden cause.** Against the same seed, the old
@@ -420,7 +433,9 @@ All nine steps in §4 landed in one session. Everything below is in the tree.
 
 ### Known limits
 
-- **Dev has no D1**, so `fetchAnalysisBatch` returns nothing locally and the pool
+- **Dev has no D1** (still true of plain `pnpm dev` as of 2026-12-07: `/api/analysis`
+  is a stub in `server/api.ts`; `pnpm worker` has the real path; `fetchAnalysisBatch`
+  has since become the pooled `lookupAnalysis` in `media/analysisStatus.ts`), so the analysis lookup returns nothing locally and the pool
   scores on relatedness alone (`analysed: 0` in the trace). The harmonic, tempo
   and energy terms only engage against a real database. Tune weights against
   production traces, not local ones.
@@ -524,3 +539,48 @@ see.**
 Everything in §7 is verified by unit test, typecheck and build. None of it has
 been heard. The autoplay gesture requirement still blocks driving a real
 transition under browser automation — obligation `cb7f25d6`.
+
+(2026-12-07: the operator has since listened to real AUTO transitions and reported
+on them, e.g. 2026-11-05's mashup complaint and the 2026-11-24 transition-map
+fixes in §8. Whether that discharges obligation `cb7f25d6` is not recorded in the
+code and was not checked.)
+
+---
+
+## 8. After this document — what changed (as of 2026-12-07)
+
+Verified in `src/htl/automix/` unless noted. The redesign's shape held; these are
+additions and corrections on top of it.
+
+- **Beat-match or don't** (2026-11-04). `tempoLockable` (folded tempos within the
+  Beat-match range, Settings ▸ Controls, default ±10 %) gates every overlapping
+  gesture; a pair that cannot lock gets only `UNLOCKED_STYLES`. AUTO and the Smart
+  Fader share the setting.
+- **Two more gestures.** `tempoBridge` (2026-11-04): a pair too far apart to lock
+  but within `BRIDGE_MAX` (30 %) is caught in a loop, glided to the new tempo,
+  rolled and dropped on the one. `doubleDrop` (2026-11-04, `doubleDrop.ts`): two
+  hooks on the same downbeat, planned ahead for a pair that qualifies.
+- **The mashup** (2026-11-05, `mashup.ts`). `stemswap` became a four-phrase
+  choreography on bar lines and is chosen first whenever both decks are separated,
+  the pair locks and mixability is ≥ 0.38. `chooseEntry` starts the incoming on a
+  quiet section start rather than counting back from its body.
+- **Phrase lengths only** (2026-11-04): blends are 4/8/16/32 bars, banded by tempo,
+  bass swap on a 4-bar line, every moment timed on the live track's bar lines.
+  2026-11-24: the length is planned before the exit and measured *after* it; a known
+  key clash at equal tempo takes the 8-bar filter, not a 16-bar blend.
+- **No stalls**: separation pauses while AUTO mixes (`PRE_QUIET_S`, the quiet
+  window); the next load waits `LAND_S` after a settle.
+- **Gain staging** keeps the level that was playing when AUTO was pressed
+  (2026-11-25).
+- **Host only** (2026-09-23, `autoMixAuthority.ts`).
+- **Queue**: ten ahead, rows tagged by `QueueSource`, suggestions follow the set
+  with AUTO off; the queue panel draws the planned transition as a mix lane.
+- **Sections by name** (2026-12-07): `chooseMixOut` leaves at the end of the last
+  Chorus (else the Outro start); `chooseMixIn` lands the end of the Intro at the
+  end of the blend. `doubleDrop`, the mashup's `chooseEntry` and the drop cue
+  (`markDropCue`) still read letters and loudness, not names.
+
+Not built from §3: nothing outstanding from the nine steps. B4's "hot-cue the
+incoming's drop" ships on Standard and Showy (`markDropCue`, pad 1, only when
+empty); the separate section-cue feature
+(CUE ▸ §, [analysis.md](./analysis.md)) is the DJ's, not AUTO's.

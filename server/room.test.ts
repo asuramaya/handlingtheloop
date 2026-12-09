@@ -2033,3 +2033,48 @@ describe("DjRoom carries the SONG (studio/studio.ts) next to the takes", () => {
     expect(stored.length).toBeLessThan(128 * 1024);
   });
 });
+
+// ★ A device id is not an identity (2026-12-07). Ids leak — relayed intents carry `from`, chat lines
+// carry `dev` — so a claim on one must come from the account that holds it wherever there is
+// something to take: an open socket, an approval, a grant, the anchor.
+describe("DjRoom device ids belong to accounts", () => {
+  let h: ReturnType<typeof makeRoom>;
+  beforeEach(() => {
+    h = makeRoom();
+  });
+
+  it("another account under the host's device id is refused, and the host's tab is NOT replaced", async () => {
+    const host = (await h.connect({ device: "host1", host: true, acct: "u-host" })).ws!;
+    await h.send(host, { t: "join" });
+    await h.connect({ device: "host1", acct: "u-evil" });
+    expect(host.closed).toBe(false); // no 4004
+    expect(h.state.getWebSockets("host1")).toEqual([host]);
+  });
+
+  it("the same account reconnecting still replaces its stale socket (4004), as before", async () => {
+    const tab = (await h.connect({ device: "host1", host: true, acct: "u-host" })).ws!;
+    const again = (await h.connect({ device: "host1", host: true, acct: "u-host" })).ws!;
+    expect(tab.closeCode).toBe(4004);
+    expect(again).not.toBe(tab);
+  });
+
+  it("an approved, granted guest who stepped away keeps the seat: a stranger under that id cannot walk into it", async () => {
+    const host = (await h.connect({ device: "host1", host: true, acct: "u-host" })).ws!;
+    await h.send(host, { t: "join" });
+    const guest = (await h.connect({ device: "g1", acct: "u-guest" })).ws!;
+    await h.send(guest, { t: "join" });
+    await h.send(host, { t: "approve", to: "g1" });
+    await h.send(host, { t: "grant", to: "g1", on: true });
+    await h.close(guest); // refresh / walked away — the approval and grant persist for g1
+    expect((await h.connect({ device: "g1", acct: "u-evil" })).ws).toBeUndefined();
+    expect((await h.connect({ device: "g1" })).ws).toBeUndefined(); // nor anonymously
+    const back = (await h.connect({ device: "g1", acct: "u-guest" })).ws!;
+    expect(back.a.decks).toBe("AB"); // the real guest walks straight back in, drive intact
+  });
+
+  it("an id with nothing held on it is free: signed out on the same browser still gets in", async () => {
+    const t = (await h.connect({ device: "d1", acct: "u-a" })).ws!;
+    await h.close(t);
+    expect((await h.connect({ device: "d1" })).ws).toBeDefined();
+  });
+});

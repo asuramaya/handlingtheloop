@@ -86,6 +86,7 @@ export class GamepadEngine {
   private raf = 0;
   private prev: boolean[] = [];
   private scratchDeck: DeckId | null = null;
+  private down = new Set<number>(); // PRESS buttons sent down and not yet released
   private shiftDown = false;
   private trigOn: Record<"lp" | "hp", boolean> = { lp: false, hp: false };
   private xfPos = 0.5; // tracked crossfader position (incremental driver)
@@ -113,8 +114,10 @@ export class GamepadEngine {
       this.padId = pad?.id ?? null;
       this.o.onStatus?.({ connected: present, id: this.padId });
     }
-    if (!pad) return;
-    if (this.o.getEnabled && !this.o.getEnabled()) return;
+    if (!pad || (this.o.getEnabled && !this.o.getEnabled())) {
+      this.releaseHeld(); // a pad unplugged (or switched off) mid-CUE must not leave it held
+      return;
+    }
     // Guide (centre X) opens/closes the library in BOTH modes — it's how you get out of crate-dig.
     this.handleGuide(pad);
     if (this.o.getLibraryOpen?.()) {
@@ -149,7 +152,14 @@ export class GamepadEngine {
     for (const key in PRESS) {
       const i = Number(key);
       if (this.edge(i, b)) {
+        this.down.add(i);
         this.o.onEvent({ type: "button", action: PRESS[i], pressed: true, shift: false, velocity: 127 });
+      } else if (this.down.has(i) && !(b[i]?.pressed ?? false)) {
+        this.down.delete(i);
+        // ★ AND THE KEY-UP (2026-12-08), as a MIDI note-off would send. Without it CUE from L3
+        // never ended: a press while paused on the cue point started a preview that `cueUp`
+        // never stopped, and the on-screen twin stayed down. Press-only actions ignore it.
+        this.o.onEvent({ type: "button", action: PRESS[i], pressed: false, shift: false, velocity: 0 });
       }
     }
     // Share → flip the focused deck (read live so repeated presses toggle).
@@ -181,6 +191,8 @@ export class GamepadEngine {
       this.o.onEvent({ type: "jogTouch", deck: this.scratchDeck, down: false });
       this.scratchDeck = null;
     }
+    // Likewise any DJ button still held (CUE above all): its key-up would otherwise be lost here.
+    this.releaseHeld();
     let moved = false;
     if (this.edge(DUP, b)) { this.o.onEvent({ type: "browse", delta: -1 }); moved = true; }
     if (this.edge(DDOWN, b)) { this.o.onEvent({ type: "browse", delta: 1 }); moved = true; }
@@ -193,6 +205,11 @@ export class GamepadEngine {
     else if (this.browseCd > 0) this.browseCd--;
     else { this.browseCd = BROWSE_FRAMES; this.o.onEvent({ type: "browse", delta: y < 0 ? -1 : 1 }); moved = true; }
     if (moved) this.tick(pad);
+  }
+
+  private releaseHeld() {
+    for (const i of this.down) this.o.onEvent({ type: "button", action: PRESS[i], pressed: false, shift: false, velocity: 0 });
+    this.down.clear();
   }
 
   // A short, soft haptic blip — the felt cue for a cursor step while crate-digging.

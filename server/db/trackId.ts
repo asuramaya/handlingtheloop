@@ -151,7 +151,7 @@ export async function setManualIdentity(
     )
     .bind(videoId, v.isrc, v.mbid ?? null, v.artist ?? null, v.title ?? null, t, t, v.label ?? null)
     .run();
-  if (v.label) await upsertRecordingMeta(db, { isrc: v.isrc, label: v.label, artist: v.artist ?? null, title: v.title ?? null, source: "engine" }).catch(() => {});
+  if (v.label) await upsertRecordingMeta(db, { isrc: v.isrc, label: v.label, artist: v.artist ?? null, title: v.title ?? null, source: "manual" }).catch(() => {});
 }
 
 /** Undo a manual decision: the row returns to "never checked" so the engine can run again. */

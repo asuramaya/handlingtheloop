@@ -496,6 +496,7 @@ export class Deck {
       playing: () => this._playing,
       loaded: () => this._loaded,
       quantize: () => this.quantizeOn,
+      quantizeCues: () => this.quantizeOn && this.gridLockCues,
       snapUnit: () => snapUnit(this.skipBeats),
       onLoopEdit: (edit) => this.onLoopEdit?.(edit),
     });
@@ -2251,8 +2252,12 @@ export class Deck {
   /** How a quantized press fires: at once in phase ("jump", the default) or on the next boundary
    *  of the grid size ("wait"). This device's preference (Settings), set by App. */
   quantizeMode: QuantizeMode = "jump";
-  quantized(target: number, run: (pos: number) => void): void {
+  /** Whether grid lock holds CUE and the hot cues (Settings; off by default — see settings.ts). */
+  gridLockCues = false;
+  quantized(target: number, run: (pos: number) => void, opts: { cue?: boolean } = {}): void {
     this.cancelQuantized();
+    // A CUE / hot-cue jump with grid lock off for cues: the instant you press, on its mark.
+    if (opts.cue && !this.gridLockCues) return run(target);
     const asked = performance.now();
     const go = (fired: boolean) => {
       const g = this.beatgrid;
@@ -2361,7 +2366,11 @@ export class Deck {
     if (!this._loaded) return;
     this.previewAnchor = { pos: this.position(), t: this.ctx.currentTime, wasPlaying: this._playing };
     this.seek(Math.max(0, Math.min(this._duration, pos)));
-    if (!this._playing) this.play();
+    // EXACTLY from the mark (operator, 2026-12-01: "when i spam it the sample jumps forward instead of
+    // letting me play play play"): a plain play() snaps a synced deck into phase with the other one —
+    // up to half a beat AWAY from the mark — so every tap of cue drumming started somewhere past it.
+    // The finger is the timing here, as on a CDJ's cue-point sampler.
+    if (!this._playing) this.play({ exact: true });
   }
   /** PLAY pressed during a preview hold: keep playing from here; the release no longer returns. */
   previewCommit() {
@@ -2789,6 +2798,27 @@ export class Deck {
    *  rather than off a location covers every path that can build one — boot, wire, and any later
    *  add — because the trigger is now the cause. */
   onDegradedFx?: () => void;
+
+  /**
+   * THE DECK'S SOUND, AS DATA (studio/source.ts FxPrint): the master chain's devices that are
+   * actually shaping the sound right now — the EQ (if it is not flat), and every effect that is on
+   * (not bypassed) — with their settings, in signal order. A grab carries this, and the bake prints
+   * it into the audio. Undefined when nothing is shaping it (the raw track is what you hear).
+   */
+  fxPrint(chainName?: string): { chain: { kind: string; params: Record<string, number> }[] } | undefined {
+    const chain: { kind: string; params: Record<string, number> }[] = [];
+    // A track routed to one CHAIN runs that chain's devices first, then the channel's (as live).
+    const via = chainName ? this.rack.chainList.find((c) => !c.master && c.name === chainName) : undefined;
+    for (const d of [...(via?.devices ?? []), ...this.rack.master.devices]) {
+      if (d.bypassed && !d.throwing) continue;
+      const params = { ...d.snapshotParams() };
+      if (d.kind === "eq" && Object.entries(params).every(([k, v]) => Math.abs(v - d.paramDefault(k)) < 1e-6)) continue; // a flat EQ shapes nothing
+      const mix = d.getParam("mix");
+      if (d.kind !== "eq" && Number.isFinite(mix)) params.mix = mix;
+      chain.push({ kind: d.kind, params });
+    }
+    return chain.length ? { chain } : undefined;
+  }
 
   private makeFx(kind: string, chainId = "master"): FxDevice | null {
     const d = this.makeFxRaw(kind, chainId);

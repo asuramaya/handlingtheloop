@@ -175,5 +175,10 @@ export async function stemCachedIds(env: Env): Promise<Set<string>> {
 export async function sessionUser(req: Request, env: Env) {
   if (!env.DB) return null;
   const sid = readSessionId(req);
-  return sid ? userBySession(env.DB, sid) : null;
+  const u = sid ? await userBySession(env.DB, sid) : null;
+  // ★ A suspended / banned account is SIGNED OUT here too (2026-12-07) — the rule accounts.ts's
+  // currentUser already kept. Without it the routes on this path (room connect, playlist sync,
+  // catalogue writes) still served the account: a banned user could open a room, jam, and show online.
+  if (u && u.status && u.status !== "active") return null;
+  return u;
 }

@@ -5,8 +5,8 @@
 //   • aggregateUsage → one row per RECORDING (ISRC when identified, else the source video), with
 //     plays, heard seconds, distinct listeners, territories and how it was used. The admin panel's
 //     Usage tab and the CSV export read this.
-//   • dsrfReport → the same numbers laid out in DDEX DSRF's flat-file shape (HEAD / SY02 / AS02 /
-//     SU02 / FOOT, tab-separated), the format labels and collecting societies already ingest from
+//   • dsrfReport → the same numbers laid out in DDEX DSRF's flat-file shape (HEAD / SY02.04 / AS02.04 /
+//     SU03.03 / FOOT, tab-separated), the format labels and collecting societies already ingest from
 //     streaming services.
 //
 // ★ THE DSRF FILE IS SHAPED, NOT CERTIFIED. Its record and cell names follow DSRF v1.4 as The MLC's

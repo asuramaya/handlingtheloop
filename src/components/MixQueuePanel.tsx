@@ -509,7 +509,7 @@ export function MixQueuePanel({ queue, status, library, mirror, edit, canEdit, c
     const dur = d.duration;
     if (!dur) return null;
     const lastSound = g?.lastSound && g.lastSound > dur * 0.5 ? g.lastSound : dur;
-    const sections = { starts: g?.phrases ? Array.from(g.phrases) : [], labels: g?.phraseLabels ?? [], firstSound: g?.firstSound ?? 0, lastSound, duration: dur };
+    const sections = { starts: g?.phrases ? Array.from(g.phrases) : [], labels: g?.phraseLabels ?? [], names: g?.phraseNames, firstSound: g?.firstSound ?? 0, lastSound, duration: dur };
     const floor = (livePos ?? 0) + 8;
     const t = chooseMixOut(sections, blendSec, 4, floor);
     return g ? nearestDownbeat(g, t, floor) : t;

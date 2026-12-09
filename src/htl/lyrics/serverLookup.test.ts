@@ -158,4 +158,11 @@ describe("no code path produces YouTube lyrics", () => {
     cacheRemoteLyrics(V, [{ start: 0, end: 1, text: "real" }], "aligned");
     expect(store.get(V)?.model).toBe("aligned");
   });
+
+  it("a session host's lines are kept below OUR version, so this device re-derives them later", () => {
+    cacheRemoteLyrics(V, [{ start: 0, end: 1, text: "real" }], "aligned");
+    const ver = (store.get(V) as { ver?: number } | undefined)?.ver ?? 0;
+    expect(ver).toBeGreaterThanOrEqual(6); // trustworthy words: kept and shown
+    expect(ver).toBeLessThan(11); // not stamped as current: the wire never said which version made them
+  });
 });

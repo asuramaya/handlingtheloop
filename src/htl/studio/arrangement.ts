@@ -121,7 +121,7 @@ export function panOf(l: Pick<LaneView, "pan" | "autoPan" | "autoPanOff">, atTic
 /** Whether a track's level is being driven by its automation. */
 export const automated = (l: Pick<LaneView, "autoGain" | "autoOff">) => !!l.autoGain && !l.autoOff;
 
-export const putRegionBlock = (id: string, stamp: Stamp, v: { lane: string; startTick: number; lengthTicks: number; loopTicks?: number; offsetTicks?: number; source: SourceRef; gain?: number; srcBpm?: number; warp?: WarpMarkers }) =>
+export const putRegionBlock = (id: string, stamp: Stamp, v: { lane: string; startTick: number; lengthTicks: number; loopTicks?: number; offsetTicks?: number; source: SourceRef; gain?: number; srcBpm?: number; warp?: WarpMarkers; pitch?: number }) =>
   fields("block", id, stamp, { type: "region", ...v, warp: v.warp?.length ? v.warp : undefined });
 
 /** One pad of a pad clip's kit — what that pad SOUNDED like when the clip was recorded, so the clip
@@ -133,6 +133,8 @@ export interface KitPad {
   /** Semitones of varispeed repitch (the pad's PITCH). */
   pitch?: number;
   gain?: number;
+  /** TEMPO FREE: plays at its own speed (only its pitch changes it), not stretched to the song's tempo. */
+  free?: boolean;
 }
 
 /** A pad clip's notes, PACKED: "id,pad,tick,vel;…" (ticks relative to the clip start). One field, not
@@ -202,7 +204,18 @@ export interface LaneView extends LaneMix {
   /** PAN automation (−1 … +1), and its override. */
   autoPan: Envelope | null;
   autoPanOff: boolean;
+  /** ★ WHERE THE TRACK PLAYS (operator, 2026-12-02: "live effects processing … somehow routing to the
+   *  racks"): the song's own bus ("master"), or a DECK's channel — its EQ, its effects rack, its
+   *  fader and the crossfader, live, as the deck's own audio goes. */
+  out: LaneOut;
 }
+
+/** "master" (the song bus), a deck ("A"/"B": its whole channel), or ONE CHAIN of a deck's rack, by
+ *  name ("A:DRUMS") — the track enters that chain's devices, then the channel. */
+export type LaneOut = "master" | "A" | "B" | `${"A" | "B"}:${string}`;
+export const normalizeLaneOut = (v: unknown): LaneOut => (typeof v === "string" && /^(A|B)(:[^:]{1,32})?$/.test(v) ? (v as LaneOut) : "master");
+/** Route a track: the song bus, or a deck's channel (its rack, live). */
+export const putLaneOut = (id: string, stamp: Stamp, out: LaneOut) => fields("lane", id, stamp, { out });
 
 /** A track's launcher setpoint — one op per launch (session.ts). */
 export const putLanePlay = (id: string, stamp: Stamp, play: PlaySetpoint) => fields("lane", id, stamp, { play });
@@ -212,7 +225,7 @@ const num = (v: unknown, d: number, lo: number, hi: number) => (typeof v === "nu
 export function lanes(doc: ArrangementDoc): LaneView[] {
   return live(doc, "lane")
     .filter(([, v]) => typeof v.name === "string" && typeof v.order === "number")
-    .map(([id, v]) => ({ id, name: v.name as string, order: v.order as number, gain: num(v.gain, 1, 0, MAX_LANE_GAIN), pan: num(v.pan, 0, -1, 1), mute: v.mute === true, solo: v.solo === true, play: normalizePlay(v.play), autoGain: normalizeEnvelope(v.autoGain, MAX_LANE_GAIN), autoOff: v.autoOff === true, autoPan: normalizeEnvelope(v.autoPan, 1, -1), autoPanOff: v.autoPanOff === true }))
+    .map(([id, v]) => ({ id, name: v.name as string, order: v.order as number, gain: num(v.gain, 1, 0, MAX_LANE_GAIN), pan: num(v.pan, 0, -1, 1), mute: v.mute === true, solo: v.solo === true, play: normalizePlay(v.play), autoGain: normalizeEnvelope(v.autoGain, MAX_LANE_GAIN), autoOff: v.autoOff === true, autoPan: normalizeEnvelope(v.autoPan, 1, -1), autoPanOff: v.autoPanOff === true, out: normalizeLaneOut(v.out) }))
     .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
 }
 
@@ -234,6 +247,7 @@ function regionOf(id: string, v: Record<string, unknown>): Block {
       offsetTicks: offsetOf(v),
       source: v.source as SourceRef,
       gain: v.gain as number | undefined,
+      pitch: typeof v.pitch === "number" && Number.isFinite(v.pitch) && v.pitch !== 0 ? Math.max(-48, Math.min(48, v.pitch)) : undefined,
       srcBpm: typeof v.srcBpm === "number" && v.srcBpm > 0 ? v.srcBpm : undefined,
       warp: typeof v.srcBpm === "number" && v.srcBpm > 0 ? normalizeWarp(v.warp) : undefined,
       z: v.__z as string | undefined,
@@ -355,6 +369,16 @@ export function packDoc(doc: ArrangementDoc): PackedDoc {
 }
 
 /** The packed doc as ops (malformed entries skipped, never thrown on). */
+/**
+ * Two saved copies of a song, MERGED — every cell by its stamp, so neither can wipe the other: a copy
+ * that simply lacks a clip adds nothing, while a delete (a newer tombstone) still wins. How the board
+ * saves the song to this device (App persistSession): two tabs of the app share one localStorage, and
+ * overwriting would let a tab whose song is empty erase the other's (operator's board, 2026-12-01).
+ */
+export function mergePacked(a: unknown, b: unknown): PackedDoc {
+  return packDoc(applyAll(emptyDoc(), [...unpackOps(a), ...unpackOps(b)]));
+}
+
 export function unpackOps(p: unknown): Op[] {
   const ops: Op[] = [];
   if (!p || typeof p !== "object") return ops;
@@ -481,8 +505,6 @@ export function sessionOf(doc: ArrangementDoc): SessionSettings {
   return { rows: typeof rows === "number" && rows >= 1 ? Math.min(MAX_SCENES, Math.round(rows)) : 8, quant: typeof quant === "number" && quant >= 0 ? Math.round(quant) : null, tempos };
 }
 export const putSession = (stamp: Stamp, v: Partial<Omit<SessionSettings, "tempos">>) => fields("song", SESSION_ID, stamp, v);
-/** A scene's tempo (null clears it). */
-export const putSceneTempo = (stamp: Stamp, row: number, bpm: number | null): Op[] => [{ kind: "song", id: SESSION_ID, field: `tempo${row}`, value: bpm ?? 0, stamp }];
 
 function normalizeKit(k: unknown): Record<number, KitPad> {
   const out: Record<number, KitPad> = {};
@@ -497,5 +519,78 @@ function normalizeKit(k: unknown): Record<number, KitPad> {
 
 /** Deterministic fingerprint of the visible arrangement — two devices agree iff these are equal. */
 export function fingerprint(doc: ArrangementDoc): string {
-  return JSON.stringify({ lanes: lanes(doc), regions: regionBlocks(doc), patterns: patterns(doc), session: sessionClips(doc), settings: sessionOf(doc), loop: loopOf(doc) });
+  return JSON.stringify({ lanes: lanes(doc), regions: regionBlocks(doc), patterns: patterns(doc), session: sessionClips(doc), settings: sessionOf(doc), loop: loopOf(doc), kit: kitOf(doc) });
 }
+
+// ── THE KIT ─────────────────────────────────────────────────────────────────────────────────────
+// The board's pads (operator rulings caa94f05 / 929a81ea): 8 banks × 16 pads, each holding a SOUND —
+// a reference to a slice of some track, never audio (I1) — with up to 4 layers (usually 1). Song data,
+// so the room plays the same kit; ONE FIELD PER PAD, so two people loading two pads never undo each
+// other. The library feeds it; a deck grab writes into it; a pad clip snapshots it when recorded.
+export const KIT_ID = "kit";
+export const KIT_BANKS = 8;
+export const KIT_BANK_PADS = 16;
+export const KIT_PADS = KIT_BANKS * KIT_BANK_PADS; // 128 — an MPC program
+export const KIT_MAX_LAYERS = 4;
+/** Kit pad i records into pad clips as pad number KIT_NOTE0 + i (0–23 are the decks' pads). */
+export const KIT_NOTE0 = 32;
+
+/** One kit pad: its sound (layer 1) and how it plays, a name, and at most 3 more layers stacked on it. */
+export interface BoardPad extends KitPad {
+  name?: string;
+  /** Layers 2–4, sounding with layer 1 (a stack). */
+  layers?: KitPad[];
+  /** How it plays (Sampler.ts): one-shot (absent), gate (while held), loop, bounce. */
+  mode?: "gate" | "loop" | "bounce";
+}
+
+const cleanKitPad = (e: unknown): KitPad | null => {
+  if (!e || typeof e !== "object") return null;
+  const o = e as Record<string, unknown>;
+  const s = o.source as SourceRef | undefined;
+  if (!s || typeof s.videoId !== "string" || !(Number(s.end) > Number(s.start))) return null;
+  const num = (v: unknown, lo: number, hi: number) => (typeof v === "number" && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : undefined);
+  const kp: KitPad = { source: s };
+  const bpm = num(o.srcBpm, 20, 400);
+  const pitch = num(o.pitch, -24, 24);
+  const gain = num(o.gain, 0, 2);
+  if (bpm !== undefined) kp.srcBpm = bpm;
+  if (pitch) kp.pitch = pitch;
+  if (gain !== undefined && gain !== 1) kp.gain = gain;
+  if (o.free === true) kp.free = true;
+  return kp;
+};
+
+export function normalizeBoardPad(v: unknown): BoardPad | null {
+  const base = cleanKitPad(v);
+  if (!base) return null;
+  const o = v as Record<string, unknown>;
+  const out: BoardPad = { ...base };
+  if (typeof o.name === "string" && o.name.trim()) out.name = o.name.trim().slice(0, 40);
+  if (o.mode === "gate" || o.mode === "loop" || o.mode === "bounce") out.mode = o.mode;
+  const layers = Array.isArray(o.layers) ? o.layers.map(cleanKitPad).filter((x): x is KitPad => !!x).slice(0, KIT_MAX_LAYERS - 1) : [];
+  if (layers.length) out.layers = layers;
+  return out;
+}
+
+/** Load (or empty, with null) kit pad `i`. Empty is `false` on the wire (the wire drops nulls). */
+export const putKitPad = (stamp: Stamp, i: number, pad: BoardPad | null): Op[] =>
+  Number.isInteger(i) && i >= 0 && i < KIT_PADS ? [{ kind: "song", id: KIT_ID, field: `p${i}`, value: (pad && normalizeBoardPad(pad)) || false, stamp }] : [];
+
+/** The kit: pad index → its sound (empty pads absent). */
+export function kitOf(doc: ArrangementDoc): Record<number, BoardPad> {
+  const e = doc.entities.song?.[KIT_ID];
+  const out: Record<number, BoardPad> = {};
+  if (!e) return out;
+  for (const [f, c] of Object.entries(e)) {
+    const m = /^p(\d+)$/.exec(f);
+    if (!m) continue;
+    const i = Number(m[1]);
+    const p = i < KIT_PADS ? normalizeBoardPad(c.value) : null;
+    if (p) out[i] = p;
+  }
+  return out;
+}
+
+/** Every layer of a kit pad, layer 1 first. */
+export const padLayers = (p: BoardPad): KitPad[] => [{ source: p.source, srcBpm: p.srcBpm, pitch: p.pitch, gain: p.gain, ...(p.free ? { free: true } : {}) }, ...(p.layers ?? [])];

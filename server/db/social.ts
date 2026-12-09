@@ -93,6 +93,8 @@ export async function approveFollowRequest(db: D1Database, ownerId: string, requ
     .first();
   if (!has) return false;
   await db.prepare("DELETE FROM follow_requests WHERE requester_id=? AND target_id=?").bind(requesterId, ownerId).run();
+  // A block placed after the request was made wins: the request is consumed, no follow is made.
+  if (await blockedEither(db, requesterId, ownerId)) return false;
   await db
     .prepare("INSERT OR IGNORE INTO follows (follower_id, followee_id, created_at) VALUES (?,?,?)")
     .bind(requesterId, ownerId, now())
@@ -129,7 +131,7 @@ export async function unfollowUser(db: D1Database, followerId: string, followeeI
   await db.prepare("DELETE FROM follows WHERE follower_id=? AND followee_id=?").bind(followerId, followeeId).run();
 }
 
-/** Block: record it AND drop any follow edge in BOTH directions. */
+/** Block: record it AND drop any follow edge and pending follow request in BOTH directions. */
 export async function blockUser(db: D1Database, blockerId: string, blockedId: string): Promise<GraphResult> {
   if (blockerId === blockedId) return { ok: false, reason: "can't block yourself" };
   await db
@@ -138,6 +140,12 @@ export async function blockUser(db: D1Database, blockerId: string, blockedId: st
     .run();
   await db
     .prepare("DELETE FROM follows WHERE (follower_id=? AND followee_id=?) OR (follower_id=? AND followee_id=?)")
+    .bind(blockerId, blockedId, blockedId, blockerId)
+    .run();
+  // …and any PENDING request either way (2026-12-07): it sat in the blocker's queue, and approving
+  // it made the follow edge the block had just removed.
+  await db
+    .prepare("DELETE FROM follow_requests WHERE (requester_id=? AND target_id=?) OR (requester_id=? AND target_id=?)")
     .bind(blockerId, blockedId, blockedId, blockerId)
     .run();
   return { ok: true };

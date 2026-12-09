@@ -64,7 +64,7 @@ import type { LrcReport } from "./lrcAlign";
 //        scale, and decideShift takes a big offset iff the coverage gain is decisive (≥0.15).
 //        Plus: the onset edge-tolerance (v10) admitted htdemucs pre-echo onsets and slid Du Hast's
 //        words a slot early — edge onsets now dedupe against the run's own first attack.
-const LYRICS_VER = 11;
+export const LYRICS_VER = 11;
 
 // ★ BELOW THIS, A TRANSCRIPT IS NOT STALE — IT IS FICTION, AND MUST NEVER BE SHOWN.
 //
@@ -211,7 +211,12 @@ export function cacheRemoteLyrics(videoId: string, lines: LyricsLine[], source: 
   if (!videoId || !lines?.length || !isLyricsSource(source)) return;
   mem.set(videoId, lines);
   memSource.set(videoId, source);
-  void putLyricsLocal(videoId, { lines, model: source, ver: LYRICS_VER });
+  // ★ NOT OUR VERSION (2026-12-07). The session wire does not say which LYRICS_VER derived the host's
+  // lines; stamping them with OURS made an older host's derivation look current here, so this device
+  // never re-derived them — the failure migration 0026 fixed for the pool, on the session path. The
+  // lowest TRUSTWORTHY version keeps them (real words, shown on the next load) while marking them for
+  // re-derivation underneath, as any stale copy is.
+  void putLyricsLocal(videoId, { lines, model: source, ver: FIRST_TRUSTWORTHY_VER });
 }
 
 export async function clearLyricsCache(videoId: string): Promise<void> {
@@ -318,7 +323,7 @@ export function waitForNeuralVocals(videoId: string, onStatus?: (m: string | nul
 // "Artist - Song (Official Video) [4K Remastered]". A capability built for one feature is rarely
 // specific to it: identity is a property of the TRACK, not of the recommender.
 async function canonicalName(videoId: string, fallbackTitle?: string): Promise<{ artist: string; title: string } | null> {
-  const probe = await identifyTrack(videoId, null, 0).catch(() => null); // cache probe — free, no decode
+  const probe = await identifyTrack(videoId, null, 0).catch(() => null); // no decode here; a never-seen video gets the server's one catalogue pass (rate-limited, then cached for every device) — which is the naming lyrics want
   const id = probe?.identity;
   if (id?.artist && id?.title) return { artist: id.artist, title: id.title };
   // Not identified (about 1 in 5). Fall back to splitting the uploader's title on the usual dash.

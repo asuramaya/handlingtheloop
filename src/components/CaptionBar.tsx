@@ -13,7 +13,7 @@ const SOURCE_TAG: Record<LyricsSource, { icon: string; label: string }> = {
   aligned: { icon: "SYNC", label: "every word placed on this track's own vocal onsets" },
   lrclib: { icon: "LRC", label: "line-synced lyrics — turn on stem separation for word-level timing" },
   estimated: { icon: "EST", label: "right words, but no synced file existed — timing derived from the vocal alone" },
-  pool: { icon: "POOL", label: "aligned by someone else's device, shared to the community pool" },
+  pool: { icon: "POOL", label: "from the community pool: words another device looked up and timed" },
 };
 
 // ★ ONE LAYER AT A TIME, LABELS THAT NEVER COLLIDE (operator, 2026-11-19, with two screenshots: the
@@ -118,7 +118,7 @@ export function CaptionBar({
   accent: string;
   cues: LyricsLine[];
   source?: LyricsSource | null;
-  status?: string | null; // live lyric state — model download, decode %, waiting for the vocal stem
+  status?: string | null; // live lyric state — looking up, waiting for the vocal stem, aligning
   windowSec: number;
   onSeek?: (position: number) => void;
   onReprocess?: () => void; // wrong lyrics → re-resolve from scratch (LRCLIB again, then the vocal stem)
@@ -324,7 +324,8 @@ export function CaptionBar({
   );
 
   // ★ THE BAR MUST EXIST WHILE IT IS WORKING. It used to `return null` on zero cues, so for the
-  // entire time Whisper was downloading a model, waiting for the vocal stem, decoding, or failing,
+  // entire time lyrics were being looked up, waiting for the vocal stem, aligning, or failing (in the
+  // Whisper era: downloading a model and decoding),
   // there was NOTHING ON SCREEN AT ALL — which is precisely why "I can't tell when or if they're
   // firing". Now: no cues + no state → genuinely idle, render nothing. No cues but something IS
   // happening → render the state, with the retry buttons in reach.
@@ -343,7 +344,7 @@ export function CaptionBar({
 
   return (
     <div className="caption-bar beatlock" ref={wrapRef} style={{ ["--accent" as string]: accent }}>
-      {/* Keep the state visible even once lyrics ARE showing — a re-decode (🎤↻) or a Whisper pass
+      {/* Keep the state visible even once lyrics ARE showing — a re-derive (🎤↻) or a pass
           upgrading a stale pooled transcript is otherwise completely invisible. */}
       {status && (
         <span className="caption-state over" aria-live="polite">

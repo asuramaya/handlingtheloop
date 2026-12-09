@@ -89,13 +89,14 @@ export async function readSource(
     // Fetch the real playlist name alongside the tracks — the /items endpoint doesn't carry it.
     // Tolerate a name-fetch failure (→ "") so the import still succeeds; the client falls back to
     // the title it already holds from the playlist list.
-    const [name, tracks] = await Promise.all([
+    const [name, page] = await Promise.all([
       getSpotifyPlaylistName(token, playlistId).catch(() => ""),
       getSpotifyPlaylistTracks(token, playlistId),
     ]);
     return {
       name,
-      tracks: tracks.map((t) => ({
+      truncated: page.truncated, // budgeted like every other provider read (spotifyData.ts)
+      tracks: page.tracks.map((t) => ({
         title: t.title,
         artist: t.artist,
         duration: t.duration,
@@ -132,6 +133,7 @@ export async function readSource(
   const r = await fetchPlaylistData(token, playlistId);
   return {
     name: r.title,
+    truncated: r.truncated, // 2026-12-08: was dropped here — a short read must never look complete
     tracks: r.tracks.map((t) => ({
       title: t.title,
       artist: t.artist,

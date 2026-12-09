@@ -1,74 +1,116 @@
 # Docs ↔ code — what is covered, what is not
 
-An inventory, taken **2026-09-01** by walking the tree rather than by memory. The
-point of this file is to be honest about the gap: ~80,000 lines of TypeScript
-across 348 files, against ~2,300 lines of design docs. Most of the code is not
-documented anywhere but itself — which is deliberate in places (the comments in
-this codebase carry the *why*, and a doc that restates them rots faster than they
-do) and simply a gap in others.
+An inventory, retaken **2026-12-07** by walking the tree rather than by memory (the
+first was 2026-09-01). The point of this file is to be honest about the gap:
+~128,000 lines of TypeScript across 545 non-test files (plus 329 test files),
+against ~7,000 lines of docs. Most of the code is not documented anywhere but
+itself — which is deliberate in places (the comments in this codebase carry the
+*why*, and a doc that restates them rots faster than they do) and simply a gap in
+others.
 
 Start with **[map.md](./map.md)** — the whole system in one read. Everything below
 is the detail behind it.
 
+## The 2026-12-07 pass
+
+Every doc in this folder, plus the top-level README, DEV, DEPLOY, ROADMAP and
+`public/llms.txt`, was re-read against the code on 2026-12-07; most had not been
+touched since September. Each now says "as of 2026-12-07" where it states current
+status. Dated history inside a doc was left as history. Where a claim could only
+be checked by running something (hardware, production config, harnesses), the doc
+says it was not re-run.
+
 ## The inventory
+
+Sizes are non-test files · lines.
 
 | Area | Size | Doc | Status |
 |---|---|---|---|
-| `src/htl/audio` — engine, decks, FX devices, worklets, bank engine | 45 files · 15.6k | [fx-rack](./fx-rack.md) (rack, chains, banks, sampler) · [audio-io](./audio-io.md) (mic, cue, recording) | current; the **DSP of each device** is documented only in its own file header |
-| `src/components` — the whole UI | 77 files · 19.8k | [app-architecture](./app-architecture.md) (App.tsx decomposition only) | **thin** — no doc covers the deck UI, the waveform, or the library panel |
-| `src/styles` | 15 files · 13.6k | — | **none**. Conventions live in the CSS comments |
-| `server/` — resolver, accounts, room, social, admin | 41 files · 10.3k | [rooms-server](./rooms-server.md) · [accounts](./accounts.md) · [youtube-relay](./youtube-relay.md) | current (2026-09-01) |
-| `src/htl/automix` — auto-DJ | 12 files · 2.9k | [automix](./automix.md) · [smart-fader](./smart-fader.md) (the gesture) | current |
-| `src/htl/analysis` — LOD pyramid, beatgrid, key, palette | 8 files · 2.6k | [analysis](./analysis.md) | current (2026-09-01) |
-| `src/htl/room` — session protocol + client | 10 files · 2.5k | [shared-session](./shared-session.md) · [sync](./sync.md) (how it differs from account sync) | ⚠ **stale header** — says phases 2–3 "not yet wired"; there are 28 intent kinds and it shipped |
-| `src/htl/stems` — cache, separator worker, model registry, GPU queue | 9 files · 2.1k | [stems](./stems.md) (shipped pipeline) · [engine-stem-paging](./engine-stem-paging.md) (a design, **not built**) | current |
-| `src/App` — spine + 7 concern hooks | 7 files · 2.0k | [app-architecture](./app-architecture.md) | current |
-| `src/htl/lyrics` — align, LRC, convergence | 12 files · ~2k | — | **gap** — a whole subsystem, `lrcAlign.ts` alone is 967 lines |
-| `src/htl/state` — settings, account sync, session snapshot | 13 files · 1.8k | [sync](./sync.md) | current (2026-09-01) |
-| `src/htl/midi` — layer + device profiles | 10 files · 1.5k | [control-surfaces](./control-surfaces.md) · [ddj-flx4](./ddj-flx4.md) (one profile, hardware-verified) | current |
-| `src/components/social` | 16 files · 1.5k | [social-layer](./social-layer.md) | plan-shaped; shipped since |
-| `src/htl/media` — YouTube source + OAuth headers | 11 files · 1.0k | README "How it works" | adequate |
-| `src/htl/library` — Collection, playlists, sync | 8 files · 0.8k | [accounts](./accounts.md) | current — ⚠ two live data-loss bugs in its history; read before touching `resync.ts` |
-| `migrations/` — 26 D1 migrations | 467 lines | [DEPLOY](../DEPLOY.md) (how to apply) | schema itself undocumented |
-| `src/htl/gamepad` | 3 files · 358 | [control-surfaces](./control-surfaces.md) | current |
-| `src/htl/persistence` | 3 files · 327 | — | small |
-| `src/htl/fingerprint` | 1 file · 35 | — | small |
-| `scripts/draglab` — UI + account harness | 4 files · 451 | [DEV](../DEV.md) | current |
-| `scripts/fxlab` — DSP measurement | — | — | **gap**, and it carries a known trap: ⚠ *it asserts nothing about its own input*, so a green measurement is not a green feature |
-| `engine/` — portable Rust DSP core | — | — | **PARKED**, far behind the TS engine |
+| `src/htl/audio` — engine, decks, FX devices, worklets | 64 · 20.1k | [fx-rack](./fx-rack.md) · [audio-io](./audio-io.md) | current; the **DSP of each device** is documented only in its own file header |
+| `src/components` — the whole UI | 161 · 36.9k | [app-architecture](./app-architecture.md) (App.tsx decomposition) | **thin** — no doc covers the deck UI, the waveform, or the library panel as a whole |
+| `src/styles` | 17 · 21.7k | — | **none**. Conventions live in the CSS comments |
+| `server/` + `worker/` — resolver, accounts, room, social, identify, usage, admin | 76 · 16.7k (server) | [rooms-server](./rooms-server.md) · [accounts](./accounts.md) · [youtube-relay](./youtube-relay.md) · [security-handoff](./security-handoff.md) · [identify](./identify.md) · [usage-ledger](./usage-ledger.md) | current; see *Code problems found* below |
+| `src/htl/automix` — auto-DJ, queue | 14 · 5.9k | [automix](./automix.md) · [automix-redesign](./automix-redesign.md) · [smart-fader](./smart-fader.md) | current |
+| `src/htl/room` — session protocol + client | 30 · 5.1k | [shared-session](./shared-session.md) · [sync](./sync.md) | current (25 intent kinds + the `board` action registry) |
+| `src/htl/studio` — the kit, bake, take looper, the song document | 23 · 4.6k | [daw-layer](./daw-layer.md) | current; the arranger UI is retired, its engine pruned |
+| `src/App` — spine, 7 concern hooks, pure rule modules | 27 · 4.5k | [app-architecture](./app-architecture.md) · [deck-write-origin](./deck-write-origin.md) | current |
+| `src/htl/analysis` — LOD pyramid, beatgrid, sections, key, palette | 12 · 3.4k | [analysis](./analysis.md) · [analysis-reversioning](./analysis-reversioning.md) | current (`ANALYSIS_VERSION` 10) |
+| `src/htl/stems` — cache, separator worker, model registry, GPU queue | 12 · 3.1k | [stems](./stems.md) · [engine-stem-paging](./engine-stem-paging.md) (partly built) | current |
+| `src/htl/lyrics` — LRCLIB lookup, alignment to the vocal stem | 10 · 2.8k | [lyrics](./lyrics.md) | current (2026-12-07). Whisper is gone; LRCLIB + `lrcAlign.ts` replaced it |
+| `src/htl/state` — settings, account sync, session snapshot, kit bank | 18 · 2.4k | [sync](./sync.md) | current |
+| `src/components/social` | 23 · 2.3k | [people](./people.md) · [social-layer](./social-layer.md) (plan + ★ CURRENT STATE) | current (2026-12-07) |
+| `src/htl/midi` — layer + device profiles | 10 · 1.9k | [control-surfaces](./control-surfaces.md) · [ddj-flx4](./ddj-flx4.md) | current; each FLX4 mapping marked hardware- or code-verified |
+| `src/htl/debug` | 7 · 1.3k | — | small; Settings ▸ Debug |
+| `src/htl/library` — Collection, playlists, playlist sync | 8 · 1.1k | [playlist-sync](./playlist-sync.md) · [sync](./sync.md) · [accounts](./accounts.md) | current — ⚠ two live data-loss bugs in its history; read [playlist-sync](./playlist-sync.md) before touching `resync.ts` |
+| `src/htl/account` — people, discover, activity | 6 · 1.1k | [people](./people.md) | current |
+| `src/htl/media` — YouTube source + OAuth headers | 11 · 1.1k | README "How it works" | adequate |
+| `src/htl/clock` — scheduler, deck clock, note repeat | 6 · 0.7k | [daw-layer](./daw-layer.md) | current |
+| `src/htl/gamepad` | 3 · 0.4k | [input-reference](./input-reference.md) · [control-surfaces](./control-surfaces.md) | current; full button map + every keyboard action |
+| `src/htl/usage` — the listening-time meter | 2 · 0.3k | [usage-ledger](./usage-ledger.md) | current (server side too: tokens, reports, migrations 0030–0038) |
+| `src/htl/persistence`, `fingerprint`, `replay`, `board`, `testing` | small | — | `fingerprint` is covered by [identify](./identify.md) |
+| `migrations/` — 41 D1 migrations (latest `0041`) | — | [DEPLOY](../DEPLOY.md) (how to apply; not all are additive) | schema itself undocumented |
+| `scripts/` — 13 lab/harness folders + one-off scripts | 68 · 16.6k | [DEV](../DEV.md) (table of harnesses) | listed; several `clocklab` arranger harnesses not re-run since the prune |
+| `engine/` — Rust DSP spike | 8 · 0.6k | — | **PARKED**; nothing uses it |
 
-## Docs with a stale header
+## Gaps — closed 2026-12-07
 
-Read the body, distrust the status line:
+The gaps this pass found now have docs: [usage-ledger](./usage-ledger.md) (the
+listening-time meter, play tokens, rights reports), [identify](./identify.md) (track
+identity from fingerprint + catalogues), [playlist-sync](./playlist-sync.md) (Spotify /
+TIDAL / YouTube playlists, and the two data-loss bugs), [lyrics](./lyrics.md) (LRCLIB +
+alignment to the vocal stem), [people](./people.md) (accounts, follows, private
+accounts, presence, invites, notifications, Discover) and
+[input-reference](./input-reference.md) (every keyboard action, the gamepad map).
 
-- **[shared-session](./shared-session.md)** — "Phases 2–3 scaffolded but not yet
-  wired". They shipped: 28 intent kinds, live broadcast, recorded sets.
-- **[social-layer](./social-layer.md)** — written as a project plan; the epics in
-  it are live. Read the ★ CURRENT STATE block, not the intro.
-- **[security-handoff](./security-handoff.md)** — dated 2026-06-22 with a
-  2026-07-03 addendum. The cookie path it discusses is gone; its open items have
-  not been re-verified since.
-- **[engine-stem-paging](./engine-stem-paging.md)** — honestly labelled "design,
-  not yet built", and still true. It is a *proposal*, not a description.
+Still deliberately undocumented: `src/styles`, each FX device's DSP (its file header is
+the doc), individual components.
 
-## The gaps
+## Code problems found during the pass
 
-All five originally listed here were closed on 2026-09-01. The inventory above is
-the current state; what is left undocumented is deliberate:
+Read from the code, not exercised. **Fixed 2026-12-07**, each with a test (details in
+[security-handoff](./security-handoff.md) ▸ *Fixed 2026-12-07*):
 
-- **`src/styles`** (13.6k lines) — conventions live in the CSS comments, and a
-  stylesheet doc rots faster than any other kind.
-- **The DSP of each FX device** — every `*Fx.ts` opens with its own design
-  rationale, which is the right place for it. [fx-rack](./fx-rack.md) covers the
-  architecture they share.
-- **`src/htl/lyrics`** — the caption ribbon works; Whisper transcription is ON
-  HOLD after eleven attempts. Documenting a parked subsystem would mostly record
-  what failed, and that is already in the file headers and the decision graph.
-- **`scripts/fxlab`** — the trap is fixed (2026-09-01): it reports its own
-  stimulus and refuses to present a measurement over a dead one. How to run a bank
-  audit, and the EQ bank's measured levels, are in [fx-rack](./fx-rack.md).
-- **Individual components** — 77 files. The ones worth reading are named in
-  [map.md](./map.md).
+- Room device ids trusted as identity — another account can no longer replace a
+  socket or take a seat under a leaked device id (`server/room.ts`).
+- `/api/identify` could purge a track on a client fingerprint — deletion now needs a
+  server-corroborated identity; plus a per-IP cap.
+- The sound library's table collided with the Collection blob's (`user_sounds` now).
+- Account deletion missed `follow_requests` (and sounds, bug-report links).
+- Private accounts' sets and follower lists were public (`userByHandle`).
+- Suspended / banned accounts could still use rooms (`sessionUser`).
+- A block left follow requests that, approved, re-made the follow.
+- Anonymous lyrics writes could overwrite kept answers (`force=1`) or out-version
+  every real client (`ver` ≤ 100).
+- Session-received lyrics were stamped as current on the guest.
+- `isTakenDown`'s fallback ignored a lifted takedown.
+- Gamepad buttons sent presses only, so an L3 CUE preview never ended (2026-12-08).
+- An admin's record label was stored as the engine's, so a later automatic pass could
+  replace it (2026-12-08).
+- Discover's "Newest" was re-sorted by relationship; it keeps the server's order now
+  (2026-12-08).
+- One-click playlist import (and re-sync) filed "none"-confidence matches the Sync tab
+  leaves unticked; they count as missing now and offer review (2026-12-08).
+- A second tab signing in/out left this tab's play tokens stale until the next day; a
+  token rejection now drops them (2026-12-08).
+- Security sweep (2026-12-08): anonymous `GET /api/features` could write another
+  recording's BPM/key onto any video; and no API route refused cross-site writes beyond
+  `SameSite=Lax`. Both fixed ([security-handoff](./security-handoff.md)).
+- Stale comments named in the docs (App.tsx, CaptionBar, lyrics convergence, playlist
+  import, TIDAL, accounts, usage report) corrected (2026-12-08).
+
+**Still open — need a decision, not just a fix:**
+
+- A fingerprint-only identity still *labels* a track (wrong ISRC in the usage report,
+  or a 451) — closing it needs server-side fingerprinting ([identify](./identify.md)).
+- Usage: compacting a closed month deletes the events a v2 reissue would rebuild
+  from; only YouTube plays reach the ledger (uploads, local files, TIDAL and Spotify
+  plays never do) ([usage-ledger](./usage-ledger.md)).
+- Anonymous guests' seats in a room stay best-effort (no account to check).
+- A cold `GET /api/audio` adds the video to the public community pool — anyone
+  fetching a video lists it. By design as a cache; whether listing should wait for a
+  real play is a call ([security-handoff](./security-handoff.md)).
+- People: only chat lines can be reported from the app; `stage_request` / `knock`
+  notifications are defined but never sent ([people](./people.md)).
 
 ### A note on method
 
@@ -76,7 +118,7 @@ An inventory is only useful if it names **absence**, and absence matches no grep
 The way this list was built: enumerate the system from the *code* side —
 directories, `/api/*` routes, D1 tables, storage keys — then ask, per item, which
 document has ever heard of it. Reading the existing docs would never have
-surfaced the lyrics subsystem or the analysis chain.
+surfaced the lyrics subsystem or the usage ledger.
 
 And rank by **consequence**, not size. The beatgrid was never the biggest gap; it
 was the worst one, because SYNC, quantize, loops, auto-mix and phrase anchors all

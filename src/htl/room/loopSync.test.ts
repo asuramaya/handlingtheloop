@@ -5,6 +5,7 @@ import type { Deck } from "../audio/Deck";
 import type { Intent } from "./protocol";
 import { quantizedHotCue, quantizedPlay, quantizedTogglePlay } from "../../components/quantizedTransport";
 import { loopEditIntent, hotCueResultIntent } from "./loopWire";
+import { cueSectionsOnPads } from "../../components/sectionCuePads";
 
 // ★ LOOPS, CUES AND HOT CUES CARRY RESULTS (operator, 2026-11-11: session sync audit). Every
 // scenario: the sender's deck sits at X, the receiver's at X + 0.1 s (where it really is, ~100 ms of
@@ -231,5 +232,23 @@ describe("loopWire — the shape on the wire", () => {
   it("survives JSON (null slot contents are kept, absent ones stay absent)", () => {
     const i = hotCueResultIntent("A", 0, "press", { hotCues: [7], hotLoops: [null] });
     expect(JSON.parse(JSON.stringify(i))).toEqual({ kind: "hotcue", deck: "A", slot: 0, action: "press", cue: 7, loop: null });
+  });
+});
+
+// SECTION CUES (DeckControls ▸ CUE menu ▸ §): the analysed sections land on the EMPTY pads, and every
+// board holds the same pads afterwards — the act sends cue SAVES with their results.
+describe("section cues reach the room", () => {
+  it("fills the host's empty pads with section starts; the guest holds the same pads, its playhead untouched", () => {
+    const { s, a, b } = session({ quant: true, guestGrid: GRID });
+    const g: Beatgrid = { ...GRID, phrases: Float32Array.from([0, 16, 48, 64]), phraseNames: ["Intro", "Chorus", "Break", "Chorus"] };
+    a.grid = g;
+    b.grid = g;
+    a.applyHotCue(1, 30.5, null); // the DJ's own pad stays theirs
+    s.host.send(hotCueResultIntent("A", 1, "save", a));
+    const placed = cueSectionsOnPads(a as unknown as Parameters<typeof cueSectionsOnPads>[0], g, "A", [0, 1, 2, 3, 4, 5, 6, 7], (i) => s.host.send(i));
+    expect(placed).toBe(3);
+    expect(a.hotCues.slice(0, 4)).toEqual([16, 30.5, 48, 64]);
+    expect(b.hotCues).toEqual(a.hotCues);
+    expect(b.pos).toBe(X + 0.1);
   });
 });

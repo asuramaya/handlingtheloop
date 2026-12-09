@@ -49,6 +49,11 @@ export interface RenderInput {
   /** Extra seconds after the last block (a tail for reverb / release). */
   tailSec?: number;
   makeContext: (channels: number, length: number, sampleRate: number) => RenderContext;
+  /** Ready the context before anything is built on it (register the effects' worklet modules). */
+  prepare?: (ctx: RenderContext) => Promise<void>;
+  /** A track routed through a deck's rack (LaneOut): the effects chain its strip runs through, built
+   *  on the render's context — or null for a track on the song bus. */
+  laneChain?: (lane: string, ctx: RenderContext) => { input: AudioNode; output: AudioNode } | null;
 }
 
 export type RenderResult = { ok: true; buffer: AudioBuffer; seconds: number } | { ok: false; missing: SourceRef[] };
@@ -78,6 +83,7 @@ export async function renderSong(input: RenderInput): Promise<RenderResult> {
   const secAt = (tick: number) => msAtTick(clock, tick) / 1000;
   const seconds = secAt(endTick) + (input.tailSec ?? 0);
   const ctx = input.makeContext(2, Math.max(1, Math.ceil(seconds * sr)), sr);
+  await input.prepare?.(ctx);
   // The timeline as it SOUNDS: where clips overlap, the one placed last wins (playable.ts) — exactly
   // what live playback plays. (The launcher is a performance; the file is the arrangement.)
   const pl = playable({ regions: blocks, patterns: input.patterns ?? [], session: [], lanes: [] }, 0, endTick, { arrangementOnly: true });
@@ -95,6 +101,10 @@ export async function renderSong(input: RenderInput): Promise<RenderResult> {
     if (!s) {
       const m = input.mix?.get(lane) ?? { gain: 1, pan: 0 };
       const g = ctx.createGain();
+      // Routed through a deck's rack: the strip lands on its chain, the chain on the mix.
+      const fx = input.laneChain?.(lane, ctx) ?? null;
+      const dest: AudioNode = fx ? fx.input : ctx.destination;
+      if (fx) fx.output.connect(ctx.destination);
       g.gain.value = m.gain;
       const env = input.auto?.get(lane);
       if (env?.length && m.gain > 0) {
@@ -110,8 +120,8 @@ export async function renderSong(input: RenderInput): Promise<RenderResult> {
           p.pan.setValueAtTime(pe[0][1], 0);
           for (const [sec, v] of pe) p.pan.linearRampToValueAtTime(v, sec);
         }
-        g.connect(p).connect(ctx.destination);
-      } else g.connect(ctx.destination);
+        g.connect(p).connect(dest);
+      } else g.connect(dest);
       strips.set(lane, (s = g));
     }
     return s;

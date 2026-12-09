@@ -157,6 +157,7 @@ import {
   type AutoMixMirror,
   seedMicChain,
 } from "@htl";
+import { mergePacked } from "@htl/studio/arrangement";
 import { platterDrag } from "@htl/audio/JogEngine";
 import { loadOutputOffsetMs, onOutputOffsetChange } from "@htl/audio/outputOffset";
 import { beginGridDrag, deckGridEdit, describeGridEdit, dragGrid, editDeckGrid, endGridDrag, GRID_NUDGE_MS, gridDragging, gridEditIdle, isEdited, isGridEditing, loadDeckGridEdit, noteGridEdit, oneHereEdit, resetDeckGrid, setGridEditing, touchGridEditing, undoDeckGrid, type GridAction, type GridEdit } from "@htl/audio/gridShift";
@@ -197,7 +198,6 @@ import { syncStateIntents, keyStateIntents, FollowTempoGate, SYNC_ECHO_TEMPO_EPS
 import { registerBoardAction } from "@htl/board/boardActions";
 import { REPEAT_ACTION, TAKE_ACTION, decodeRepeat, decodeTakeOp, encodeTakeOp } from "@htl/studio/takeWire";
 import { SONG_ACTION, decodeSongOps, encodeSongOps } from "@htl/studio/songWire";
-import { SongPanel } from "./components/SongPanel";
 
 type DeckId = "A" | "B";
 
@@ -761,7 +761,6 @@ function AppBody() {
     }
     closing.forEach((k) => PANEL_CLOSERS[k]());
   };
-  const [songOpen, setSongOpen] = useState(false);
   const toggleLib = () => {
     // Functional update so the keyboard (Alt) and chin button never read a stale libOpen.
     setLibOpen((v) => {
@@ -1269,7 +1268,8 @@ function AppBody() {
     const TEMPO_NUDGE = 0.5;
     // Grid edits by key go through the one action every surface uses (gridEditRef, below the hooks).
     const gridEdit = (_deck: DeckRef, id: DeckId, what: GridAction) => gridEditRef.current(id, what);
-    // Beat-loop trigger (index = key order U I O P H J K L). Re-triggering the ACTIVE
+    // Beat-loop trigger (index 0–7 = 1/16 … 8 beats, LOOP_BEATS; unbound by default, for MIDI pads,
+    // on-screen buttons and anyone who binds a key). Re-triggering the ACTIVE
     // size exits the loop; a different size resizes it (setBeatLoop keeps the start);
     // otherwise set. One toggle shared by keyboard, MIDI pads, and on-screen buttons.
     // The session hears the RESULT through deck.onLoopEdit (one absolute broadcast per mutation,
@@ -1279,9 +1279,8 @@ function AppBody() {
       if (deck.loop?.active && deck.loop.beats === beats) deck.exitLoop();
       else deck.setBeatLoop(beats);
     };
-    // Keyboard/MIDI FX pad (1-8 in fx mode): no key-up, so a hold-FX toggles. Emit the
-    // resulting phase over the board bus so it syncs + records like the on-screen pad.
-    // The keyboard transport for the shared pad gesture (fxPads). It used to toggle, on the
+    // Keyboard/MIDI FX pad (1-8 in fx mode). Emit the resulting phase over the board bus so it
+    // syncs + records like the on-screen pad. The keyboard transport for the shared pad gesture (fxPads). It used to toggle, on the
     // grounds that "the keyboard has no key-up" — it does; nothing was listening.
     const fxKeyDown = (deck: DeckRef, id: DeckId, i: number, s = false) => {
       const { fired, off, repeat, kind, alt } = fxPadPress(deck, id, i, s); // s = SHIFT → toggle the latch
@@ -1374,7 +1373,7 @@ function AppBody() {
         deck.setCueLevel(deck.cueLevel > 0 ? 0 : 1);
         refresh();
       },
-      // Toggle bypass on the FX device currently selected in this deck's FX strip (gamepad R3).
+      // Toggle bypass on the FX device currently selected in this deck's FX strip (FLX4 BEAT FX ON/OFF).
       // ON/OFF → A/B the focused deck's selected effect. SHIFT+ON/OFF → reset it.
       fxBypassCur: (deck, id, s) => {
         const i = fxSelRef.current[id];
@@ -1536,7 +1535,7 @@ function AppBody() {
       // The FLX4 jog in GRID EDIT: `arg` ticks, one millisecond each (useMidiRouting batches them).
       gridJog: (_deck, id, _s, ticks) => gridEditRef.current(id, "jog", ticks ?? 0),
       slip: () => {
-        // SLIP is a setting now (a scrub behaviour); Z toggles it for both decks.
+        // SLIP is a setting now (a scrub behaviour); K (default) toggles it for both decks.
         setSettings((s) => ({ ...s, slip: !s.slip }));
       },
       // FLX SMART CFX → A/B the EQ (the permanent channel-strip device) on BOTH decks at once.
@@ -1585,8 +1584,9 @@ function AppBody() {
       // disable the crossfader. Mirrors the FLX SMART FADER button's unshifted/shifted split.
       smartFader: (d, i, s) => (s ? HANDLERS.xfaderToggle(d, i, s) : HANDLERS.smartFaderToggle(d, i, s)),
       // CENSOR — plays backward from here and slip-snaps forward on release (the radio-edit move).
-      // It lost its FX pad to the EQ, so it lives on its own key now. The keyboard has no key-up
-      // (see fxKey), so this TOGGLES: press to run backward, press again to return. SHIFT = a
+      // It lost its FX pad to the EQ, so it lives on its own key now. It TOGGLES (press to run
+      // backward, press again to return) — a choice, not a limit: the keyboard does have key-up
+      // (onKeyRelease, used by the FX pads), but censor is not wired to it. SHIFT = a
       // sustained REVERSE that just keeps running backward until you press again.
       censor: (deck, id, s) => {
         const on = !deck.reversing;
@@ -1615,14 +1615,30 @@ function AppBody() {
     // size, Sampler → that deck's region pad (via the sampler bridge ref), FX → a Pad-FX.
     // The keyboard has no per-key keyup, so a hold-FX TOGGLES here (press on / press off) and
     // a one-shot fires once; the on-screen pads stay true momentary.
+    // A SAMPLER pad from the keyboard or the controller, with the on-screen pads' grammar (operator,
+    // 2026-12-01: "pad press on empty to capture the sample into that slot, and shift to remove it using
+    // flx midi"): EMPTY → grab the deck's loop into it (a deck pad; a GLBL pad has no grab), SHIFT on a
+    // full pad → clear it, else play. These used to only TRIGGER, so an empty pad did nothing from the
+    // FLX4 and SHIFT+pad played instead of clearing.
+    const smpPad = (idx: number, shift: boolean) => {
+      const sp = samplerRef.current;
+      const pad = sp?.pads[idx];
+      if (!sp || !pad) return samplerCtl.current?.trigger(idx);
+      if (pad.kind === "empty") {
+        if (!shift && pad.route !== "master" && pad.hasTrack) sp.assignRegion(idx);
+        return;
+      }
+      if (shift) return sp.clearPad(idx);
+      return samplerCtl.current ? samplerCtl.current.trigger(idx) : sp.trigger(idx); // once — trigger returns nothing, so a ?? fallback fired it twice
+    };
     for (let i = 0; i < 8; i++)
       HANDLERS[`hotcue${i + 1}`] = (deck, id, s) =>
         deck.padMode === "loop" || deck.padMode === "roll"
           ? beatLoop(deck, id, i)
           : deck.padMode === "sampler"
-            ? samplerCtl.current?.trigger(deckPadBase(id) + i)
+            ? smpPad(deckPadBase(id) + i, s)
             : deck.padMode === "global"
-              ? samplerCtl.current?.trigger(i) // global pads are flat index 0-7
+              ? smpPad(i, s) // global pads are flat index 0-7
               : deck.padMode === "fx" || deck.padMode === "fx2"
                 ? fxKeyDown(deck, id, i, s)
                 : hotcue(deck, id, s, cueBankBase(deck.padMode) + i); // CUE → 1–8, CUE 2 → 9–16
@@ -1792,6 +1808,7 @@ function AppBody() {
       d.setBendStrength(settings.jogBendStrength);
       d.setBendMax(settings.tempoRange / 100); // the ring bends within the tempo range
       d.quantizeMode = settings.quantizeMode; // grid lock: jump at once in phase, or wait for the beat
+      d.gridLockCues = settings.gridLockCues; // …and whether it holds CUE / the hot cues at all
       d.setVinylSpeed(true, settings.vinylBrakeTime, settings.vinylStartTime); // a time of 0 = instant
       d.setBackSpinLength(settings.backSpinLength);
       d.setSlip(settings.slip); // Slip is a scrub behaviour now, driven from Controls (not a per-deck button)
@@ -2245,7 +2262,10 @@ function AppBody() {
       const json = JSON.stringify(snap);
       if (json === lastPersist.current) return; // unchanged → no write, no jank
       lastPersist.current = json;
-      saveSession(snap);
+      // The SONG is MERGED with what is already saved, never overwritten: another tab of the app (or
+      // an old one still open) saves to the same place, and its empty song must not erase this one.
+      const stored = loadSession()?.song;
+      saveSession(stored && snap.song ? { ...snap, song: mergePacked(stored, snap.song) } : snap);
     };
     if (immediate) {
       doSave();
@@ -2892,6 +2912,15 @@ function AppBody() {
     setCrossfade(snap.crossfade);
     engine.setCrossfade(snap.crossfade);
     setZoom(snap.zoom);
+    // ★ THE SONG COMES BACK TOO. The board saved it (buildSnapshot → song) but only a ROOM follower
+    // ever applied it, so a reload emptied your song (found making a beat in Chrome, 2026-12-01: three
+    // tracks, F5, nothing). Not for a visitor (an invite / a room): they are about to be given the
+    // host's song, and their own old one would be merged into the view of it.
+    const visitingNow = roomRef.current?.attachment.to === "rig" || !!roomRef.current?.enabled || new URLSearchParams(location.search).has("join");
+    if (snap.song && !visitingNow) {
+      engine.studio.applySnapshot(snap.song);
+      if (engine.studio.clock.playing) engine.studio.stop(); // a reload comes back STOPPED, where it was
+    }
     (["A", "B"] as DeckId[]).forEach((id) => {
       const d = snap.decks[id];
       // The deck's load sequence as the restore left it: if it has moved by the time the worklets
@@ -3639,8 +3668,22 @@ function AppBody() {
   // pad-mode): 12 global pads + 8 region pads per deck.
   const sampler = useSampler(engine, loaded, me, emit);
   // The Song panel's shelf names a deck's material by its track (not "Deck A").
+  // The shelf's stem chips: the deck's own stem toggle, intents and all (the keyboard's path).
   useEffect(() => {
-    engine.deckTitle = (id) => meta[id].name || null;
+    engine.stemToggle = (id, name, solo) => {
+      const deck = engine.deck(id);
+      if (!deck.stemControlsReady) return;
+      if (solo) {
+        deck.soloStem(name);
+        (["drums", "bass", "vocals", "other"] as const).forEach((n) => emitRef.current({ kind: "stem", deck: id, stem: n, on: deck.stemActive(n) }));
+      } else {
+        deck.toggleStem(name);
+        emitRef.current({ kind: "stem", deck: id, stem: name, on: deck.stemActive(name) });
+      }
+    };
+  }, [engine]);
+  useEffect(() => {
+    engine.deckTitle = (id) => (meta[id].name ? displayTrack(meta[id].name, meta[id].artist).title || meta[id].name : null);
   }, [engine, meta]);
   const samplerRef = useRef(sampler); // the board's pad lamps read it from a polled push
   samplerRef.current = sampler;
@@ -3711,7 +3754,7 @@ function AppBody() {
   // 🎮 An Xbox/standard gamepad as a control surface — emits the SAME MidiEvents as the MIDI
   // layer into onMidiEvent (so it inherits focus / shift / room-sync / jog). Live whenever a
   // pad is present; rumbles on the beat of the deck being driven. See src/htl/gamepad.
-  useGamepad({ engine, getFocused: () => focused, onEvent: onMidiEvent, getLibraryOpen: () => libOpen });
+  useGamepad({ engine, getFocused: () => focused, onEvent: onMidiEvent, getLibraryOpen: () => libOpen, enabled: settings.gamepadEnabled !== false });
 
   // Light the controller from deck state (play/cue/sync/loop + hot-cue pads). Polled
   // at ~7 Hz; the engine diffs each lamp so only changes are actually sent. The mute
@@ -5022,10 +5065,10 @@ function AppBody() {
           ["error", room.error || "none"],
         ],
       },
-      // ★ LYRICS — "are they firing, and if they are, why don't they line up?". The decode measures
-      // its own word times against the REAL vocal onsets in the isolated stem, and the verdict names
-      // which of the four failures it is (segment fallback / constant offset / drift / model scatter)
-      // and whose fault it is. Per deck, because the two can be on different tracks and engines.
+      // ★ LYRICS — "are they firing, and if they are, why don't they line up?". The diagnosis walks the
+      // chain (identify → LRCLIB lookup → vocal stem → alignment) and names the link that failed
+      // (no identity / lookup failed / no match / no stem / plain-only / leaky stem / low confidence;
+      // src/htl/lyrics/diag.ts). Per deck, because the two can be on different tracks and engines.
       ...(["A", "B"] as DeckId[]).map((id): DebugSection => {
         const vid = loaded[id];
         const dg = vid ? getLyricsDiag(vid) : null;
@@ -5192,10 +5235,6 @@ function AppBody() {
         })()}
         <button className={`chin-btn chin-library ${libOpen ? "active" : ""}`} onClick={toggleLib} aria-label="Library">
           <span className="chin-label">Library</span>
-        </button>
-        {/* STUDIO MODE: the song timeline (components/SongPanel.tsx). */}
-        <button className={`chin-btn chin-song ${songOpen ? "active" : ""}`} onClick={() => setSongOpen((v) => !v)} aria-label="Song" aria-pressed={songOpen}>
-          <span className="chin-label">Song</span>
         </button>
         <button
           className={`chin-btn chin-settings ${settingsOpen ? "active" : ""}`}
@@ -5474,7 +5513,6 @@ function AppBody() {
 
       {/* The track lists poll which decks are RUNNING (lib/deckPlaying.ts): App does not re-render
           on transport, so a prop would go stale the moment AUTO or the board starts a deck. */}
-      {songOpen && <SongPanel engine={engine} locked={deckLocked("A")} onClose={() => setSongOpen(false)} />}
       <DeckPlayingContext.Provider value={deckPlayingGet}>
       <LibraryPanel
         ref={libRef}

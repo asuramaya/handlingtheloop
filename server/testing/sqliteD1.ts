@@ -62,3 +62,10 @@ export function memoryR2() {
     },
   };
 }
+
+/** Insert a user row with its NOT NULL columns filled (plus any of `extra`). */
+export function addUser(db: DatabaseSync, id: string, extra: Record<string, string | number> = {}): void {
+  const cols = { id, email: `${id}@x`, created_at: Date.now(), last_login: Date.now(), ...extra };
+  const keys = Object.keys(cols);
+  db.prepare(`INSERT INTO users (${keys.join(", ")}) VALUES (${keys.map(() => "?").join(", ")})`).run(...(Object.values(cols) as never[]));
+}

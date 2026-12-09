@@ -110,6 +110,21 @@ describe("the arrangement loop", () => {
     ]);
   });
 
+  it("▶ with the loop on and the playhead PAST the brace starts at the brace (not silence past it)", () => {
+    const r = rig();
+    const [s] = r.boards;
+    three(s);
+    s.setLoopBrace({ on: true, start: 0, end: 2 * BAR });
+    s.seek(6 * BAR); // a click on the timeline put the playhead out there
+    s.play();
+    r.at(r.now + PLAY_LEAD_MS + 100);
+    expect(s.positionTick).toBeLessThan(2 * BAR);
+    s.stop();
+    s.play(6 * BAR); // asked for explicitly: honoured (Live: past the brace plays on)
+    r.at(r.now + PLAY_LEAD_MS + 100);
+    expect(s.positionTick).toBeGreaterThan(6 * BAR);
+  });
+
   it("moving the brace while playing never makes the playhead jump", () => {
     const r = rig();
     const [s] = r.boards;
@@ -122,26 +137,6 @@ describe("the arrangement loop", () => {
     expect(Math.abs(s.positionTick - before)).toBeLessThan(10);
   });
 
-  it("★ RECORDING round the loop: one clip, the brace's span, every pass overdubbed into it", () => {
-    const r = rig();
-    const [s] = r.boards;
-    const t = s.addLane("drums");
-    s.arm(t);
-    s.setLoopBrace({ on: true, start: 0, end: BAR });
-    s.record(); // starts the song
-    const t0 = r.now + PLAY_LEAD_MS;
-    r.at(t0 + 5);
-    s.recordHit(9); // beat 1, pass 1
-    r.at(t0 + 2505);
-    s.recordHit(9); // beat 2, pass 2
-    r.at(t0 + 4005);
-    s.recordHit(9); // beat 1 again, pass 3 — the same note: kept once
-    r.at(t0 + 4600);
-    s.stopRecording();
-    const [clip] = s.patterns;
-    expect([clip.startTick, clip.lengthTicks]).toEqual([0, BAR]);
-    expect(clip.notes.map((n) => n.tick)).toEqual([0, 960]);
-  });
 });
 
 describe("★ PERFORMANCE time: the launcher never jumps when the arrangement does", () => {

@@ -1,5 +1,96 @@
 # Security Handoff — xxit / Handling The Loop
 
+> **Re-verified 2026-12-07** against the code only (no production probes, no dashboard,
+> no network). The block below records each open item's status and two NEW findings —
+> both **fixed the same day** (commit `577bcb4`), along with the further findings listed
+> under *Fixed 2026-12-07*.
+> "Resolved" means the code that makes it so was read; "unverifiable" means the answer
+> lives in production config or secrets this pass could not see. The 2026-09-01 and
+> 2026-09-09 passes below stand as dated history.
+
+## 2026-12-07 PASS
+
+**Open items, re-checked:**
+
+| item (where it was raised) | status | evidence |
+|---|---|---|
+| `INTERNAL_SECRET` owed (09-01, 09-09 §1) | **still open in code / unverifiable in prod** | `worker/index.ts` `internalSecret()` and the `DjRoom` constructor still fall back to `TOKEN_ENC_KEY` when `INTERNAL_SECRET` is unset. Whether it is set is a secret, not visible from the repo. The guard still fails closed and compares in constant time. |
+| Bridge origin pinned from the connect URL (09-01) | **resolved in config** | `wrangler.jsonc` now has a `vars` block with `PUBLIC_ORIGIN = https://handlingtheloop.com` (non-secret; also `SITE_HOST`), and the DO prefers it over the captured origin. The 09-01 line "`wrangler.jsonc` carries no `vars` block" is no longer true. |
+| Drop `user_cookies` (06-22 "remaining", 09-01) | **resolved in code; applied-in-prod unverifiable** | Migration `0027_drop_user_cookies.sql` exists; no route or query references the table (only a comment in `server/db/admin.ts`). Whether `d1 migrations apply --remote` has run is not visible here. |
+| Pasted-cookie path (Tier 3) | **resolved** | No `x-htl-yt-cookie` reader; `readAuth` reads only visitor data, PO token and the device-code access token. |
+| Tier-1 re-walk over post-July code (09-01) | **done 2026-09-09, partly re-walked again here** | New since: `/api/library` (sound library), `device-set`, `guest-invite`, `jam=@handle`, `chat-followers`, the stay-down purge. Results below. |
+| Relay Access + rotation posture in live config (09-01) | **unverifiable** | Code: `makeRelayFetch` sends `CF-Access-Client-Id/Secret` when both secrets are set and reports an Access rejection distinctly. Whether the Access app and token are live is dashboard state. |
+| ORT self-hosted real-browser stem smoke (06-22 Tier 3) | **unverifiable** | No record of the smoke in the repo. CSP `script-src` is `'self' 'wasm-unsafe-eval' blob:` — no external script origin (`server/security.ts`). |
+| `DEV_AUTH` fail-open (06-22 "remaining") | **still open, still unreachable in prod** | `server/api.ts` is imported only by `vite.config.ts`; no file under `worker/` imports it. `/api/auth/dev` in `accounts.ts` is a separate shortcut that exists only when `DEV_LOGIN` is set; `wrangler.jsonc` does not set it. |
+| No state-changing GETs (Tier 3) | **swept 2026-12-08; one finding, fixed** | Every route in the public and admin Workers was read. Every cookie-authenticated mutation is method-gated. The exception was anonymous `GET /api/features?isrc=&v=`, which wrote any recording's BPM/key (and `ref_*`) onto any video's row; it now stores only pairings the server made (`videosForIsrc`; `worker/routes/features.sqlite.test.ts`). Remaining GET writes are caches (`ensure*`, art, ISRC→video memo, OAuth token refresh) — and one design question: a cold `GET /api/audio` lists the video in the public community pool. OAuth callbacks (Google, Spotify, TIDAL) all check `state`. |
+| Admin isolation (09-09 §2) | **holds for routes; one claim corrected** | `server/admin.ts` is imported only by `worker/admin.ts`, and `handleAdmin` calls `verifyAccess` before any route. But "every moderation function has exactly ONE caller" is no longer true: `deleteCommunityTrack` is also called by the public Worker's identify route (stay-down, below). `server/db.ts` re-exports the admin DB modules, so their code is reachable from the public bundle's import graph; only `server/admin.ts` (the handlers) is excluded. |
+
+**New since September, read and sound:** `/api/library` (session actor; every query
+`AND user_id = ?`; validated, size-bounded input); `device-set` (both sockets must carry
+the same Worker-stamped `acct`); `guest-invite` (host-only, code shape checked, arrivals
+still knock); `jam=@handle` (mutual follow and no block either way, checked in the
+Worker before the upgrade); `chat-followers` (uses the Worker-stamped `fol` flag);
+public listen now refuses a blocked viewer (403).
+
+**NEW FINDING A — device ids are trusted as identity inside the room (FIXED 2026-12-07,
+`577bcb4`; read from code, not exercised).** `DjRoom.fetch` closes every existing socket that carries the
+connecting `device` id (close 4004, terminal on the client) without checking that the
+new connection is the same account, and `grants` / `approved` / `banned` are keyed by
+that client-chosen id. Device ids are not secret by design, and the crowd receives
+them: every relayed `intent` carries `from`, and every chat line carries `dev`. So:
+(1) an anonymous public listener who learns the host's device id can connect with it
+and knock the host's tab offline (the host's own anchor grace then runs); (2) anyone
+holding the session's invite code who learns an approved guest's device id can enter
+without knocking and with that guest's control grant. It cannot make anyone a host —
+`host` comes from the Worker and `isHostDevice` reads the socket's own attachment.
+**Fix as built:** the room records the first Worker-stamped `acct` seen under each device
+id (`owners`, persisted, bounded at 512). Where there is something to take — an open
+socket, an approval, a grant, the anchor or its handover grace — a connection from any
+other account is refused before it can replace a socket (terminal close 4001, "device in
+use"). An id with nothing held on it stays free, so signing out on the same browser
+still gets back in. **Residual:** anonymous devices carry no account, so an anonymous
+guest's seat is still best-effort, like bans. Tests: `server/room.test.ts` "DjRoom device
+ids belong to accounts".
+
+**NEW FINDING B — a client-supplied fingerprint can trigger the stay-down purge (FIXED
+2026-12-07, `577bcb4`; read from code, not exercised).** `POST /api/identify` (`worker/routes/catalog.ts`) is
+anonymous and accepts `fingerprint` + `duration` from the client. If AcoustID matches
+that fingerprint to an ISRC under an active takedown, the route deletes the community
+row and the R2 audio for the *submitted* `videoId`. Nothing ties the fingerprint to that
+video's audio, so a client can attribute any not-yet-fingerprinted pool track to a
+taken-down recording and purge it (and write a wrong ISRC into `track_identity`, which
+the usage ledger reads). Bounded by the global `RL_ACOUSTID` budget and by "fingerprint
+tried once per track". **Fix as built:** the route deletes only when
+`corroboratedIsrc(verdict)` (`server/identify/engine.ts`) names the stored ISRC — a
+catalogue or MusicBrainz, queried by the server with the stored upload title, agreed. A
+fingerprint-only match is not deleted; `/api/audio` still refuses to serve it (451), and
+`/api/ident/run` re-identifies from server data. The route also gained a per-IP cap
+(`RL_WRITE`, key `ident:<ip>`) ahead of the global budget. **Residual:** a fingerprint-only
+verdict still writes `track_identity`, so a forged fingerprint can mislabel a
+never-fingerprinted track (wrong ISRC in the usage report, or a 451 until an admin
+corrects it). Binding the fingerprint to the audio would need the server to fingerprint
+the R2 copy itself.
+
+**Also noted (not security, a correctness defect; FIXED 2026-12-07):** `server/library.ts`
+created a table named `user_library` that collided with the Collection blob table of the
+same name (migration 0018). It is `user_sounds` now — see [accounts.md](./accounts.md).
+
+**Fixed 2026-12-07 — further findings from the same day's doc pass:**
+
+| finding | fix | test |
+|---|---|---|
+| A private account's sets and follower/following lists were public: `userByHandle` never selected `private` (nor `hide_presence`, `status`), so every handle-keyed gate read "not private" | the columns are selected | `server/db/identity.sqlite.test.ts` |
+| A suspended / banned account could still open a room, `jam=`, sync playlists: the Worker's `sessionUser` skipped the status check `currentUser` keeps | `sessionUser` treats it as signed out | `worker/sessionUser.sqlite.test.ts` |
+| A block left pending follow requests, and approving one re-made the follow the block removed | `blockUser` clears requests both ways; `approveFollowRequest` refuses across a block | `server/db/social.sqlite.test.ts` |
+| Account deletion left `follow_requests` (both directions) and the user's sounds; bug reports kept the account id | cleared / unlinked in `purgeAccount` | `server/db/account.sqlite.test.ts` (every migration applied) |
+| `GET /api/lyrics/lookup?force=1` with any names overwrote the kept answer for a video, anonymously | a forced re-ask under other names is answered but not stored; same names may refresh | `server/lyricsLookup.sqlite.test.ts` |
+| `POST /api/lyrics` accepted `ver` up to 100, outranking every real client's row for good | capped at `MAX_LYRICS_VER` = the client's `LYRICS_VER` | `worker/routes/lyricsVer.test.ts` |
+| `isTakenDown`'s fallback query ignored `lifted_at`, reviving a lifted takedown when the identity join errored | the fallback honours `lifted_at` (older DBs without it fall back once more) | — |
+| (2026-12-08) No CSRF check beyond `SameSite=Lax`: a sibling subdomain (same-site) could POST with the session, and JSON routes parse `text/plain` bodies a form can send. The admin Worker likewise relied on the Access cookie's dashboard-set SameSite | `crossSiteWrite` (`server/security.ts`) refuses a non-GET whose `Origin` (or, without one, `Sec-Fetch-Site`) is another origin, in both Workers; `APP_HOST`, `SITE_HOST` and `WS_ALLOWED_ORIGINS` stay allowed on the public one. Requests with neither header (non-browser) pass | `server/csrf.test.ts`; checked live against local wrangler and the LAN proxy |
+| (2026-12-08) `GET /api/features` stored caller-chosen ISRC facts on any video | stores only server-made pairings | `worker/routes/features.sqlite.test.ts` |
+
+---
+
 > **Re-verified 2026-09-01** (metron). The June/July passes below stand; this header
 > records what the September pass actually checked, what it changed, and — the part that
 > matters — what it did NOT check, so nobody reads a partial pass as a clean bill.
@@ -63,7 +154,7 @@ A full read of every credential + authorization surface. The shallow pass had th
 
 **Fixes landed this pass** (commits `02ff036`, `261f62a`, build-green, since shipped): pinned sample-audio Content-Type (was replaying the uploader's — self-XSS ceiling); escaped `'` in OG meta (`ogEsc`); auth-gated `/api/audio/diag` (was anon — YouTube-budget burn + egress-IP disclosure); corrected the stale `vite.config.ts` prod-path comment.
 
-**2026-06-22 — Tier 2 + Tier 3 DONE.** ① **Relay (Tier 2) — DONE + LIVE** (`b9c8c085`): Cloudflare Access service-token + token-bucket rate-limit + the existing host-allowlist/IPv4-pin/secret. ② **Cookie path (Tier 3) — REMOVED** (`7c873bb`): the pasted youtube.com streaming cookie is gone end-to-end (client store/parse, Worker `x-htl-yt-cookie` accept, server `authHeaders`/`cookieClient` browse, copy) — the relay covers the bot wall, so a full Google session never transits the Worker; signed-in features are OAuth-only. ③ **ORT supply-chain (Tier 3) — SELF-HOSTED** (`a3cef85`): onnxruntime-web vendored same-origin under `/ort/` via a hash-pinned Vite build plugin (`vite.config.ts ortVendor`), `cdn.jsdelivr.net` dropped from `script-src` → the CSP now allows NO external script origin. **OWED: a real-browser stem-separation smoke (Chromium WebGPU + Safari/FF wasm) before fully trusting the self-hosted path.**
+**2026-06-22 — Tier 2 + Tier 3 DONE.** ① **Relay (Tier 2) — DONE + LIVE** (`77ddf61`; the hash first written here, `b9c8c085`, does not exist in this repo): Cloudflare Access service-token + token-bucket rate-limit + the existing host-allowlist/IPv4-pin/secret. ② **Cookie path (Tier 3) — REMOVED** (`7c873bb`): the pasted youtube.com streaming cookie is gone end-to-end (client store/parse, Worker `x-htl-yt-cookie` accept, server `authHeaders`/`cookieClient` browse, copy) — the relay covers the bot wall, so a full Google session never transits the Worker; signed-in features are OAuth-only. ③ **ORT supply-chain (Tier 3) — SELF-HOSTED** (`a3cef85`): onnxruntime-web vendored same-origin under `/ort/` via a hash-pinned Vite build plugin (`vite.config.ts ortVendor`), `cdn.jsdelivr.net` dropped from `script-src` → the CSP now allows NO external script origin. **OWED: a real-browser stem-separation smoke (Chromium WebGPU + Safari/FF wasm) before fully trusting the self-hosted path.**
 
 **Still remaining (optional/low):** make `DEV_AUTH` fail-closed (requires an opt-in env var; would change the `pnpm dev` workflow — left as-is, documented in `vite.config.ts`). Drop the unused `user_cookies` D1 table (migration 0006) in a later migration.
 
@@ -77,12 +168,12 @@ A full read of every credential + authorization surface. The shallow pass had th
 ## Verified GOOD (don't re-litigate; evidence in parens)
 
 - **Session cookie** = `HttpOnly; Secure; SameSite=Lax; Path=/` (`server/session.ts` `cookie()`). Correct trio; Lax blocks cross-site POST CSRF by construction.
-- **CSP is load-bearing** (`server/security.ts` `CSP`/`SECURITY_HEADERS`): `script-src 'self' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net` (NO `'unsafe-inline'`), `object-src 'none'`, `base-uri 'self'`, `frame-ancestors 'none'`, `form-action 'self'`, `x-frame-options: DENY`. Strong anti-XSS + anti-clickjacking.
+- **CSP is load-bearing** (`server/security.ts` `CSP`/`SECURITY_HEADERS`): `script-src 'self' 'wasm-unsafe-eval' blob:` (jsdelivr dropped 2026-06-22, `a3cef85`; NO `'unsafe-inline'`), `object-src 'none'`, `base-uri 'self'`, `frame-ancestors 'none'`, `form-action 'self'`, `x-frame-options: DENY`. Strong anti-XSS + anti-clickjacking.
 - **No `dangerouslySetInnerHTML`** anywhere in `src/` → React auto-escaping intact → UGC-as-text.
 - **D1 parameterized** — `IN (${ph})` is a placeholder *count* (`?,?,?`), values via `.bind()` (`server/db/analysis.ts:37,66`). `ALTER TABLE … ${col}` (`server/db/sets.ts:19`) is a hardcoded migration list, not user input.
-- **Rate limiting** on write paths: `RL_AUDIO` (cold resolves, `worker/index.ts:264,289`), `RL_WRITE` (×4: 559/685/734/828), `RL_ACOUSTID` (484).
+- **Rate limiting** on write paths: `RL_AUDIO` (cold resolves), `RL_WRITE` (also keyed per account for follow/block/invite/avatar), `RL_ACOUSTID`, and since then `RL_SEARCH` and `RL_LYRICS` (all five in `wrangler.jsonc`). *(The `worker/index.ts` line numbers once cited here are gone: routes moved to `worker/routes/*.ts` and `server/accounts.ts`.)*
 - **Admin worker isolated** — separate worker, Cloudflare Access JWT verify, fail-closed, own nonce CSP (`server/admin.ts`).
-- **Reference authz pattern (CORRECT)** — `server/accounts.ts:376` `/api/follow|block`: `POST`-only (405 else), actor from `currentUser(env, req)` (session), 401 if anon, target resolved server-side from body `handle`, self-action guarded. **This is the pattern to verify holds EVERYWHERE.**
+- **Reference authz pattern (CORRECT)** — `server/accounts.ts`, the `/api/follow|unfollow|block|unblock` block (line 376 when written; ~486 as of 2026-12-07): `POST`-only (405 else), actor from `currentUser(env, req)` (session), 401 if anon, target resolved server-side from body `handle`, self-action guarded. **This is the pattern to verify holds EVERYWHERE.**
 
 ## FINDINGS & OPEN QUESTIONS (the actual audit)
 
@@ -150,7 +241,7 @@ Audit every state-changing path and confirm it (a) checks `req.method`, (b) deri
 ### Tier 3 — simplification & defense-in-depth
 - **Remove the paste-your-YouTube-cookie path** — the single riskiest credential in the app (a full Google session transiting the Worker). The new relay covers cold loads, so this feature can be deprecated/deleted = a whole risk class gone. Trace `YtAuth.cookie` (`server/youtube.ts`) + the client cookie UI (`src/htl/media/auth.ts` ephemeral cookie section).
 - **No state-changing GETs** — SameSite=Lax sends the cookie on top-level GET; confirm every mutation is POST/PUT/DELETE. `/api/follow` etc. are POST-only ✓; sweep the rest.
-- **SRI** on the `cdn.jsdelivr.net` onnxruntime script (supply-chain; `wasm-unsafe-eval` is allowed for it).
+- **SRI** on the `cdn.jsdelivr.net` onnxruntime script (supply-chain; `wasm-unsafe-eval` is allowed for it). *(Moot since 2026-06-22: ORT is self-hosted, hash-pinned at build.)*
 - **R2 exposure** — confirm no route serves owner-scoped audio without the access check, and the `htl-audio` bucket isn't publicly listable (community pool is public *by design* via the D1 index; private samples must stay owner-gated).
 - **OAuth state/PKCE** — Google/Spotify/Tidal flows: confirm `state` validated (seen at `accounts.ts:318` bad_state) and Tidal PKCE (`server/tidalAuth.ts`, env-gated, "v2 endpoints to-verify" per memory).
 
@@ -160,4 +251,4 @@ Audit every state-changing path and confirm it (a) checks `req.method`, (b) deri
 - The Tailscale tailnet config on the FortiGates (the relay rides cloudflared, not Tailscale).
 
 ## Useful entry points
-`server/security.ts` (CSP/headers), `server/session.ts` (cookies), `server/accounts.ts` (auth + social routes), `server/room.ts` + `roomState.ts` + `roomCrowd.ts` (sessions/DO + crowd), `server/samples.ts`, `server/admin.ts` (admin worker), `server/access.ts`, `worker/index.ts` (route dispatch + rate limits). Memory index: `~/.claude/projects/.../memory/MEMORY.md`.
+`server/security.ts` (CSP/headers), `server/session.ts` (cookies), `server/accounts.ts` (auth + social routes), `server/room.ts` + `roomState.ts` + `roomCrowd.ts` (sessions/DO + crowd), `server/samples.ts`, `server/admin.ts` (admin worker), `server/access.ts`, `worker/index.ts` (room upgrade + internal bridges + dispatch), `worker/routes/*.ts` (audio, catalog/identify, community, auth, lyrics), `server/library.ts` (sound library). Memory index: `~/.claude/projects/.../memory/MEMORY.md`.

@@ -135,11 +135,14 @@ export async function updateProfile(
   await db.prepare(`UPDATE users SET ${sets.join(", ")} WHERE id=?`).bind(...vals).run();
 }
 
-/** Look up a user by the folded form of their handle (for the public /@handle profile). */
+/** Look up a user by the folded form of their handle (for the public /@handle profile).
+ *  ★ `private`, `hide_presence`, `status` MUST be selected (2026-12-07): every privacy gate keyed on
+ *  a handle reads them off this row. Without them a private account's sets and follower lists were
+ *  public, and its profile said "Follow" instead of "Request" — `undefined` reads as "not private". */
 export async function userByHandle(db: D1Database, folded: string): Promise<User | null> {
   const row = await db
     .prepare(
-      "SELECT id, google_sub, email, name, avatar, created_at, handle, display_name, avatar_url, bio FROM users WHERE handle_folded = ?",
+      "SELECT id, google_sub, email, name, avatar, created_at, handle, display_name, avatar_url, bio, private, hide_presence, status FROM users WHERE handle_folded = ?",
     )
     .bind(folded)
     .first<User>();

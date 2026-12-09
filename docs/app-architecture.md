@@ -1,10 +1,9 @@
 # App.tsx architecture — the spine + concern hooks
 
 `src/App.tsx` is the integration hub of the whole client. It was ~4779 lines; a decomposition
-pass (2026-06) brought it to ~3400 by lifting self-contained concerns into `src/App/*` hooks (it has
-since drifted back to ~3.7k — the carve pattern at the end of this file is how to take the next
-slice). This
-doc is the map: what lives where, the pattern used, and **why the auto-mix region is deliberately
+pass (2026-06) brought it to ~3400 by lifting self-contained concerns into `src/App/*` hooks. It has
+since grown back to ~5.7k lines (5,699 as of 2026-12-07) — the carve pattern at the end of this file
+is how to take the next slice. This doc is the map: what lives where, the pattern used, and **why the auto-mix region is deliberately
 left in App**.
 
 The goal of the split was **parallel-edit-ability**, not architectural purity — App genuinely IS
@@ -43,6 +42,7 @@ closures + `useCallback` dep arrays are byte-identical. Type-only imports from `
 | `useStemViewSync` | inbound host-streamed 4-lane envelopes + the host streamers (sendHostStemView / handleStemRequest) | `useRoom.onStemView`, onStemsReady effect, stemReqRef |
 | `useLyricsSync` | inbound onRoomLyrics + sendHostLyrics + reprocessLyrics | `useRoom.onLyrics`, broadcast effects, a deck's onReprocessLyrics |
 | `useReplay` | G1c recorded-set replay (local-clock playback of a saved set) | follow/lock gates, ReplayBar, Profile/Discover |
+| `useJoinHealth` | arms the join-health check (`htl/debug/joinHealth.ts`) once per follower join, disarms on leave | App (`room.enabled && !room.isAnchor && !replay.active`) |
 
 The session region splits **by concern** (each = an inbound handler + its paired outbound streamer +
 effects), NOT "all the `onRoom*` together." `useRoom` and `nowPlaying` (a render memo) stay in App.
@@ -50,6 +50,27 @@ effects), NOT "all the `onRoom*` together." `useRoom` and `nowPlaying` (a render
 The lazy-`roomRef` trick (read `roomRef.current` at call-time) works for **callbacks** but NOT for
 **effects** whose dep arrays must re-fire on `room.*` changes — those need the reactive `room` object
 and stay in App.
+
+## Pure rules beside the hooks — `src/App/*.ts` (as of 2026-12-07)
+
+Since the hook carve, most of what has left App is not hooks but **pure decision functions**, each
+pulled out so it can be unit-tested (each has a `*.test.ts` beside it) instead of read in a
+5k-line component. App imports them; they import nothing from App.
+
+| Module | Decides |
+|---|---|
+| `deckAccess.ts` / `drivePermission.ts` | who may drive which deck: `decks.drive(id)` returns `null` when this device may not, so every input path is gated by construction |
+| `deckApply.ts` / `deckFxSnapshot.ts` | snapshot ↔ deck, the APPLYING side (`deckSnapshot`, `applyDeckStems`/`Rack`/`Controls`); declares its own narrow deck surface and must not import `htl/audio` (enforced by `htl/audio/deckSurfaceBound.test.ts`) |
+| `restoreState.ts` | the boot restore as a state machine with an outcome per deck |
+| `loadClaim.ts`, `publishedDeckId.ts`, `deckNameBackfill.ts` | a deck's in-flight-load claim, what a deck says it holds when published, filling a name a tick-started load lacked |
+| `listenerFocus.ts` | what a following listener looks at, from the host's intent stream |
+| `liveDeck.ts` | which deck is "now playing" for suggestions when AUTO is off |
+| `gridReuse.ts`, `separatePurpose.ts`, `stemWork.ts` | whether a pooled beatgrid may be reused; which separation purposes force a fresh compute; whether a status is stem work |
+| `crashPrompt.ts`, `initialDock.ts` | what to ask at boot after a crash guard; which dock panel opens at boot |
+| `escapeKey.ts`, `libraryKeys.ts`, `pickup.ts`, `jogSpinFollow.ts` | Escape on the board; library keys while it is open; soft takeover for absolute knobs; the FLX4 platter's free spin after release |
+
+Static scans (`bothDeckActionScan.test.ts`, `rolePressGate.test.ts`) guard the input paths in App
+itself.
 
 ## What's deliberately left in App
 
@@ -59,7 +80,7 @@ and stay in App.
   `liveColorSig`) — `onRoomSettings` must exist BEFORE `useRoom` (it's passed to it), but its paired
   effects sit AFTER and their dep arrays read REACTIVE `room.status`/`signedIn`/`sendSettings`. A
   `roomRef.current` in a dep array isn't reactive, so they can't move; splitting would strand half
-  the concern. It's 13 lines — not worth it.
+  the concern. It's small — not worth it.
 - **The auto-mix region** (`mixQueue` / `autoStatus` / the `AutoMixer` setup / `autoControl` / queue
   editing) — see below.
 
@@ -99,11 +120,12 @@ reorder-free. The rest is just code that lives near each other.
 2. Wrap with a `deps` interface + `const { … } = deps` destructure (original names) and a
    `return { … }`; pull the spine via `useSpine()`.
 3. Refs pass through the deps bag (never in `useCallback` dep arrays). Module-level helpers the carve
-   shares with App (e.g. `applyDeckStems`) pass via deps too (importing them from App would cycle).
+   shares with App pass via deps too (importing them from App would cycle) — or, better, move them to
+   their own `src/App/*.ts` module that both import (what `deckApply.ts` did for `applyDeckStems`).
 4. To narrow a wide ref like `latest` (App holds `{meta,loaded,…}`, the hook needs only `.loaded`):
    type the dep `{ readonly current: { loaded: … } }` — readonly-current is covariant so App's wider
    `MutableRefObject` assigns in. A read-only union ref (e.g. `lyricsModelRef: LyricsModel`) needs the
    same covariant `{ readonly current: string }` because `MutableRefObject` is invariant.
 5. Splice App: replace the block with the hook call, delete the now-orphaned imports, run
-   `tsc -b` (filter `stems/`) + `tsc -p tsconfig.node.json` + `vite build`. Behavior is preserved by
-   construction; tsc catches the wiring.
+   `pnpm check` (`tsc -b` + `tsc -p tsconfig.node.json` + `vitest run`) and `pnpm build`. Behavior is
+   preserved by construction; tsc catches the wiring.

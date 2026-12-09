@@ -844,8 +844,14 @@
    and the biggest single number in this budget. Read that comment alongside this one.
    Phone-scoped rules live in the max-width:768px blocks and are untouched by all of this. */
 @media (min-width: 769px) {
-  .stage .lanes {
+  /* The floor belongs to the FLANK (the column child that owns the height) — on `.lanes`, a child of
+     the flank's ROW, it set the wrong axis and could only spill (squeezed, the lanes overflowed down over
+     the deck controls). Same fix the phone rules already carry (above). */
+  .stage .lanes-flank {
     min-height: min(30vh, 380px);
+  }
+  .stage .lanes {
+    min-height: 0;
   }
   .decks-row .bank {
     padding: 8px 14px;
@@ -1200,6 +1206,17 @@
   --center-w-max: 1200px;
 }
 
+/* The bottom dock's height, one variable (so anything sized against it agrees with it), keeping
+   --board-keep of board above a dock dragged tall. EVERY bottom dock — Library and Song alike — is
+   drawn OVER the board, never splitting it (operator, 2026-12-01: "song has the same bug it should not
+   dock it should be drawn over"; a split of the screen for the song was tried and reverted). */
+@media (min-width: 769px) {
+  :root {
+    --board-keep: 340px;
+    --dock-bottom-h: min(clamp(var(--dock-h-min), var(--dock-h-bottom, var(--dock-h)), var(--dock-h-max)), calc(100dvh - var(--chin-h, 40px) - var(--board-keep)));
+  }
+}
+
 /* DESKTOP: every dock (Library/Search/Settings/Profile/Session) is a FLOATING OVERLAY —
    `position: fixed`, never in-flow, never squeezing `.stage`. This used to be true only of
    `dock-bottom`; left/right/center used to be in-flow flex children of `.workspace` that
@@ -1247,7 +1264,7 @@
      problem). Resizable height (drag its top edge), not width. */
   .modal-backdrop.dock-bottom {
     inset: auto 0 0 0;
-    height: clamp(var(--dock-h-min), var(--dock-h-bottom, var(--dock-h)), var(--dock-h-max));
+    height: var(--dock-bottom-h);
     /* ★ THE VIEWPORT GUARD THE SIDE DOCKS ALREADY HAD, and this one did not.
      *
      * dock-left/right cap themselves at `calc(100vw - 160px)` so a remembered width can never

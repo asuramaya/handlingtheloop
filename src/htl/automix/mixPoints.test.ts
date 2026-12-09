@@ -161,3 +161,19 @@ describe("blendBarsFor — measured forward from the exit", () => {
     expect(blendBarsFor(hookThenOutro(), 150, 120, 32)).toBeLessThanOrEqual(7);
   });
 });
+
+describe("section NAMES (analysis v9) — said outright, not inferred from letters", () => {
+  // Letters that would mislead: every section unique (no hook), so the letter rules find nothing.
+  const named = (over: Partial<Sections> = {}): Sections =>
+    song({ labels: ["A", "B", "C", "D", "E", "F", "G", "H"], names: ["Intro", "Verse", "Chorus", "Verse", "Chorus", "Bridge", "Chorus", "Outro"], ...over });
+  test("leaves at the end of the last CHORUS by name", () => {
+    expect(chooseMixOut(named(), 20, 4)).toBe(175);
+  });
+  test("no chorus that fits: leaves where the OUTRO starts", () => {
+    expect(chooseMixOut(named({ names: ["Intro", "Verse", "Verse", "Verse", "Verse", "Verse", "Verse", "Outro"] }), 20, 4)).toBe(175);
+  });
+  test("brings the next track in so its body (where the INTRO ends) lands at the end of the blend", () => {
+    const s = named({ names: ["Intro", "Intro", "Verse", "Verse", "Chorus", "Bridge", "Chorus", "Outro"] });
+    expect(chooseMixIn(s, 20, 0)).toBe(50 - 20);
+  });
+});

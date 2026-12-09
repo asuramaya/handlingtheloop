@@ -176,7 +176,7 @@ export function DiscoverScreen({
 
   // ONE ranked list, re-derived only when the poll lands or the query changes. `now` is folded
   // in at rank time so "just started" ages correctly across a 30 s refresh.
-  const ranked = useMemo(() => rankRooms(live, Date.now()), [live]);
+  const ranked = useMemo(() => rankRooms(live, Date.now(), sort), [live, sort]);
   const shown = useMemo(() => filterRooms(ranked, query), [ranked, query]);
   const capped = roomsExpanded ? shown : shown.slice(0, ROOM_CAP);
 

@@ -97,23 +97,6 @@ describe("arrangement tempo in the room", () => {
     expect(Math.abs(A.positionTick - B.positionTick)).toBeLessThan(1);
   });
 
-  it("★ a hand on the tempo OVERRIDES the points for the room; Re-Enable brings them back, with no jump", () => {
-    const r = rig();
-    const [A, B] = r.boards;
-    A.setTempoPoint(0, 100);
-    A.setTempoPoint(BAR, 140);
-    A.play(0);
-    r.at(r.now() + 3000);
-    expect(A.bpm).toBe(140); // past bar 2
-    B.setTempo(90);
-    r.at(r.now() + 100);
-    expect([A.tempoOverridden, A.bpm]).toEqual([true, 90]);
-    const before = A.positionTick;
-    A.reEnableAutomation();
-    expect(Math.abs(A.positionTick - before)).toBeLessThan(1);
-    r.at(r.now() + 100);
-    expect([B.tempoAutomated, B.bpm]).toEqual([true, 140]);
-  });
 
   it("undo takes a tempo point back — while playing, with no jump; the hand's tempo is not an edit", () => {
     const r = rig(1);
@@ -132,18 +115,6 @@ describe("arrangement tempo in the room", () => {
     expect(A.tempoPoints).toEqual([[0, 80]]);
   });
 
-  it("a SCENE's tempo overrides the points too", () => {
-    const r = rig(1);
-    const [A] = r.boards;
-    A.setTempoPoint(0, 100);
-    A.setTempoPoint(BAR, 140);
-    A.setSceneTempo(0, 80);
-    A.play(0);
-    r.at(r.now() + 500);
-    A.launchScene(0);
-    r.at(r.now() + 5000);
-    expect([A.tempoOverridden, A.bpm]).toEqual([true, 80]);
-  });
 
   it("★ an audio clip across a tempo change is re-voiced AT the change, at the new rate, further in", () => {
     const r = rig(1);

@@ -3,10 +3,15 @@ import { useEmit, useRefresh } from "../App/spine";
 import type { Deck, FxKind, PadMode } from "@htl/audio";
 import { HOT_CUE_BANK, cueBankBase, PAD_MODE_SHIFT, PAD_MODE_RESERVED } from "@htl/audio";
 import { deckPadBase, GLOBAL_COUNT, type SamplerApi, type SamplerPad } from "./useSampler";
+import { setKitBank, useKitBank } from "@htl/state/kitBank";
 import { padsForDeck, fxPadArg, fxPadPress, fxPadRelease, fxPadIsOn } from "./fxPads";
 import { StemPicker, stemsToMask, maskToStems } from "./StemPicker";
 import { stemRowState } from "./stemRowState";
 import { Menu } from "./ContextMenu";
+import { SampleEditor } from "./SampleEditor";
+import { sectionAt } from "@htl/analysis/sectionCues";
+import { cueSectionsOnPads } from "./sectionCuePads";
+import { SECTION_COLOR } from "@htl/analysis/sectionNames";
 import { useDeckStackHeight } from "./lib/useDeckStackHeight";
 import type { StemName } from "@htl/stems";
 import { nextSkip, skipLabel, skipTitle, TEMPO_RANGES, PITCH_RANGES } from "@htl/state";
@@ -246,11 +251,13 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
   };
   // SMP pad-mode: this deck's 8 LOCAL region pads (a slice of the shared sampler bank).
   const smpBase = deckPadBase(id);
+  const kitBank = useKitBank(); // the KIT bank the SMP pads play (kitBank.ts)
   const smpPads: SamplerPad[] = sampler ? sampler.pads.slice(smpBase, smpBase + 8) : [];
   // GLOBAL pad-mode (SMP-shift): the account's 8 GLOBAL one-shots (the bank that also lives on the
   // top strip). Triggered/assigned right here so the strip can shed them.
   const glbPads: SamplerPad[] = sampler ? sampler.pads.slice(0, GLOBAL_COUNT) : [];
   const [smpMenu, setSmpMenu] = useState<{ i: number; x: number; y: number } | null>(null);
+  const [smpEdit, setSmpEdit] = useState<{ i: number; x: number; y: number } | null>(null); // the pad open in the sample editor
   const glbFileInput = useRef<HTMLInputElement>(null);
   const glbPickPad = useRef<number | null>(null);
   const openGlbPicker = (i: number) => {
@@ -281,6 +288,19 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
   // 2026-12-01: "doesn't work for the ui, needs to be removed and reworked elsewhere").
   const [smpOpts, setSmpOpts] = useState<{ x: number; y: number } | null>(null);
   const smpOptsLong = useLongPress<null>((_v, x, y) => { if (!locked) setSmpOpts({ x, y }); });
+  // The CUE button's own menu (right-click / long-press): the track's SECTIONS, and one act that puts
+  // them on the empty cue pads.
+  const [cueOpts, setCueOpts] = useState<{ x: number; y: number } | null>(null);
+  const cueOptsLong = useLongPress<null>((_v, x, y) => { if (!locked) setCueOpts({ x, y }); });
+  /** SECTION CUES: each section start on an EMPTY pad of the bank on show (never over the DJ's own),
+   *  sent to the room as a cue save, exactly as a hand-set cue is. */
+  const cueSections = () => {
+    if (locked) return;
+    const base = cueBankBase(deck.padMode === "cue2" ? "cue2" : "cue");
+    const slots = Array.from({ length: HOT_CUE_BANK }, (_, p) => base + p);
+    cueSectionsOnPads(deck, deck.beatgrid, id, slots, emit);
+    refresh();
+  };
   const takeRecPress = () => {
     if (locked || !take) return;
     if (shift) take.undo();
@@ -552,9 +572,11 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
                 title={reserved ? `${shiftLabel} — coming soon` : activeIsPeer ? `In ${shiftLabel} (shifted) mode` : isSmp ? "Right-click / long-press: note repeat & loop recording" : undefined}
                 onClick={() => { if (!reserved) changePadMode(eff); }}
                 {...(isSmp ? { onContextMenu: (e: React.MouseEvent) => { e.preventDefault(); if (!locked) setSmpOpts({ x: e.clientX, y: e.clientY }); }, ...smpOptsLong.bind(null) } : {})}
+                {...(base === "cue" ? { onContextMenu: (e: React.MouseEvent) => { e.preventDefault(); if (!locked) setCueOpts({ x: e.clientX, y: e.clientY }); }, ...cueOptsLong.bind(null) } : {})}
               >
                 {lbl}<span className="kbd">{kbd}</span>
                 {isSmp && repeatDiv && <span className="pad-mode-badge">{repeatDiv}{repeatTriplet ? "T" : ""}</span>}
+                {isSmp && !repeatDiv && on && kitBank > 0 && <span className="pad-mode-badge">{"ABCDEFGH"[kitBank]}</span>}
               </button>
             );
           })}
@@ -633,14 +655,15 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
                 }}
               >
                 {shift && set ? <span className="pad-clr">CLR</span> : isLoop ? "↻" : i + 1}
+                {!shift && !isLoop && set && sectionAt(deck.beatgrid, deck.hotCues[i]) && <span className="pad-sec">{sectionAt(deck.beatgrid, deck.hotCues[i])}</span>}
               </button>
             );
           })}
         </div>
         )}
 
-        {/* SMP — the deck's LOCAL sample pads: 8 slices you grabbed from THIS track, routed through
-            its channel. Empty = ＋ (slice the active loop / 4 bars); filled = tap to play. */}
+        {/* SMP — the deck's 8 pads of the KIT (deck A: the bank's pads 1–8, B: 9–16), sounding through
+            this channel. Empty = ＋ (grab the active loop / 4 beats); filled = tap to play, any track's sound. */}
         {deck.padMode === "sampler" && sampler && (
         <div className="hotcues smp-bank">
           {smpPads.map((pad, i) => (
@@ -756,6 +779,34 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
         </div>
         )}
 
+        {cueOpts && (
+          <Menu
+            x={cueOpts.x}
+            y={cueOpts.y}
+            head={`CUE ${id}`}
+            cover={`.bank[data-deck="${id}"]`}
+            onClose={() => setCueOpts(null)}
+            acts={[{ glyph: "§", title: "Cue the sections (empty pads only)", onClick: () => { cueSections(); setCueOpts(null); } }]}
+          >
+            <div className="ctx-label">Sections</div>
+            <div className="cue-sections" data-cue-sections>
+              {deck.beatgrid?.phrases && deck.beatgrid.phrases.length ? (
+                Array.from(deck.beatgrid.phrases, (t, k) => {
+                  const nm = deck.beatgrid?.phraseNames?.[k];
+                  return (
+                    <span key={k} className="cue-sec" style={nm ? { color: SECTION_COLOR[nm] } : undefined}>
+                      {nm ?? deck.beatgrid?.phraseLabels?.[k] ?? `P${k + 1}`}
+                      <i>{`${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`}</i>
+                    </span>
+                  );
+                })
+              ) : (
+                <span className="cue-sec">—</span>
+              )}
+            </div>
+          </Menu>
+        )}
+
         {smpOpts && sampler && (
           <Menu
             x={smpOpts.x}
@@ -766,10 +817,18 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             acts={[
               { glyph: shift ? "↶" : TAKE_REC_GLYPH[takePhase], title: shift ? "Undo the last take" : TAKE_REC_TITLE[takePhase], onClick: () => { takeRecPress(); setSmpOpts(null); } },
               { glyph: "↶", title: "Undo the last take", onClick: () => { if (locked || !take) return; take.undo(); refresh(); } },
-              { glyph: "→♪", title: "Drop this loop into the SONG (armed track, at the playhead)", onClick: () => { if (locked || !take) return; sampler.loopToSong(id); setSmpOpts(null); } },
               { glyph: "✕", title: "Clear this deck's loop", danger: true, onClick: () => { if (locked || !take) return; take.clear(); refresh(); setSmpOpts(null); } },
             ]}
           >
+            {/* THE KIT BANK these pads play (deck A: its pads 1–8, deck B: 9–16) — shared with the song's kit. */}
+            <div className="ctx-label">Kit bank</div>
+            <div className="smp-modes" data-kit-banks>
+              {"ABCDEFGH".split("").map((b, n) => (
+                <button key={b} className={kitBank === n ? "active" : ""} title={`Bank ${b}: pads ${b}${id === "A" ? "1–8" : "9–16"}`} onClick={() => setKitBank(n)}>
+                  {b}
+                </button>
+              ))}
+            </div>
             {/* NOTE REPEAT: hold a pad and it repeats on this deck's grid. */}
             <div className="ctx-label">Repeat</div>
             <div className="smp-modes">
@@ -796,6 +855,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             </div>
           </Menu>
         )}
+        {smpEdit && sampler && <SampleEditPop at={smpEdit} sampler={sampler} locked={!!locked} onClose={() => setSmpEdit(null)} />}
         {smpMenu && sampler && (
           <Menu
             // On a phone the pad's menu takes over this deck's controls, as the effect menus do
@@ -814,8 +874,8 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               ...(sampler.pads[smpMenu.i].route !== "master"
                 ? [
                     { glyph: "↻", title: "Re-slice this pad from the deck", onClick: () => { sampler.assignRegion(smpMenu.i); setSmpMenu(null); refresh(); } },
-                    // STUDIO: the slice becomes a block on the song's timeline (it reaches the room as a song edit).
-                    { glyph: "→♪", title: "Send to the SONG timeline", onClick: () => { if (!locked) sampler.sendToSong(smpMenu.i); setSmpMenu(null); } },
+                    // THE SAMPLE EDITOR (SampleEditor.tsx): start/end, transpose, fades, reverse, tempo.
+                    { glyph: "✎", title: "Edit sample", onClick: () => { setSmpEdit(smpMenu); setSmpMenu(null); } },
                   ]
                 : []),
               { glyph: "✕", title: "Clear this pad", danger: true, onClick: () => { sampler.clearPad(smpMenu.i); setSmpMenu(null); refresh(); } },
@@ -1179,3 +1239,36 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
   );
 }
 
+
+/** A deck pad's SAMPLE EDITOR, floating over the board by the pad that opened it (sample.css). Closes
+ *  on ✕, Escape, a press outside it, or when the pad empties. */
+function SampleEditPop({ at, sampler, locked, onClose }: { at: { i: number; x: number; y: number }; sampler: SamplerApi; locked: boolean; onClose: () => void }) {
+  const state = sampler.sampleOf(at.i);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const down = (e: PointerEvent) => !(e.target as Element | null)?.closest?.(".smp-edit-pop") && onClose();
+    window.addEventListener("keydown", key);
+    window.addEventListener("pointerdown", down);
+    return () => {
+      window.removeEventListener("keydown", key);
+      window.removeEventListener("pointerdown", down);
+    };
+  }, [onClose]);
+  if (!state) return null;
+  const W = Math.min(640, window.innerWidth * 0.96);
+  const H = 270;
+  const left = Math.max(8, Math.min(at.x - W / 2, window.innerWidth - W - 8));
+  const top = at.y + 12 + H <= window.innerHeight - 8 ? at.y + 12 : Math.max(8, at.y - H - 12);
+  return (
+    <div className="smp-edit-pop" style={{ left, top }}>
+      <SampleEditor
+        state={state}
+        locked={locked}
+        peaksOf={sampler.peaksOf}
+        onPlay={() => sampler.trigger(at.i)}
+        onClose={onClose}
+        onChange={(v, g) => !locked && sampler.editSample(at.i, v, g)}
+      />
+    </div>
+  );
+}

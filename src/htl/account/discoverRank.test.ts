@@ -108,3 +108,16 @@ describe("filterRooms", () => {
     expect(filterRooms(r, "house").map((x) => x.room.handle)).toEqual(["a_pal", "b_big"]);
   });
 });
+
+describe("rankRooms under Newest", () => {
+  it("keeps the server's newest-first order, labels and all (it used to re-sort by relationship)", () => {
+    const rows = [
+      room({ handle: "newstranger", startedAt: NOW - 60_000, listeners: 3 }),
+      room({ handle: "oldfriend", rel: 2, startedAt: NOW - 3_600_000, listeners: 50 }),
+    ];
+    const ranked = rankRooms(rows, NOW, "recent");
+    expect(ranked.map((r) => r.room.handle)).toEqual(["newstranger", "oldfriend"]);
+    expect(ranked.map((r) => r.reason)).toEqual(["fresh", "friend"]);
+    expect(rankRooms(rows, NOW).map((r) => r.room.handle)).toEqual(["oldfriend", "newstranger"]); // Busiest still ranks
+  });
+});

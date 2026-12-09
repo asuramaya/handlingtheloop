@@ -1,13 +1,20 @@
 # Shared DJ Session ("rooms")
 
-> ⚠ **This status line was stale for months and is corrected here (2026-09-01).**
-> All of it shipped: the full intent bus (28 kinds in `src/htl/room/protocol.ts`),
-> state snapshots, playhead ticks, live broadcast with a crowd-shard relay tier,
-> and recorded sets. The design below is accurate as a description of the
-> protocol; read it as *what is*, not as *what is planned*.
+> **Status (as of 2026-12-07): shipped.** Every phase below is built in the code: the
+> intent bus (**25 `Intent` kinds** in `src/htl/room/protocol.ts`, plus the open-ended
+> `board` action registry), board snapshots, timestamped playhead ticks on a shared
+> room clock, invites and friend jams across accounts, public broadcast with a
+> crowd-shard relay tier (dormant unless `RELAY_SHARDS` is set), and recorded sets.
+>
+> **Three things in the original design below were superseded and are marked inline:**
+> the audio master is no longer claimed by hand (an **anchor** is picked by the room;
+> `claim` / `handoff` / `release` no longer exist on the wire); the room is no longer
+> same-account-only (invite codes, `@handle` jams between friends, anonymous public
+> listeners); and `masterId` is `anchorId`. Read **§ Current state** at the end for
+> what the wire carries today; the 2026-06 sections are kept as the design history.
 
-Status (original): **Phase 1 landed** (connection + presence + master claim/handoff). Phases 2–3
-(state sync + full intent bus + master ticks) are scaffolded but not yet wired.
+Status (original, 2026-06): **Phase 1 landed** (connection + presence + master claim/handoff). Phases 2–3
+(state sync + full intent bus + master ticks) were scaffolded but not yet wired. *(Historical.)*
 
 ## Goal
 
@@ -22,10 +29,14 @@ Decisions (locked):
 - **Follower role:** full co-DJ. Every fader/transport/load on either device drives
   the shared decks. Audio still only leaves the master.
 - **Audio master:** chosen by an **explicit claim** ("Output here") and passed by an
-  explicit **hand off**. Never automatic.
+  explicit **hand off**. Never automatic. *(Superseded: every device has its own
+  🔊 `listening` switch and renders its own audio; the clock/snapshot authority is the
+  **anchor**, which the room assigns among joined devices — see § Current state.)*
 - **Scope:** **same account only.** The room is keyed by `user_id`; a device can
-  only ever reach its own account's room. (Guest/cross-account join codes are a
-  later extension — the protocol already allows it.)
+  only ever reach its own account's room. *(Superseded: the room is still keyed
+  `home:${hostId}`, but guests reach it by invite code (`?join=`), friends by
+  `?jam=@handle` (mutual follow), and the public by `?room=@handle` when the host is
+  live.)*
 
 ## Why control-plane sync (not audio sync)
 
@@ -51,9 +62,11 @@ authoritative coordinator:
 - **WebSocket Hibernation API** — idle rooms cost nothing and survive DO eviction.
 - Natural home for the authoritative master flag + the last-known snapshot.
 
-No existing DOs in this project; `DjRoom` is the first. It is a **SQLite-backed**
-DO (`new_sqlite_classes`), which runs locally under `wrangler dev` with no billing
-and is available on the Workers plans.
+`DjRoom` was the project's first DO; `RelayRoom` (crowd shards) is the second. Both
+are **SQLite-backed** (`new_sqlite_classes`, migrations `v1` / `v2` in
+`wrangler.jsonc`), run locally under `wrangler dev` with no billing, and are
+available on the Workers plans. The server side is documented in
+[rooms-server.md](./rooms-server.md).
 
 ## Convergence rules
 
@@ -69,9 +82,13 @@ and is available on the Workers plans.
 
 - The WebSocket upgrade is authed by the existing `htl_session` httpOnly cookie
   (rides along automatically, same-origin). The Worker resolves it via
-  `userBySession`; **no session ⇒ 401, no upgrade.**
+  `userBySession`; **no session ⇒ 401, no upgrade.** *(Now: no session AND no valid
+  invite code / public `@handle` ⇒ 401. An `Origin` allowlist (`WS_ALLOWED_ORIGINS`,
+  default the request's own origin) rejects cross-site upgrades.)*
 - Room id is derived from `user_id`, so a device only ever lands in its own
-  account's DO.
+  account's DO. *(Now: from the host's id, resolved server-side from the invite code
+  or handle. The Worker strips and re-sets `host`, `pub`, `fol`, `acct`, `hdl`,
+  `invited` on the forwarded URL, so none of them can be claimed by the client.)*
 - **Nothing sensitive crosses the room socket:** only control intents, track IDs,
   and control-value snapshots. No audio, no OAuth/YouTube credentials, no cookies.
   The master forwards *its own* ephemeral YT auth for resolution exactly as today;
@@ -87,90 +104,108 @@ and is available on the Workers plans.
   **Audio holds** — we never auto-jump output to another device mid-set. Any
   remaining device can then claim **Output here** and resume.
 
+*(Superseded. There is no claim/hand-off/release. Audio is per device (`listening`);
+the room moves the **anchor** — a host anchor is held `HOST_HANDOVER_GRACE_MS` (4 s)
+through a blip, an abandoned public room gets `ANCHOR_GRACE_MS` (8 s) before the
+broadcast ends, and an anchor that goes silent for `ANCHOR_SILENT_MS` (4 s) while others
+are connected is treated as closed. Stage DJs and public listeners never anchor.)*
+
 ## Wire protocol
 
 Defined once in `src/htl/room/protocol.ts` (pure types; the DO treats `snapshot`
-opaquely, so the file has no imports). `deviceId`/`name` are passed as query params
-on the upgrade URL (`/api/room?device=…&name=…`).
+opaquely, so the file has no imports). The upgrade URL is
+`/api/room?device=…&name=…&kind=…&color=…&ev=<ENGINE_VERSION>`, plus at most one of
+`room=@handle` (public listen), `jam=@handle` (friend co-play) or `join=<code>` (invite).
 
-Client → Server (`ClientMsg`):
+*(Rewritten 2026-12-07 from the code. The 2026-06 tables listed `claim` / `handoff` /
+`release` and `masterId`; none of those exist any more.)*
 
-| `t` | meaning |
+Client → Server (`ClientMsg`), grouped:
+
+| group | `t` |
 |---|---|
-| `claim` | request to become audio master (granted only if vacant / current master gone) |
-| `handoff {to}` | current master passes output to peer `to` |
-| `release` | current master vacates output |
-| `intent {intent}` | a control action (absolute setpoint) |
-| `tick {decks}` | master's live playhead, throttled |
-| `state {snapshot}` | master publishes the authoritative `SessionSnapshot` (relayed opaquely) |
-| `request-state` | a joiner asks for the current snapshot |
+| membership | `join`, `leave`, `control {on}`, `listen {on}`, `request-state` |
+| host moderation | `grant {to,on}`, `approve {to}`, `deny {to}`, `kick {to}`, `mute {to,on}`, `ban {to}` |
+| own devices | `device-set {to, control?, listen?, leave?}` (same account only; the target applies it as `self-set`) |
+| broadcast / stage | `public {on}`, `stage {deck\|null}`, `stage-approve {to,deck}`, `stage-deny {to}`, `stageGate {mode}` |
+| crowd | `react`, `request`, `request-vote`, `request-dismiss`, `request-clear`, `chat`, `chat-slow`, `chat-followers`, `guest-invite {code}` |
+| board | `intent {intent, at?}`, `tick {decks}`, `state {snapshot}`, `automix`, `stemview`, `lyrics` |
+| misc | `ping {c}` (clock), `color`, `settings` (account-private, own devices only) |
 
-Server → Client (`ServerMsg`):
+Server → Client (`ServerMsg`): `welcome`, `presence` (full to participants, lite to
+the crowd), `role {anchorId}`, `intent {from, seq, intent, at?}`, `tick`, `state`,
+`automix`, `stemview`, `lyrics`, `settings`, `pong {c,s}`, `joined` (join processed),
+`refused {kind, reason}` (an intent was dropped, to the sender only), `republish` (you
+took the anchor — publish your board), `self-set`, `requests`, `reactions`, `chat`,
+`chat-history`, `muted`, `stage-self`, `kicked {reason}`, `error`.
 
-| `t` | meaning |
-|---|---|
-| `welcome {you, masterId, peers}` | sent on connect |
-| `presence {peers}` | peer list changed |
-| `role {masterId}` | master changed (claim / handoff / vacancy) |
-| `intent {from, seq, intent}` | relayed control action |
-| `tick {decks}` | relayed master playhead (to co-DJs) |
-| `state {snapshot}` | the authoritative snapshot (to a joiner) |
-| `error {message}` | e.g. "another device is the audio master — use hand off" |
+`Intent` (25 kinds) is an absolute-setpoint union: `crossfade`, `tempoRange`,
+`control` (tempo/trim/level/filter/pitch and the full EQ parameter set), `toggle`
+(fx/keylock/quantize/eqBypass), `stemGain`, `stem`, `sync`, `key`, `skip`, `reqStems`,
+`stemsAck`, `loopBounds`, `transport` (play/pause/seek), `jog`, `cue`, `loop`,
+`hotcue`, `sample`, `fxParam`, `fxBypass`, `fxRack`, `board`, `automix`, `queue`
+(add/addNext/remove/move by videoId), `load`.
 
-`Intent` is an absolute-setpoint union: `crossfade`, `control` (tempo/trim/level/eq*/
-filter/pitch), `toggle` (fx/keylock/quantize), `stem`, `transport`
-(play/pause/cue/seek), `loop`, `hotcue`, `load`.
+`board {deck, id, phase?, arg?}` is the extension point: the board registers an apply
+function per `id` (`src/htl/board/boardActions.ts`; `smartFader`, `xfader`, the song
+document's `song`, the deck take looper and note-repeat are registered in `App.tsx`),
+so a new gesture syncs without a protocol change. `canDriveIntent(decks, intent)` gates
+every intent: a deck-scoped intent needs that deck, a deck-less one needs both.
 
-### Intent → engine mapping (phase 3)
+### Intent → engine mapping
 
-A single `applyIntent(sink, intent)` funnels every inbound intent back onto the
-**same** `deck.*`/`engine.*` methods the on-screen buttons call (mirrors
-`applyDeckControls` in `App.tsx`). Local UI actions and network actions both pass
-through it; `refresh()` re-renders. The master applies locally first (zero latency)
-then broadcasts; a co-DJ sends + applies optimistically + reconciles from `tick`.
-
-| intent | call |
-|---|---|
-| `crossfade {value}` | `setCrossfade(value)` + `engine.setCrossfade(value)` |
-| `control {deck,param,value}` | `deck.set<Param>(value)` (tempo/trim/level/eqLow/eqMid/eqHigh/filter/pitch) |
-| `toggle {deck,param,value}` | `deck.setFx/​setKeylock/​setQuantize(value)` |
-| `stem {deck,stem,on}` | `deck.toggleStem(stem)` (to match `on`) |
-| `transport {deck,action,position}` | `deck.play/​pause/​jumpToCue/​seek` |
-| `loop {deck,action,beats}` | `deck.loopIn/​loopOut/​exitLoop/​reloop/​setBeatLoop` |
-| `hotcue {deck,slot,action}` | `deck.hotCue/​saveLoop/​clearHotCue` |
-| `load {deck,videoId,…}` | the existing deck-load path (resolve → decode) |
+`applyIntent(intent, engine, host, opts)` in `src/htl/room/applyIntent.ts` (lifted out
+of `useSessionSync` so `roomSim.ts` can drive it) funnels every inbound intent onto the
+same deck/engine methods the on-screen controls call. The 2026-06 table here mapped
+each kind to a `deck.*` call; since 2026-11-11 the loop, hot-cue and play intents carry
+their **result** (the loop region, the slot's cue/loop, the landed position), and a
+newer receiver applies the result verbatim instead of re-running the gesture at its own
+playhead. `src/htl/room/loopWire.ts` (`loopEditIntent`, `hotCueResultIntent`) builds
+them; `fxWire.ts` builds every FX intent. A result for a track the deck has not loaded
+yet is held per videoId (`pendingDeckState.ts`) and applied when it lands.
 
 ## Files
 
-- `server/room.ts` — the `DjRoom` Durable Object (hibernatable WS, presence, master
-  election, relay).
-- `worker/index.ts` — `/api/room` upgrade route (cookie auth → `idFromName(user.id)`
-  → forward to the DO stub); re-exports `DjRoom`.
-- `wrangler.jsonc` — `ROOM` binding + `new_sqlite_classes` migration.
+- `server/room.ts` — the `DjRoom` Durable Object (hibernatable WS, membership, anchor,
+  relay, persistence, presence alarm). Pure rules in `server/roomState.ts`; crowd
+  features in `server/roomCrowd.ts`; shards in `server/relayRoom.ts`.
+- `worker/index.ts` — `/api/room` upgrade (`handleRoom`: Origin check, cookie auth,
+  invite/handle resolution, block and mutual-follow gates, un-forgeable flags, relay
+  sharding); `/internal/notify` and `/internal/presence`; re-exports both DO classes.
+- `wrangler.jsonc` — `ROOM` + `RELAY` bindings, `v1`/`v2` sqlite migrations.
 - `src/htl/room/protocol.ts` — wire types (single source of truth).
-- `src/htl/room/client.ts` — `RoomClient` (connect/reconnect/send/on, role state).
-- `src/htl/room/useRoom.ts` — React hook (gates on sign-in, manages connection).
-- `src/components/RoomBar.tsx` — the chin "Sync" button + device popover.
+- `src/htl/room/client.ts` — `RoomClient` (connect/reconnect with jitter, outbox,
+  clock pings, liveness, terminal close codes).
+- `src/htl/room/useRoom.ts` — React hook (roles, tune-in, jam, invites, directory
+  heartbeat, set capture).
+- `src/App/useSessionSync.ts` — publishes ticks/snapshots and applies inbound frames.
+- `src/components/RoomBar.tsx` — the chin button (status dot + knock badge); a tap opens
+  `SocialScreen.tsx`, the Session panel (Room and Chat tabs).
 
 ## Build phases
 
 1. **DONE** — DO + authed WS + presence + master claim/handoff; chin UI.
-2. **Next** — `state` sync from `SessionSnapshot`; a joiner mirrors the current set;
-   prove one intent (crossfade) end-to-end.
-3. Full intent bus (`applyIntent` + dispatch wrapper over every control) + coalescing
-   + master `tick` → co-DJ waveforms.
-4. Polish: master-vacancy UX, reconnection edge cases, device rename.
+2. **DONE** — `state` sync from `SessionSnapshot`; a joiner mirrors the current set.
+3. **DONE** — full intent bus + coalescing + anchor `tick` → follower waveforms.
+4. **DONE** — vacancy handling (as anchor grace), reconnection, device names. *(As of
+   2026-12-07; the claim/handoff of phase 1 was later replaced by the anchor.)*
 
 ## Dev / test
 
 `vite` dev (5173) does **not** run the Worker, so the room needs `wrangler dev`
-(`pnpm worker`). Open two browser profiles signed into the same account, enable Sync
-in both, and one taps **Output here** — the role propagates to both. Nothing is
-deployed until explicitly requested.
+(`pnpm worker`, which builds first). Open two browser profiles, sign in, and join the
+session from the Session panel. Server tests: `server/room.test.ts`,
+`roomState.test.ts`, `roomCrowd.test.ts`; client/sim tests under `src/htl/room/`; the
+manual smoke is [qa-session-smoke.md](./qa-session-smoke.md). Nothing is deployed until
+explicitly requested.
 
 ---
 
 # Attachment model (2026-06-20 rework — supersedes the always-on "session" framing)
+
+> **Status (as of 2026-12-07): shipped.** `Attachment` is the derived source of truth in
+> `useRoom.ts`; the P2 visit boundary (`preVisitRef` capture, live-home adopt, cold
+> fallback) is in `App.tsx` / `useSessionSync.ts`. The `scratch` detach was dropped, as below.
 
 ## The problem this fixes
 
@@ -437,7 +472,9 @@ tempo. (Deck.ts `effRate`/`followTick`/`endFollow`/`effectiveRate`; App.tsx `bui
 
 A host's row in the D1 `rooms` directory is kept LIVE solely by the host client's
 `setInterval(announce, 30 s)` (useRoom), with a 90 s freshness filter on read (`liveRooms` /
-`liveRoomStatus`). **There is no DjRoom DO alarm / server keepalive.** Consequences:
+`liveRoomStatus`). **There is no DjRoom DO alarm / server keepalive** (still true as of
+2026-12-07: the DO's only alarm is the presence-offline sweep). The listener COUNT the
+announce writes is now read from the room DO, not trusted from the host client. Consequences:
 
 - A backgrounded/locked **mobile host** has its timer throttled → the room ages out of
   Discover *and* the `/@handle` "Listen live" affordance after 90 s even though the WebSocket
@@ -460,3 +497,76 @@ burst BEFORE the deck finishes decoding — `onRoomStemView`'s slot-vs-song guar
 and nothing re-delivers (the host only re-streams on a NEW separation edge; anon listeners
 aren't in `joinedSig`). So a mismatched stem view is **stashed** (`pendingStemView`) and
 re-applied by an effect keyed on `loaded` once the deck's track lands.
+
+---
+
+# Current state (as of 2026-12-07)
+
+What the session does today, from the code. Older sections above stay as written.
+
+## Roles and the anchor
+
+Two independent per-device switches, `controlling` (🎛️) and `listening` (🔊);
+`joined = controlling || listening`. One joined device is the **anchor**: the playhead
+clock and the only device whose `state` publish the room accepts. The room picks it
+(`settle` / `nextAnchor` in `server/room.ts`); nobody claims it. When a device takes the
+slot the room sends it `republish`, and it answers with the board it holds, so a
+listener arriving in a host's first seconds no longer adopts an empty board.
+Membership paths: own devices (`home:${me}`), invite code (knock → host approves,
+`approved` persists), `jam=@handle` (mutual follow; a consumed push-invite auto-admits),
+and `room=@handle` (anonymous read-only crowd, only while the host is public). A
+broadcast listener can step up to one deck (`stage`, gated by `stageGate`
+request/open/closed).
+
+## Timing
+
+- **Room clock** (`clockSync.ts`): `ping {c}` → `pong {c,s}`, NTP-style, smallest-RTT
+  sample wins; a sleep/clock step resets the estimate.
+- **Ticks** (4/s from the anchor) carry `pos`, `playing`, `rate` (effective rate),
+  `at` (room-clock ms when `pos` was audibly true), `vid` (loaded track, for the
+  wrong-song guard), `loop` (active region), and `stems` on change / ~1 Hz.
+  `sessionFollow.ts` turns them into timed following, loop folding and track resync.
+- **Intents** carry `at` too, so a receiver carries a landed position across transit
+  (`applyIntent.carried`). A guest lands play / seek / hot-cue where the sender did.
+
+## Delivery guarantees
+
+- A reconnected socket starts un-joined; the client holds intents in an **outbox**
+  (`outbox.ts`) until the room's `joined` ack, then flushes.
+- An intent the room drops (not joined, no deck permission, host-only) is answered with
+  `refused` to the sender, rate-limited to one per kind per second.
+- **Snapshot repair** (`snapshotRepair.ts`): snapshots carry `rev` and `by` (anchor id);
+  the anchor republishes after any board change (fingerprint poll, debounced), and a
+  follower reconciles from it — stem chains included.
+- Close codes are terminal on the client (4000–4099): 4001 removed, 4002 broadcast ended,
+  4003 room full (`MAX_LISTENERS` = 500), 4004 replaced by another tab with the same
+  device id.
+
+## What rides the board
+
+`SessionSnapshot` (`src/htl/state/session.ts`): both decks, crossfade, zoom, tempo
+range, sync/key roles, pads, the deck take loopers (`takes`), and the packed **song
+document** (`song`). The auto-mix queue travels separately as `automix`; per-deck stem
+envelopes as `stemview`; lyrics as `lyrics`. SYNC and KEY cross as real engine roles
+(`syncRoles.ts`), not display mirrors.
+
+**The song document stays on the wire though the arranger is gone.** The Song panel was
+retired 2026-12-05 and its engine pruned 2026-12-07 (`db241f5`); the document, its
+`board` action `song` (`src/htl/studio/songWire.ts`) and `SessionSnapshot.song` were
+kept on purpose, because the 8×16 kit pads are song data (a `sample` trigger with `kit`
+carries only the pad index; each board sounds its own copy) and an older room or saved
+snapshot may still hold blocks. A follower merges the packed song by stamp. Which kit
+bank (A–H) a device shows is local (`htl:kitBank`), not room state.
+
+**Section cues.** Analysed sections (Intro / Verse / Chorus …) placed on empty hot-cue
+pads (`src/components/sectionCuePads.ts`) go out as ordinary `hotcue` intents with
+action `save` built by `hotCueResultIntent`, so they carry the saved cue and every
+device stores the same slot. There is no separate section intent.
+
+## Persistence (server)
+
+Snapshot, automix, per-deck stem views and per-deck lyrics are persisted at most once per
+`PERSIST_MIN_MS` (10 s) per key, with a trailing write so the last value in a window
+lands. Records too large to persist are logged, not silently dropped. Grants, mutes,
+bans, approvals, the stage gate, chat settings, guest invite and the public flag are
+persisted on change. Details: [rooms-server.md](./rooms-server.md).

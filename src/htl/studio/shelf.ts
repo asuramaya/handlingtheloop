@@ -37,9 +37,16 @@ export function deckGrab(g: Beatgrid, position: number, loop: { start: number; e
   // Before the track's first downbeat (a deck at 0:00) the bar "here" starts before the audio does:
   // take the first WHOLE bar instead — a clamped one would be short, and loop short.
   if (first.start < 0) first = barAnchor(g, first.start + first.length + 1e-3);
-  let end = first.start;
+  let start = first.start;
+  let end = start;
   for (let k = 0; k < bars; k++) end += barAnchor(g, end + 1e-3).length || first.length;
-  const start = Math.max(0, first.start);
+  // Past the track's end (a deck that played to the end — "here" is the last instant): step back whole
+  // bars until the grab fits inside the track, rather than return a sliver.
+  while (end > duration + 1e-3 && start - first.length >= -1e-3) {
+    start -= first.length;
+    end -= first.length;
+  }
+  start = Math.max(0, start);
   end = Math.min(duration, end);
   return end - start > 0.05 ? { start, end } : null;
 }
@@ -55,8 +62,18 @@ export function fitTempo(seconds: number, bpm: number): number {
   return whole >= 1 && Math.abs(beats - whole) <= 0.08 * whole ? Math.round(((whole * 60) / seconds) * 1000) / 1000 : bpm;
 }
 
-export function shelfItem(key: string, deck: "A" | "B", label: string, name: string, videoId: string, span: { start: number; end: number }, bpm: number, stems?: SourceRef["stems"]): ShelfItem {
-  return { key, deck, label, name, source: normalizeSource({ videoId, start: span.start, end: span.end, stems }), srcBpm: fitTempo(span.end - span.start, bpm) };
+export function shelfItem(key: string, deck: "A" | "B", label: string, name: string, videoId: string, span: { start: number; end: number }, bpm: number, stems?: SourceRef["stems"], fx?: SourceRef["fx"]): ShelfItem {
+  return { key, deck, label, name, source: normalizeSource({ videoId, start: span.start, end: span.end, stems, fx }), srcBpm: fitTempo(span.end - span.start, bpm) };
+}
+
+const ALL_STEMS = ["drums", "bass", "vocals", "other"] as const;
+/** What a slice's stems ARE, in a word or two — the card and the track name say the same thing:
+ *  "drums only", "no vocals", "drums+bass"; "" for the full mix. */
+export function stemsPhrase(stems: SourceRef["stems"]): string {
+  if (!stems?.length || stems.length >= ALL_STEMS.length) return "";
+  if (stems.length === 1) return `${stems[0]} only`;
+  const missing = ALL_STEMS.filter((n) => !stems.includes(n));
+  return missing.length === 1 ? `no ${missing[0]}` : stems.join("+");
 }
 
 /** An item as a clip at `at`: it LOOPS, filling at least `minBars` bars (whole repeats). */
@@ -64,4 +81,26 @@ export function shelfClip(item: ShelfItem, at: { lane: string; startTick: number
   const unit = Math.max(1, Math.round(((item.source.end - item.source.start) * item.srcBpm * PPQ) / 60));
   const reps = Math.max(1, Math.ceil((minBars * barTicks) / unit - 1e-6));
   return { kind: "audio", lane: at.lane, startTick: at.startTick, lengthTicks: unit * reps, loopTicks: unit, source: item.source, srcBpm: item.srcBpm };
+}
+
+/**
+ * THE CHOP (an MPC's chop, from the shelf): a slice of a deck cut at its HITS — each hit its own pad,
+ * a note where it fell — so the slice comes back as a pad clip that plays the same groove and can be
+ * rearranged hit by hit in the hit grid. The way to start a beat with nothing cut beforehand.
+ *
+ * `onsets` are seconds into the slice (this board's analysis of the audio, warp.ts detectOnsets).
+ * A slice grabbed on a downbeat starts ON a hit, and an onset detector cannot see a rise at its very
+ * first sample: so the slice's start is a hit unless one is found within 30 ms of it. Hits closer than
+ * a 1/32 are one hit; at most `maxHits` (the pads a clip can name).
+ */
+export function chopPlan(onsets: readonly number[], durSec: number, srcBpm: number, maxHits = 16): { hits: { start: number; end: number }[]; ticks: number[]; loopTicks: number } {
+  const secPerTick = 60 / srcBpm / PPQ;
+  const minGap = (PPQ / 8) * secPerTick;
+  const on = [...onsets].filter((t) => t >= 0 && t < durSec).sort((a, b) => a - b);
+  if (!on.length || on[0] > 0.03) on.unshift(0);
+  const merged: number[] = [];
+  for (const t of on) if (!merged.length || t - merged[merged.length - 1] >= minGap) merged.push(t);
+  const starts = merged.slice(0, maxHits);
+  const hits = starts.map((t, i) => ({ start: t, end: i + 1 < merged.length ? merged[i + 1] : durSec }));
+  return { hits, ticks: starts.map((t) => Math.round(t / secPerTick)), loopTicks: Math.max(1, Math.round(durSec / secPerTick)) };
 }

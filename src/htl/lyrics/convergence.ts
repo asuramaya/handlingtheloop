@@ -13,7 +13,7 @@
 // The result is monotone: a stale transcript is repaired by the first capable device that plays
 // the track, and no device can undo the repair.
 
-/** What to show, and whether to spend a GPU decode upgrading it. */
+/** What to show, and whether to re-derive it on this device (LRCLIB lookup + alignment to the vocal stem). */
 export interface LyricsPlan {
   /** Which stored copy to display right now (null = we have nothing yet). */
   show: "local" | "pool" | null;
@@ -30,7 +30,8 @@ export function planLyrics(o: {
   pooled: number | null;
   /** This client's transcript format (LYRICS_VER). */
   clientVer: number;
-  /** Can this device actually run Whisper (desktop GPU) AND is it allowed to? */
+  /** Is this device allowed to derive lyrics itself (lyrics enabled)? Whisper, and the GPU it
+   *  needed, are gone: derivation is a lookup plus an alignment any device can run. */
   canDecode: boolean;
 }): LyricsPlan {
   const local = o.local ?? -1;

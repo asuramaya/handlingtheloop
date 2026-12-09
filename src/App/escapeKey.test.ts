@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { escapeAction, trackOpenOrder } from "./escapeKey";
 
-const none = { library: false, settings: false, people: false, session: false };
+const none = { library: false, settings: false, people: false, session: false, song: false };
 
 describe("Escape on the board", () => {
   it("nothing open: opens Settings", () => {

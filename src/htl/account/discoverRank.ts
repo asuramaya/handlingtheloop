@@ -52,9 +52,14 @@ export const REASON_LABEL: Record<Reason, string> = {
  *  for, and because a filtered subset must stay ordered. Stable on ties via handle so the list
  *  does not shuffle under a 30 s poll — a row that moves while you are reaching for it is worse
  *  than a row in the wrong place. */
-export function rankRooms(rooms: LiveRoom[], now: number): RankedRoom[] {
-  return rooms
-    .map((room) => ({ room, reason: reasonFor(room, now) }))
+export function rankRooms(rooms: LiveRoom[], now: number, sort: "busy" | "recent" = "busy"): RankedRoom[] {
+  const rows = rooms.map((room) => ({ room, reason: reasonFor(room, now) }));
+  // ★ "NEWEST" MEANS NEWEST (2026-12-08). The server already orders that sort by started_at and
+  // pages it by keyset; re-sorting by reason here put a long-running friend above a room that went
+  // live a minute ago, so the button changed which rooms were FETCHED but not the order SHOWN. The
+  // reasons still label the rows.
+  if (sort === "recent") return rows;
+  return rows
     .sort(
       (a, b) =>
         WEIGHT[b.reason] - WEIGHT[a.reason] ||

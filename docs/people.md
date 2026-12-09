@@ -242,9 +242,10 @@ On the client, `rankRooms` (`discoverRank.ts`) gives every row a reason and sort
 | `fresh` | Just started | started < 15 min ago (`FRESH_MS`) **and** ≤ 25 listeners (`FRESH_MAX_LISTENERS`) | 1 |
 | `popular` | Popular | everything else | 0 |
 
-Ties break on listeners, then handle, so rows hold still across the 30 s poll. `rankRooms` runs
-whatever the sort, so under "Newest" the list on screen is re-sorted by reason and listeners.
-Recency only decides which rows get fetched, not the order they are shown in. `filterRooms` is
+Ties break on listeners, then handle, so rows hold still across the 30 s poll. `rankRooms` sorts
+under "Busiest" only. Under "Newest" the rows keep the server's newest-first order and still carry
+their reason labels (until 2026-12-08 they were re-sorted by reason too, so the button changed
+which rooms were fetched but not the order shown). `filterRooms` is
 the free-text box (handle, name, title, genre, now-playing). The Live tab shows, in order: Friends
 online (capped at 5, expandable), On air (capped at 12, expandable), and published Sets.
 

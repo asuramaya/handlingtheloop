@@ -83,7 +83,11 @@ export function useLibraryImport(
     for (let i = 0; i < tracks.length; i += SLICE) {
       const rows = await syncMatch("youtube", tracks.slice(i, i + SLICE), i);
       for (const r of rows) {
-        if (r.best && r.best.kind === "video") {
+        // ★ NOT A "none" MATCH (2026-12-08). The Sync tab leaves those unticked — the matcher's own
+        // verdict is that the best candidate is probably a different song — but this path filed them
+        // anyway, so a one-click import quietly added wrong videos. They count as missing now, and
+        // the shortfall offers the review where a person can pick one.
+        if (r.best && r.best.kind === "video" && r.confidence !== "none") {
           matched.push({
             track: { videoId: r.best.id, title: r.best.title, artist: r.best.artist, duration: r.best.duration, thumbnail: r.best.thumbnail, views: null },
             source: r.source,
@@ -160,7 +164,7 @@ export function useLibraryImport(
       const dropped = tracks.length - matched.length;
       if (dropped > 0) {
         setReviewOffer({ service, list: sp });
-        flash(`Imported ${matched.length} of ${tracks.length} from ${label} — ${dropped} had no YouTube match.`, 12000);
+        flash(`Imported ${matched.length} of ${tracks.length} from ${label} — ${dropped} had no good YouTube match.`, 12000);
       } else setImportMsg(null);
     } catch (e) {
       flash(`${label} import failed — ${friendlySyncError((e as Error).message)}`, 6000);
@@ -170,7 +174,7 @@ export function useLibraryImport(
   }
 
   // "and N are missing" — said once, the same way, wherever a re-sync reports its result.
-  const missing = (n: number) => (n ? ` · ${n} had no YouTube match` : "");
+  const missing = (n: number) => (n ? ` · ${n} had no good YouTube match` : "");
 
   // Re-sync an already-imported playlist: re-read the provider's CURRENT tracks and merge
   // any new ones into the local copy (provider playlists have no change hooks). Tracks the

@@ -86,6 +86,12 @@ Read from the code, not exercised. **Fixed 2026-12-07**, each with a test (detai
 - Gamepad buttons sent presses only, so an L3 CUE preview never ended (2026-12-08).
 - An admin's record label was stored as the engine's, so a later automatic pass could
   replace it (2026-12-08).
+- Discover's "Newest" was re-sorted by relationship; it keeps the server's order now
+  (2026-12-08).
+- One-click playlist import (and re-sync) filed "none"-confidence matches the Sync tab
+  leaves unticked; they count as missing now and offer review (2026-12-08).
+- A second tab signing in/out left this tab's play tokens stale until the next day; a
+  token rejection now drops them (2026-12-08).
 - Stale comments named in the docs (App.tsx, CaptionBar, lyrics convergence, playlist
   import, TIDAL, accounts, usage report) corrected (2026-12-08).
 
@@ -95,14 +101,10 @@ Read from the code, not exercised. **Fixed 2026-12-07**, each with a test (detai
   or a 451) — closing it needs server-side fingerprinting ([identify](./identify.md)).
 - Usage: compacting a closed month deletes the events a v2 reissue would rebuild
   from; only YouTube plays reach the ledger (uploads, local files, TIDAL and Spotify
-  plays never do); a second tab signing in/out leaves this tab's play tokens stale
-  ([usage-ledger](./usage-ledger.md)).
+  plays never do) ([usage-ledger](./usage-ledger.md)).
 - Anonymous guests' seats in a room stay best-effort (no account to check).
-- People: "Newest" in Discover is re-sorted by relationship; only chat lines can be
-  reported from the app; `stage_request` / `knock` notifications are defined but
-  never sent ([people](./people.md)).
-- One-click playlist import accepts a "none"-confidence match the Sync tab leaves
-  unticked ([playlist-sync](./playlist-sync.md)).
+- People: only chat lines can be reported from the app; `stage_request` / `knock`
+  notifications are defined but never sent ([people](./people.md)).
 
 ### A note on method
 

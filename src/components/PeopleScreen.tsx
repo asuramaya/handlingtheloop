@@ -34,7 +34,8 @@ import type { Notifications } from "./social/useNotifications";
 //     pushes anyone else's. The account (handle, privacy, connections, delete) is the ⚙ tab.
 //   • Every list is the same row (PersonCardRow): tap it for what you can do, and Profile ›.
 //   • The footer is contextual: Go live on Live, Share profile on People and on your profile
-//     (Edit profile beside it there), Find people on Activity, Sign out on ⚙.
+//     (Edit profile beside it there), Sign out on ⚙. Activity has none: its empty state carries
+//     Find people instead.
 //
 // SESSION deliberately stays its own chin button. It is not a browsing surface — it is present
 // tense and operational (who is on the decks right now, let them in, go live), and it has to be

@@ -195,9 +195,10 @@ into one `'deleted'` listener); closed months are unaffected.
   devices behind one NAT can be throttled, and a throttled flush is lost.
 - The client caches a token per track and day, not per listener. Signing out
   reloads the page and signing in navigates away, so in one tab the cache is
-  always rebuilt for the new listener. The gap is another tab: if a second tab
-  signs in or out, this tab keeps the old listener's tokens, and its deltas fail
-  as `token` until the next UTC day or a reload. Not verified at runtime.
+  always rebuilt for the new listener. If ANOTHER tab signs in or out, this tab's
+  next flush fails as `token`; since 2026-12-08 the client reads that rejection,
+  drops its tokens and fetches new ones, so one flush (about a minute) is lost
+  rather than the rest of the day (`src/htl/usage/tokens.test.ts`).
 - Usage is attributed to the receipt month; a play spanning midnight on the last
   day of a month is split across two periods.
 - The play threshold, the DSRF shape and the anomaly thresholds are judgement,

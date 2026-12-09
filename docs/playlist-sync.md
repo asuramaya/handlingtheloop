@@ -175,9 +175,11 @@ them under the account-sync leg. They were in the provider re-sync, not in the `
 
 ## Known limits and loose ends (as of 2026-12-07)
 
-- **One-click import accepts any best match**, even confidence `none`
-  (`matchTracksToYouTube` checks only `r.best && kind === "video"`). The Sync tab leaves `none`
-  unticked by default. Only songs with no candidate at all count as "missing".
+- **Fixed 2026-12-08: one-click import took any best match**, even confidence `none`, which the
+  Sync tab leaves unticked. `matchTracksToYouTube` (shared by one-click import and re-sync) now
+  skips `none`; those songs count as missing ("had no good YouTube match"), the import offers the
+  review, and a re-sync tries them again. Covered by typecheck only: the matcher lives inside a
+  React hook with no test harness.
 - **Spotify reads have no page cap and no `truncated`** (`getSpotifyPlaylistTracks` follows `next`
   to the end). That is complete or it throws, which fails closed. A very long list would run out of
   Worker subrequests or the 2-minute client ceiling and fail outright. This was not exercised.

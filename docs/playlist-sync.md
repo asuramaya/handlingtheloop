@@ -183,12 +183,8 @@ them under the account-sync leg. They were in the provider re-sync, not in the `
   Worker subrequests or the 2-minute client ceiling and fail outright. This was not exercised.
 - `readSource` drops `truncated` for a **YouTube** source (`server/sync.ts`). Harmless today because
   YouTube re-sync reads through `/api/playlist`, but it is a trap if that path changes.
-- Stale comments in `useLibraryImport.ts`: the block above `settleRemovals` says matched
-  (Spotify/TIDAL) playlists are never pruned, and the YouTube branch describes the old 4-page /
-  single-page caps. Both are out of date. The code does prune (after asking), and the caps are those
-  in sync.md.
-- `server/tidalData.ts` still says its endpoints are unverified against live TIDAL ("env-gated
-  off until then"). It works in production (the 2026-11-26 commits came from production TIDAL
-  screenshots), but the header was never updated. TIDAL is pinned to `countryCode=US`.
+- Stale comments in `useLibraryImport.ts` (matched playlists "never pruned", the old page caps)
+  and the `server/tidalData.ts` header ("unverified", "env-gated off") were corrected on
+  2026-12-08. TIDAL is pinned to `countryCode=US`.
 - sync.md's pointer `htl-library-sync-dedupe` matched nothing in the repo or git history (fixed
   2026-12-07: it points here now).

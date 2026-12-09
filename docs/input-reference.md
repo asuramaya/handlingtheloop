@@ -180,7 +180,7 @@ Button indices follow the W3C standard mapping (Xbox names).
 | RT | 7 | `filterHp` fader | High-pass amount = trigger depth; release → 0 |
 | View | 8 | `sync` | Beat sync |
 | Menu | 9 | `keyMatch` | Key match |
-| L3 | 10 | `cue` | CUE (press only, see below) |
+| L3 | 10 | `cue` | CUE (hold previews from the mark, release returns) |
 | R3 | 11 | `smartFaderToggle` | Arm / disarm Smart Fader |
 | D-pad ↑ | 12 | `jogFwd` | Forward by the skip size |
 | D-pad ↓ | 13 | `jogBack` | Back by the skip size |
@@ -226,6 +226,7 @@ Everything else does nothing in this mode.
   button as 16, that button opens the Library, and there is no focus switch.
 - There is no settings switch for the gamepad. `useGamepad` is mounted without `enabled`, so it
   is always on.
-- The pad sends no release events (`pressed: true` only), so CUE from L3 never gets its key-up.
-  An L3 press while paused on the cue point starts a preview that `cueUp` never ends; it keeps
-  playing until another transport action stops it.
+- Since 2026-12-08 every mapped button sends its release too (`pressed: false`), as a MIDI
+  note-off would, so CUE from L3 ends its preview on key-up. A button still held when the library
+  opens, or when the pad disconnects, is released then. Before, the pad sent presses only, and an
+  L3 preview played on until another transport action stopped it.

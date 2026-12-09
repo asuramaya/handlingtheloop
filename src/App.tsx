@@ -1268,7 +1268,8 @@ function AppBody() {
     const TEMPO_NUDGE = 0.5;
     // Grid edits by key go through the one action every surface uses (gridEditRef, below the hooks).
     const gridEdit = (_deck: DeckRef, id: DeckId, what: GridAction) => gridEditRef.current(id, what);
-    // Beat-loop trigger (index = key order U I O P H J K L). Re-triggering the ACTIVE
+    // Beat-loop trigger (index 0–7 = 1/16 … 8 beats, LOOP_BEATS; unbound by default, for MIDI pads,
+    // on-screen buttons and anyone who binds a key). Re-triggering the ACTIVE
     // size exits the loop; a different size resizes it (setBeatLoop keeps the start);
     // otherwise set. One toggle shared by keyboard, MIDI pads, and on-screen buttons.
     // The session hears the RESULT through deck.onLoopEdit (one absolute broadcast per mutation,
@@ -1278,9 +1279,8 @@ function AppBody() {
       if (deck.loop?.active && deck.loop.beats === beats) deck.exitLoop();
       else deck.setBeatLoop(beats);
     };
-    // Keyboard/MIDI FX pad (1-8 in fx mode): no key-up, so a hold-FX toggles. Emit the
-    // resulting phase over the board bus so it syncs + records like the on-screen pad.
-    // The keyboard transport for the shared pad gesture (fxPads). It used to toggle, on the
+    // Keyboard/MIDI FX pad (1-8 in fx mode). Emit the resulting phase over the board bus so it
+    // syncs + records like the on-screen pad. The keyboard transport for the shared pad gesture (fxPads). It used to toggle, on the
     // grounds that "the keyboard has no key-up" — it does; nothing was listening.
     const fxKeyDown = (deck: DeckRef, id: DeckId, i: number, s = false) => {
       const { fired, off, repeat, kind, alt } = fxPadPress(deck, id, i, s); // s = SHIFT → toggle the latch
@@ -1373,7 +1373,7 @@ function AppBody() {
         deck.setCueLevel(deck.cueLevel > 0 ? 0 : 1);
         refresh();
       },
-      // Toggle bypass on the FX device currently selected in this deck's FX strip (gamepad R3).
+      // Toggle bypass on the FX device currently selected in this deck's FX strip (FLX4 BEAT FX ON/OFF).
       // ON/OFF → A/B the focused deck's selected effect. SHIFT+ON/OFF → reset it.
       fxBypassCur: (deck, id, s) => {
         const i = fxSelRef.current[id];
@@ -1535,7 +1535,7 @@ function AppBody() {
       // The FLX4 jog in GRID EDIT: `arg` ticks, one millisecond each (useMidiRouting batches them).
       gridJog: (_deck, id, _s, ticks) => gridEditRef.current(id, "jog", ticks ?? 0),
       slip: () => {
-        // SLIP is a setting now (a scrub behaviour); Z toggles it for both decks.
+        // SLIP is a setting now (a scrub behaviour); K (default) toggles it for both decks.
         setSettings((s) => ({ ...s, slip: !s.slip }));
       },
       // FLX SMART CFX → A/B the EQ (the permanent channel-strip device) on BOTH decks at once.
@@ -1584,8 +1584,9 @@ function AppBody() {
       // disable the crossfader. Mirrors the FLX SMART FADER button's unshifted/shifted split.
       smartFader: (d, i, s) => (s ? HANDLERS.xfaderToggle(d, i, s) : HANDLERS.smartFaderToggle(d, i, s)),
       // CENSOR — plays backward from here and slip-snaps forward on release (the radio-edit move).
-      // It lost its FX pad to the EQ, so it lives on its own key now. The keyboard has no key-up
-      // (see fxKey), so this TOGGLES: press to run backward, press again to return. SHIFT = a
+      // It lost its FX pad to the EQ, so it lives on its own key now. It TOGGLES (press to run
+      // backward, press again to return) — a choice, not a limit: the keyboard does have key-up
+      // (onKeyRelease, used by the FX pads), but censor is not wired to it. SHIFT = a
       // sustained REVERSE that just keeps running backward until you press again.
       censor: (deck, id, s) => {
         const on = !deck.reversing;
@@ -5064,10 +5065,10 @@ function AppBody() {
           ["error", room.error || "none"],
         ],
       },
-      // ★ LYRICS — "are they firing, and if they are, why don't they line up?". The decode measures
-      // its own word times against the REAL vocal onsets in the isolated stem, and the verdict names
-      // which of the four failures it is (segment fallback / constant offset / drift / model scatter)
-      // and whose fault it is. Per deck, because the two can be on different tracks and engines.
+      // ★ LYRICS — "are they firing, and if they are, why don't they line up?". The diagnosis walks the
+      // chain (identify → LRCLIB lookup → vocal stem → alignment) and names the link that failed
+      // (no identity / lookup failed / no match / no stem / plain-only / leaky stem / low confidence;
+      // src/htl/lyrics/diag.ts). Per deck, because the two can be on different tracks and engines.
       ...(["A", "B"] as DeckId[]).map((id): DebugSection => {
         const vid = loaded[id];
         const dg = vid ? getLyricsDiag(vid) : null;

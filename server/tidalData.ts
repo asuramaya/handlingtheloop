@@ -4,11 +4,11 @@
 // resources (a track's artists/album) ride in a top-level `included[]` array that
 // you join by (type,id). We centralize that join in `parseTracks`.
 //
-// ⚠ ENDPOINTS TO VERIFY: TIDAL's v2 paths/filters are documented behind a JS API
-// explorer we couldn't scrape, so the exact paths + filter params below are a
-// best-effort read of the JSON:API conventions and should be confirmed against a
-// live key (the whole provider is env-gated off until then). Auth + the JSON:API
-// shape are solid; the specific filter/relationship names are the risk surface.
+// ENDPOINTS: first written as a best-effort read of TIDAL's JSON:API conventions (its
+// v2 docs sit behind a JS API explorer). They have since run in production — the
+// 2026-11-26 sync fixes came from live TIDAL accounts — so playlist list/items/writes
+// are verified. Where a function still says "unverified" below, that one endpoint
+// has not been seen working. Catalog reads are pinned to countryCode=US.
 import type { MyPlaylist } from "./innertube";
 import type { TrackMeta } from "./youtube";
 import type { Candidate } from "./match";

@@ -173,9 +173,10 @@ export function useLibraryImport(
   const missing = (n: number) => (n ? ` · ${n} had no YouTube match` : "");
 
   // Re-sync an already-imported playlist: re-read the provider's CURRENT tracks and merge
-  // any new ones into the local copy (provider playlists have no change hooks). Removed
-  // tracks are pruned only for exact-id YouTube sources — matched (Spotify/TIDAL) playlists
-  // can re-match to a different video, so we never prune those.
+  // any new ones into the local copy (provider playlists have no change hooks). Tracks the
+  // source dropped are removed only through `settleRemovals` below, for every service (matched
+  // Spotify/TIDAL ones by source key, so a re-match to another video is not a removal), and
+  // never on a truncated read.
   // ★ NOTHING LEAVES A PLAYLIST WITHOUT BEING SHOWN (operator, 2026-11-26: sync cleanup). A manual ⇄
   // lists what the source dropped and asks; declined, those tracks stay as the user's own (out of the
   // source map, so they are not offered again). An automatic refresh never removes: it keeps the
@@ -230,9 +231,9 @@ export function useLibraryImport(
       let kept = 0; // dropped by the source, kept by the user when asked
 
       if (service === "youtube") {
-        // Exact-id source. The fetch is PAGE-CAPPED on both server paths (the OAuth Data API stops at
-        // MAX_ITEM_PAGES ≈ 200 items; the public path reads a single page and never follows
-        // continuations), so a big playlist comes back SHORT. Pruning against a short read would
+        // Exact-id source. The fetch is BUDGETED on both server paths (signed in: 12 pages or 9 s,
+        // ~600 items; public: 12 continuations or 8 s, ~1200 items — docs/sync.md), so a big
+        // playlist can come back SHORT, and says so (`truncated`). Pruning against a short read would
         // delete every track past the cap — so prune ONLY when the server confirms it read the whole
         // thing. A complete read still prunes (the user may well have cleared it out) — disclosed below.
         const { tracks: fresh, truncated } = await fetchPlaylist(pl.sourceListId);

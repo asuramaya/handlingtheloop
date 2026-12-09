@@ -874,14 +874,9 @@ export async function handleAccountRoute(url: URL, req: Request, env: AccountEnv
       return json(200, { ok: true });
     }
 
-    // ★ THE USAGE LEDGER (operator, 2026-11-17: "industry standard reporting for usage, improving the
-    // ledger details"). Devices report the seconds each deck was actually AUDIBLE, as deltas keyed by
-    // a play id (src/htl/usage). Signed-out listeners count too: a room's crowd is mostly anonymous,
-    // and an anonymous play is still a play a rights holder is owed for. They are keyed by an opaque
-    // per-device id hashed here, never by IP. sendBeacon posts text/plain, so the body is parsed
-    // from text rather than trusting the content type.
     // A play token for (this listener, this video, today): minted when a deck loads a track, rate-
     // limited per IP, required on every usage delta once a secret is configured (server/usageToken.ts).
+    // The ledger itself is explained at /api/usage below.
     case "/api/usage/token": {
       if (req.method !== "POST") return json(405, { error: "POST only" });
       const b = (await req.json().catch(() => ({}))) as { videoId?: unknown; device?: unknown };
@@ -1039,8 +1034,8 @@ export async function handleAccountRoute(url: URL, req: Request, env: AccountEnv
 
     case "/api/me/delete": {
       // Self-serve account deletion (M3) — irreversible. Cascades across every per-user
-      // table + the user's R2 blobs, then signs the dead session out. The @handle frees
-      // immediately (the users row is gone), per policy. Guarded by a deliberate
+      // table + the user's R2 blobs, then signs the dead session out. The @handle is HELD for
+      // 30 days (reserved_handles) before anyone else can claim it — see purgeAccount. Guarded by a deliberate
       // confirmation token so it can't fire by accident: the body must echo the user's
       // own @handle (or the literal "DELETE" for a handle-less account).
       if (req.method !== "POST") return json(405, { error: "POST only" });

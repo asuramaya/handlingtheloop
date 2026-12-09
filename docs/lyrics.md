@@ -187,7 +187,6 @@ for tracks that already have a shared R2 stem set. It never separates. Not re-ru
   inflate coverage. `decideShift` and the `voiced` check limit the damage but cannot fix the cause.
 - TIDAL/Spotify metadata is not used for names. The lookup depends on acoustic identity or the
   upload title (about 1 in 5 tracks has no identity).
-- Leftover Whisper-era text: `convergence.ts` (`canDecode` "can run Whisper", "GPU decode"), the
-  Debug ▸ Lyrics comment in `App.tsx` (lists "segment fallback / model scatter"), a `CaptionBar`
-  comment, and the `POOL` tooltip, which says "aligned by someone else's device" although a pooled
-  row may be line-timed `lrclib`.
+- Leftover Whisper-era text in `convergence.ts`, the Debug ▸ Lyrics comment in `App.tsx`,
+  `CaptionBar` and the `POOL` tooltip was corrected on 2026-12-08 (the tooltip now says the pooled
+  words were looked up and timed by another device, which also covers line-timed `lrclib` rows).

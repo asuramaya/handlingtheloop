@@ -144,7 +144,8 @@ multi | manual | review | none | original | mix`), `confidence`, `method`
   against an earlier one.
 
 Accepted label and release facts also go to `recording_meta` (0036), keyed by
-ISRC. `isrc_video` (0028) is the reverse map (ISRC → a playable video) memoised
+ISRC. A label an admin sets is stored with source `manual`, which the engine never
+overwrites (until 2026-12-08 it was stored as `engine`, so it could be). `isrc_video` (0028) is the reverse map (ISRC → a playable video) memoised
 for provider radio; takedown by ISRC reads both tables (`videosForIsrc`).
 
 ## The client

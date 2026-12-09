@@ -83,6 +83,11 @@ Read from the code, not exercised. **Fixed 2026-12-07**, each with a test (detai
   every real client (`ver` ≤ 100).
 - Session-received lyrics were stamped as current on the guest.
 - `isTakenDown`'s fallback ignored a lifted takedown.
+- Gamepad buttons sent presses only, so an L3 CUE preview never ended (2026-12-08).
+- An admin's record label was stored as the engine's, so a later automatic pass could
+  replace it (2026-12-08).
+- Stale comments named in the docs (App.tsx, CaptionBar, lyrics convergence, playlist
+  import, TIDAL, accounts, usage report) corrected (2026-12-08).
 
 **Still open — need a decision, not just a fix:**
 
@@ -98,8 +103,6 @@ Read from the code, not exercised. **Fixed 2026-12-07**, each with a test (detai
   never sent ([people](./people.md)).
 - One-click playlist import accepts a "none"-confidence match the Sync tab leaves
   unticked ([playlist-sync](./playlist-sync.md)).
-- Gamepad L3 CUE sends no release, so a cue preview never ends on its own
-  ([input-reference](./input-reference.md)).
 
 ### A note on method
 

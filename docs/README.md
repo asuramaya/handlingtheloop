@@ -92,6 +92,9 @@ Read from the code, not exercised. **Fixed 2026-12-07**, each with a test (detai
   leaves unticked; they count as missing now and offer review (2026-12-08).
 - A second tab signing in/out left this tab's play tokens stale until the next day; a
   token rejection now drops them (2026-12-08).
+- Security sweep (2026-12-08): anonymous `GET /api/features` could write another
+  recording's BPM/key onto any video; and no API route refused cross-site writes beyond
+  `SameSite=Lax`. Both fixed ([security-handoff](./security-handoff.md)).
 - Stale comments named in the docs (App.tsx, CaptionBar, lyrics convergence, playlist
   import, TIDAL, accounts, usage report) corrected (2026-12-08).
 
@@ -103,6 +106,9 @@ Read from the code, not exercised. **Fixed 2026-12-07**, each with a test (detai
   from; only YouTube plays reach the ledger (uploads, local files, TIDAL and Spotify
   plays never do) ([usage-ledger](./usage-ledger.md)).
 - Anonymous guests' seats in a room stay best-effort (no account to check).
+- A cold `GET /api/audio` adds the video to the public community pool — anyone
+  fetching a video lists it. By design as a cache; whether listing should wait for a
+  real play is a call ([security-handoff](./security-handoff.md)).
 - People: only chat lines can be reported from the app; `stage_request` / `knock`
   notifications are defined but never sent ([people](./people.md)).
 

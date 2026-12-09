@@ -4,6 +4,7 @@
 // community catalog, DMCA takedowns (drop the row + optionally purge the R2 bytes,
 // always audit-logged), reindex, and an accounts overview.
 import { analysisReadme } from "./hfReadme";
+import { crossSiteWrite } from "./security";
 import {
   type D1Database,
   listCommunityTracks,
@@ -297,6 +298,11 @@ export async function handleAdmin(req: Request, env: AdminEnv, _ctx: ExecutionCo
   // Gate EVERYTHING behind a verified Cloudflare Access identity.
   const auth = await verifyAccess(req, env);
   if (!auth.ok) return new Response(`Forbidden — ${auth.reason}`, { status: 403, headers: { "content-type": "text/plain" } });
+  // ★ AND NO CROSS-SITE WRITES (2026-12-08). Access proves WHO; it says nothing about which page
+  // sent the request, and the CF_Authorization cookie's SameSite is dashboard state. The admin page
+  // only ever writes to its own origin, so anything else (delete user, takedown, close a usage
+  // month) is refused here (server/security.ts crossSiteWrite).
+  if (crossSiteWrite(req)) return new Response("Forbidden — cross-site request", { status: 403, headers: { "content-type": "text/plain" } });
   const admin = { email: auth.email };
 
   if (req.method === "GET" && p === "/") {

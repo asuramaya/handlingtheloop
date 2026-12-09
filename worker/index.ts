@@ -29,13 +29,23 @@ import {
   ensureSetsTable,
   getSet,
 } from "../server/db";
-import { SECURITY_HEADERS, foldHandle } from "../server/security";
+import { SECURITY_HEADERS, crossSiteWrite, foldHandle } from "../server/security";
 import { routeForHost, shareBridgeHtml } from "../server/hosts";
+
+/** Origins other than the request's own that may write: the app's two faces, and any embedder. */
+function writeOrigins(env: Env): string[] {
+  const hosts = [env.APP_HOST, env.SITE_HOST].filter((h): h is string => !!h).map((h) => `https://${h}`);
+  const extra = (env.WS_ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean);
+  return [...hosts, ...extra];
+}
 
 async function handleApi(url: URL, req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: { allow: "GET, POST, PUT, OPTIONS" } });
   }
+  // Cross-site writes are refused before any route sees them (server/security.ts crossSiteWrite).
+  // The app's other faces (APP_HOST / SITE_HOST) and WS_ALLOWED_ORIGINS stay allowed.
+  if (crossSiteWrite(req, writeOrigins(env))) return json(403, { error: "cross-site request refused" });
   try {
     // SaaS account / connected-service routes (D1-backed) get first refusal.
     const accountRes = await handleAccountRoute(url, req, env);

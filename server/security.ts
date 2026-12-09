@@ -210,6 +210,24 @@ export function clientIp(req: Request): string {
   return req.headers.get("cf-connecting-ip") || req.headers.get("x-forwarded-for") || "anon";
 }
 
+/** ★ CROSS-SITE WRITES ARE REFUSED (2026-12-08). Until then the only CSRF defence on the API was
+ *  `SameSite=Lax` on the session cookie, which stops other SITES but not a sibling subdomain
+ *  (same-site), and every JSON route parses a `text/plain` body that a plain HTML form can send.
+ *  A browser always says where a write came from (`Sec-Fetch-Site`, and `Origin` on any non-GET),
+ *  so: a state-changing method is refused when the browser names another origin, unless that
+ *  origin is listed. A request with neither header is not a browser — curl, a native client — and
+ *  cannot carry a victim's cookie by accident, so it passes. True = refuse. */
+export function crossSiteWrite(req: Request, allowedOrigins: readonly string[] = []): boolean {
+  if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return false;
+  const own = new URL(req.url).origin;
+  const origin = req.headers.get("Origin");
+  if (origin && origin !== "null") return origin !== own && !allowedOrigins.includes(origin);
+  // No usable Origin: fall back to Fetch Metadata. "none" = typed/bookmarked, never a forged write.
+  const site = req.headers.get("Sec-Fetch-Site");
+  if (site === "cross-site" || site === "same-site") return true;
+  return origin === "null"; // a sandboxed / opaque origin is never this app
+}
+
 /** Cloudflare Workers Rate Limiting binding shape (configured in wrangler.jsonc). */
 export interface RateLimiter {
   limit(opts: { key: string }): Promise<{ success: boolean }>;

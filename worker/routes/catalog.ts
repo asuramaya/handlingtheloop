@@ -30,6 +30,7 @@ import {
   getCommunityTrack,
   deleteCommunityTrack,
   isTakenDown,
+  videosForIsrc,
 } from "../../server/db";
 import { corroboratedIsrc, identifyTrack } from "../../server/identify/engine";
 import { allow, clientIp } from "../../server/security";
@@ -107,8 +108,14 @@ export async function handleCatalogRoutes(url: URL, req: Request, env: Env, ctx:
       // Cache to the shared dataset keyed by videoId when we know it. THIRD_PARTY_ANALYSIS_VERSION
       // (not an omitted version, which defaults to 1 and TIES with every default-version row under a
       // `>=` guard) — see the constant for what a tie was measured to do to such a row.
+      // ★ ONLY FOR A PAIRING THE SERVER ALREADY KNOWS (2026-12-08). This is an anonymous GET, and the
+      // caller names both the ISRC and the video: it could pin any recording's BPM/key onto any
+      // video's row (and its `ref_*` reference, which the public export carries). The app only ever
+      // asks for pairs the server made itself — TIDAL radio's ISRC→video memo, or a fingerprinted
+      // identity — so the write is limited to those (`videosForIsrc`); anything else is answered
+      // and not stored.
       const v = url.searchParams.get("v");
-      if (f && (f.bpm != null || f.key != null) && v && isVideoId(v) && env.DB) {
+      if (f && (f.bpm != null || f.key != null) && v && isVideoId(v) && env.DB && (await videosForIsrc(env.DB, isrc).catch((): string[] => [])).includes(v)) {
         ctx.waitUntil(
           upsertAnalysis(env.DB, { videoId: v, bpm: f.bpm, key: f.key, version: THIRD_PARTY_ANALYSIS_VERSION })
             // Kept beside the row whoever owns the main fields: a measurement wins those, and the

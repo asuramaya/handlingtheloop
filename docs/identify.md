@@ -189,7 +189,8 @@ probes without a fingerprint for canonical names.
   admin corrects it). Closing that needs the server to fingerprint its own R2 copy.
 - MusicBrainz's 1/s is honoured within one request, not across concurrent
   requests or isolates; `RL_ACOUSTID` is the only global brake.
-- The lyrics client's "cache probe — free, no decode" can trigger a full
-  catalogue pass on a never-seen video (it is rate-limited, but not free).
+- The lyrics client's identity probe can trigger a full catalogue pass on a
+  never-seen video (rate-limited, then cached). That is intended — it names the
+  song without a decode — and its comment no longer calls it free (2026-12-08).
 - Tracks never queued in AUTO are never fingerprinted; they rely on the
   catalogue pass or the admin queue.

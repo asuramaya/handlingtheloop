@@ -69,6 +69,7 @@ export interface Settings {
   audioProfiles: AudioProfile[];
   activeAudioProfileId: string | null;
   midiEnabled: boolean; // enable USB-MIDI controller support (Web MIDI; desktop Chromium only)
+  gamepadEnabled: boolean; // a connected gamepad drives the decks (on by default; off = ignore any pad)
   midiBindings: MidiLearnMap; // the LIVE working overlay layered over the matched profile; {} = profile only
   midiMaps: MidiMap[]; // saved, shareable named maps (synced to account); load one → copies into midiBindings
   activeMidiMapId: string | null; // which saved map midiBindings was loaded from (null = ad-hoc / built-in only)
@@ -336,6 +337,7 @@ export const DEFAULT_SETTINGS: Settings = {
   audioProfiles: [], // no saved audio setups yet
   activeAudioProfileId: null,
   midiEnabled: false, // off until the user opts in (Web MIDI shows a permission prompt)
+  gamepadEnabled: true, // the Gamepad API needs no permission, and a pad is plugged in on purpose
   midiBindings: {}, // empty → rely on the auto-matched built-in controller profile
   midiMaps: [], // no saved maps yet
   activeMidiMapId: null,

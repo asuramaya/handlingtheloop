@@ -224,8 +224,9 @@ Everything else does nothing in this mode.
 
 - Guide is index 16 and Share is index 17 (`SHARE = [17]`). On a pad that reports its centre
   button as 16, that button opens the Library, and there is no focus switch.
-- There is no settings switch for the gamepad. `useGamepad` is mounted without `enabled`, so it
-  is always on.
+- Settings ▸ MIDI ▸ Gamepad ▸ *Use a gamepad* turns the pad off (`settings.gamepadEnabled`, on by
+  default; since 2026-12-08 — before, any connected pad always drove the decks). Turning it off
+  releases any button it was holding.
 - Since 2026-12-08 every mapped button sends its release too (`pressed: false`), as a MIDI
   note-off would, so CUE from L3 ends its preview on key-up. A button still held when the library
   opens, or when the pad disconnects, is released then. Before, the pad sent presses only, and an

@@ -127,7 +127,8 @@ because a throttled or signed-out provider would fail every playlist the same wa
 **2-minute timeout** (verified, with one caveat): `SYNC_TIMEOUT_MS = 120_000` in
 `src/htl/account/index.ts` is an `AbortSignal.timeout` on **`postJson`**, so it covers only the
 `/api/sync/*` calls. YouTube re-sync reads through `fetchPlaylist` (`src/htl/media/api.ts`), which has
-no timeout, and neither do the Spotify/TIDAL playlist-list fetches. Inside the Worker every
+a 60 s timeout, and the Spotify/TIDAL playlist-list fetches use the same 2 minutes (both since
+2026-12-08; before, neither had any). Inside the Worker every
 Spotify/TIDAL request has 8 s. TIDAL retries 429/503 up to 4 times (Retry-After, capped at 4 s).
 
 ## Sending a playlist out
@@ -180,11 +181,12 @@ them under the account-sync leg. They were in the provider re-sync, not in the `
   skips `none`; those songs count as missing ("had no good YouTube match"), the import offers the
   review, and a re-sync tries them again. Covered by typecheck only: the matcher lives inside a
   React hook with no test harness.
-- **Spotify reads have no page cap and no `truncated`** (`getSpotifyPlaylistTracks` follows `next`
-  to the end). That is complete or it throws, which fails closed. A very long list would run out of
-  Worker subrequests or the 2-minute client ceiling and fail outright. This was not exercised.
-- `readSource` drops `truncated` for a **YouTube** source (`server/sync.ts`). Harmless today because
-  YouTube re-sync reads through `/api/playlist`, but it is a trap if that path changes.
+- **Fixed 2026-12-08: Spotify reads had no page cap and no `truncated`.** `getSpotifyPlaylistTracks`
+  followed `next` to the end, so a very long list failed outright. It now stops at 40 pages (2000
+  tracks) or 9 s and reports `truncated`, which the re-sync treats as add-only
+  (`server/spotifyData.test.ts`).
+- **Fixed 2026-12-08:** `readSource` dropped `truncated` for a YouTube source (`server/sync.ts`).
+  It passes it through now.
 - Stale comments in `useLibraryImport.ts` (matched playlists "never pruned", the old page caps)
   and the `server/tidalData.ts` header ("unverified", "env-gated off") were corrected on
   2026-12-08. TIDAL is pinned to `countryCode=US`.

@@ -186,14 +186,29 @@ export interface SpotifyTrack extends TrackMeta {
 /** A Spotify playlist's tracks (paginated), normalized + ISRC-tagged.
     Feb-2026 API migration: GET /playlists/{id}/tracks → /items (Dev-Mode apps now
     403 on the old /tracks path); each page row holds the track under `item`. */
-export async function getSpotifyPlaylistTracks(token: string, playlistId: string): Promise<SpotifyTrack[]> {
+/** ★ BUDGETED, LIKE EVERY OTHER PROVIDER READ (2026-12-08). This followed `next` to the end, so a
+ *  very long playlist ran into the Worker's subrequest limit or the client's 2-minute ceiling and
+ *  failed outright. Now it stops at the budget and says `truncated`, which the re-sync reads as
+ *  "add, never prune" (docs/sync.md). 40 pages × 50 = 2000 tracks, or 9 s. */
+export const SPOTIFY_MAX_PAGES = 40;
+export const SPOTIFY_READ_MS = 9000;
+export async function getSpotifyPlaylistTracks(
+  token: string,
+  playlistId: string,
+  budget: { pages?: number; ms?: number; now?: () => number } = {},
+): Promise<{ tracks: SpotifyTrack[]; truncated: boolean }> {
+  const maxPages = budget.pages ?? SPOTIFY_MAX_PAGES;
+  const clock = budget.now ?? Date.now;
+  const deadline = clock() + (budget.ms ?? SPOTIFY_READ_MS);
+  let pages = 0;
   const out: SpotifyTrack[] = [];
   // No market param: with a USER token Spotify applies the user's own country
   // automatically (relinking tracks to their region). The legacy `market=from_token`
   // value is no longer accepted and now 400s ("Invalid market code"). limit caps at
   // 50 for this endpoint (100 also 400s).
   let url: string | null = `/playlists/${encodeURIComponent(playlistId)}/items?limit=50&additional_types=track`;
-  while (url) {
+  while (url && pages < maxPages && (pages === 0 || clock() < deadline)) {
+    pages++;
     const j = await sget(url, token);
     for (const it of (j.items as SpotifyTrackItem[]) ?? []) {
       const t = it.item;
@@ -211,7 +226,7 @@ export async function getSpotifyPlaylistTracks(token: string, playlistId: string
     }
     url = (j.next as string | null) ?? null;
   }
-  return out;
+  return { tracks: out, truncated: !!url };
 }
 
 /** A playlist's display NAME — one cheap call (the /items endpoint carries tracks, not the name). */

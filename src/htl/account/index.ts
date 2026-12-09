@@ -583,7 +583,7 @@ export interface ServicePlaylist {
 
 /** The signed-in user's Spotify playlists (YouTube ones come from @htl/media). */
 export async function fetchSpotifyPlaylists(): Promise<ServicePlaylist[]> {
-  const res = await fetch("/api/me/spotify/playlists", { credentials: "same-origin" });
+  const res = await fetch("/api/me/spotify/playlists", { credentials: "same-origin", signal: AbortSignal.timeout(SYNC_TIMEOUT_MS) });
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((j as { error?: string }).error || `HTTP ${res.status}`);
   return (j as { playlists: ServicePlaylist[] }).playlists;
@@ -591,7 +591,7 @@ export async function fetchSpotifyPlaylists(): Promise<ServicePlaylist[]> {
 
 /** The signed-in user's TIDAL playlists. */
 export async function fetchTidalPlaylists(): Promise<ServicePlaylist[]> {
-  const res = await fetch("/api/me/tidal/playlists", { credentials: "same-origin" });
+  const res = await fetch("/api/me/tidal/playlists", { credentials: "same-origin", signal: AbortSignal.timeout(SYNC_TIMEOUT_MS) });
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((j as { error?: string }).error || `HTTP ${res.status}`);
   return (j as { playlists: ServicePlaylist[] }).playlists;

@@ -21,7 +21,7 @@ export const SECTION_KEYS: Record<SectionKey, (keyof Settings)[]> = {
     "jogWeight", "jogSensitivity", "jogBendStrength", "quantizeMode", "gridLockCues", "vinylBrakeTime", "vinylStartTime", "backSpinLength", "slip",
     "stretchEngine", "stretchQuality", "stretchTransient", "stretchAa", "stretchTThresh", "syncPhaseGain",
   ],
-  midi: ["midiEnabled", "midiBindings"],
+  midi: ["midiEnabled", "midiBindings", "gamepadEnabled"],
   audio: ["audioOutputId", "audioCueOutputId", "audioInputId", "wirelessOutput", "masterHeadroomDb", "perDeckLimiter"],
   stems: ["stemModel", "stemQuality", "autoEnhance", "mobileStems"],
   lyrics: ["lyricsAuto", "lyricsModel"],

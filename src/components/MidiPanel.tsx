@@ -67,6 +67,30 @@ export function MidiPanel({ midi, settings, onChange }: { midi: UseMidi; setting
         )}
         {settings.midiEnabled && <StatusLine midi={midi} />}
       </div>
+      {/* ★ A SWITCH FOR THE PAD (2026-12-08). It was always on: any gamepad plugged in — a game
+          controller left connected for something else — drove the focused deck, with no way to
+          stop it short of unplugging. Turning it off releases anything it was holding. */}
+      <div className="settings-section">
+        <div className="settings-section-head">
+          <span className="settings-label">Gamepad</span>
+          <InfoDot
+            text="An Xbox-style pad drives the focused deck: A play, sticks scratch and crossfade, triggers filter. Works in any browser with the Gamepad API."
+            label="Gamepad"
+          />
+        </div>
+        <div className="settings-row">
+          <span className="settings-label">Use a gamepad</span>
+          <button
+            className={`toggle ${settings.gamepadEnabled !== false ? "on" : ""}`}
+            onClick={() => set({ gamepadEnabled: settings.gamepadEnabled === false })}
+            role="switch"
+            aria-checked={settings.gamepadEnabled !== false}
+            aria-label="Use a gamepad"
+          >
+            <span className="toggle-knob" />
+          </button>
+        </div>
+      </div>
 
       {/* Hardware detection + the tested-device list */}
       {settings.midiEnabled && (

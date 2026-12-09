@@ -100,6 +100,7 @@ shares its hazard: a read that comes back SHORT must never be mistaken for the t
 | YouTube, signed in (`server/ytdata.ts`) | 12 pages **or** 9 s | ~600 items |
 | YouTube, public (`server/innertube.ts`) | 12 continuations **or** 8 s | ~1200 items |
 | TIDAL playlist items (`server/tidalData.ts`) | 60 pages | ~1200+ items |
+| Spotify playlist items (`server/spotifyData.ts`) | 40 pages **or** 9 s (since 2026-12-08; unbounded before) | ~2000 items |
 | TIDAL playlist list | 30 pages (a loop guard, not a cap) | every real collection |
 
 The page budget is subrequest arithmetic, not superstition: a YouTube page costs one

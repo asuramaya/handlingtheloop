@@ -64,6 +64,21 @@ describe("GamepadEngine sends the key-up a MIDI controller would", () => {
     ]);
   });
 
+  it("switched off in Settings: releases what it held, then ignores the pad", () => {
+    let enabled = true;
+    gp = new GamepadEngine({ engine: {} as AudioEngine, getFocused: () => "A", onEvent: (e) => events.push(e), getEnabled: () => enabled });
+    pad!.buttons[L3].pressed = true;
+    frame();
+    enabled = false;
+    frame();
+    pad!.buttons[A].pressed = true;
+    frame();
+    expect(buttons().map((e) => [e.action, e.pressed])).toEqual([
+      ["cue", true],
+      ["cue", false],
+    ]);
+  });
+
   it("a pad unplugged mid-press releases what it held", () => {
     pad!.buttons[A].pressed = true;
     pad!.buttons[L3].pressed = true;

@@ -323,7 +323,7 @@ export function waitForNeuralVocals(videoId: string, onStatus?: (m: string | nul
 // "Artist - Song (Official Video) [4K Remastered]". A capability built for one feature is rarely
 // specific to it: identity is a property of the TRACK, not of the recommender.
 async function canonicalName(videoId: string, fallbackTitle?: string): Promise<{ artist: string; title: string } | null> {
-  const probe = await identifyTrack(videoId, null, 0).catch(() => null); // cache probe — free, no decode
+  const probe = await identifyTrack(videoId, null, 0).catch(() => null); // no decode here; a never-seen video gets the server's one catalogue pass (rate-limited, then cached for every device) — which is the naming lyrics want
   const id = probe?.identity;
   if (id?.artist && id?.title) return { artist: id.artist, title: id.title };
   // Not identified (about 1 in 5). Fall back to splitting the uploader's title on the usual dash.

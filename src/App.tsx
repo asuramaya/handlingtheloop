@@ -3754,7 +3754,7 @@ function AppBody() {
   // 🎮 An Xbox/standard gamepad as a control surface — emits the SAME MidiEvents as the MIDI
   // layer into onMidiEvent (so it inherits focus / shift / room-sync / jog). Live whenever a
   // pad is present; rumbles on the beat of the deck being driven. See src/htl/gamepad.
-  useGamepad({ engine, getFocused: () => focused, onEvent: onMidiEvent, getLibraryOpen: () => libOpen });
+  useGamepad({ engine, getFocused: () => focused, onEvent: onMidiEvent, getLibraryOpen: () => libOpen, enabled: settings.gamepadEnabled !== false });
 
   // Light the controller from deck state (play/cue/sync/loop + hot-cue pads). Polled
   // at ~7 Hz; the engine diffs each lamp so only changes are actually sent. The mute

@@ -12,7 +12,7 @@ import {
   stemCachedIds,
 } from "../shared";
 import { type TrackMeta } from "../../server/youtube";
-import { listCommunityTracks, upsertCommunityTrack, getOrCreateInvite, getAnalysisByIds, getAnalysisFull, upsertAnalysis } from "../../server/db";
+import { countCommunityTracks, listCommunityTracks, upsertCommunityTrack, getOrCreateInvite, getAnalysisByIds, getAnalysisFull, upsertAnalysis } from "../../server/db";
 import {
   STEM_DOWNLOAD_CONTENT_TYPE,
   DOWNLOAD_SAFE_HEADERS,
@@ -48,6 +48,10 @@ export async function handleCommunityRoutes(url: URL, req: Request, env: Env, ct
               })),
             });
           }
+          // An empty LISTED pool is an answer, not a missing index: if the table holds any rows, the
+          // pool is just waiting on its first counted play. Falling through to the R2 scan here would
+          // list every cached video — exactly what listing-after-a-play exists to stop.
+          if ((await countCommunityTracks(env.DB)) > 0) return json(200, { tracks: [] });
         } catch {
           /* table not migrated yet → fall through to the R2 scan */
         }

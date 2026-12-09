@@ -204,7 +204,8 @@ links, and recorded sets you can replay.
 **Library** — Collection + Playlists, synced across devices and deduplicated by
 song identity; native YouTube search / Explorer, a sortable resizable
 rekordbox-style track table with an advanced filter (tempo, length, key, cached,
-stemmed), and a **community pool** of tracks other people have already cached.
+stemmed), and a **community pool** of tracks other people have already played (a track is
+listed once someone has heard at least 30 s of it, not merely fetched it).
 **Playlist sync** imports from YouTube, Spotify and TIDAL, re-syncs (additions
 automatically once a day, removals only when you confirm), and sends a library
 playlist back out to a service. The DDJ-FLX4's browse encoder drives the library

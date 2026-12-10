@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
+    "build:fingerprint-server": "cd fingerprint && CARGO_PROFILE_RELEASE_OPT_LEVEL=3 wasm-pack build --release --target web --out-dir ../server/fingerprint/wasm --out-name htl_fingerprint_server --no-pack -- --features decode && rm -f ../server/fingerprint/wasm/.gitignore",
     "typecheck": "tsc -b --noEmit && tsc -p tsconfig.node.json && tsc -p tsconfig.scripts.json",
     "worker": "vite build && rm -rf dist/models && wrangler dev",
     "worker:lan": "vite build && rm -rf dist/models && wrangler dev --ip 0.0.0.0",

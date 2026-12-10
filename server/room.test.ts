@@ -105,13 +105,14 @@ class FakeState implements DurableObjectState {
 function makeRoom(env?: Record<string, unknown>) {
   const state = new FakeState();
   const room = new DjRoom(state as unknown as ConstructorParameters<typeof DjRoom>[0], env as ConstructorParameters<typeof DjRoom>[1]);
-  async function connect(p: { device: string; name?: string; host?: boolean; pub?: boolean; follows?: boolean; acct?: string; invited?: boolean; sk?: string }) {
+  async function connect(p: { device: string; name?: string; host?: boolean; pub?: boolean; follows?: boolean; acct?: string; invited?: boolean; sk?: string; rid?: string }) {
     const qs = new URLSearchParams({ device: p.device, name: p.name ?? p.device, kind: "Mac" });
     if (p.host) qs.set("host", "1");
     if (p.pub) qs.set("pub", "1");
     if (p.follows) qs.set("fol", "1"); // Worker-resolved follow flag (un-forgeable)
     if (p.acct) qs.set("acct", p.acct); // Worker-resolved account id (server-only; mention attribution)
     if (p.sk) qs.set("sk", p.sk); // an anonymous device's seat key (client-held, never relayed)
+    if (p.rid) qs.set("rid", p.rid); // Worker-set host account id
     if (p.invited) qs.set("invited", "1"); // Worker-resolved push-invite grant (un-forgeable)
     const req = new Request(`https://x/api/room?${qs}`, { headers: { Upgrade: "websocket" } });
     let status = 101;
@@ -591,6 +592,70 @@ describe("DjRoom @mention notify bridge (Slice 7)", () => {
     const fan = (await h2.connect({ device: "F", pub: true, acct: "u-fan" })).ws!;
     await h2.send(fan, { t: "chat", text: "@nina hi" });
     expect(notifyCalls()).toHaveLength(0);
+  });
+});
+
+describe("DjRoom rings the host's bell for a knock / stage request while the host is away (2026-12-09)", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+  let origFetch: typeof globalThis.fetch;
+  beforeEach(() => {
+    origFetch = globalThis.fetch;
+    fetchMock = vi.fn(async () => new Response("{}"));
+    globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = origFetch;
+  });
+  const rings = () =>
+    fetchMock.mock.calls.filter((c) => String(c[0]).endsWith("/internal/notify")).map((c) => JSON.parse((c[1] as RequestInit).body as string));
+
+  async function hostStepsAway(h: ReturnType<typeof makeRoom>) {
+    const host = (await h.connect({ device: "host1", host: true, acct: "u-host", rid: "u-host" })).ws!;
+    await h.send(host, { t: "join" });
+    await h.send(host, { t: "control", on: true });
+    await h.send(host, { t: "public", on: true });
+    await h.close(host);
+  }
+
+  it("a guest knocking while no host device is connected rings the host, once per guest", async () => {
+    const h = makeRoom({ INTERNAL_SECRET: "bridge" });
+    await hostStepsAway(h);
+    const g = (await h.connect({ device: "g1", acct: "u-guest", rid: "u-host" })).ws!;
+    await h.send(g, { t: "join" });
+    await h.send(g, { t: "join" }); // knocks again
+    expect(rings()).toEqual([{ toUserId: "u-host", actorId: "u-guest", kind: "knock" }]);
+  });
+
+  it("an anonymous knock rings with no actor; a stage request rings as stage_request", async () => {
+    const h = makeRoom({ INTERNAL_SECRET: "bridge" });
+    await hostStepsAway(h);
+    const anon = (await h.connect({ device: "a1", sk: "anonSeatKey_0123456789", rid: "u-host" })).ws!;
+    await h.send(anon, { t: "join" });
+    const fan = (await h.connect({ device: "f1", pub: true, acct: "u-fan", rid: "u-host" })).ws!;
+    await h.send(fan, { t: "stage", deck: "A" });
+    expect(rings()).toEqual([
+      { toUserId: "u-host", kind: "knock" },
+      { toUserId: "u-host", actorId: "u-fan", kind: "stage_request" },
+    ]);
+  });
+
+  it("does not ring while a host device is connected (their own list is on screen)", async () => {
+    const h = makeRoom({ INTERNAL_SECRET: "bridge" });
+    const host = (await h.connect({ device: "host1", host: true, acct: "u-host", rid: "u-host" })).ws!;
+    await h.send(host, { t: "join" });
+    const g = (await h.connect({ device: "g1", acct: "u-guest", rid: "u-host" })).ws!;
+    await h.send(g, { t: "join" });
+    expect(rings()).toEqual([]);
+  });
+
+  it("caps the whole room, so a crowd of fresh anonymous ids cannot flood the bell", async () => {
+    const h = makeRoom({ INTERNAL_SECRET: "bridge" });
+    await hostStepsAway(h);
+    for (let i = 0; i < 12; i++) {
+      const g = (await h.connect({ device: `x${i}`, sk: `anonSeatKey_${String(i).padStart(10, "0")}`, rid: "u-host" })).ws!;
+      await h.send(g, { t: "join" });
+    }
+    expect(rings()).toHaveLength(5);
   });
 });
 

@@ -105,8 +105,6 @@ Read from the code, not exercised. **Fixed 2026-12-07**, each with a test (detai
 - A cold `GET /api/audio` adds the video to the public community pool — anyone
   fetching a video lists it. By design as a cache; whether listing should wait for a
   real play is a call ([security-handoff](./security-handoff.md)).
-- People: `stage_request` / `knock` notifications are defined but never sent
-  ([people](./people.md)).
 
 ### A note on method
 

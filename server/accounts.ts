@@ -82,6 +82,8 @@ import {
   playStates,
   listenerSecondsToday,
   recordRejects,
+  videosPlayedAtLeast,
+  markCommunityListed,
   putUserSettings,
   saveConnection,
   setUserHandle,
@@ -92,6 +94,7 @@ import {
 import { listenerKey, playToken, utcDay, verifyPlayToken } from "./usageToken";
 import { type RateLimiter, allow, cleanProfile, cleanText, clientIp, foldHandle, sniffImage, validateHandle } from "./security";
 import { imageIsUnsafe, textIsUnsafe } from "./moderation";
+import { PLAY_THRESHOLD_SECONDS } from "./usageReport";
 import {
   SESSION_TTL_MS,
   clearPkceCookie,
@@ -923,6 +926,10 @@ export async function handleAccountRoute(url: URL, req: Request, env: AccountEnv
       const { accepted, rejected } = admitDeltas(listener, deltas, tokenOk, plays, today);
       if (Object.keys(rejected).length) await recordRejects(env.DB, rejected).catch(() => {});
       const recorded = await recordUsage(env.DB, listener, country ?? null, accepted);
+      // A play that has now reached the play threshold lists its video in the public pool
+      // (db/community.ts: listed after a counted play, not on fetch).
+      const heard = recorded ? videosPlayedAtLeast(accepted, plays, PLAY_THRESHOLD_SECONDS) : [];
+      if (heard.length) await markCommunityListed(env.DB, heard).catch(() => {});
       return json(200, { ok: true, recorded, rejected });
     }
 

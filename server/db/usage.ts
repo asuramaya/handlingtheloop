@@ -12,7 +12,9 @@ import { ensureTrackIdColumns } from "./trackId";
 
 export const USAGE_ROLES = ["solo", "host", "performer", "audience", "replay"] as const;
 export type UsageRole = (typeof USAGE_ROLES)[number];
-export const USAGE_SOURCES = ["youtube", "upload", "local", "tidal", "spotify"] as const;
+// One value since 2026-12-09 (operator: the ledger meters decks only, and decks only play YouTube).
+// The column and the report's `sources` map stay, so a future source needs no migration.
+export const USAGE_SOURCES = ["youtube"] as const;
 export type UsageSource = (typeof USAGE_SOURCES)[number];
 
 /** One metered delta as a device sends it. */

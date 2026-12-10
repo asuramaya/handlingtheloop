@@ -185,11 +185,13 @@ into one `'deleted'` listener); closed months are unaffected.
 
 ## Known limits
 
-- **Only YouTube-id plays are recorded.** `parseUsageBatch` requires an 11-char
-  `videoId`, and App always sends `source: "youtube"`. The `upload | local |
-  tidal | spotify` sources exist in the schema but nothing reports them; whether
-  a local or uploaded file ever reaches the ledger is, as far as the code shows,
-  no.
+- **Decks only** (operator decision, 2026-12-09). Decks only ever play YouTube
+  tracks (TIDAL and Spotify playlists are matched to YouTube first), so every
+  deck play is metered. **Sampler pads are outside the ledger**, both regions
+  grabbed from a YouTube track and audio files a user uploads (which everyone in
+  a room hears). The never-sent `upload | local | tidal | spotify` source values
+  were removed; `source` is always `youtube`. The column and the report's
+  `sources` map stay, so a future source needs no migration.
 - `role`, `room`, `setId` and `stems` are the client's claim; only the listener,
   token and country are established by the server.
 - One IP shares the `RL_WRITE` budget (30/min) per route key: a venue with many

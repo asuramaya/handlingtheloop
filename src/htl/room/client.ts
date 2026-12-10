@@ -80,6 +80,36 @@ const DEVICE_KEY = "htl_device_id";
 export function deviceId(): string {
   return deviceClaim().id;
 }
+
+/** ★ THE SEAT KEY (2026-12-09). The device id is relayed to everyone in a room, so for an ANONYMOUS
+ *  device it proved nothing: anyone who read it could connect under it and take the seat. This key
+ *  is sent only to the server, on connect, and never relayed; the room ties the id to its hash.
+ *  Kept per device id in sessionStorage, so a re-minted id (duplicate tab) gets its own key. A
+ *  signed-in device sends it too; the room ignores it in favour of the account. */
+const SEAT_KEY_PREFIX = "htl_seat_key:";
+const seatKeys = new Map<string, string>();
+export function seatKey(device: string): string {
+  const k = SEAT_KEY_PREFIX + device;
+  let v = seatKeys.get(device) ?? null;
+  if (!v) {
+    try {
+      v = sessionStorage.getItem(k);
+    } catch {
+      v = null;
+    }
+  }
+  if (!v || !/^[A-Za-z0-9_-]{22}$/.test(v)) {
+    const b = crypto.getRandomValues(new Uint8Array(16));
+    v = btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    try {
+      sessionStorage.setItem(k, v);
+    } catch {
+      /* storage unavailable — the key lives for this page */
+    }
+  }
+  seatKeys.set(device, v);
+  return v;
+}
 let claimSingleton: DeviceIdClaim | null = null;
 function deviceClaim(): DeviceIdClaim {
   if (claimSingleton) return claimSingleton;
@@ -523,6 +553,7 @@ export class RoomClient {
     else if (this.joinCode) params.set("join", this.joinCode);
     if (this.color) params.set("color", this.color);
     params.set("ev", String(ENGINE_VERSION)); // D5: report our reconstruction-engine version
+    params.set("sk", seatKey(this.you)); // never relayed: ties this id to this tab (see seatKey)
     const url = `${proto}://${location.host}/api/room?${params.toString()}`;
     this.detachSocket(); // never two live sockets with handlers: a stale one's close must not clobber this one
     this.setStatus("connecting");

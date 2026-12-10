@@ -65,11 +65,11 @@ tried once per track". **Fix as built:** the route deletes only when
 catalogue or MusicBrainz, queried by the server with the stored upload title, agreed. A
 fingerprint-only match is not deleted; `/api/audio` still refuses to serve it (451), and
 `/api/ident/run` re-identifies from server data. The route also gained a per-IP cap
-(`RL_WRITE`, key `ident:<ip>`) ahead of the global budget. **Residual:** a fingerprint-only
-verdict still writes `track_identity`, so a forged fingerprint can mislabel a
-never-fingerprinted track (wrong ISRC in the usage report, or a 451 until an admin
-corrects it). Binding the fingerprint to the audio would need the server to fingerprint
-the R2 copy itself.
+(`RL_WRITE`, key `ident:<ip>`) ahead of the global budget. The residual (a forged
+fingerprint could still *label* a never-fingerprinted track) is **CLOSED 2026-12-09**
+by operator decision: the server fingerprints its own R2 copy (`server/fingerprint/`,
+symphonia MP4/AAC decode in wasm) and ignores any client fingerprint. See
+[identify](./identify.md).
 
 **Also noted (not security, a correctness defect; FIXED 2026-12-07):** `server/library.ts`
 created a table named `user_library` that collided with the Collection blob table of the

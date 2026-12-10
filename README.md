@@ -322,7 +322,8 @@ worker/index.ts   Cloudflare Worker: the SPA + every /api/* route (worker/routes
 worker/admin.ts   the Access-gated admin worker
 migrations/       D1 schema (wrangler tracks what's applied)
 relay/            the residential YouTube relay (Go)
-fingerprint/      Rust crate → the Chromaprint wasm
+fingerprint/      Rust crate → the Chromaprint wasm (browser), and with --features decode
+                  the MP4/AAC decoder + fingerprint the Worker runs (server/fingerprint/)
 engine/           Rust engine-core spike (wasm/native); not wired into the app
 scripts/          harnesses: draglab (UI), fxlab (DSP), clocklab, joglab, synclab,
                   stemlab, structurelab, phonelab, … — see DEV.md

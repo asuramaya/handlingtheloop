@@ -17,7 +17,7 @@ confident single guess goes to a human, not into the table.
 | storage | `server/db/trackId.ts`, `server/db/analysis.ts` (`getIdentity*`) |
 | public route | `worker/routes/catalog.ts` `POST /api/identify` |
 | admin queue / manual decisions | `server/adminIdentify.ts` (`/api/ident/*`) |
-| client fingerprint | `src/htl/fingerprint/` (wasm `rusty-chromaprint`, in a worker) |
+| server fingerprint | `server/fingerprint/` (the `fingerprint/` crate with `--features decode`: symphonia MP4/AAC decode + `rusty-chromaprint`, wasm) |
 | client callers | `src/htl/automix/usePrefetch.ts`, `src/htl/lyrics/client.ts` |
 | schema | migrations 0010, 0028, 0031, 0034, 0036, 0037 |
 
@@ -40,7 +40,7 @@ an outage is "no evidence", never an error.
 
 - **AcoustID** — the fingerprint plus duration; the best-scoring result with a
   recording, then a MusicBrainz recording read for its ISRCs. Only when the
-  server has `ACOUSTID_API_KEY` and the request carries a fingerprint.
+  server has `ACOUSTID_API_KEY` and could fingerprint its own cached copy.
 - **Deezer** — public search (`artist title`, 8 results) returns ISRCs inline;
   one album read each for the two best gives label and year.
 - **TIDAL** — catalogue search with the app's client-credentials token, when
@@ -92,19 +92,23 @@ A single name search never writes an ISRC, however confident.
 
 ## `POST /api/identify`
 
-Body `{videoId, fingerprint?, duration?}`. Anonymous. The route is a small state
-machine over the cached row, so each source is asked at most about once per
-video:
+Body `{videoId, duration?}`. Anonymous. A `fingerprint` field from older clients
+is **ignored** (2026-12-09): the fingerprint is the server's own, computed from
+its cached copy in R2. The route is a small state machine over the cached row,
+so each source is asked at most about once per video:
 
 1. Cached ISRC, or a `manual` / `original` / `mix` row → answer from cache.
 2. `source = acoustid` (AcoustID named it, MusicBrainz had no ISRC) → the
    catalogues are asked **once** using AcoustID's canonical names as the hint.
-3. Catalogues already tried and no usable fingerprint in this request → answer
-   `{identity: null, needsFingerprint}` without asking anything.
-4. Otherwise run the engine. A first, catalogue-only pass that does not reach
-   `isrc` is saved and answers `needsFingerprint: true`, so the fingerprint still
-   gets its turn. A fingerprint is used at most once per video (`method`
-   records `acoustid` as tried).
+3. Catalogues already tried and the fingerprint already tried (or no
+   `ACOUSTID_API_KEY`) → answer `{identity: null}` without asking anything.
+4. Otherwise fingerprint the cached copy (`fingerprintCachedAudio`: R2
+   `a/<videoId>`, MP4 only, at most 20 MB, first 120 s). Catalogues tried and
+   still no copy → answer without asking anything; a later call, once the copy
+   is cached, gives the fingerprint its turn. Otherwise run the engine with
+   whatever the server has. A fingerprint is used at most once per video
+   (`method` records `acoustid` as tried). `needsFingerprint` is always
+   `false` now, so current clients never decode for identification.
 
 Rate limits: one **global** budget for outbound identification, `RL_ACOUSTID`
 (30 per 10 s across the account, key `acoustid`; AcoustID's free tier is about
@@ -114,13 +118,11 @@ client cannot spend everyone's budget.
 Throttled requests answer `{identity: null, throttled: true}`.
 
 **Stay-down.** After a verdict is saved, an upload found to carry a recording
-that was taken down leaves the catalogue and the R2 cache — **only on a
-server-side corroborated identity** (2026-12-07). The public route deletes only
-when `corroboratedIsrc(verdict)` (`server/identify/engine.ts`) names the stored
-ISRC: some source other than AcoustID — a catalogue searched by the stored
-upload title, or MusicBrainz — agreed. The fingerprint comes from the client and
-nothing ties it to the video, so a fingerprint-only match is not enough to
-delete (before this, any caller could purge a not-yet-fingerprinted upload). The
+that was taken down leaves the catalogue and the R2 cache when the verdict is
+`isrc` for the stored ISRC. Every piece of evidence is the server's own (its
+fingerprint of its copy, catalogues searched with the stored title), so the
+verdict is enough. From 2026-12-07 to 12-09, while the fingerprint still came
+from the client, a fingerprint-only match was not enough to delete. The
 admin path (`server/adminIdentify.ts` `stayDown`) identifies from server data
 only and purges on any match. Independently, the
 public audio route refuses a cold fetch of any taken-down video or a video whose
@@ -150,12 +152,11 @@ for provider radio; takedown by ISRC reads both tables (`videosForIsrc`).
 
 ## The client
 
-`usePrefetch` (the AUTO queue's background precompute) is the only fingerprint
-producer. For up to ten upcoming rows it probes `/api/identify` with no
-fingerprint (cheap: a cache read, or one server-side catalogue pass). For the
-first three it may decode; if there is still no ISRC and the server did not say
-`needsFingerprint: false`, it fingerprints the **first 120 s** (under 10 s is not
-worth it) in `fingerprint.worker.ts` (int16 mono downmix + wasm) and posts it.
+`usePrefetch` (the AUTO queue's background precompute) probes `/api/identify`
+for up to ten upcoming rows (a cache read, or one server-side pass). The server
+now always answers `needsFingerprint: false`, so the client's fingerprint path
+(`fingerprint.worker.ts`, int16 mono downmix + wasm, first 120 s) no longer runs
+for identification; it stays for older servers and is harmless.
 Heavy steps wait for `whenGpuClear()` so they never run mid-transition. The
 in-thread path remains as a fallback where workers fail. `lyrics/client.ts`
 probes without a fingerprint for canonical names.
@@ -180,17 +181,19 @@ probes without a fingerprint for canonical names.
 
 ## Known limits
 
-- The AcoustID evidence is a fingerprint the client computed; the server cannot
-  check it came from this video's audio, and AcoustID alone can meet the `isrc`
-  bar. The first fingerprint per video wins. Since 2026-12-07 that is no longer
-  enough to **delete** an upload (stay-down needs `corroboratedIsrc`), but it
-  still writes `track_identity`: a forged fingerprint can mislabel a
-  never-fingerprinted track (a wrong ISRC in the usage report, or a 451 until an
-  admin corrects it). Closing that needs the server to fingerprint its own R2 copy.
+- The server fingerprints only MP4/AAC copies (YouTube's preferred format;
+  every locally cached copy checked on 2026-12-09 was MP4). A WebM/Opus copy, a
+  copy over 20 MB, or a video not yet cached is identified from the catalogues
+  alone. Fingerprinting costs about 0.5 s of CPU per track, once per track.
+  Its output differs from the browser's fingerprint of the same file by under
+  5% of bits (measured), well inside what AcoustID matches.
+- Fixed 2026-12-09: the AcoustID evidence used to be a fingerprint the client
+  computed, which nothing tied to the video, so a forged one could mislabel a
+  never-fingerprinted track.
 - MusicBrainz's 1/s is honoured within one request, not across concurrent
   requests or isolates; `RL_ACOUSTID` is the only global brake.
 - The lyrics client's identity probe can trigger a full catalogue pass on a
   never-seen video (rate-limited, then cached). That is intended — it names the
   song without a decode — and its comment no longer calls it free (2026-12-08).
-- Tracks never queued in AUTO are never fingerprinted; they rely on the
-  catalogue pass or the admin queue.
+- Tracks nobody asks `/api/identify` about are never fingerprinted; they rely
+  on the admin queue.

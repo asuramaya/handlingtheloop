@@ -2,7 +2,6 @@
 // health dashboard, and ledger retention. Read-mostly; every write is a single, audited action in
 // server/adminOps.ts.
 import type { D1Database } from "./core";
-import { onceFor } from "./once";
 import { now } from "./core";
 import { type BugHealth, bugHealth } from "./bugReports";
 
@@ -239,41 +238,4 @@ export async function healthSnapshot(db: D1Database, days = 30): Promise<Health>
     ledger: { rows: ledger?.rows ?? 0, oldestPeriod: ledger?.oldest ?? null },
     bugs: await bugHealth(db),
   };
-}
-
-// --- retention -------------------------------------------------------------------------------------
-
-export async function ensureUsageMonthly(db: D1Database): Promise<void> {
-  if (onceFor(db, "ensureUsageMonthly")) return;
-  await db
-    .prepare(
-      `CREATE TABLE IF NOT EXISTS usage_monthly (
-        period TEXT NOT NULL, video_id TEXT NOT NULL, isrc TEXT, country TEXT NOT NULL, role TEXT NOT NULL,
-        plays INTEGER NOT NULL, short_plays INTEGER NOT NULL, seconds REAL NOT NULL, listeners INTEGER NOT NULL,
-        PRIMARY KEY (period, video_id, country, role))`,
-    )
-    .run();
-}
-
-/** Roll a closed month's raw ledger rows into monthly totals (per upload × territory × capacity),
- *  then delete the raw rows. The closed report already holds the month's numbers of record; what
- *  this gives up is per-play detail (anomaly review, re-deriving the report from scratch). */
-export async function compactPeriod(db: D1Database, period: string, playThreshold: number): Promise<{ rolledUp: number; deleted: number }> {
-  await ensureUsageMonthly(db);
-  await db
-    .prepare(
-      `INSERT OR REPLACE INTO usage_monthly (period, video_id, isrc, country, role, plays, short_plays, seconds, listeners)
-       SELECT ?, video_id, MAX(isrc), country, role,
-              SUM(CASE WHEN s >= ? THEN 1 ELSE 0 END), SUM(CASE WHEN s < ? THEN 1 ELSE 0 END), SUM(s), COUNT(DISTINCT listener)
-       FROM (
-         SELECT play_id, MIN(video_id) AS video_id, MAX(isrc) AS isrc, COALESCE(MIN(country), 'ZZ') AS country, MIN(role) AS role,
-                MIN(listener) AS listener, SUM(seconds) AS s
-         FROM usage_events WHERE period = ? GROUP BY play_id
-       ) GROUP BY video_id, country, role`,
-    )
-    .bind(period, playThreshold, playThreshold, period)
-    .run();
-  const rolled = await one<{ n: number }>(db, "SELECT COUNT(*) AS n FROM usage_monthly WHERE period = ?", period);
-  const del = await db.prepare("DELETE FROM usage_events WHERE period = ?").bind(period).run();
-  return { rolledUp: rolled?.n ?? 0, deleted: del.meta?.changes ?? 0 };
 }

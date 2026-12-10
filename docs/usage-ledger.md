@@ -22,8 +22,7 @@ stay-down), `80d3ce0` (play tokens, caps, counted rejects, audit log), `12b6605`
 | anomaly view | `server/db/usageAnomalies.ts` |
 | closed months | `server/db/usageReports.ts`, `server/admin.ts` |
 | aggregation, CSV, DSRF, validator | `server/usageReport.ts` |
-| retention (compaction) | `server/db/adminOps.ts` `compactPeriod`, `server/adminOps.ts` |
-| schema | migrations 0030, 0033, 0035, 0036, 0038 |
+| schema | migrations 0030, 0033, 0035, 0036 |
 
 ## What is measured
 
@@ -167,11 +166,13 @@ reason; nothing is overwritten. All of it lands in the admin audit log (0032).
 
 ## Retention
 
-There is **no automatic expiry**. `POST /api/usage/compact` (admin, only for a
-closed month) rolls the month's raw rows into `usage_monthly` (0038: per video ×
-country × role: plays, short plays, seconds, distinct listeners) and deletes
-them. The frozen report stays the number of record. `usage_rejects` is never
-pruned.
+Raw rows are **kept for good**: nothing expires or deletes `usage_events`, so a
+reissue of any closed month rebuilds from the same plays. An admin "compact"
+action used to roll a closed month into totals and delete its rows, which would
+have made a later reissue publish an empty month; it was removed on 2026-12-09
+(operator decision) before it ever ran in production, along with its
+`usage_monthly` table (migration 0038). D1's size limit is the eventual
+constraint. `usage_rejects` is never pruned either.
 
 ## Account deletion
 

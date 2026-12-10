@@ -39,10 +39,54 @@ export async function upsertCommunityTrack(
     .run();
 }
 
-/** Newest-first page of the community catalog. */
-export async function listCommunityTracks(db: D1Database, limit: number): Promise<CommunityTrack[]> {
+// ★ LISTED AFTER A COUNTED PLAY, NOT ON FETCH (operator, 2026-12-09). Caching a video (/api/audio)
+// used to list it in the public pool at once, so anyone — an anonymous script included — could put
+// any video in front of every user. Now a cached row is UNLISTED (`listed_at` NULL) until the usage
+// ledger accepts a play of it that reaches PLAY_THRESHOLD_SECONDS (token-checked, capped per
+// listener). The audio is still cached on fetch; only the public list waits.
+//
+// The column is added at RUNTIME, like the other ensure* helpers here, and deliberately has no
+// migration file: an ALTER that both a migration and this could run would fail whichever came second.
+// When this adds it, every row already in the pool is kept listed (it was listed under the old rule),
+// so the change never empties the pool.
+let listedReady = false;
+export async function ensureCommunityListed(db: D1Database): Promise<void> {
+  if (listedReady) return;
+  try {
+    await db.prepare("ALTER TABLE community_tracks ADD COLUMN listed_at INTEGER").run();
+    await db.prepare("UPDATE community_tracks SET listed_at = cached_at WHERE listed_at IS NULL").run();
+  } catch {
+    /* the column already exists (or the table does not, which the caller handles) */
+  }
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_community_listed ON community_tracks(listed_at DESC)").run().catch(() => {});
+  listedReady = true;
+}
+/** For tests: forget that this isolate already ensured the column. */
+export function resetCommunityListedForTests(): void {
+  listedReady = false;
+}
+
+/** List these videos in the public pool (a counted play reached them). Already-listed rows keep
+ *  their date, so a popular track does not jump back to the top on every play. */
+export async function markCommunityListed(db: D1Database, videoIds: string[]): Promise<void> {
+  const ids = [...new Set(videoIds)].slice(0, 100);
+  if (!ids.length) return;
+  await ensureCommunityListed(db);
+  await db
+    .prepare(`UPDATE community_tracks SET listed_at = ? WHERE listed_at IS NULL AND video_id IN (${ids.map(() => "?").join(",")})`)
+    .bind(now(), ...ids)
+    .run();
+}
+
+/** Newest-first page of the community catalog: the PUBLIC pool (listed rows) unless `all` (admin). */
+export async function listCommunityTracks(db: D1Database, limit: number, opts: { all?: boolean } = {}): Promise<CommunityTrack[]> {
+  await ensureCommunityListed(db);
   const r = await db
-    .prepare("SELECT video_id, title, artist, duration, thumbnail FROM community_tracks ORDER BY cached_at DESC, video_id DESC LIMIT ?")
+    .prepare(
+      opts.all
+        ? "SELECT video_id, title, artist, duration, thumbnail FROM community_tracks ORDER BY cached_at DESC, video_id DESC LIMIT ?"
+        : "SELECT video_id, title, artist, duration, thumbnail FROM community_tracks WHERE listed_at IS NOT NULL ORDER BY listed_at DESC, video_id DESC LIMIT ?",
+    )
     .bind(Math.max(1, Math.min(limit, 5000)))
     .all<CommunityRow>();
   return (r.results ?? []).map((x) => ({

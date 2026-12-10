@@ -5,12 +5,19 @@ edition = "2021"
 description = "Chromaprint (AcoustID-compatible) fingerprint of decoded PCM, compiled to wasm."
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 wasm-bindgen = "0.2"
 rusty-chromaprint = "0.3"
 base64 = "0.22"
+# Server build only (`--features decode`): decode the cached MP4/AAC itself, so the Worker never has
+# to trust a client's fingerprint (operator, 2026-12-09). MPL-2.0, used unmodified. The browser build
+# leaves this off and stays the size it was. Build: `pnpm build:fingerprint-server`.
+symphonia = { version = "0.5", default-features = false, features = ["isomp4", "aac"], optional = true }
+
+[features]
+decode = ["dep:symphonia"]
 
 [profile.release]
 opt-level = "z"

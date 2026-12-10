@@ -32,7 +32,8 @@ import {
   isTakenDown,
   videosForIsrc,
 } from "../../server/db";
-import { corroboratedIsrc, identifyTrack } from "../../server/identify/engine";
+import { identifyTrack } from "../../server/identify/engine";
+import { fingerprintCachedAudio } from "../../server/fingerprint";
 import { allow, clientIp } from "../../server/security";
 
 export async function handleCatalogRoutes(url: URL, req: Request, env: Env, ctx: ExecutionContext): Promise<Response | null> {
@@ -163,42 +164,38 @@ export async function handleCatalogRoutes(url: URL, req: Request, env: Env, ctx:
         await saveIdentification(env.DB, videoId, r).catch(() => {});
         return json(200, { identity: asIdentity(await getTrackId(env.DB, videoId).catch(() => cached)), cached: false, needsFingerprint: false });
       }
+      // ★ THE FINGERPRINT IS THE SERVER'S OWN (2026-12-09, server/fingerprint). `b.fingerprint` is
+      // ignored: the client's was never tied to this video. The server decodes its cached copy in R2;
+      // with no usable copy yet, the catalogues decide alone and a later call (once the copy exists)
+      // gives the fingerprint its turn. The client is never asked for one again (needsFingerprint
+      // false), which also spares phones a decode.
       const fpTried = (cached?.method ?? "").includes("acoustid") || cached?.source === "none" && !cached?.method;
       const catalogTried = !!cached?.checked_at;
       const canFingerprint = !!env.ACOUSTID_API_KEY && !fpTried;
-      const useFingerprint = !!b.fingerprint && canFingerprint && !!b.duration;
-      if (catalogTried && !useFingerprint) {
-        // Say false explicitly: the client fingerprints unless told it need not (usePrefetch.ts).
-        return json(200, { identity: null, cached: true, needsFingerprint: canFingerprint });
-      }
+      if (catalogTried && !canFingerprint) return json(200, { identity: null, cached: true, needsFingerprint: false });
       // One global budget for outbound identification (AcoustID's free tier and MusicBrainz's 1/s) —
       // and, before it, a PER-IP cap (2026-12-07): this route is anonymous, and one client could
       // otherwise spend the whole shared budget and starve every other device's identification.
       if (!(await allow(env.RL_WRITE, `ident:${clientIp(req)}`))) return json(200, { identity: null, throttled: true });
       if (!(await allow(env.RL_ACOUSTID, "acoustid"))) return json(200, { identity: null, throttled: true });
+      const serverFp = canFingerprint ? await fingerprintCachedAudio(env.AUDIO, videoId) : null;
+      // Catalogues already asked and still no copy to fingerprint: nothing new to try yet.
+      if (catalogTried && !serverFp) return json(200, { identity: null, cached: true, needsFingerprint: false });
       const row = await getCommunityTrack(env.DB, videoId).catch(() => null);
       const creds = tidalCreds(env);
       const result = await identifyTrack(
-        { title: row?.title ?? null, channel: row?.artist ?? null, duration: row?.duration || b.duration || null, fingerprint: useFingerprint ? b.fingerprint : null },
-        { acoustidKey: useFingerprint ? env.ACOUSTID_API_KEY : null, tidalToken: creds ? await tidalClientToken(creds).catch(() => null) : null },
+        { title: row?.title ?? null, channel: row?.artist ?? null, duration: row?.duration || b.duration || null, fingerprint: serverFp },
+        { acoustidKey: serverFp ? env.ACOUSTID_API_KEY : null, tidalToken: creds ? await tidalClientToken(creds).catch(() => null) : null },
       );
-      // A first, catalogue-only pass that did not settle it: ask for the fingerprint before writing
-      // a verdict, so the fingerprint still gets its turn.
-      if (result.verdict.decision !== "isrc" && !useFingerprint && canFingerprint) {
-        await saveIdentification(env.DB, videoId, result).catch(() => {});
-        return json(200, { identity: null, needsFingerprint: true });
-      }
       await saveIdentification(env.DB, videoId, result).catch(() => {});
       const saved = await getTrackId(env.DB, videoId).catch(() => null);
-      // Stay-down: this upload turns out to carry a recording that was taken down — DELETED only when
-      // the server corroborated that recording itself (2026-12-07). This route is anonymous and the
-      // fingerprint is the client's, untied to the video: before, any caller could name a taken-down
-      // recording's fingerprint against any not-yet-fingerprinted upload and purge it from the
-      // catalogue and R2. An uncorroborated match is not deleted; /api/audio still refuses to serve
-      // it (451, isTakenDown reads the stored identity), which an admin can undo by correcting the
-      // identity — and /api/ident/run re-identifies from server data and purges if it holds.
-      const corroborated = corroboratedIsrc(result.verdict);
-      if (saved?.isrc && corroborated === saved.isrc && (await isTakenDown(env.DB, videoId))) {
+      // Stay-down: this upload turns out to carry a recording that was taken down — deleted from the
+      // catalogue and R2. Every piece of evidence here is now the server's own (its fingerprint of its
+      // own copy, catalogues it searched with the stored title), so the verdict itself is enough. From
+      // 2026-12-07 to 12-09 a fingerprint-only match was NOT enough, because the fingerprint was the
+      // client's; `corroboratedIsrc` (server/identify/engine.ts) still names what catalogues agreed.
+      const decided = result.verdict.decision === "isrc" ? (result.verdict.chosen?.isrc ?? null) : null;
+      if (saved?.isrc && decided === saved.isrc && (await isTakenDown(env.DB, videoId))) {
         ctx.waitUntil(
           Promise.all([deleteCommunityTrack(env.DB, videoId), env.AUDIO.delete(`a/${videoId}`), env.AUDIO.delete(`m/${videoId}`)]).catch(() => {}),
         );

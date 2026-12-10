@@ -5,17 +5,17 @@
 // cached MP4/AAC in R2 itself (fingerprint/ crate, built with `--features decode` into ./wasm) and
 // never uses a client's fingerprint.
 //
-// Measured on cached tracks (2026-12-09): ~0.5 s of CPU per track, once per track (the verdict is
-// cached in D1); the result differs from the browser's fingerprint of the same file by < 5% of bits,
+// Measured on cached tracks (2026-12-09): ~0.3 s of CPU per track (wrangler.jsonc caps a request at
+// 1 s), once per track (the verdict is cached in D1); the result differs from the browser's fingerprint of the same file by < 5% of bits,
 // well inside what AcoustID matches (same-song re-encodes run 5–15%, different songs ~50%).
 //
 // What it cannot fingerprint — a WebM/Opus copy (no decoder here), a copy over FP_MAX_BYTES (long
 // mixes; AcoustID could not name a mix anyway), or a video not cached yet — is identified from the
 // catalogues alone. A not-yet-cached video is fingerprinted on a later call, once its copy exists.
 //
-// Rebuild the wasm after changing fingerprint/src (needs Rust + wasm-pack):
-//   cd fingerprint && wasm-pack build --release --target web --out-dir ../server/fingerprint/wasm \
-//     --out-name htl_fingerprint_server --no-pack -- --features decode && rm ../server/fingerprint/wasm/.gitignore
+// Rebuild the wasm after changing fingerprint/src (needs Rust + wasm-pack): pnpm build:fingerprint-server.
+// It builds for speed (opt-level 3, about 40% faster than the crate's size-first "z", +40 KB); the
+// browser build keeps "z" because there the download is what costs.
 
 /** AcoustID matches on about the first two minutes (the browser uses the same). */
 export const FP_SECONDS = 120;

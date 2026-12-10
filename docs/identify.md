@@ -184,7 +184,8 @@ probes without a fingerprint for canonical names.
 - The server fingerprints only MP4/AAC copies (YouTube's preferred format;
   every locally cached copy checked on 2026-12-09 was MP4). A WebM/Opus copy, a
   copy over 20 MB, or a video not yet cached is identified from the catalogues
-  alone. Fingerprinting costs about 0.5 s of CPU per track, once per track.
+  alone. Fingerprinting costs about 0.3 s of CPU per track (the Worker's cap is 1 s), once per track;
+  rebuild the module with `pnpm build:fingerprint-server`.
   Its output differs from the browser's fingerprint of the same file by under
   5% of bits (measured), well inside what AcoustID matches.
 - Fixed 2026-12-09: the AcoustID evidence used to be a fingerprint the client

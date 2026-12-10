@@ -105,12 +105,13 @@ class FakeState implements DurableObjectState {
 function makeRoom(env?: Record<string, unknown>) {
   const state = new FakeState();
   const room = new DjRoom(state as unknown as ConstructorParameters<typeof DjRoom>[0], env as ConstructorParameters<typeof DjRoom>[1]);
-  async function connect(p: { device: string; name?: string; host?: boolean; pub?: boolean; follows?: boolean; acct?: string; invited?: boolean }) {
+  async function connect(p: { device: string; name?: string; host?: boolean; pub?: boolean; follows?: boolean; acct?: string; invited?: boolean; sk?: string }) {
     const qs = new URLSearchParams({ device: p.device, name: p.name ?? p.device, kind: "Mac" });
     if (p.host) qs.set("host", "1");
     if (p.pub) qs.set("pub", "1");
     if (p.follows) qs.set("fol", "1"); // Worker-resolved follow flag (un-forgeable)
     if (p.acct) qs.set("acct", p.acct); // Worker-resolved account id (server-only; mention attribution)
+    if (p.sk) qs.set("sk", p.sk); // an anonymous device's seat key (client-held, never relayed)
     if (p.invited) qs.set("invited", "1"); // Worker-resolved push-invite grant (un-forgeable)
     const req = new Request(`https://x/api/room?${qs}`, { headers: { Upgrade: "websocket" } });
     let status = 101;
@@ -2070,6 +2071,37 @@ describe("DjRoom device ids belong to accounts", () => {
     expect((await h.connect({ device: "g1" })).ws).toBeUndefined(); // nor anonymously
     const back = (await h.connect({ device: "g1", acct: "u-guest" })).ws!;
     expect(back.a.decks).toBe("AB"); // the real guest walks straight back in, drive intact
+  });
+
+  it("an ANONYMOUS guest's seat is held by its seat key: a stranger with the id but not the key is refused", async () => {
+    const KEY = "anonSeatKey_0123456789";
+    const host = (await h.connect({ device: "host1", host: true, acct: "u-host" })).ws!;
+    await h.send(host, { t: "join" });
+    const guest = (await h.connect({ device: "g1", sk: KEY })).ws!;
+    await h.send(guest, { t: "join" });
+    await h.send(host, { t: "approve", to: "g1" });
+    await h.send(host, { t: "grant", to: "g1", on: true });
+    // While connected: neither another key, no key, nor an account can knock the guest offline.
+    await h.connect({ device: "g1", sk: "someOtherKey_987654321" });
+    await h.connect({ device: "g1" });
+    await h.connect({ device: "g1", acct: "u-evil" });
+    expect(guest.closed).toBe(false); // no 4004
+    expect(h.state.getWebSockets("g1")).toEqual([guest]);
+    // After stepping away, the seat is still theirs, and only theirs.
+    await h.close(guest);
+    expect((await h.connect({ device: "g1", sk: "someOtherKey_987654321" })).ws).toBeUndefined();
+    const back = (await h.connect({ device: "g1", sk: KEY })).ws!;
+    expect(back.a.decks).toBe("AB");
+  });
+
+  it("an anonymous key never shows up in a relayed peer", async () => {
+    const KEY = "anonSeatKey_0123456789";
+    const host = (await h.connect({ device: "host1", host: true, acct: "u-host" })).ws!;
+    await h.send(host, { t: "join" });
+    const guest = (await h.connect({ device: "g1", sk: KEY })).ws!;
+    await h.send(guest, { t: "join" });
+    expect(JSON.stringify(host.sent)).not.toContain(KEY);
+    expect(JSON.stringify(host.sent)).not.toContain("sk:");
   });
 
   it("an id with nothing held on it is free: signed out on the same browser still gets in", async () => {

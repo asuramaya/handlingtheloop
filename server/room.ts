@@ -131,7 +131,10 @@ export class DjRoom {
   // connect under it: knock that tab offline, or walk into an approved guest's seat and drive. The
   // account (`acct`) is not the client's to choose — the Worker stamps it from the session — so the
   // first account seen under a device id owns it in this room, and another account's claim on it is
-  // refused. Anonymous devices have no account to check: for them this stays best-effort, as bans are.
+  // refused. ANONYMOUS devices (operator, 2026-12-09): the client sends a random SEAT KEY (`sk`) that,
+  // unlike the device id, is never relayed to anyone. Its hash stands in for the account, so a stranger
+  // who learns an anonymous guest's id still cannot take their socket or seat. Bans stay best-effort:
+  // a banned anonymous guest can come back under a fresh id and key.
   // Bounded (oldest dropped); persisted, so an approved guest's seat stays theirs across an eviction.
   private owners = new Map<string, string>();
   private static MAX_OWNERS = 512;
@@ -333,16 +336,20 @@ export class DjRoom {
    *  the device's owning account (or, with none on record, the account of its open socket) must be
    *  this one. Elsewhere the id is free, so a person who signed out (or into another account) on the
    *  same browser still gets back into a room their old account once used, as a stranger would.
-   *  Records a signed-in claim as the owner. Exposed for tests. */
-  async claimDevice(device: string, acct: string): Promise<boolean> {
+   *  Records the claimant (`who`: an account id, or an anonymous seat key's `sk:` hash) as the
+   *  owner. Exposed for tests. */
+  async claimDevice(device: string, who: string): Promise<boolean> {
     const live = this.sockets(device)
       .filter((w) => !this.dead.has(w))
-      .map((w) => (w.deserializeAttachment() as Attachment | null)?.acct ?? "");
+      .map((w) => {
+        const a = w.deserializeAttachment() as Attachment | null;
+        return a?.who ?? a?.acct ?? "";
+      });
     const owner = this.owners.get(device);
     const held = live.length > 0 || this.approved.has(device) || this.grants.has(device) || this.anchorId === device || this.graceFor?.device === device;
-    if (held && (owner !== undefined ? owner !== acct : live.some((a) => a !== acct))) return false;
-    if (owner !== (acct || undefined)) {
-      if (acct) this.owners.set(device, acct);
+    if (held && (owner !== undefined ? owner !== who : live.some((a) => a !== who))) return false;
+    if (owner !== (who || undefined)) {
+      if (who) this.owners.set(device, who);
       else this.owners.delete(device);
       while (this.owners.size > DjRoom.MAX_OWNERS) this.owners.delete(this.owners.keys().next().value as string);
       await this.state.storage.put("owners", Object.fromEntries(this.owners));
@@ -601,7 +608,10 @@ export class DjRoom {
     // Another account's device id: refused before it can replace a socket or inherit a seat (see
     // `owners`). Accepted just long enough to say why, then a terminal close the client won't
     // reconnect into — the same shape as "room full".
-    if (!(await this.claimDevice(device, acct))) {
+    // The seat key (anonymous devices only; an account outranks it). Only its hash is kept.
+    const sk = url.searchParams.get("sk") || "";
+    const who = acct || (/^[A-Za-z0-9_-]{16,64}$/.test(sk) ? `sk:${await sha256Hex(sk)}` : "");
+    if (!(await this.claimDevice(device, who))) {
       console.warn(`[htl-room] refused a claim on device=${device} by another account`);
       const no = new WebSocketPair();
       this.state.acceptWebSocket(no[1], []);
@@ -665,8 +675,8 @@ export class DjRoom {
     // straight into listen-only, never controlling, never anchor, not in the roster.
     const granted = this.grants.has(device);
     const att: Attachment = pub
-      ? { device, name, kind, host: false, joined: true, listening: true, pending: false, pub: true, decks: "", stageReq: "", stage: false, joinedAt: Date.now(), color, ev, follows, acct, invited: false, handle }
-      : { device, name, kind, host, joined: false, listening: false, pending: false, pub: false, decks: granted ? "AB" : "", stageReq: "", stage: false, joinedAt: 0, color, ev, follows, acct, invited, handle };
+      ? { device, name, kind, host: false, joined: true, listening: true, pending: false, pub: true, decks: "", stageReq: "", stage: false, joinedAt: Date.now(), color, ev, follows, acct, who, invited: false, handle }
+      : { device, name, kind, host, joined: false, listening: false, pending: false, pub: false, decks: granted ? "AB" : "", stageReq: "", stage: false, joinedAt: 0, color, ev, follows, acct, who, invited, handle };
     server.serializeAttachment(att);
     this.state.acceptWebSocket(server, [device]);
 
@@ -2168,4 +2178,9 @@ export class DjRoom {
       this.pushToRelays(welcomeFor("", view, true, this.songRequests.list), true); // refresh catch-up cache ONLY
     }
   }
+}
+
+async function sha256Hex(s: string): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }

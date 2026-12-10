@@ -48,6 +48,9 @@ export interface Attachment {
   color: string; // this device's account accent (hex) — the room "vibe" is the host's color
   ev: number; // the device's reconstruction-engine version (D5; 0 = didn't report). The anchor's is the room's.
   follows: boolean; // this device's account follows the host (resolved by the Worker on connect, un-forgeable). Gates follower-only features; NEVER exposed in the roster (privacy).
+  /** Who holds this device id here: the account id, or for an anonymous device `sk:<sha256 of its
+   *  seat key>` (2026-12-09), or "" for an old client that sent no key. SERVER-ONLY. */
+  who?: string;
   acct: string; // this device's account id ("" if anon), set un-forgeably by the Worker. SERVER-ONLY (never in a Peer) — used solely to attribute a room event (chat @mention) when bridging a notification.
   handle?: string; // the account's PUBLIC @handle (Worker-set; "" for anon / no handle). In the Peer, so a viewer can mark friends.
   invited: boolean; // a push-invite grant was consumed on connect (Worker-set, un-forgeable) → auto-admit on join, skipping the knock. SERVER-ONLY, never in a Peer.

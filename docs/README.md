@@ -102,7 +102,6 @@ Read from the code, not exercised. **Fixed 2026-12-07**, each with a test (detai
 
 - A fingerprint-only identity still *labels* a track (wrong ISRC in the usage report,
   or a 451) — closing it needs server-side fingerprinting ([identify](./identify.md)).
-- Anonymous guests' seats in a room stay best-effort (no account to check).
 - A cold `GET /api/audio` adds the video to the public community pool — anyone
   fetching a video lists it. By design as a cache; whether listing should wait for a
   real play is a call ([security-handoff](./security-handoff.md)).

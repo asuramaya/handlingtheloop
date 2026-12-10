@@ -48,8 +48,14 @@ id (`owners`, persisted, bounded at 512). Where there is something to take — a
 socket, an approval, a grant, the anchor or its handover grace — a connection from any
 other account is refused before it can replace a socket (terminal close 4001, "device in
 use"). An id with nothing held on it stays free, so signing out on the same browser
-still gets back in. **Residual:** anonymous devices carry no account, so an anonymous
-guest's seat is still best-effort, like bans. Tests: `server/room.test.ts` "DjRoom device
+still gets back in. The anonymous residual is **CLOSED 2026-12-09**
+(operator decision): each tab sends a random **seat key** (`sk`, `src/htl/room/client.ts`
+`seatKey`) on connect. It is never relayed, and the room keeps only its SHA-256
+(`sk:<hash>`, `Attachment.who`) in place of the account, so an anonymous guest's seat is
+held as firmly as a signed-in one. The key rides in the upgrade URL (a browser
+WebSocket cannot set headers), so it appears in Cloudflare's own request logs, which only
+the operator can read; nothing in the app logs it. Bans of anonymous devices stay
+best-effort: a banned guest can return under a fresh id and key. Tests: `server/room.test.ts` "DjRoom device
 ids belong to accounts".
 
 **NEW FINDING B — a client-supplied fingerprint can trigger the stay-down purge (FIXED

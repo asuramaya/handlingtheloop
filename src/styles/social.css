@@ -4597,3 +4597,17 @@ button.peer-pill:hover {
 .pp-head .pp-tabs {
   margin-top: 0;
 }
+
+/* Report a person / a live room (ReportButton): an inline ask, then a quiet acknowledgement. */
+.report-ask {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.report-done {
+  font-size: 12px;
+  color: var(--muted);
+}

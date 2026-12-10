@@ -532,7 +532,7 @@ export async function discardSet(id: string): Promise<boolean> {
 }
 
 /** File a moderation report (L2) — a room, a chat line, or a user. Lands in the admin queue. */
-export async function fileReport(r: { kind: "room" | "chat" | "user"; room?: string; dev?: string; text?: string; reason?: string }): Promise<boolean> {
+export async function fileReport(r: { kind: "room" | "chat" | "user"; room?: string; dev?: string; text?: string; reason?: string; handle?: string }): Promise<boolean> {
   try {
     const res = await fetch("/api/report", {
       method: "POST",

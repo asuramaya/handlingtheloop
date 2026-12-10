@@ -105,8 +105,8 @@ Read from the code, not exercised. **Fixed 2026-12-07**, each with a test (detai
 
 **Still open — need a decision, not just a fix:**
 
-- People: only chat lines can be reported from the app; `stage_request` / `knock`
-  notifications are defined but never sent ([people](./people.md)).
+- People: `stage_request` / `knock` notifications are defined but never sent
+  ([people](./people.md)).
 
 ### A note on method
 

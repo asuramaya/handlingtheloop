@@ -343,7 +343,7 @@ export async function handleAdmin(req: Request, env: AdminEnv, _ctx: ExecutionCo
     // identity table falls back to the bare catalogue.
     const rows = await listAdminTracks(env.DB, q, limit);
     if (rows.length || q) return json(200, { tracks: rows });
-    return json(200, { tracks: await listCommunityTracks(env.DB, limit) });
+    return json(200, { tracks: await listCommunityTracks(env.DB, limit, { all: true }) });
   }
   if (req.method === "GET" && p === "/api/takedowns") {
     return json(200, { takedowns: await listTakedowns(env.DB, 200) });

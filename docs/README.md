@@ -72,6 +72,8 @@ Read from the code, not exercised. **Fixed 2026-12-07**, each with a test (detai
 
 - Room device ids trusted as identity — another account can no longer replace a
   socket or take a seat under a leaked device id (`server/room.ts`).
+- `/api/identify` trusted a client fingerprint — the server now fingerprints its own
+  R2 copy (2026-12-09, [identify](./identify.md)).
 - `/api/identify` could purge a track on a client fingerprint — deletion now needs a
   server-corroborated identity; plus a per-IP cap.
 - The sound library's table collided with the Collection blob's (`user_sounds` now).
@@ -95,16 +97,14 @@ Read from the code, not exercised. **Fixed 2026-12-07**, each with a test (detai
 - Security sweep (2026-12-08): anonymous `GET /api/features` could write another
   recording's BPM/key onto any video; and no API route refused cross-site writes beyond
   `SameSite=Lax`. Both fixed ([security-handoff](./security-handoff.md)).
+- The public community pool listed any video anyone fetched (an anonymous script
+  included). Since 2026-12-09 (operator's call) a video is listed only after a
+  token-checked play of ≥ 30 s; it is still cached on fetch.
 - Stale comments named in the docs (App.tsx, CaptionBar, lyrics convergence, playlist
   import, TIDAL, accounts, usage report) corrected (2026-12-08).
 
 **Still open — need a decision, not just a fix:**
 
-- A fingerprint-only identity still *labels* a track (wrong ISRC in the usage report,
-  or a 451) — closing it needs server-side fingerprinting ([identify](./identify.md)).
-- A cold `GET /api/audio` adds the video to the public community pool — anyone
-  fetching a video lists it. By design as a cache; whether listing should wait for a
-  real play is a call ([security-handoff](./security-handoff.md)).
 - People: only chat lines can be reported from the app; `stage_request` / `knock`
   notifications are defined but never sent ([people](./people.md)).
 

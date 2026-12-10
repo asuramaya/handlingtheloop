@@ -95,6 +95,9 @@ Read from the code, not exercised. **Fixed 2026-12-07**, each with a test (detai
 - Security sweep (2026-12-08): anonymous `GET /api/features` could write another
   recording's BPM/key onto any video; and no API route refused cross-site writes beyond
   `SameSite=Lax`. Both fixed ([security-handoff](./security-handoff.md)).
+- The public community pool listed any video anyone fetched (an anonymous script
+  included). Since 2026-12-09 (operator's call) a video is listed only after a
+  token-checked play of ≥ 30 s; it is still cached on fetch.
 - Stale comments named in the docs (App.tsx, CaptionBar, lyrics convergence, playlist
   import, TIDAL, accounts, usage report) corrected (2026-12-08).
 
@@ -105,9 +108,6 @@ Read from the code, not exercised. **Fixed 2026-12-07**, each with a test (detai
 - Usage: only YouTube plays reach the ledger (uploads, local files, TIDAL and Spotify
   plays never do) ([usage-ledger](./usage-ledger.md)).
 - Anonymous guests' seats in a room stay best-effort (no account to check).
-- A cold `GET /api/audio` adds the video to the public community pool — anyone
-  fetching a video lists it. By design as a cache; whether listing should wait for a
-  real play is a call ([security-handoff](./security-handoff.md)).
 - People: only chat lines can be reported from the app; `stage_request` / `knock`
   notifications are defined but never sent ([people](./people.md)).
 

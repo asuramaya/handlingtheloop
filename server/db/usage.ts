@@ -164,6 +164,18 @@ export function admitDeltas(
   return { accepted, rejected };
 }
 
+/** Videos whose play, with these accepted deltas, has now been heard for at least `threshold`
+ *  seconds — the counted plays that list a video in the public pool (db/community.ts). */
+export function videosPlayedAtLeast(accepted: UsageDelta[], plays: Map<string, PlayState>, threshold: number): string[] {
+  const totals = new Map<string, { videoId: string; seconds: number }>();
+  for (const d of accepted) {
+    const t = totals.get(d.playId) ?? { videoId: d.videoId, seconds: plays.get(d.playId)?.seconds ?? 0 };
+    t.seconds += d.seconds;
+    totals.set(d.playId, t);
+  }
+  return [...new Set([...totals.values()].filter((t) => t.seconds >= threshold).map((t) => t.videoId))];
+}
+
 /** What the ledger already holds for these play ids. */
 export async function playStates(db: D1Database, ids: string[]): Promise<Map<string, PlayState>> {
   const out = new Map<string, PlayState>();

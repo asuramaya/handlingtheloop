@@ -5,8 +5,8 @@
 // cached MP4/AAC in R2 itself (fingerprint/ crate, built with `--features decode` into ./wasm) and
 // never uses a client's fingerprint.
 //
-// Measured on cached tracks (2026-12-09): ~0.3 s of CPU per track (wrangler.jsonc caps a request at
-// 1 s), once per track (the verdict is cached in D1); the result differs from the browser's fingerprint of the same file by < 5% of bits,
+// Measured: ~0.3 s locally, 565–656 ms of CPU in production (2026-12-10; wrangler.jsonc caps a request at
+// 2 s), once per track (the verdict is cached in D1); the result differs from the browser's fingerprint of the same file by < 5% of bits,
 // well inside what AcoustID matches (same-song re-encodes run 5–15%, different songs ~50%).
 //
 // What it cannot fingerprint — a WebM/Opus copy (no decoder here), a copy over FP_MAX_BYTES (long

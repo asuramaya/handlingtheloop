@@ -10,6 +10,7 @@ import { SocialCard } from "./social/SocialCard";
 import { relationOf, type Relation } from "./social/relation";
 import { RequestList } from "./social/RequestList";
 import { ChatPanel } from "./social/ChatPanel";
+import { ReportButton } from "./social/ReportButton";
 import { InviteFriends } from "./social/InviteFriends";
 import { SetSavedPrompt } from "./social/SetSavedPrompt";
 import { InfoDot } from "./settings/InfoDot";
@@ -234,6 +235,7 @@ export function SocialScreen({
                 <div className="room-hero listening">
                   <div className="hero-row">
                     <span className="hero-title">🎧 <b>@{room.listeningTo}</b></span>
+                    {room.listeningTo && <ReportButton kind="room" handle={room.listeningTo} />}
                     <button className="hero-stop" onClick={room.tuneOut}>Stop listening</button>
                   </div>
                   <StageBar room={room} />

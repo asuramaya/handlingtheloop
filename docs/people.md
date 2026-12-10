@@ -103,9 +103,12 @@ restored.
 
 `POST /api/report` takes `kind` = `room` | `chat` | `user`, from anyone (anonymous reporters are
 keyed `anon:<ip>`), at most 20 per reporter per hour. A `handle` field is resolved to
-`reports.target_user` so a moderator can go from the report to the account. In the client only
-chat messages can be reported (`ChatPanel` → `fileReport({kind: "chat"})`); `fileReport` has no
-`handle` parameter.
+`reports.target_user` so a moderator can go from the report to the account. In the client
+(since 2026-12-09, operator decision) three places report: a chat line (`ChatPanel`, kind
+`chat`), a person's profile beside Block (kind `user`, with their handle), and the header of a
+public room you are tuned in to (kind `room`, with the host's handle as both `room` and
+`handle`). The last two use `ReportButton` (`src/components/social/ReportButton.tsx`): one tap
+asks inline, the second sends.
 
 Moderation status (`users.status`, set from the admin Worker): `currentUser()` in
 `server/accounts.ts` treats `suspended` / `banned` as signed out, so none of the routes above

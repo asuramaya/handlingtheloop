@@ -4,6 +4,7 @@ import { type PublicProfile, type SetCard, block, fetchHandleSets, fetchPublicPr
 import { DockResizer } from "./DockResizer";
 import { ProfilePublicView } from "./ProfilePublicView";
 import { SetList } from "./social/SetList";
+import { ReportButton } from "./social/ReportButton";
 import { personRel } from "./social/PersonCardRow";
 import type { SongActions } from "./social/SongMenu";
 
@@ -152,6 +153,7 @@ export function PublicProfileScreen({
                     <button className="block-btn" onClick={() => void onBlock()}>
                       {rel.blocking ? "Unblock" : "Block"}
                     </button>
+                    <ReportButton kind="user" handle={profile.handle} />
                   </>
                 ) : null
               }

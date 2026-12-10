@@ -252,7 +252,19 @@ export class DjRoom {
   // the master pushes each crowd frame to them (O(R)) + aggregates their counts. See relayRoom.ts.
   private readonly relayShards: number;
   private readonly relayNs?: RelayNs;
-  private roomHostId = ""; // this room's host account id (Worker passes ?rid=) — to address relays
+  private roomHostId = ""; // this room's host account id (Worker passes ?rid=) — to address relays and the host's bell
+  // ★ RING THE HOST WHEN THEY ARE AWAY (operator, 2026-12-09). A knock or a stage request used to show
+  // only in the room's own "Waiting on you" list, which a host in another tab or with the phone
+  // locked never sees. When no host device is connected, the room now bridges a `knock` /
+  // `stage_request` notification to the host's bell. Bounded: one per device per kind per
+  // HOST_NUDGE_DEVICE_MS, and at most HOST_NUDGE_MAX per HOST_NUDGE_WINDOW_MS for the whole room,
+  // because an anonymous guest has no account for the notification store to dedupe on. In memory:
+  // an evicted room starts the counts again, which only ever allows a little more, never less.
+  private hostNudgedAt = new Map<string, number>();
+  private hostNudges: number[] = [];
+  private static HOST_NUDGE_DEVICE_MS = 10 * 60_000;
+  private static HOST_NUDGE_WINDOW_MS = 10 * 60_000;
+  private static HOST_NUDGE_MAX = 5;
   private relayCounts = new Map<number, number>(); // shard idx → listener count (aggregate = the crowd)
   // ★ WHERE THE BRIDGE POSTS, and why it is worth being careful about. This is captured from the
   // first connect URL and then PINNED in durable storage, and every mention/presence POST carries
@@ -764,6 +776,7 @@ export class DjRoom {
           // request; broadcast so every host device sees it. Anchor is untouched.
           this.patch(ws, { pending: true, joined: false });
           this.broadcastPresence();
+          this.nudgeHost("knock", self, (ws.deserializeAttachment() as Attachment | null)?.acct ?? "");
         }
         break;
       }
@@ -870,6 +883,7 @@ export class DjRoom {
           } else {
             this.patch(ws, { stageReq: deck }); // request mode → raise a hand
             this.broadcastPresence(); // surface the request to the host's roster
+            this.nudgeHost("stage_request", self, a.acct);
           }
         } else if (a.stage) {
           this.returnToFloor(self); // a stage DJ steps down → back into the anonymous crowd
@@ -2001,6 +2015,30 @@ export class DjRoom {
   // so it bridges the event back to the Worker (which has D1). Best-effort + fire-and-forget +
   // secret-guarded; deduped and capped so one line can't fan out a storm. Inert if the sender is
   // anon (no acct) or the bridge secret isn't configured. The Worker enforces blocks + no-self.
+  /** Is any device of the host's account connected here? (Their own "Waiting on you" list is on
+   *  screen then, so the bell would only repeat it.) */
+  private hostPresent(): boolean {
+    return this.state.getWebSockets().some((w) => !this.dead.has(w) && !!(w.deserializeAttachment() as Attachment | null)?.host);
+  }
+
+  /** Ring the host's bell about a knock / stage request — only while the host is away. */
+  private nudgeHost(kind: "knock" | "stage_request", device: string, actorId: string): void {
+    if (!this.notifySecret || !this.origin || !this.roomHostId || this.hostPresent()) return;
+    const now = Date.now();
+    const key = `${kind}:${device}`;
+    if (now - (this.hostNudgedAt.get(key) ?? -Infinity) < DjRoom.HOST_NUDGE_DEVICE_MS) return;
+    this.hostNudges = this.hostNudges.filter((t) => now - t < DjRoom.HOST_NUDGE_WINDOW_MS);
+    if (this.hostNudges.length >= DjRoom.HOST_NUDGE_MAX) return;
+    this.hostNudges.push(now);
+    this.hostNudgedAt.set(key, now);
+    if (this.hostNudgedAt.size > 256) this.hostNudgedAt.delete(this.hostNudgedAt.keys().next().value as string);
+    void fetch(`${this.origin}/internal/notify`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-htl-internal": this.notifySecret },
+      body: JSON.stringify({ toUserId: this.roomHostId, actorId: actorId || undefined, kind }),
+    }).catch(() => {});
+  }
+
   private bridgeMentions(text: string, actorId: string): void {
     if (!this.notifySecret || !this.origin || !actorId) return;
     const handles = new Set<string>();

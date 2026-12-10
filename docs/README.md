@@ -103,10 +103,10 @@ Read from the code, not exercised. **Fixed 2026-12-07**, each with a test (detai
 - Stale comments named in the docs (App.tsx, CaptionBar, lyrics convergence, playlist
   import, TIDAL, accounts, usage report) corrected (2026-12-08).
 
-**Still open — need a decision, not just a fix:**
-
-- People: `stage_request` / `knock` notifications are defined but never sent
-  ([people](./people.md)).
+**Still open — need a decision, not just a fix:** none. The seven open questions (pool
+listing, fingerprints, compaction, ledger scope, anonymous seats, reporting, knock
+notifications) were decided by the operator on 2026-12-09; each decision is
+recorded where it applies (identify, security-handoff, usage-ledger, people).
 
 ### A note on method
 

@@ -25,6 +25,7 @@ import {
   inviteOwner,
   ensureIdentityColumns,
   userByHandle,
+  userById,
   liveRoomStatus,
   ensureSetsTable,
   getSet,
@@ -331,11 +332,14 @@ async function handleInternalNotify(req: Request, env: Env): Promise<Response> {
   if (req.method !== "POST") return json(405, { error: "POST only" });
   if (!internalAuthed(req, env)) return json(403, { error: "forbidden" });
   if (!env.DB) return json(200, { ok: false });
-  const b = (await req.json().catch(() => ({}))) as { toHandle?: string; actorId?: string; kind?: string };
-  const kind = b.kind === "mention" ? "mention" : null;
-  if (!kind || !b.toHandle) return json(400, { error: "bad request" });
-  const recipient = await userByHandle(env.DB, foldHandle(b.toHandle));
-  if (!recipient?.handle) return json(200, { ok: false }); // unknown handle → no-op
+  const b = (await req.json().catch(() => ({}))) as { toHandle?: string; toUserId?: string; actorId?: string; kind?: string };
+  // `mention` is addressed by the handle typed in chat; `knock` / `stage_request` (2026-12-09) by the
+  // room's host account id — the room DO knows it from the Worker, never from a client.
+  const kind = b.kind === "mention" || b.kind === "knock" || b.kind === "stage_request" ? b.kind : null;
+  if (!kind || (kind === "mention" ? !b.toHandle : !b.toUserId)) return json(400, { error: "bad request" });
+  const recipient =
+    kind === "mention" ? await userByHandle(env.DB, foldHandle(b.toHandle!)) : await userById(env.DB, b.toUserId!.slice(0, 64));
+  if (!recipient?.handle) return json(200, { ok: false }); // unknown recipient → no-op
   if (b.actorId && b.actorId === recipient.id) return json(200, { ok: false }); // don't notify yourself
   if (b.actorId && (await blockedEither(env.DB, b.actorId, recipient.id))) return json(200, { ok: false });
   await addNotification(env.DB, { userId: recipient.id, kind, actorId: b.actorId ?? null }).catch(() => {});

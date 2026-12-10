@@ -218,9 +218,14 @@ once the **Activity** tab is actually showing.
    kind in `ROLLUP` (only `follow`) with at least `ROLLUP_MIN` (3) events in one day collapses
    into one expandable "N people followed you" line. Mentions are never rolled up.
 
-Unknown kinds are treated as informational, so a new kind cannot jump to the top. No server
-code writes `stage_request` or `knock` yet; those requests go through the room's own "Waiting on
-you" list. `follow_accepted` was missing from `ActivityFeed`'s `VERB` map, so its row printed the
+Unknown kinds are treated as informational, so a new kind cannot jump to the top. `knock` and
+`stage_request` are written by the room (since 2026-12-09, operator decision) **only while no
+device of the host's account is connected**: with the room open, its own "Waiting on you" list
+already shows them. The room DO posts to `/internal/notify` with the host's account id
+(`toUserId`, from the Worker's `rid`) and the guest's account as actor (none for an anonymous
+guest, shown as "Someone"). Bounded in the room: once per device per kind per 10 minutes, and at
+most 5 per 10 minutes for the whole room. There is no Web Push: they reach the bell and the
+Activity tab's "Needs you" only. `follow_accepted` was missing from `ActivityFeed`'s `VERB` map, so its row printed the
 raw kind name (fixed 2026-12-07: "accepted your follow request"). Row actions:
 `invite` → Join (`jam=`), `follow` → Follow back. `follow_request` rows carry no buttons:
 approve and deny are in the Requests section of the People tab (`FollowRequests`).

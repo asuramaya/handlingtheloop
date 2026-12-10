@@ -105,8 +105,6 @@ Read from the code, not exercised. **Fixed 2026-12-07**, each with a test (detai
 
 **Still open — need a decision, not just a fix:**
 
-- Usage: only YouTube plays reach the ledger (uploads, local files, TIDAL and Spotify
-  plays never do) ([usage-ledger](./usage-ledger.md)).
 - Anonymous guests' seats in a room stay best-effort (no account to check).
 - People: only chat lines can be reported from the app; `stage_request` / `knock`
   notifications are defined but never sent ([people](./people.md)).

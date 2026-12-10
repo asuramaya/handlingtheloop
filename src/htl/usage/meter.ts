@@ -14,7 +14,9 @@ export interface UsageContext {
   role: UsageRole;
   room: string | null; // host @handle of the session being heard
   setId: string | null; // recorded set being replayed
-  source: "youtube" | "upload" | "local" | "tidal" | "spotify";
+  // Decks only ever play YouTube tracks (TIDAL / Spotify playlists are matched to YouTube first), and
+  // the ledger meters decks only: sampler pads are outside it (operator, 2026-12-09).
+  source: "youtube";
 }
 
 export interface DeckSample {

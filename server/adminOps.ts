@@ -1,20 +1,18 @@
 // Admin operations routes: rooms, sets, account search / detail, health, stem-cache purge by model,
-// and ledger retention. Every write is audit-logged.
+// Every write is audit-logged. (Ledger compaction was removed 2026-12-09: raw usage rows are kept
+// for good, because a reissue of a closed month rebuilds from them.)
 import {
   type D1Database,
   accountDetail,
   adminRooms,
   adminSets,
   closeRoom,
-  compactPeriod,
   getIdentitiesByIds,
   healthSnapshot,
-  latestReport,
   logAdminAction,
   searchAccounts,
   unpublishSet,
 } from "./db";
-import { PLAY_THRESHOLD_SECONDS } from "./usageReport";
 import { json } from "./http";
 
 interface OpsR2 {
@@ -109,14 +107,5 @@ export async function handleOpsRoutes(req: Request, url: URL, db: D1Database, r2
     return json(200, { ok: true, deleted, bytes });
   }
 
-  // --- retention: compact a CLOSED month's raw ledger rows into monthly totals
-  if (req.method === "POST" && p === "/api/usage/compact") {
-    const b = (await req.json().catch(() => ({}))) as { period?: string };
-    if (!b.period || !/^\d{4}-(0[1-9]|1[0-2])$/.test(b.period)) return json(400, { error: "period is YYYY-MM" });
-    if (!(await latestReport(db, b.period))) return json(400, { error: "close the month first: its frozen report is what remains" });
-    const r = await compactPeriod(db, b.period, PLAY_THRESHOLD_SECONDS);
-    await logAdminAction(db, email, "usage.compact", b.period, r);
-    return json(200, { ok: true, ...r });
-  }
   return null;
 }

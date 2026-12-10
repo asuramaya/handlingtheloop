@@ -46,7 +46,7 @@ Sizes are non-test files · lines.
 | `src/htl/media` — YouTube source + OAuth headers | 11 · 1.1k | README "How it works" | adequate |
 | `src/htl/clock` — scheduler, deck clock, note repeat | 6 · 0.7k | [daw-layer](./daw-layer.md) | current |
 | `src/htl/gamepad` | 3 · 0.4k | [input-reference](./input-reference.md) · [control-surfaces](./control-surfaces.md) | current; full button map + every keyboard action |
-| `src/htl/usage` — the listening-time meter | 2 · 0.3k | [usage-ledger](./usage-ledger.md) | current (server side too: tokens, reports, migrations 0030–0038) |
+| `src/htl/usage` — the listening-time meter | 2 · 0.3k | [usage-ledger](./usage-ledger.md) | current (server side too: tokens, reports, migrations 0030–0036) |
 | `src/htl/persistence`, `fingerprint`, `replay`, `board`, `testing` | small | — | `fingerprint` is covered by [identify](./identify.md) |
 | `migrations/` — 41 D1 migrations (latest `0041`) | — | [DEPLOY](../DEPLOY.md) (how to apply; not all are additive) | schema itself undocumented |
 | `scripts/` — 13 lab/harness folders + one-off scripts | 68 · 16.6k | [DEV](../DEV.md) (table of harnesses) | listed; several `clocklab` arranger harnesses not re-run since the prune |
@@ -102,8 +102,7 @@ Read from the code, not exercised. **Fixed 2026-12-07**, each with a test (detai
 
 - A fingerprint-only identity still *labels* a track (wrong ISRC in the usage report,
   or a 451) — closing it needs server-side fingerprinting ([identify](./identify.md)).
-- Usage: compacting a closed month deletes the events a v2 reissue would rebuild
-  from; only YouTube plays reach the ledger (uploads, local files, TIDAL and Spotify
+- Usage: only YouTube plays reach the ledger (uploads, local files, TIDAL and Spotify
   plays never do) ([usage-ledger](./usage-ledger.md)).
 - Anonymous guests' seats in a room stay best-effort (no account to check).
 - A cold `GET /api/audio` adds the video to the public community pool — anyone

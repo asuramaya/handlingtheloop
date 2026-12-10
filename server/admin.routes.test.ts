@@ -264,7 +264,7 @@ describe("operations", () => {
     expect(d.listening).toMatchObject({ seconds: 0, plays: 0 });
   });
 
-  it("reports health, purges one model's stems only, and compacts a closed month", async () => {
+  it("reports health, purges one model's stems only, and keeps a closed month's raw rows", async () => {
     await r2.put("s/htdemucs/vidAAAAAAAA/drums", "x");
     await r2.put("s/htdemucs/vidAAAAAAAA/bass", "x");
     await r2.put("s/scnet/vidAAAAAAAA/drums", "x");
@@ -288,13 +288,13 @@ describe("operations", () => {
         .bind(t, last, play, "vidAAAAAAAA", "u1", "solo", s, "US")
         .run();
     }
-    expect((await call("POST", "/api/usage/compact", { period: last })).status).toBe(400); // not closed yet
     await call("POST", "/api/usage/close", { period: last });
-    const c = (await call("POST", "/api/usage/compact", { period: last })).body;
-    expect(c).toMatchObject({ ok: true, rolledUp: 1, deleted: 2 });
-    const m = await db.prepare("SELECT plays, short_plays, seconds, listeners FROM usage_monthly WHERE period = ?").bind(last).first();
-    expect(m).toEqual({ plays: 1, short_plays: 1, seconds: 110, listeners: 1 });
-    expect((await call("GET", `/api/usage?period=${last}`)).body.totals).toMatchObject({ plays: 1, seconds: 110 }); // the frozen report remains
+    // Compaction is gone (2026-12-09): the route no longer exists and the raw rows stay, so a
+    // reissue rebuilds the same month instead of an empty one.
+    expect((await call("POST", "/api/usage/compact", { period: last })).status).toBe(404);
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM usage_events WHERE period = ?").bind(last).first()).toEqual({ n: 2 });
+    const v2 = (await call("POST", "/api/usage/close", { period: last, reason: "late identification" })).body;
+    expect(v2).toMatchObject({ ok: true, version: 2, totals: { plays: 1, seconds: 110 } });
   });
 });
 

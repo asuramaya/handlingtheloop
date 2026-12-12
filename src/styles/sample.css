@@ -228,12 +228,33 @@
 .fx-preset-menu.samp-menu .samp-row {
   padding: 6px 4px 2px;
 }
-/* A labelled row: STEMS / MODE on the left, its cells across the rest. */
+/* A row of cells across the editor (stems, mode), each cell its whole word, above the waveform. */
 .samp-line {
   display: grid;
-  grid-template-columns: 4.2em minmax(0, 1fr);
-  align-items: center;
-  padding: 6px 4px 0;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  padding: 0 4px 6px;
+}
+.samp-line .stem-cell,
+.samp-line .smp-modes button {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+/* The sample itself, between its edges: grab it to move it along the track. Under the edges. */
+.samp-body {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  cursor: grab;
+  touch-action: none;
+}
+.samp-body.held {
+  cursor: grabbing;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.samp-edge {
+  z-index: 1;
 }
 .samp-lbl {
   font-size: 10px;

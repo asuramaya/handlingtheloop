@@ -10,6 +10,7 @@ import { pickLevel, envelope } from "./waveformEnvelope";
 import { perfWork } from "@htl/debug/perfCapture";
 import { event } from "@htl/debug/trace";
 import { analysedGrid, gridFlash, type GridAction } from "@htl/audio/gridShift";
+import { paintStemStack, type StemLayer } from "./stemStack";
 
 interface WaveformViewportProps {
   // The deck is read LIVE inside an imperative rAF (position, beatgrid, loop,
@@ -32,6 +33,9 @@ interface WaveformViewportProps {
   bandLayers: boolean; // band style: layered rekordbox-style lobes where the lane is tall enough (see LAYER_MIN_LANE), else the flat per-column tint
   bandFromDeck: boolean; // bands as SHADES of this deck's accent rather than three independent hues
   stemsFollowDeck: boolean; // the four stem LANES take shades of this deck's accent instead of their own colours
+  /** ★ STEMS IN ONE LANE (Settings ▸ Interface): the four stems stacked into one full-height waveform
+   *  (stemStack.ts) instead of four lanes. */
+  stemsOneLane?: boolean;
   debrick: boolean; // re-expand local contrast on brick-walled masters (see debrick())
   glow: boolean; // neon bloom halo behind the waveform
   markerThickness: number; // px width of the cue/loop/hot-cue + phrase marker bars
@@ -128,10 +132,12 @@ const stemColsKey = (c: Record<string, string>) => STEM_ORDER.map((n) => c[n] ||
 // Cache key for the stem lanes: which stems exist + each one's BRIGHTNESS state
 // (muted, or its knob level quantised to 0.25 steps). Quantising means dragging a
 // stem knob only re-rasterises when it crosses a step, not every sub-pixel.
-function stemMask(_deck: Deck, st: Record<string, Pyramid> | null): string {
+function stemMask(deck: Deck, st: Record<string, Pyramid> | null, oneLane = false): string {
   if (!st) return "";
   return STEM_ORDER.filter((n) => st[n])
-    .map((n) => n[0]) // which lanes exist — their brightness is applied per frame (laneDim), not baked
+    // Which lanes exist — their brightness is applied per frame (laneDim), not baked. In ONE lane there is
+    // no lane to dim, so a stem's ON/OFF is baked into its layer: a mute is one rebuild, never a knob ride.
+    .map((n) => n[0] + (oneLane && !deck.stemActive(n) ? "0" : ""))
     .join(",");
 }
 
@@ -254,6 +260,7 @@ interface WaveMeta {
   layers: boolean; // layered-band mode AS RESOLVED for this size (the threshold can flip it on a resize)
   fromDeck: boolean; // bands derived from the deck accent (change → re-rasterise)
   stemsDeck: boolean; // stem lanes derived from the deck accent (change → re-rasterise)
+  oneLane: boolean; // stems stacked in one lane (change → re-rasterise)
   dbrk: boolean; // de-brickwall on/off (change → re-rasterise)
   glow: boolean; // glow on/off (change → re-rasterise)
   stemCols: string; // per-stem colour overrides, joined — recolour → re-rasterise
@@ -681,7 +688,23 @@ export function WaveformViewport(props: WaveformViewportProps) {
       return false;
     };
 
-    if (stems) {
+    if (stems && p.stemsOneLane) {
+      // ★ STEMS IN ONE LANE: each stem's envelope, stacked into one full-height waveform (stemStack.ts).
+      // A stem that is off keeps its share, faint (baked: stemMask carries its on/off in this mode).
+      const layers: StemLayer[] = [];
+      STEM_ORDER.forEach((name, li) => {
+        const py = stems[name];
+        if (!py) return;
+        const ssr = py.sampleRate;
+        const raw = !draftRaster.current && secPerPx * ssr < RAW_SPP ? deck.stemChannel(name) : null;
+        if (!fillEnvelope(ssr, raw, null, py)) return;
+        const amp = new Float32Array(ow);
+        for (let x = 0; x < ow; x++) amp[x] = Math.max(shape(hi[x]), -shape(lo[x]), 0);
+        const color = (laneBase ? laneBase[li] : null) || p.stemColors[name] || STEM_COLORS[name] || p.accent;
+        layers.push({ amp, color, alpha: deck.stemActive(name) ? 1 : 0.16 });
+      });
+      paintStemStack(ctx, layers, ow, mid, mid * 0.95);
+    } else if (stems) {
       // Stems present (DSP or neural) → one lane PER stem: the SAME waveform style as the
       // collapsed view, just drawn 4× into stacked sub-regions (so there's only ever one
       // renderer). A muted stem keeps its lane, drawn faint, so muting live never reflows
@@ -781,7 +804,7 @@ export function WaveformViewport(props: WaveformViewportProps) {
   const metaFor = (draft: boolean, cols: number, left: number, span: number, win: number, secPerPx: number, colSec: number, w: number, h: number): WaveMeta => {
     const p = view.current;
     const stems = deck.stemPyramids;
-    return { draft, cols, ring: 0, left, span, win, secPerPx, colSec, w, h, pyr: p.pyramid, stems, mask: stemMask(deck, stems), strip: p.stripColor, accent: p.accent, freq: p.freqColors, freqCols: p.freqLow + p.freqMid + p.freqHigh, viv: p.vividness, layers: p.bandLayers, fromDeck: p.bandFromDeck, stemsDeck: p.stemsFollowDeck, dbrk: p.debrick, glow: p.glow, stemCols: stemColsKey(p.stemColors) };
+    return { draft, cols, ring: 0, left, span, win, secPerPx, colSec, w, h, pyr: p.pyramid, stems, mask: stemMask(deck, stems, !!p.stemsOneLane), oneLane: !!p.stemsOneLane, strip: p.stripColor, accent: p.accent, freq: p.freqColors, freqCols: p.freqLow + p.freqMid + p.freqHigh, viv: p.vividness, layers: p.bandLayers, fromDeck: p.bandFromDeck, stemsDeck: p.stemsFollowDeck, dbrk: p.debrick, glow: p.glow, stemCols: stemColsKey(p.stemColors) };
   };
 
   // ★ REFINE: THE FULL LAYER IS BUILT IN SLICES, NOT IN ONE FRAME. After a draft (motion) or a zoom,
@@ -1008,7 +1031,7 @@ export function WaveformViewport(props: WaveformViewportProps) {
     // rebuild is debounced until the geometry settles. That keeps zoom smooth AND makes
     // DECK A/B focus switching feel instant instead of blocking on a full re-rasterise.
     const stemsNow = deck.stemPyramids;
-    const maskNow = stemMask(deck, stemsNow);
+    const maskNow = stemMask(deck, stemsNow, !!p.stemsOneLane);
     const curWin = localWin.current ?? p.windowSec; // the zoom intent, WITHOUT the rate scale
     const m0 = waveMeta.current;
     const contentStale =
@@ -1028,6 +1051,7 @@ export function WaveformViewport(props: WaveformViewportProps) {
       m0.layers !== p.bandLayers ||
       m0.fromDeck !== p.bandFromDeck ||
       m0.stemsDeck !== p.stemsFollowDeck ||
+      m0.oneLane !== !!p.stemsOneLane ||
       m0.dbrk !== p.debrick ||
       m0.glow !== p.glow ||
       m0.stemCols !== stemColsKey(p.stemColors);
@@ -1135,7 +1159,7 @@ export function WaveformViewport(props: WaveformViewportProps) {
       // Each stem lane's knob level as brightness: a strip of the lane background over the lane at
       // (1 - alpha), which is exactly the old baked-in alpha (wave·a + bg·(1-a)) — 4 rects a frame
       // instead of a re-rasterise per knob step.
-      if (m.stems) {
+      if (m.stems && !m.oneLane) {
         const laneH = h / STEM_ORDER.length;
         ctx.save();
         ctx.fillStyle = bgRef.current;

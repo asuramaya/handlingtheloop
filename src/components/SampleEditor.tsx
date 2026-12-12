@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { SourceRef } from "@htl/studio/source";
 import { peakColumns } from "@htl/studio/peaks";
 import { ValueCell } from "./ValueCell";
-import { StemPicker } from "./StemPicker";
+import { StemPicker, STEMS } from "./StemPicker";
+import { paintStemStack, STACK_ORDER, type StemLayer } from "./stemStack";
 
 // THE SAMPLE EDITOR (operator, 2026-12-02: "nuanced, powerful sample controls … take inspiration from
 // ableton live audio tweaking and sampler controller for each pad"). Ableton's Simpler for a deck's SMP
@@ -56,18 +57,36 @@ export function SampleEditor({
   // The window: the sample with a margin either side, so an edge can be dragged OUT. Re-centred when
   // the slice changes (after a drag), never during one.
   const [win, setWin] = useState(() => ({ a: Math.max(0, s.start - len * 0.5), b: s.end + len * 0.5 }));
-  const [drag, setDrag] = useState<{ edge: "start" | "end"; t: number } | null>(null);
+  // A drag: one EDGE (t = where it is now), or the whole sample MOVED, grabbed in its middle (t = by how
+  // many seconds, from the press at `from`).
+  const [drag, setDrag] = useState<{ edge: "start" | "end" | "move"; t: number; from?: number } | null>(null);
   useEffect(() => {
     if (!drag) setWin({ a: Math.max(0, s.start - len * 0.5), b: s.end + len * 0.5 });
   }, [s.videoId, s.start, s.end]); // eslint-disable-line react-hooks/exhaustive-deps
   const winSrc: SourceRef = { videoId: s.videoId, start: win.a, end: win.b, ...(s.stems ? { stems: s.stems } : {}) };
   const peaks = peaksOf(winSrc);
+  // ★ THE STEMS AS LAYERS (operator, 2026-12-11: "show the stacked stem waveforms in the sample editor so
+  // the layers are visible as they are added or removed"). With stems on the deck the waveform is the four
+  // stems stacked (stemStack.ts), the ones this pad plays lit and the rest faint, so picking a stem lights
+  // its layer in place. Each stem's own peaks over the same window; until all four are made, the mix.
+  const stemPeaks = stems ? STACK_ORDER.map((n) => peaksOf({ videoId: s.videoId, start: win.a, end: win.b, stems: [n] })) : null;
+  const stacked = stemPeaks && stemPeaks.every(Boolean) ? (stemPeaks as Float32Array[]) : null;
+  const stemMaskNow = stems?.mask ?? 0;
   const canvas = useRef<HTMLCanvasElement>(null);
   const box = useRef<HTMLDivElement>(null);
-  const start = drag?.edge === "start" ? drag.t : s.start;
-  const end = drag?.edge === "end" ? drag.t : s.end;
+  const start = drag?.edge === "start" ? drag.t : drag?.edge === "move" ? s.start + drag.t : s.start;
+  const end = drag?.edge === "end" ? drag.t : drag?.edge === "move" ? s.end + drag.t : s.end;
   const W = win.b - win.a;
-  const xOf = (t: number) => `${((t - win.a) / W) * 100}%`;
+  // ★ REVERSED, THE WHOLE VIEW TURNS AROUND (operator, 2026-12-11: "reverse is a bit weird, backwards, it
+  // reverses the selected area instead of the whole sample and the in/out are flipped"). Left to right is
+  // always the order you HEAR it: reversed, the track runs right to left across the box, margins included,
+  // so the sample still continues into its surroundings, and its START (the track's earlier edge) sits on
+  // the right where the reversed sound ends. Every position goes through this one mapping.
+  const rev = !!s.rev;
+  const fx = (t: number) => (rev ? (win.b - t) / W : (t - win.a) / W); // 0..1 across the box
+  const xOf = (t: number) => `${fx(t) * 100}%`;
+  const lo = Math.min(fx(start), fx(end));
+  const hi = Math.max(fx(start), fx(end));
 
   useEffect(() => {
     const c = canvas.current;
@@ -77,33 +96,53 @@ export function SampleEditor({
     const g = c.getContext("2d");
     if (!g) return;
     g.clearRect(0, 0, w, h);
-    if (!peaks) return;
-    const cols = peakColumns(peaks, 0, 1, w);
+    if (!peaks && !stacked) return;
+    const cols = peaks ? peakColumns(peaks, 0, 1, w) : new Float32Array(w);
     const mid = h / 2;
     const css = getComputedStyle(c);
-    const fi = Math.min(s.fadeIn ?? 0, end - start);
-    const fo = Math.min(s.fadeOut ?? 0, end - start);
-    // The fades are drawn INTO the waveform (what you will hear), not as a separate curve.
+    const L = end - start;
+    const fi = Math.min(s.fadeIn ?? 0, L);
+    const fo = Math.min(s.fadeOut ?? 0, L);
+    // The fades are drawn INTO the waveform (what you will hear), not as a separate curve. They sit on the
+    // sound as it PLAYS (after a reverse, as the bake applies them): `o` is time from the first thing heard.
     const env = (t: number) => {
+      const o = rev ? end - t : t - start;
       let k = 1;
-      if (fi > 0 && t < start + fi) k = Math.min(k, (t - start) / fi);
-      if (fo > 0 && t > end - fo) k = Math.min(k, (end - t) / fo);
+      if (fi > 0 && o < fi) k = Math.min(k, o / fi);
+      if (fo > 0 && L - o < fo) k = Math.min(k, (L - o) / fo);
       return Math.max(0, k);
     };
     const cin = css.getPropertyValue("--samp-in").trim() || "#cfd6e4";
     const cout = css.getPropertyValue("--samp-out").trim() || "#3a4150";
-    // ★ WHAT YOU WILL HEAR (operator, 2026-12-11: "reverse and the full button set dont reflect on the
-    // waveform in real time"). Inside the sample the picture is its output: REVERSED (the column mirrored
-    // across the sample) and at its GAIN, with the fades on top, as the bake makes it (shapeChannels:
-    // reverse first, then the fades over the result). Outside it, the track as it is.
-    const colAt = (i: number) => cols[Math.max(0, Math.min(w - 1, Math.round(i)))] ?? 0;
-    const xi = (t: number) => ((t - win.a) / W) * w;
+    // At its GAIN too, so the knob shows on the picture.
     const gainK = Math.min(2, Math.max(0, state.gain));
+    if (stacked) {
+      // Per column: which track time it shows (mirrored when reversed), and how loud it plays there.
+      const scale = new Float32Array(w);
+      const idx = new Int32Array(w);
+      for (let i = 0; i < w; i++) {
+        const u = i / w;
+        const t = rev ? win.b - u * W : win.a + u * W;
+        idx[i] = Math.max(0, Math.min(w - 1, Math.round(((t - win.a) / W) * w)));
+        scale[i] = t >= start && t <= end ? env(t) * gainK : 1;
+      }
+      const layers: StemLayer[] = STACK_ORDER.map((n, k) => {
+        const c = peakColumns(stacked[k], 0, 1, w);
+        const amp = new Float32Array(w);
+        for (let i = 0; i < w; i++) amp[i] = c[idx[i]];
+        const st = STEMS.find((x) => x.name === n)!;
+        // Lit when this pad plays it: an empty set is the whole mix, so every layer.
+        return { amp, color: st.color, alpha: !stemMaskNow || stemMaskNow & st.bit ? 1 : 0.16 };
+      });
+      paintStemStack(g, layers, w, mid, mid - 2, scale);
+    }
+    if (!stacked)
     for (let i = 0; i < w; i++) {
-      const t = win.a + (i / w) * W;
+      const u = i / w;
+      const t = rev ? win.b - u * W : win.a + u * W; // the track time drawn in this column
+      const col = cols[Math.max(0, Math.min(w - 1, Math.round(((t - win.a) / W) * w)))] ?? 0;
       const inside = t >= start && t <= end;
-      const src = inside && s.rev ? xi(start + end - t) : i;
-      const a = Math.min(1, colAt(src) * (inside ? gainK : 1)) * (mid - 2);
+      const a = Math.min(1, col * (inside ? gainK : 1)) * (mid - 2);
       if (inside) {
         const k = env(t);
         if (k < 1) {
@@ -119,21 +158,24 @@ export function SampleEditor({
         g.fillRect(i, mid - ao, 1, ao * 2);
       }
     }
-    // The fade ramps themselves: a thin line from silence up to full, at the top edge.
-    const xs = (t: number) => ((t - win.a) / W) * w;
+    // The fade ramps themselves: a thin line from silence up to full, at the top edge, in playing order.
+    const pps = w / W;
+    const x0 = lo * w;
+    const x1 = hi * w;
     g.strokeStyle = css.getPropertyValue("--samp-edge").trim() || "#b07cff";
     g.lineWidth = Math.max(1, devicePixelRatio);
     g.beginPath();
-    g.moveTo(xs(start), h - 1);
-    g.lineTo(xs(start + fi), 1);
-    g.lineTo(xs(end - fo), 1);
-    g.lineTo(xs(end), h - 1);
+    g.moveTo(x0, h - 1);
+    g.lineTo(x0 + fi * pps, 1);
+    g.lineTo(x1 - fo * pps, 1);
+    g.lineTo(x1, h - 1);
     if (fi > 0 || fo > 0) g.stroke();
-  }, [peaks, win.a, win.b, start, end, s.fadeIn, s.fadeOut, s.rev, state.gain]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [peaks, stacked?.[0], stacked?.[1], stacked?.[2], stacked?.[3], stemMaskNow, win.a, win.b, start, end, s.fadeIn, s.fadeOut, s.rev, state.gain]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const tAt = (clientX: number) => {
     const r = box.current!.getBoundingClientRect();
-    return win.a + Math.min(1, Math.max(0, (clientX - r.left) / r.width)) * W;
+    const u = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
+    return rev ? win.b - u * W : win.a + u * W;
   };
   const MIN = 0.01;
   const down = (edge: "start" | "end") => (e: React.PointerEvent) => {
@@ -142,15 +184,28 @@ export function SampleEditor({
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
     setDrag({ edge, t: edge === "start" ? s.start : s.end });
   };
+  // ★ THE SAMPLE MOVES WHOLE, grabbed in the middle (operator, 2026-12-11: "let the sample area be dragged
+  // from the middle too"): the same length, another place in the track.
+  const grab = (e: React.PointerEvent) => {
+    if (locked) return;
+    e.stopPropagation();
+    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    setDrag({ edge: "move", t: 0, from: tAt(e.clientX) });
+  };
   const move = (e: React.PointerEvent) => {
     if (!drag) return;
     const t = tAt(e.clientX);
+    if (drag.edge === "move") return setDrag({ ...drag, t: Math.max(-s.start, t - (drag.from ?? t)) });
     setDrag({ edge: drag.edge, t: drag.edge === "start" ? Math.min(t, s.end - MIN) : Math.max(t, s.start + MIN) });
   };
   const up = () => {
     if (!drag) return;
-    const next = { ...s, [drag.edge]: Math.max(0, drag.t) };
     setDrag(null);
+    if (drag.edge === "move") {
+      if (Math.abs(drag.t) > 1e-4) onChange({ source: { ...s, start: s.start + drag.t, end: s.end + drag.t } });
+      return;
+    }
+    const next = { ...s, [drag.edge]: Math.max(0, drag.t) };
     if (next.end - next.start <= 30) onChange({ source: next });
   };
   const ms = (x: number) => `${Math.round(x * 1000)} ms`;
@@ -176,38 +231,36 @@ export function SampleEditor({
           </button>
         )}
       </div>
-      <div className="samp-wave" ref={box} onPointerMove={move} onPointerUp={up} onPointerCancel={() => setDrag(null)}>
-        <canvas ref={canvas} />
-        {!peaks && <span className="samp-wait">…</span>}
-        <i className="samp-shade" style={{ left: 0, width: xOf(start) }} />
-        <i className="samp-shade" style={{ left: xOf(end), right: 0 }} />
-        <button className="samp-edge start" style={{ left: xOf(start) }} title="START — drag (out to take more of the track)" onPointerDown={down("start")} data-edge="start" />
-        <button className="samp-edge end" style={{ left: xOf(end) }} title="END — drag" onPointerDown={down("end")} data-edge="end" />
-      </div>
       {stems && (
         <div className="samp-line" data-ctl="stems">
-          <span className="samp-lbl">Stems</span>
-          <StemPicker mask={stems.mask} onCommit={(m) => !locked && stems.onCommit(m)} />
+          <StemPicker full mask={stems.mask} onCommit={(m) => !locked && stems.onCommit(m)} />
         </div>
       )}
       {state.mode !== undefined && (
-        // One letter each, as the deck's other pad rows: S(hot) G(ate) L(oop) B(ounce).
         <div className="samp-line" data-ctl="mode">
-          <span className="samp-lbl">Mode</span>
           <span className="smp-modes" role="group" aria-label="Mode">
             {([
-              { m: "oneshot", ch: "S", label: "One-shot: plays to its end" },
-              { m: "gate", ch: "G", label: "Gate: plays while held" },
-              { m: "loop", ch: "L", label: "Loop: until pressed again" },
-              { m: "bounce", ch: "B", label: "Bounce: loops forward, then back" },
+              { m: "oneshot", word: "One-shot", label: "Plays to its end" },
+              { m: "gate", word: "Gate", label: "Plays while held" },
+              { m: "loop", word: "Loop", label: "Loops until pressed again" },
+              { m: "bounce", word: "Bounce", label: "Loops forward, then back" },
             ] as const).map((x) => (
-              <button key={x.m} className={state.mode === x.m ? "active" : ""} disabled={locked} title={x.label} aria-label={x.label} onClick={() => onChange({ mode: x.m })}>
-                {x.ch}
+              <button key={x.m} className={state.mode === x.m ? "active" : ""} disabled={locked} title={x.label} onClick={() => onChange({ mode: x.m })}>
+                {x.word}
               </button>
             ))}
           </span>
         </div>
       )}
+      <div className="samp-wave" ref={box} onPointerMove={move} onPointerUp={up} onPointerCancel={() => setDrag(null)}>
+        <canvas ref={canvas} />
+        {!peaks && !stacked && <span className="samp-wait">…</span>}
+        <i className="samp-shade" style={{ left: 0, width: `${lo * 100}%` }} />
+        <i className="samp-shade" style={{ left: `${hi * 100}%`, right: 0 }} />
+        <i className={`samp-body ${drag?.edge === "move" ? "held" : ""}`} style={{ left: `${lo * 100}%`, width: `${(hi - lo) * 100}%` }} title="Drag to move the sample along the track" onPointerDown={grab} data-edge="move" />
+        <button className="samp-edge start" style={{ left: xOf(start) }} title={`START${rev ? " (reversed: heard last)" : ""} — drag (out to take more of the track)`} onPointerDown={down("start")} data-edge="start" />
+        <button className="samp-edge end" style={{ left: xOf(end) }} title={`END${rev ? " (reversed: heard first)" : ""} — drag`} onPointerDown={down("end")} data-edge="end" />
+      </div>
       <div className="samp-ctl">
         <Cell label="Transpose" value={st} min={-24} max={24} step={1} pivot={0} fmt={(v) => `${v > 0 ? "+" : ""}${v} st`} locked={locked} onChange={(v, g) => onChange({ pitch: v + cents / 100 }, g)} id="st" />
         <Cell label="Detune" value={cents} min={-50} max={50} step={1} pivot={0} fmt={(v) => `${v > 0 ? "+" : ""}${v} ct`} locked={locked} onChange={(v, g) => onChange({ pitch: st + v / 100 }, g)} id="ct" />

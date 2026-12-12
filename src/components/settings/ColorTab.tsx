@@ -253,6 +253,12 @@ export function ColorTab({ settings, set }: { settings: Settings; set: (patch: P
           info="Size of the cue, loop and section marks on the song overview strips: their lines, letters and how close a tap has to be to jump to one."
         />
         <ToggleRow
+          label="Stems in one lane"
+          info="With stems, the deck's waveform stays one lane: the four stems stacked inside it in their colours, instead of split into four lanes. A muted stem goes faint in place."
+          on={!!settings.stemsOneLane}
+          onToggle={() => set({ stemsOneLane: !settings.stemsOneLane })}
+        />
+        <ToggleRow
           label="Waveforms meet in the middle"
           info="Deck B's header goes below its waveform, so the two waveforms touch and lining up beats, bars and cues is a straight line across both."
           on={settings.lanesMeet ?? true}

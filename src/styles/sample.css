@@ -10,15 +10,17 @@
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
   overflow: hidden;
 }
+/* ★ IN ITS DECK'S COLOUR (operator, 2026-12-11: "color matching is important too"). The editor had its own
+   purple, so a pad lit in the deck's colour (your setting) opened a purple editor. It takes the colour of
+   the deck it opened from (the bank sets --accent), as the pad, the menus and the deck's controls do. */
 .samp {
   --samp-in: #cfd6e4;
   --samp-out: #343a47;
-  --samp-edge: #b07cff;
-  --accent: #b07cff;
+  --samp-edge: var(--accent);
   height: 100%;
   display: flex;
   flex-direction: column;
-  border-top: 2px solid color-mix(in srgb, #b07cff 60%, var(--line));
+  border-top: 2px solid color-mix(in srgb, var(--accent) 60%, var(--line));
   background: var(--panel);
 }
 .samp-bar {
@@ -121,7 +123,7 @@
   bottom: 0;
   left: 5px;
   width: 2px;
-  background: #b07cff;
+  background: var(--samp-edge);
 }
 /* The five knobs: one even row of the board's own value cells, never wrapping into an orphan. */
 .samp-ctl {
@@ -196,5 +198,65 @@
   }
   .samp-cell .vcell {
     min-width: 0;
+  }
+}
+
+/* ★ THE EDITOR IS THE PAD'S MENU (DeckControls SampleEditPop): it sits in the deck menu shell (ContextMenu,
+   .smp-menu), which brings the cell rows' sizes and the foot. The waveform is the part that gives way:
+   on a short phone it shrinks before anything scrolls. */
+.fx-preset-menu.samp-menu > .fx-menu-body {
+  overflow: hidden;
+}
+.fx-preset-menu.samp-menu .samp {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  border-top: 0;
+  background: transparent;
+}
+.fx-preset-menu.samp-menu .samp-bar {
+  padding: 2px 4px 6px;
+}
+.fx-preset-menu.samp-menu .samp-wave {
+  margin: 0 4px;
+  flex: 1 1 96px;
+  min-height: 56px;
+}
+.fx-preset-menu.samp-menu .samp-ctl {
+  padding: 6px 4px 0;
+}
+.fx-preset-menu.samp-menu .samp-row {
+  padding: 6px 4px 2px;
+}
+/* A labelled row: STEMS / MODE on the left, its cells across the rest. */
+.samp-line {
+  display: grid;
+  grid-template-columns: 4.2em minmax(0, 1fr);
+  align-items: center;
+  padding: 6px 4px 0;
+}
+.samp-lbl {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.fx-preset-menu.smp-menu .samp-line > .smp-modes,
+.fx-preset-menu.smp-menu .samp-line > .stem-pick {
+  padding: 0;
+}
+@media (pointer: coarse) {
+  .fx-preset-menu.samp-menu .samp-cell .vcell {
+    height: 46px;
+  }
+  .fx-preset-menu.samp-menu .samp-tog,
+  .fx-preset-menu.samp-menu .samp-seg button {
+    height: 36px;
+    font-size: 13px;
+  }
+  .fx-preset-menu.smp-menu .samp-line > .smp-modes,
+  .fx-preset-menu.smp-menu .samp-line > .stem-pick {
+    height: 40px;
   }
 }

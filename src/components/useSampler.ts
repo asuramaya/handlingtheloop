@@ -493,7 +493,7 @@ export function useSampler(
     (i: number): SampleState | null => {
       const p = kit[kitIdx(i)];
       if (!p) return null;
-      return { name: p.name ?? "sound", source: p.source, gain: p.gain ?? 1, pitch: p.pitch ?? 0, free: !!p.free, mode: p.mode === "bounce" ? "loop" : (p.mode ?? "oneshot") };
+      return { name: p.name ?? "sound", source: p.source, gain: p.gain ?? 1, pitch: p.pitch ?? 0, free: !!p.free, mode: p.mode ?? "oneshot" };
     },
     [kit, kitIdx],
   );

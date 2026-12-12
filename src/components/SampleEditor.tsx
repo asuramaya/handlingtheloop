@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { SourceRef } from "@htl/studio/source";
 import { peakColumns } from "@htl/studio/peaks";
 import { ValueCell } from "./ValueCell";
+import { StemPicker } from "./StemPicker";
 
 // THE SAMPLE EDITOR (operator, 2026-12-02: "nuanced, powerful sample controls … take inspiration from
 // ableton live audio tweaking and sampler controller for each pad"). Ableton's Simpler for a deck's SMP
@@ -24,7 +25,7 @@ export interface SampleState {
   /** Pads: tempo-free (own speed). Undefined = not offered (an audio clip follows its warp). */
   free?: boolean;
   /** Kit pads: how a press plays it. Undefined = not offered. */
-  mode?: "oneshot" | "gate" | "loop";
+  mode?: "oneshot" | "gate" | "loop" | "bounce";
 }
 
 export function SampleEditor({
@@ -34,6 +35,7 @@ export function SampleEditor({
   onChange,
   onPlay,
   onClose,
+  stems,
 }: {
   state: SampleState;
   locked: boolean;
@@ -42,7 +44,12 @@ export function SampleEditor({
   /** Apply a change; `gesture` joins a drag into one undo. */
   onChange: (next: Partial<SampleState>, gesture?: string) => void;
   onPlay?: () => void;
-  onClose: () => void;
+  /** Its own ✕. Absent when the editor sits in a menu, whose foot closes it. */
+  onClose?: () => void;
+  /** ★ THE PAD'S STEMS, here and not in a second menu (operator, 2026-12-11: the pad menu "is probably moot
+   *  if we roll it all up into the sample editor"). Absent when the deck has no stems: the question does
+   *  not apply. A filter: empty = the full mix. */
+  stems?: { mask: number; onCommit: (mask: number) => void };
 }) {
   const s = state.source;
   const len = s.end - s.start;
@@ -163,9 +170,11 @@ export function SampleEditor({
           </button>
         )}
         <span className="samp-hint" />
-        <button className="samp-close" onClick={onClose} aria-label="Close the sample editor">
-          ✕
-        </button>
+        {onClose && (
+          <button className="samp-close" onClick={onClose} aria-label="Close the sample editor">
+            ✕
+          </button>
+        )}
       </div>
       <div className="samp-wave" ref={box} onPointerMove={move} onPointerUp={up} onPointerCancel={() => setDrag(null)}>
         <canvas ref={canvas} />
@@ -175,6 +184,30 @@ export function SampleEditor({
         <button className="samp-edge start" style={{ left: xOf(start) }} title="START — drag (out to take more of the track)" onPointerDown={down("start")} data-edge="start" />
         <button className="samp-edge end" style={{ left: xOf(end) }} title="END — drag" onPointerDown={down("end")} data-edge="end" />
       </div>
+      {stems && (
+        <div className="samp-line" data-ctl="stems">
+          <span className="samp-lbl">Stems</span>
+          <StemPicker mask={stems.mask} onCommit={(m) => !locked && stems.onCommit(m)} />
+        </div>
+      )}
+      {state.mode !== undefined && (
+        // One letter each, as the deck's other pad rows: S(hot) G(ate) L(oop) B(ounce).
+        <div className="samp-line" data-ctl="mode">
+          <span className="samp-lbl">Mode</span>
+          <span className="smp-modes" role="group" aria-label="Mode">
+            {([
+              { m: "oneshot", ch: "S", label: "One-shot: plays to its end" },
+              { m: "gate", ch: "G", label: "Gate: plays while held" },
+              { m: "loop", ch: "L", label: "Loop: until pressed again" },
+              { m: "bounce", ch: "B", label: "Bounce: loops forward, then back" },
+            ] as const).map((x) => (
+              <button key={x.m} className={state.mode === x.m ? "active" : ""} disabled={locked} title={x.label} aria-label={x.label} onClick={() => onChange({ mode: x.m })}>
+                {x.ch}
+              </button>
+            ))}
+          </span>
+        </div>
+      )}
       <div className="samp-ctl">
         <Cell label="Transpose" value={st} min={-24} max={24} step={1} pivot={0} fmt={(v) => `${v > 0 ? "+" : ""}${v} st`} locked={locked} onChange={(v, g) => onChange({ pitch: v + cents / 100 }, g)} id="st" />
         <Cell label="Detune" value={cents} min={-50} max={50} step={1} pivot={0} fmt={(v) => `${v > 0 ? "+" : ""}${v} ct`} locked={locked} onChange={(v, g) => onChange({ pitch: st + v / 100 }, g)} id="ct" />
@@ -196,15 +229,7 @@ export function SampleEditor({
             </button>
           </span>
         )}
-        {state.mode !== undefined && (
-          <span className="samp-seg" role="group" aria-label="Mode">
-            {(["oneshot", "gate", "loop"] as const).map((m) => (
-              <button key={m} className={state.mode === m ? "on" : ""} disabled={locked} onClick={() => onChange({ mode: m })} title={m === "oneshot" ? "Plays to its end" : m === "gate" ? "Plays while held" : "Loops until pressed again"}>
-                {m === "oneshot" ? "One-shot" : m === "gate" ? "Gate" : "Loop"}
-              </button>
-            ))}
-          </span>
-        )}
+
       </div>
     </div>
   );

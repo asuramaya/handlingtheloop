@@ -1262,7 +1262,7 @@ function SampleEditPop({ at, owner, sampler, locked, onClose, refresh }: { at: {
   // AN EMPTY PAD: only where its sound will come from.
   if (!state)
     return (
-      <Menu cover={`.bank[data-deck="${owner.id}"]`} drill fit={440} className="smp-menu samp-menu" x={at.x} y={at.y} head={`PAD ${(at.i % 8) + 1}`} onClose={onClose}>
+      <Menu cover={`.bank[data-deck="${owner.id}"] || main.stage`} drill fit={440} className="smp-menu samp-menu" x={at.x} y={at.y} head={`PAD ${(at.i % 8) + 1}`} onClose={onClose}>
         <div className="samp-line" data-ctl="source">
           {source}
         </div>
@@ -1272,7 +1272,8 @@ function SampleEditPop({ at, owner, sampler, locked, onClose, refresh }: { at: {
   const clip = isClip(state.source.videoId);
   return (
     <Menu
-      cover={`.bank[data-deck="${owner.id}"]`}
+      // Its rows need more than a deck's section at touch size: then it covers the stage (ContextMenu coverPick).
+      cover={`.bank[data-deck="${owner.id}"] || main.stage`}
       drill
       fit={440}
       className="smp-menu samp-menu"

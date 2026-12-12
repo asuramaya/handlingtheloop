@@ -27,6 +27,8 @@ export interface SampleState {
   free?: boolean;
   /** Kit pads: how a press plays it. Undefined = not offered. */
   mode?: "oneshot" | "gate" | "loop" | "bounce";
+  /** Kit pads: where it sounds ("own" = the pressing deck's channel). Undefined = not offered. */
+  route?: "own" | "A" | "B" | "master";
 }
 
 export function SampleEditor({
@@ -316,6 +318,30 @@ export function SampleEditor({
         )}
 
       </div>
+      {state.route !== undefined && (
+        // ★ WHERE IT SOUNDS (operator, 2026-12-11: "routing per sample to existing chains"): the channel of
+        // the deck whose pad plays it, a chosen deck's (its effects, EQ and fader), or straight to the room.
+        // A sound with a deck's effects printed in starts on the master (kitRoute); any choice is kept.
+        <div className="samp-line" data-ctl="route">
+          <div className="smp-modes samp-route" role="group" aria-label="Where it sounds">
+            {(
+              [
+                ["own", "Own deck", "Through the channel of the deck whose pad plays it"],
+                ["A", "Deck A", "Through deck A's channel: its effects, EQ and fader"],
+                ["B", "Deck B", "Through deck B's channel: its effects, EQ and fader"],
+                ["master", "Master", "Straight to the room mix, past both decks"],
+              ] as const
+            ).map(([r, label, title]) => {
+              const twice = !!s.fx && r !== "master" ? " (its deck's effects are already printed in: they add on top)" : "";
+              return (
+                <button key={r} className={state.route === r ? "active" : ""} disabled={locked} title={title + twice} onClick={() => onChange({ route: r })}>
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

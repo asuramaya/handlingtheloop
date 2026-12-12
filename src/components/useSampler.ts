@@ -24,7 +24,7 @@ import { chopPlan, deckGrab, fitTempo, type ShelfItem, shelfItem, stemsPhrase } 
 import { detectOnsets } from "../htl/studio/warp";
 import { clipVid, normalizeSource, type SourceRef } from "@htl/studio/source";
 import type { SampleState } from "./SampleEditor";
-import { type BoardPad, KIT_NOTE0, type KitPad, padLayers } from "@htl/studio/arrangement";
+import { type BoardPad, KIT_NOTE0, type KitPad, kitRouteShown, padLayers } from "@htl/studio/arrangement";
 import { deckKitPad, useKitBank } from "@htl/state/kitBank";
 import type { GlobalPadSnapshot, PadsSnapshot, RegionPadSnapshot } from "@htl/state/session";
 
@@ -203,10 +203,9 @@ export function useSampler(
       const id = regionDeck(i);
       const d = engine.deck(id);
       const bpm = d.beatgrid?.bpm ? d.beatgrid.bpm * d.rate : undefined;
-      // A PRINTED sound already carries its deck's effects: through the deck's channel it would get
-      // them twice, so it plays on the master. A raw one goes through the deck, as region pads always did.
-      const printed = !!engine.studio.kit[kitIdx(i)]?.source.fx;
-      return engine.playKitPad(kitIdx(i), when ?? 0, { voice: i, route: printed ? "master" : id, bpm });
+      // WHERE it sounds is the pad's (engine kitRoute: its chosen chain, else the master for a PRINTED
+      // sound and this deck's channel for a raw one). This deck is the "own deck" it falls back to.
+      return engine.playKitPad(kitIdx(i), when ?? 0, { voice: i, route: id, bpm });
     },
     [engine, kitIdx],
   );
@@ -494,7 +493,7 @@ export function useSampler(
     (i: number): SampleState | null => {
       const p = kit[kitIdx(i)];
       if (!p) return null;
-      return { name: p.name ?? "sound", source: p.source, gain: p.gain ?? 1, pitch: p.pitch ?? 0, free: !!p.free, mode: p.mode ?? "oneshot" };
+      return { name: p.name ?? "sound", source: p.source, gain: p.gain ?? 1, pitch: p.pitch ?? 0, free: !!p.free, mode: p.mode ?? "oneshot", route: kitRouteShown(p) };
     },
     [kit, kitIdx],
   );
@@ -503,12 +502,14 @@ export function useSampler(
       const k = kitIdx(i);
       const p = engine.studio.kit[k];
       if (!p) return;
-      const { mode, free, name, ...rest } = v;
+      const { mode, free, name, route, ...rest } = v;
       const next: BoardPad = { ...p, ...rest };
       // A rename (operator, 2026-12-11: "i cannot rename the sample"): it was dropped here.
       if (name !== undefined) next.name = name.trim() || undefined;
       if (free !== undefined) next.free = free || undefined;
       if (mode !== undefined) next.mode = mode === "oneshot" ? undefined : mode;
+      // A choice is kept as made, "own" included: a printed sound's default is the master, so "own" must stick.
+      if (route !== undefined) next.route = route;
       engine.studio.loadPad(k, next, gesture);
     },
     [engine, kitIdx],

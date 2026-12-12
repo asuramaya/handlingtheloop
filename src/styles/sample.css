@@ -294,3 +294,38 @@
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+
+/* ★ A WIDE PAGE IN COLUMNS (a phone on its side: the editor covers the whole stage, 844 × 345). The rows
+   (source, stems, mode, route, reverse) on the left, the waveform and its knobs on the right, so the
+   whole editor is on one page at touch size. */
+.fx-preset-menu.samp-menu > .fx-menu-body {
+  container: samp / inline-size;
+}
+@container samp (min-width: 600px) {
+  .fx-preset-menu.samp-menu .samp {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-auto-rows: auto;
+    column-gap: 8px;
+    align-content: start;
+  }
+  .fx-preset-menu.samp-menu .samp-bar {
+    grid-column: 1 / -1;
+  }
+  .fx-preset-menu.samp-menu .samp-line[data-ctl="source"] { grid-column: 1; grid-row: 2; }
+  .fx-preset-menu.samp-menu .samp-line[data-ctl="stems"] { grid-column: 1; grid-row: 3; }
+  .fx-preset-menu.samp-menu .samp-line[data-ctl="mode"] { grid-column: 1; grid-row: 4; }
+  .fx-preset-menu.samp-menu .samp-line[data-ctl="route"] { grid-column: 1; grid-row: 5; }
+  .fx-preset-menu.samp-menu .samp-row { grid-column: 1; grid-row: 6; }
+  .fx-preset-menu.samp-menu .samp-wave { grid-column: 2; grid-row: 2 / 5; min-height: 96px; }
+  .fx-preset-menu.samp-menu .samp-ctl { grid-column: 2; grid-row: 5 / 7; }
+}
+/* Covering a whole stage, the waveform stops at a useful height: the rows stay where the thumb is. */
+.fx-preset-menu.samp-menu .samp-wave {
+  max-height: 200px;
+}
+.samp-route button {
+  padding-inline: 2px;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}

@@ -32,7 +32,7 @@ import { GateFx } from "./GateFx";
 import { NoiseFx } from "./NoiseFx";
 import { getCachedTrack } from "./trackCache";
 import { decodeAudio } from "./decode";
-import { type KitPad, type LaneOut, laneLevels, type Op, padLayers } from "../studio/arrangement";
+import { type KitPad, kitRoute, type LaneOut, laneLevels, type Op, padLayers } from "../studio/arrangement";
 import { audibleCtxTime } from "../clock/scheduler";
 import type { StemName } from "../stems";
 import type { TakeOp } from "../studio/takeWire";
@@ -1833,7 +1833,10 @@ export class AudioEngine {
       // At the tempo it is played against: the deck's (a deck pad), else the song's.
       // TEMPO: stretched to the deck's / song's tempo, or FREE at its own speed; PITCH on top (varispeed).
       const rate = (l.srcBpm && !l.free ? (o.bpm ?? this.studio.bpm) / l.srcBpm : 1) * 2 ** ((l.pitch ?? 0) / 12);
-      const opts = { route: o.route ?? ("master" as const), mode: p.mode ?? ("oneshot" as const), gain: l.gain ?? 1, rate, when: when > 0 ? when : undefined };
+      // WHERE: the pad's own route if it has one (BoardPad.route), else the caller's (the pressing deck's);
+      // a printed sound always on the master.
+      const route = kitRoute(p, l, o.route);
+      const opts = { route, mode: p.mode ?? ("oneshot" as const), gain: l.gain ?? 1, rate, when: when > 0 ? when : undefined };
       const k = this.bakeKeys.get(JSON.stringify(l.source));
       const baked = typeof k === "string" ? this.baker.voice(k) : null;
       if (baked) return void stops.push(this.sampler.play(voice, { buffer: baked, offset: 0, duration: baked.duration, ...opts }));

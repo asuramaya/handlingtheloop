@@ -45,6 +45,28 @@
   border-color: var(--accent);
   color: var(--text);
 }
+/* The name: the title, and a field (rename in place). Reads as text until you are in it. */
+.samp-name {
+  min-width: 0;
+  flex: 0 1 14em;
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 800;
+  text-overflow: ellipsis;
+}
+.samp-name:hover:not(:disabled) {
+  border-color: var(--line);
+}
+.samp-name:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--panel-2);
+}
 .samp-hint {
   margin-left: auto;
 }

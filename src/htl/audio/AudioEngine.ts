@@ -1660,7 +1660,7 @@ export class AudioEngine {
         return key;
       });
       this.peekKeys.set(id, p);
-      void p.then(() => this.baker.warm([source])).then(() => this.onStudioChange?.());
+      void p.then(() => this.baker.warm([source])).then(() => this.bakesReady());
     }
     return null;
   }
@@ -1780,7 +1780,16 @@ export class AudioEngine {
       });
       this.bakeKeys.set(id, p);
     }
-    void this.baker.warm(sources).then(() => this.onStudioChange?.());
+    void this.baker.warm(sources).then(() => this.bakesReady());
+  }
+
+  /** A bake finished: everyone who draws or plays the song's sounds looks again. ★ The sampler too
+   *  (operator, 2026-12-11: "the waveform on the editor did not appear until i played the sample"): the
+   *  editor asks for its waveform, the bake starts, and this used to tell only `onStudioChange`, which the
+   *  deck pads never hear, so the editor sat on "…" until something else re-rendered it. */
+  private bakesReady(): void {
+    this.onStudioChange?.();
+    for (const f of this.studioListeners) f();
   }
 
   /**

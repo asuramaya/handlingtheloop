@@ -85,10 +85,18 @@ export function SampleEditor({
     };
     const cin = css.getPropertyValue("--samp-in").trim() || "#cfd6e4";
     const cout = css.getPropertyValue("--samp-out").trim() || "#3a4150";
+    // ★ WHAT YOU WILL HEAR (operator, 2026-12-11: "reverse and the full button set dont reflect on the
+    // waveform in real time"). Inside the sample the picture is its output: REVERSED (the column mirrored
+    // across the sample) and at its GAIN, with the fades on top, as the bake makes it (shapeChannels:
+    // reverse first, then the fades over the result). Outside it, the track as it is.
+    const colAt = (i: number) => cols[Math.max(0, Math.min(w - 1, Math.round(i)))] ?? 0;
+    const xi = (t: number) => ((t - win.a) / W) * w;
+    const gainK = Math.min(2, Math.max(0, state.gain));
     for (let i = 0; i < w; i++) {
       const t = win.a + (i / w) * W;
       const inside = t >= start && t <= end;
-      const a = Math.min(1, cols[i]) * (mid - 2);
+      const src = inside && s.rev ? xi(start + end - t) : i;
+      const a = Math.min(1, colAt(src) * (inside ? gainK : 1)) * (mid - 2);
       if (inside) {
         const k = env(t);
         if (k < 1) {
@@ -114,7 +122,7 @@ export function SampleEditor({
     g.lineTo(xs(end - fo), 1);
     g.lineTo(xs(end), h - 1);
     if (fi > 0 || fo > 0) g.stroke();
-  }, [peaks, win.a, win.b, start, end, s.fadeIn, s.fadeOut]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [peaks, win.a, win.b, start, end, s.fadeIn, s.fadeOut, s.rev, state.gain]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const tAt = (clientX: number) => {
     const r = box.current!.getBoundingClientRect();
@@ -147,7 +155,7 @@ export function SampleEditor({
   return (
     <div className="samp" onPointerDown={(e) => e.stopPropagation()} data-sample-editor>
       <div className="samp-bar">
-        <b>{state.name}</b>
+        <SampleName name={state.name} locked={locked} onRename={(name) => onChange({ name })} />
         <span className="samp-len">{ms(end - start)}</span>
         {onPlay && (
           <button title="Play it" onClick={onPlay}>
@@ -209,5 +217,46 @@ function Cell({ label, value, min, max, step, pivot, fmt, locked, onChange, id }
     <div className="samp-cell" data-ctl={id}>
       <ValueCell label={label} value={value} min={min} max={max} step={step} pivot={pivot} reset={min} disabled={locked} format={fmt} onChange={(v) => !locked && onChange(v, `samp:${id}`)} />
     </div>
+  );
+}
+
+/** The sample's NAME, renamed in place (operator, 2026-12-11: "i cannot rename the sample"): it reads as
+ *  the title and is a field. Enter or leaving it saves; Escape puts it back (and does not close the editor). */
+function SampleName({ name, locked, onRename }: { name: string; locked: boolean; onRename: (name: string) => void }) {
+  const [draft, setDraft] = useState(name);
+  const editing = useRef(false);
+  useEffect(() => {
+    if (!editing.current) setDraft(name);
+  }, [name]);
+  const commit = () => {
+    editing.current = false;
+    const v = draft.trim();
+    if (v && v !== name) onRename(v);
+    else setDraft(name);
+  };
+  return (
+    <input
+      className="samp-name"
+      value={draft}
+      disabled={locked}
+      aria-label="Sample name"
+      maxLength={40}
+      spellCheck={false}
+      onFocus={(e) => {
+        editing.current = true;
+        e.currentTarget.select();
+      }}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") e.currentTarget.blur();
+        if (e.key === "Escape") {
+          editing.current = false;
+          setDraft(name);
+          requestAnimationFrame(() => (document.activeElement as HTMLElement | null)?.blur?.());
+        }
+      }}
+    />
   );
 }

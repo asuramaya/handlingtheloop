@@ -185,6 +185,11 @@ export function useSampler(
   const [kitVer, bumpKit] = useReducer((n: number) => n + 1, 0);
   useEffect(() => {
     engine.studioListeners.add(bumpKit);
+    // ★ READ ONCE ON SUBSCRIBE (operator, 2026-12-11: "samples looked empty until i tried to add one then
+    // they all appeared"). App restores the saved song in an effect that runs BEFORE this one (it is
+    // declared earlier), so the restore's change went out while nobody here was listening, and the pads
+    // showed the empty kit of the first render until the next edit.
+    bumpKit();
     return () => void engine.studioListeners.delete(bumpKit);
   }, [engine]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -497,8 +502,10 @@ export function useSampler(
       const k = kitIdx(i);
       const p = engine.studio.kit[k];
       if (!p) return;
-      const { mode, free, name: _n, ...rest } = v;
+      const { mode, free, name, ...rest } = v;
       const next: BoardPad = { ...p, ...rest };
+      // A rename (operator, 2026-12-11: "i cannot rename the sample"): it was dropped here.
+      if (name !== undefined) next.name = name.trim() || undefined;
       if (free !== undefined) next.free = free || undefined;
       if (mode !== undefined) next.mode = mode === "oneshot" ? undefined : mode;
       engine.studio.loadPad(k, next, gesture);

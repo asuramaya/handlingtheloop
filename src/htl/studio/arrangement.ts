@@ -568,6 +568,35 @@ const cleanKitPad = (e: unknown): KitPad | null => {
   return kp;
 };
 
+// ★ THE KIT FOLLOWS THE ACCOUNT (operator, 2026-12-11: the pad matrix "carries over song to song, tied
+// to account"). The kit's account copy is its FIELDS WITH THEIR STAMPS, the same ops the room carries, so
+// merging two devices' kits is the document's own rule: per pad, the later stamp wins (a cleared pad is a
+// `false` that wins the same way). The server merges with this function too (server/kit.ts).
+
+/** The kit's fields as stamped ops (what the account stores). */
+export function kitFieldOps(doc: ArrangementDoc): Op[] {
+  const e = doc.entities.song?.[KIT_ID];
+  if (!e) return [];
+  return Object.entries(e)
+    .filter(([f]) => /^p\d+$/.test(f) && Number(f.slice(1)) < KIT_PADS)
+    .map(([field, c]) => ({ kind: "song" as const, id: KIT_ID, field, value: c.value, stamp: c.stamp }));
+}
+
+/** Two kits' stamped ops merged: per pad, the later stamp. Junk (not a kit field, a bad stamp) is dropped. */
+export function mergeKitOps(...sets: readonly (readonly Op[])[]): Op[] {
+  const best = new Map<string, Op>();
+  for (const ops of sets)
+    for (const o of ops) {
+      if (!o || o.kind !== "song" || o.id !== KIT_ID || !/^p\d+$/.test(o.field) || Number(o.field.slice(1)) >= KIT_PADS) continue;
+      if (!o.stamp || !Number.isFinite(o.stamp.t) || typeof o.stamp.author !== "string") continue;
+      const value = o.value === false ? false : normalizeBoardPad(o.value);
+      if (value === null) continue;
+      const cur = best.get(o.field);
+      if (!cur || after(o.stamp, cur.stamp)) best.set(o.field, { kind: "song", id: KIT_ID, field: o.field, value, stamp: { t: o.stamp.t, author: o.stamp.author.slice(0, 64) } });
+    }
+  return [...best.values()].sort((a, b) => Number(a.field.slice(1)) - Number(b.field.slice(1)));
+}
+
 /** Where layer `l` of kit pad `p` sounds when played by `caller` (the pressing deck's channel, or the
  *  master): the pad's chosen route; without one, a printed sound on the master and any other on the caller's. */
 export function kitRoute(p: Pick<BoardPad, "route">, l: Pick<KitPad, "source">, caller?: "A" | "B" | "master"): "A" | "B" | "master" {

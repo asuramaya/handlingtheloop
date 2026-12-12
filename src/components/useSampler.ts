@@ -1066,7 +1066,7 @@ export function useSampler(
   );
   applyRemoteRef.current = applyRemote;
 
-  return { pads, error, clearError: () => setError(null), trigger, release, stop, holdRepeat, releaseRepeat, sampleOf, editSample, peaksOf, takes: engine.takes, applyRemote, snapshotPads, applyPadsSnapshot, assignRegion, assignFile, assignClip, importClip, clipLength, captureToGlobal, clearPad, setMode, setGain, setStems, setPitch };
+  return { pads, error, setError, clearError: () => setError(null), trigger, release, stop, holdRepeat, releaseRepeat, sampleOf, editSample, peaksOf, takes: engine.takes, applyRemote, snapshotPads, applyPadsSnapshot, assignRegion, assignFile, assignClip, importClip, clipLength, captureToGlobal, clearPad, setMode, setGain, setStems, setPitch };
 }
 
 export type SamplerApi = ReturnType<typeof useSampler>;

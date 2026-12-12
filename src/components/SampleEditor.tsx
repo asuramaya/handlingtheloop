@@ -64,13 +64,23 @@ export function SampleEditor({
     if (!drag) setWin({ a: Math.max(0, s.start - len * 0.5), b: s.end + len * 0.5 });
   }, [s.videoId, s.start, s.end]); // eslint-disable-line react-hooks/exhaustive-deps
   const winSrc: SourceRef = { videoId: s.videoId, start: win.a, end: win.b, ...(s.stems ? { stems: s.stems } : {}) };
-  const peaks = peaksOf(winSrc);
+  // ★ NEVER BLANK WHILE A NEW VIEW IS MADE (operator, 2026-12-11: "making changes makes the waveform briefly
+  // disappear"). A changed slice re-centres the window and a picked stem changes the source: either is a
+  // new bake, and peaksOf says null until it lands. Until then the last picture stays up.
+  // It is drawn against the window it was MADE for (`span`), so the old picture sits where its sound is.
+  const lastPeaks = useRef<{ p: Float32Array; a: number; b: number } | null>(null);
+  const lastStacked = useRef<{ p: Float32Array[]; a: number; b: number } | null>(null);
+  const freshPeaks = peaksOf(winSrc);
+  if (freshPeaks) lastPeaks.current = { p: freshPeaks, a: win.a, b: win.b };
+  const peaks = lastPeaks.current?.p ?? null;
   // ★ THE STEMS AS LAYERS (operator, 2026-12-11: "show the stacked stem waveforms in the sample editor so
   // the layers are visible as they are added or removed"). With stems on the deck the waveform is the four
   // stems stacked (stemStack.ts), the ones this pad plays lit and the rest faint, so picking a stem lights
   // its layer in place. Each stem's own peaks over the same window; until all four are made, the mix.
   const stemPeaks = stems ? STACK_ORDER.map((n) => peaksOf({ videoId: s.videoId, start: win.a, end: win.b, stems: [n] })) : null;
-  const stacked = stemPeaks && stemPeaks.every(Boolean) ? (stemPeaks as Float32Array[]) : null;
+  const freshStacked = stemPeaks && stemPeaks.every(Boolean) ? (stemPeaks as Float32Array[]) : null;
+  if (freshStacked) lastStacked.current = { p: freshStacked, a: win.a, b: win.b };
+  const stacked = stems ? lastStacked.current?.p ?? null : null;
   const stemMaskNow = stems?.mask ?? 0;
   const canvas = useRef<HTMLCanvasElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -97,7 +107,16 @@ export function SampleEditor({
     if (!g) return;
     g.clearRect(0, 0, w, h);
     if (!peaks && !stacked) return;
-    const cols = peaks ? peakColumns(peaks, 0, 1, w) : new Float32Array(w);
+    // Columns over THIS window from peaks made over theirs (the same window, once the new bake lands).
+    const over = (p: Float32Array, at: { a: number; b: number } | null) => {
+      const S = at ? at.b - at.a : W;
+      const f0 = at ? (win.a - at.a) / S : 0;
+      const f1 = at ? (win.b - at.a) / S : 1;
+      const c = peakColumns(p, f0, f1, w);
+      for (let i = 0; i < w && f0 < 0; i++) if (f0 + ((f1 - f0) * (i + 1)) / w <= 0) c[i] = 0; // before what it covers
+      return c;
+    };
+    const cols = peaks ? over(peaks, lastPeaks.current) : new Float32Array(w);
     const mid = h / 2;
     const css = getComputedStyle(c);
     const L = end - start;
@@ -127,7 +146,7 @@ export function SampleEditor({
         scale[i] = t >= start && t <= end ? env(t) * gainK : 1;
       }
       const layers: StemLayer[] = STACK_ORDER.map((n, k) => {
-        const c = peakColumns(stacked[k], 0, 1, w);
+        const c = over(stacked[k], lastStacked.current);
         const amp = new Float32Array(w);
         for (let i = 0; i < w; i++) amp[i] = c[idx[i]];
         const st = STEMS.find((x) => x.name === n)!;

@@ -251,7 +251,7 @@ export const PAD_MODE_SHIFT: Record<PadMode, PadMode> = {
   cue2: "cue",
   fx: "fx2",
   loop: "roll",
-  sampler: "global",
+  sampler: "sampler", // GLBL is gone (operator, 2026-12-11): SMP has no shifted peer
   roll: "loop",
   global: "sampler",
   fx2: "fx",
@@ -378,7 +378,9 @@ export class Deck {
   // mode-selector row. ROLL = loop sizes that momentary-roll; SONG = the loaded track's stems.
   padMode: PadMode = "cue";
   setPadMode(m: PadMode) {
-    this.padMode = m;
+    // ★ GLBL IS GONE (operator, 2026-12-11: one pad matrix; its sounds moved to bank H). "global" from an
+    // older board, a stored session or a controller's shifted sampler bank means the sampler now.
+    this.padMode = m === "global" ? "sampler" : m;
   }
   // --- Slip mode (the shadow-playhead primitive) ---
   // rekordbox SLIP: while a scratch / hold / loop-roll overrides the audio, the track

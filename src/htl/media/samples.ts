@@ -70,6 +70,12 @@ export async function uploadClip(name: string, durationMs: number, bytes: ArrayB
   return j as SampleDto;
 }
 
+/** A GLBL slot's clip becomes a library clip (it now lives on a kit pad). */
+export async function adoptClip(id: string): Promise<boolean> {
+  const res = await fetch(`/api/samples/${encodeURIComponent(id)}`, { method: "PATCH", credentials: "same-origin" }).catch(() => null);
+  return !!res?.ok;
+}
+
 /** A clip's bytes, or null (not signed in, not in its room, gone). */
 export async function fetchClip(id: string): Promise<ArrayBuffer | null> {
   const res = await fetch(clipAudioUrl(id), { credentials: "same-origin" }).catch(() => null);

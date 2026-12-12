@@ -115,6 +115,7 @@ async function roomHostOf(url: URL, env: SampleEnv, user: User): Promise<string 
  *   POST   /api/samples?pad&name&durationMs  (raw audio body) → upload, replacing the pad
  *   POST   /api/samples?clip=1&name&durationMs  (raw audio body) → a new LIBRARY clip (no pad)
  *   GET    /api/samples/:id/audio[?jam|join]  → the clip's bytes (owner, or a member of the room it's used in)
+ *   PATCH  /api/samples/:id        → a GLBL slot's clip becomes a library clip (pad g<n> → c:<id>)
  *   DELETE /api/samples/:id        → remove the clip (R2 + index) */
 export async function handleSampleRoute(url: URL, req: Request, env: SampleEnv): Promise<Response | null> {
   if (url.pathname !== "/api/samples" && !url.pathname.startsWith("/api/samples/")) return null;
@@ -166,6 +167,12 @@ export async function handleSampleRoute(url: URL, req: Request, env: SampleEnv):
           ...DOWNLOAD_SAFE_HEADERS,
         },
       });
+    }
+    // ★ A GLBL SLOT'S CLIP BECOMES A LIBRARY CLIP (the sampler merge, 2026-12-11: GLBL is gone and its
+    // sounds move onto kit pads). Its row's pad turns from `g<n>` into `c:<id>`, so it is no longer a slot.
+    if (req.method === "PATCH") {
+      await db.prepare("UPDATE user_samples SET pad = ? WHERE id = ? AND user_id = ?").bind(`c:${id}`, id, user.id).run();
+      return json(200, { ...dto(row), pad: `c:${id}` });
     }
     if (req.method === "DELETE") {
       await bucket.delete(row.r2_key).catch(() => {});

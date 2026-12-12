@@ -33,9 +33,6 @@ import { Toasts } from "./Toasts";
 // becomes a drag. The control appears exactly while the thing it controls is happening — the same
 // contextual law as everywhere else, one level deeper: not "is a mic plugged in" but "are you
 // talking".
-type CapSource = "master" | "deckA" | "deckB" | "mic";
-const SRC_FULL: Record<CapSource, string> = { master: "Master mix", deckA: "Deck A", deckB: "Deck B", mic: "Mic" };
-const SRC_TAKE: Record<CapSource, string> = { master: "Master take", deckA: "Deck A take", deckB: "Deck B take", mic: "Mic take" };
 const DEST_FULL: Record<"master" | "A" | "B", string> = { master: "Room (master / PA)", A: "Deck A — FX rack", B: "Deck B — FX rack" };
 const HOLD_MS = 460;
 const SLOP = 5; // px before a press counts as a drag rather than a tap
@@ -76,18 +73,8 @@ export function BoardIo({
   const [duck, setDuck] = useState(0.6);
   const [monitor, setMonitor] = useState(false);
   const [micDest, setMicDest] = useState<"master" | "A" | "B">("master");
-  const [recSrc, setRecSrc] = useState<CapSource>("master");
-  const [recording, setRecording] = useState(false);
   const [ioErr, setIoErr] = useState<string | null>(null);
   const meterRef = useRef<HTMLSpanElement>(null);
-  const [landed, setLanded] = useState<number | null>(null);
-  const landedTmr = useRef<number | undefined>(undefined);
-  const flashLanded = (gi: number) => {
-    setLanded(gi);
-    clearTimeout(landedTmr.current);
-    landedTmr.current = window.setTimeout(() => setLanded(null), 2600);
-  };
-  useEffect(() => () => clearTimeout(landedTmr.current), []);
 
   useEffect(() => {
     if (micSetRef) micSetRef.current = setMicVol;
@@ -138,22 +125,6 @@ export function BoardIo({
     engine.setMicMonitor(next);
   };
 
-  const toggleRec = async () => {
-    if (recording) {
-      setRecording(false);
-      const take = await engine.stopCapture();
-      if (take) { const gi = await s.captureToGlobal(take, SRC_TAKE[recSrc]); if (gi != null) flashLanded(gi); }
-      else setIoErr("Nothing captured.");
-      return;
-    }
-    setIoErr(null);
-    if (recSrc === "mic" && !engine.micReady) {
-      const ok = await engine.enableMic();
-      if (!ok) { setIoErr("Mic unavailable — check the browser permission (needs HTTPS)."); return; }
-    }
-    if (engine.startCapture(recSrc)) setRecording(true);
-    else setIoErr("Couldn't start recording.");
-  };
 
   useEffect(() => {
     if (!ctlRef) return;
@@ -161,13 +132,13 @@ export function BoardIo({
     return () => { if (ctlRef) ctlRef.current = null; };
   }, [ctlRef, s.trigger, s.release]);
 
-  const [pop, setPop] = useState<{ kind: "mic" | "rec" | "cue"; x: number; y: number } | null>(null);
+  const [pop, setPop] = useState<{ kind: "mic" | "cue"; x: number; y: number } | null>(null);
   const holdTmr = useRef<number | undefined>(undefined);
   const held = useRef(false);
-  const openAt = (kind: "mic" | "rec" | "cue", e: { clientX: number; clientY: number }) => setPop({ kind, x: e.clientX, y: e.clientY });
+  const openAt = (kind: "mic" | "cue", e: { clientX: number; clientY: number }) => setPop({ kind, x: e.clientX, y: e.clientY });
   // TAP does the thing, HOLD or right-click opens its cluster. Same vocabulary as the FX pads, the
   // chain chips and the sampler pads — fourth surface, one gesture set.
-  const holdBind = (kind: "mic" | "rec" | "cue") => ({
+  const holdBind = (kind: "mic" | "cue") => ({
     onContextMenu: (e: React.MouseEvent) => { e.preventDefault(); openAt(kind, e); },
     onTouchStart: (e: React.TouchEvent) => {
       const t = e.touches[0];
@@ -245,7 +216,6 @@ export function BoardIo({
     return () => node.removeEventListener("wheel", onWheel);
   }, [engine, hasMic]);
 
-  const SRC_ORDER: CapSource[] = hasMic ? ["master", "deckA", "deckB", "mic"] : ["master", "deckA", "deckB"];
 
   // ★ THE TAILS ARE EQUAL AND THE BUTTONS FILL THEM, so there is no slack anywhere. Both take
   // `slots` — whichever side holds more controls — and inside a tail the buttons SPLIT it evenly.
@@ -257,7 +227,9 @@ export function BoardIo({
   // in them can grow and outrun the number. (That was the earlier bug — a measured emoji clipped by
   // a width written down in the CSS. `min-width: max-content` on the tail stays as the belt.)
   const leftSlots = hasMic ? 1 : 0;
-  const rightSlots = 1 + (phones ? 1 : 0);
+  // ★ NO RECORD BUTTON HERE (operator, 2026-12-11: "remove both"): recording is on the pad it fills
+  // (the sample editor's MIC / MASTER, PadSource.tsx). The right tail is the headphones.
+  const rightSlots = phones ? 1 : 0;
   const tail = Math.max(leftSlots, rightSlots) * SLOT;
 
   return (
@@ -299,18 +271,6 @@ export function BoardIo({
 
       <div className="xtail xtail-r" style={{ width: tail }}>
       <div className="xtail-in">
-      <button
-        className={`dev-btn dev-rec ${recording ? "armed" : ""} ${recSrc !== "master" ? "off-src" : ""}`}
-        onClick={tapped(() => void toggleRec())}
-        aria-label="Record"
-        title={recording ? "Stop — the take drops into the next free GLBL pad" : `Record ${SRC_FULL[recSrc]} → next free GLBL pad · hold / right-click to change source`}
-        {...holdBind("rec")}
-      >
-        {/* ★ GLYPH ONLY, so the source is the DOT'S COLOUR rather than a word beside it: master is
-            neutral, a deck takes that deck's accent, the mic takes the lit tint. Same information,
-            no text, and every button stays exactly one slot wide. */}
-        <span className={`dev-mark dev-src-${recSrc}`} aria-hidden="true"><DevIcon kind={recording ? "stop" : "rec"} /></span>
-      </button>
       {phones && (
         <button
           className="dev-btn dev-cue"
@@ -331,10 +291,9 @@ export function BoardIo({
           because a notice that needs a click to go away is a modal wearing a toast's clothes. */}
       <Toasts
         items={[
-          landed != null ? { id: "landed", kind: "ok" as const, text: `Take landed → GLBL ${landed + 1}` } : null,
           s.error || ioErr ? { id: "err", kind: "warn" as const, text: (s.error || ioErr) as string } : null,
         ].filter(Boolean) as { id: string; kind: "ok" | "warn"; text: string }[]}
-        onDismiss={(id) => { if (id === "err") { s.clearError(); setIoErr(null); } else setLanded(null); }}
+        onDismiss={(id) => { if (id === "err") { s.clearError(); setIoErr(null); } }}
       />
 
       {/* LEVEL is not in the mic cluster — it is the button you opened this from. A setting with a
@@ -362,16 +321,6 @@ export function BoardIo({
               </button>
             </>
           )}
-        </Menu>
-      )}
-      {pop?.kind === "rec" && (
-        <Menu cover=".decks-third" x={pop.x || 40} y={pop.y || 40} head="RECORD FROM" onClose={() => setPop(null)}>
-          {SRC_ORDER.map((srcOpt) => (
-            <button key={srcOpt} className={`fx-palette-item ${recSrc === srcOpt ? "sel" : ""}`} role="menuitem"
-              onClick={() => { setRecSrc(srcOpt); setPop(null); }}>
-              {SRC_FULL[srcOpt]}
-            </button>
-          ))}
         </Menu>
       )}
       {pop?.kind === "cue" && phones && (

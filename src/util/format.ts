@@ -89,11 +89,51 @@ function sameAct(ch: string, who: string): boolean {
   return short.length >= 4 && (a.includes(b) || b.includes(a));
 }
 
-export function displayTrack(title: string | null | undefined, artist: string | null | undefined): { title: string; artist: string } {
+/** A side of a dash title as an ACT key: brackets off ("Kanye West (Yeezus II)" is Kanye West), normalised. */
+const actKey = (x: string) => norm(x.replace(/\s*[([][^)\]]*[)\]]/g, ""));
+/** An act's name as shown: its brackets off, except a feature ("(feat. X)") which is part of the credit. */
+const actName = (x: string) =>
+  x
+    .replace(/\s*[([](?![^)\]]*\b(?:feat|ft|with)\b)[^)\]]*[)\]]/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+const DASH = /^(.{1,60}?)\s+[-–—|]\s+(.+)$/;
+
+/**
+ * ★ WHICH SIDE OF THE DASH IS THE ARTIST, read off the whole LIST (operator, 2026-12-11: "artist and title
+ * are backwards"). Fan uploads of one act come titled "The World - Kanye West (Yeezus II)", "FML - Kanye
+ * West (Yeezus II)": song first. One row cannot say which side is the act — the channel is a fan's and
+ * names neither — but the list can: the act is the side that REPEATS while the other side changes. Returns
+ * the act keys seen that way (at least twice on one side, against at least two different partners).
+ */
+export function actsInList(rows: readonly { title?: string | null }[]): Set<string> {
+  const sides: Map<string, Set<string>>[] = [new Map(), new Map()];
+  for (const r of rows) {
+    const m = (r.title ?? "").trim().match(DASH);
+    if (!m) continue;
+    const l = actKey(m[1]);
+    const rr = actKey(cleanTitle(m[2]));
+    if (!l || !rr) continue;
+    // "Strobe - Extended Mix", "Ghosts - Extended Mix": a version word repeats too, and is not an act.
+    if (VERSION.test(m[1]) || VERSION.test(m[2].replace(/\s*[([][^)\]]*[)\]]/g, ""))) continue;
+    const add = (side: Map<string, Set<string>>, k: string, partner: string) => {
+      const set = side.get(k) ?? new Set<string>();
+      set.add(partner);
+      side.set(k, set);
+    };
+    add(sides[0], l, rr);
+    add(sides[1], rr, l);
+  }
+  const acts = new Set<string>();
+  for (const side of sides) for (const [k, partners] of side) if (partners.size >= 2) acts.add(k);
+  return acts;
+}
+
+export function displayTrack(title: string | null | undefined, artist: string | null | undefined, acts?: ReadonlySet<string>): { title: string; artist: string } {
   const raw = (title ?? "").trim();
   const ch = displayArtist(artist);
   if (!raw) return { title: "", artist: ch };
-  const m = raw.match(/^(.{1,60}?)\s+[-–—|]\s+(.+)$/);
+  const m = raw.match(DASH);
   if (m) {
     const left = m[1].trim();
     const right = cleanTitle(m[2]);
@@ -101,6 +141,13 @@ export function displayTrack(title: string | null | undefined, artist: string | 
     if (!right) return { title: leftClean || raw, artist: ch }; // "Danza Kuduro - Official Video"
     if (sameAct(ch, left)) return { title: right, artist: ch }; // "Katy Perry - …" by Katy Perry
     if (sameAct(ch, right)) return { title: leftClean, artist: ch }; // "Bad Romance - Lady Gaga"
+    // The list says which side is the act (actsInList): "The World - Kanye West (Yeezus II)" among others.
+    if (acts?.size) {
+      const lAct = acts.has(actKey(left));
+      const rAct = acts.has(actKey(right));
+      if (rAct && !lAct) return { title: leftClean || left, artist: actName(right) };
+      if (lAct && !rAct) return { title: right, artist: actName(left) };
+    }
     // A song and its version ("Titanium - Extended Mix") is not an artist and a title.
     if (!VERSION.test(right) || /[([]/.test(right)) {
       // The channel is not the act (a label, a lyrics page, a fan upload): the act is on the left.

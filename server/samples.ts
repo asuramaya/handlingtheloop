@@ -7,6 +7,9 @@
 import { readSessionId } from "./session";
 import { userBySession, type D1Database, type User } from "./db";
 import { json } from "./http";
+import { inviteOwner } from "./db/rooms";
+import { ensureIdentityColumns, userByHandle } from "./db/identity";
+import { foldHandle } from "./security";
 import { STEM_DOWNLOAD_CONTENT_TYPE, DOWNLOAD_SAFE_HEADERS } from "./security";
 
 export const MAX_SAMPLE_BYTES = 12 * 1024 * 1024; // 12 MB — fits a 30s 48k/24-bit lossless clip
@@ -15,6 +18,11 @@ export const MAX_SAMPLE_MS = 30_000;
 // (user, pad), so widening the set needs no migration — just accept the new ids.
 const GLOBAL_PADS = new Set(Array.from({ length: 12 }, (_, i) => `g${i}`));
 const MAX_NAME = 80;
+/** ★ THE CLIP LIBRARY (operator, 2026-12-11: one pad matrix, "record mic samples and import into any
+ *  given pad"). A kit pad that holds owned audio points at a CLIP by id; the clip is not tied to a slot,
+ *  so its row's `pad` is `c:<id>` (unique per row, so UNIQUE(user, pad) never replaces one). A cap so a
+ *  stuck recorder cannot fill R2: past it, an upload is refused until clips are deleted. */
+export const MAX_CLIPS = 512;
 
 // R2 binding (the worker's interface omits delete(); we need it for pad replace).
 interface SampleBucket {
@@ -72,6 +80,7 @@ const dto = (r: SampleRow) => ({ id: r.id, pad: r.pad, name: r.name, durationMs:
 // missing binding (e.g. plain `vite` dev with no ROOM) — the owner path is unaffected.
 async function isSessionMember(env: SampleEnv, ownerId: string, requesterId: string): Promise<boolean> {
   if (!env.ROOM || !ownerId || !requesterId) return false;
+  if (ownerId === requesterId) return true; // the room's own host
   try {
     const stub = env.ROOM.get(env.ROOM.idFromName(`home:${ownerId}`));
     const res = await stub.fetch(new Request(`https://room/internal/ismember?acct=${encodeURIComponent(requesterId)}`));
@@ -82,10 +91,30 @@ async function isSessionMember(env: SampleEnv, ownerId: string, requesterId: str
   }
 }
 
+/**
+ * ★ WHICH ROOM IS THE REQUESTER IN? The same selector the room socket used (worker/index.ts): `jam=@handle`
+ * (a friend's session), `join=<code>` (an invite), or neither (their own home room). Resolved the same way,
+ * to the room's HOST account id. A clip any member loaded onto a kit pad is then readable by every member,
+ * and by nobody else: both the clip's owner and the requester must be in that room (or be its host).
+ */
+async function roomHostOf(url: URL, env: SampleEnv, user: User): Promise<string | null> {
+  const jam = (url.searchParams.get("jam") || "").trim();
+  const code = (url.searchParams.get("join") || "").trim();
+  if (!env.DB) return null;
+  if (jam) {
+    await ensureIdentityColumns(env.DB);
+    const u = await userByHandle(env.DB, foldHandle(jam));
+    return u?.id ?? null;
+  }
+  if (code) return inviteOwner(env.DB, code);
+  return user.id;
+}
+
 /** Routes under /api/samples (all account-gated). Returns null if the path isn't ours.
  *   GET    /api/samples            → list the signed-in user's global-pad samples
  *   POST   /api/samples?pad&name&durationMs  (raw audio body) → upload, replacing the pad
- *   GET    /api/samples/:id/audio  → the clip's bytes (owner only)
+ *   POST   /api/samples?clip=1&name&durationMs  (raw audio body) → a new LIBRARY clip (no pad)
+ *   GET    /api/samples/:id/audio[?jam|join]  → the clip's bytes (owner, or a member of the room it's used in)
  *   DELETE /api/samples/:id        → remove the clip (R2 + index) */
 export async function handleSampleRoute(url: URL, req: Request, env: SampleEnv): Promise<Response | null> {
   if (url.pathname !== "/api/samples" && !url.pathname.startsWith("/api/samples/")) return null;
@@ -115,7 +144,11 @@ export async function handleSampleRoute(url: URL, req: Request, env: SampleEnv):
     if (wantAudio) {
       if (req.method !== "GET") return json(405, { error: "GET only" });
       // Owner always; otherwise the requester must be a JOINED participant of the owner's session.
-      if (row.user_id !== user.id && !(await isSessionMember(env, row.user_id, user.id))) {
+      // ★ Or both are in the room the requester names (roomHostOf): a kit pad's clip is played by the
+      // whole room, whoever loaded it. Without a room it is the old rule: a guest of the owner's room.
+      const host = row.user_id === user.id ? null : await roomHostOf(url, env, user).catch(() => null);
+      const inRoom = !!host && (await isSessionMember(env, host, row.user_id)) && (await isSessionMember(env, host, user.id));
+      if (row.user_id !== user.id && !inRoom && !(await isSessionMember(env, row.user_id, user.id))) {
         return json(403, { error: "not a participant of this clip's session" });
       }
       const obj = await bucket.get(row.r2_key);
@@ -152,8 +185,14 @@ export async function handleSampleRoute(url: URL, req: Request, env: SampleEnv):
   }
 
   if (req.method === "POST") {
-    const pad = url.searchParams.get("pad") || "";
-    if (!GLOBAL_PADS.has(pad)) return json(400, { error: "bad pad" });
+    const clip = url.searchParams.get("clip") === "1";
+    const id = crypto.randomUUID();
+    const pad = clip ? `c:${id}` : url.searchParams.get("pad") || "";
+    if (!clip && !GLOBAL_PADS.has(pad)) return json(400, { error: "bad pad" });
+    if (clip) {
+      const n = await db.prepare("SELECT COUNT(*) AS n FROM user_samples WHERE user_id = ?").bind(user.id).first<{ n: number }>();
+      if ((n?.n ?? 0) >= MAX_CLIPS) return json(409, { error: `clip library is full (${MAX_CLIPS})` });
+    }
     const name = (url.searchParams.get("name") || "Sample").slice(0, MAX_NAME);
     const durationMs = Math.round(Number(url.searchParams.get("durationMs")) || 0);
     if (durationMs <= 0 || durationMs > MAX_SAMPLE_MS) return json(400, { error: `sample must be ≤ ${MAX_SAMPLE_MS / 1000}s` });
@@ -163,14 +202,13 @@ export async function handleSampleRoute(url: URL, req: Request, env: SampleEnv):
     if (buf.byteLength > MAX_SAMPLE_BYTES) return json(413, { error: `sample must be ≤ ${Math.round(MAX_SAMPLE_BYTES / 1024 / 1024)} MB` });
     const contentType = req.headers.get("content-type") || "audio/wav";
 
-    // Replace whatever was on this pad (delete its R2 object + row first).
+    // Replace whatever was on this pad (delete its R2 object + row first). A library clip has none.
     const prev = await db.prepare("SELECT r2_key FROM user_samples WHERE user_id = ? AND pad = ?").bind(user.id, pad).first<{ r2_key: string }>();
     if (prev) {
       await bucket.delete(prev.r2_key).catch(() => {});
       await db.prepare("DELETE FROM user_samples WHERE user_id = ? AND pad = ?").bind(user.id, pad).run();
     }
 
-    const id = crypto.randomUUID();
     const r2Key = `samples/${user.id}/${id}`;
     const createdAt = Date.now();
     await bucket.put(r2Key, buf, { httpMetadata: { contentType } });

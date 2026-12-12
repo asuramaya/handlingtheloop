@@ -47,3 +47,31 @@ export async function deleteSample(id: string): Promise<void> {
 
 /** URL to fetch a clip's bytes for decoding (owner-only on the server). */
 export const sampleAudioUrl = (id: string): string => `/api/samples/${id}/audio`;
+
+// ★ THE ROOM A CLIP IS FETCHED FOR. A kit pad's clip may be ANY member's; the server lets a member read it
+// when both are in the room the request names, by the same selector the room socket used (useRoom sets it).
+let clipScope = "";
+export function setClipScope(q: { jam?: string | null; join?: string | null } | null): void {
+  clipScope = q?.jam ? `jam=${encodeURIComponent(q.jam)}` : q?.join ? `join=${encodeURIComponent(q.join)}` : "";
+}
+export const clipAudioUrl = (id: string): string => `/api/samples/${encodeURIComponent(id)}/audio${clipScope ? `?${clipScope}` : ""}`;
+
+/** Upload a LIBRARY clip (a recording or an imported file for a kit pad): not tied to a pad slot. */
+export async function uploadClip(name: string, durationMs: number, bytes: ArrayBuffer, contentType: string): Promise<SampleDto> {
+  const q = new URLSearchParams({ clip: "1", name, durationMs: String(Math.round(durationMs)) });
+  const res = await fetch(`/api/samples?${q.toString()}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": contentType || "audio/wav" },
+    body: bytes,
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((j as { error?: string }).error || `HTTP ${res.status}`);
+  return j as SampleDto;
+}
+
+/** A clip's bytes, or null (not signed in, not in its room, gone). */
+export async function fetchClip(id: string): Promise<ArrayBuffer | null> {
+  const res = await fetch(clipAudioUrl(id), { credentials: "same-origin" }).catch(() => null);
+  return res && res.ok ? res.arrayBuffer() : null;
+}

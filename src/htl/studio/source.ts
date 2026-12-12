@@ -17,6 +17,19 @@
 import { ENGINE_VERSION, type StemName } from "../room/protocol";
 
 /** Everything needed to derive a block's audio from a track, and nothing about where it is loaded. */
+/**
+ * ★ A CLIP IS A SOURCE TOO (operator, 2026-12-11: one pad matrix; "record mic samples and import into any
+ * given pad"). Owned audio (a recording, an imported file) rides the same SourceRef as a track slice, its
+ * `videoId` being `clip:<id>`: the account clip library's id (server/samples.ts), or `clip:local-…` while
+ * it is not uploaded (signed out, or still uploading; this device only). start/end are seconds into the
+ * clip. Everything keyed by a source (bakes, the acquirer, the room's kit ops) then works unchanged.
+ */
+export const CLIP_PREFIX = "clip:";
+export const isClip = (videoId: string | null | undefined): boolean => !!videoId && videoId.startsWith(CLIP_PREFIX);
+export const isLocalClip = (videoId: string | null | undefined): boolean => !!videoId && videoId.startsWith(CLIP_PREFIX + "local-");
+export const clipVid = (id: string): string => CLIP_PREFIX + id;
+export const clipIdOf = (videoId: string): string => videoId.slice(CLIP_PREFIX.length);
+
 export interface SourceRef {
   readonly videoId: string;
   /** Seconds into the SOURCE track. end > start. */

@@ -1,0 +1,98 @@
+// Who may fetch a clip's bytes, and the clip library upload (server/samples.ts).
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+let me = "u-guest";
+vi.mock("./session", () => ({ readSessionId: () => "sid" }));
+vi.mock("./db", () => ({ userBySession: async () => ({ id: me }) }));
+vi.mock("./db/rooms", () => ({ inviteOwner: async (_db: unknown, code: string) => (code === "INV" ? "u-host" : null) }));
+vi.mock("./db/identity", () => ({ ensureIdentityColumns: async () => {}, userByHandle: async (_db: unknown, h: string) => (h === "host" ? { id: "u-host" } : null) }));
+
+import { handleSampleRoute, MAX_CLIPS } from "./samples";
+
+type Row = { id: string; user_id: string; pad: string; name: string; r2_key: string; content_type: string; duration_ms: number; bytes: number; created_at: number };
+let rows: Row[] = [];
+const fakeDb = {
+  prepare(sql: string) {
+    let args: unknown[] = [];
+    const stmt = {
+      bind: (...a: unknown[]) => ((args = a), stmt),
+      run: async () => {
+        if (/^INSERT/.test(sql)) {
+          const [id, user_id, pad, name, r2_key, content_type, duration_ms, bytes, created_at] = args as never[];
+          rows.push({ id, user_id, pad, name, r2_key, content_type, duration_ms, bytes, created_at });
+        }
+        if (/^DELETE FROM user_samples WHERE user_id = \? AND pad/.test(sql)) rows = rows.filter((r) => !(r.user_id === args[0] && r.pad === args[1]));
+        return {};
+      },
+      first: async () => {
+        if (/COUNT\(\*\)/.test(sql)) return { n: rows.filter((r) => r.user_id === args[0]).length };
+        if (/WHERE id = \? AND user_id/.test(sql)) return rows.find((r) => r.id === args[0] && r.user_id === args[1]) ?? null;
+        if (/WHERE id = \?/.test(sql)) return rows.find((r) => r.id === args[0]) ?? null;
+        if (/WHERE user_id = \? AND pad/.test(sql)) return rows.find((r) => r.user_id === args[0] && r.pad === args[1]) ?? null;
+        return null;
+      },
+      all: async () => ({ results: rows.filter((r) => r.user_id === args[0]) }),
+    };
+    return stmt;
+  },
+};
+// Rooms: home:<host> → its joined member accounts.
+const rooms: Record<string, string[]> = { "u-host": ["u-guest", "u-guest2"] };
+const ROOM = {
+  idFromName: (n: string) => n,
+  get: (id: unknown) => ({
+    fetch: async (req: Request) => {
+      const host = String(id).replace("home:", "");
+      const acct = new URL(req.url).searchParams.get("acct") ?? "";
+      return new Response(JSON.stringify({ member: (rooms[host] ?? []).includes(acct) }));
+    },
+  }),
+};
+const AUDIO = { get: async () => ({ body: new Blob(["x"]).stream(), size: 1 }), put: async () => {}, delete: async () => {} };
+const env = { DB: fakeDb as never, AUDIO, ROOM };
+const audio = (id: string, q = "") => handleSampleRoute(new URL(`https://x/api/samples/${id}/audio${q}`), new Request("https://x"), env);
+
+beforeEach(() => {
+  rows = [];
+  me = "u-guest";
+});
+
+const clip = (id: string, owner: string): Row => ({ id, user_id: owner, pad: `c:${id}`, name: "c", r2_key: `samples/${owner}/${id}`, content_type: "audio/wav", duration_ms: 1000, bytes: 1, created_at: 0 });
+
+describe("clip audio: who may fetch it", () => {
+  it("a guest's clip is readable by another guest of the same room, named by jam or invite", async () => {
+    rows.push(clip("c1", "u-guest"));
+    me = "u-guest2";
+    expect((await audio("c1", "?jam=host"))!.status).toBe(200);
+    expect((await audio("c1", "?join=INV"))!.status).toBe(200);
+  });
+  it("and by the host, from their own room", async () => {
+    rows.push(clip("c1", "u-guest"));
+    me = "u-host";
+    expect((await audio("c1"))!.status).toBe(200);
+  });
+  it("not by someone outside the room, whatever room they name", async () => {
+    rows.push(clip("c1", "u-guest"));
+    me = "u-stranger";
+    expect((await audio("c1", "?jam=host"))!.status).toBe(403);
+    expect((await audio("c1"))!.status).toBe(403);
+  });
+  it("the old rule holds: a guest reads the host's clip", async () => {
+    rows.push(clip("c1", "u-host"));
+    expect((await audio("c1"))!.status).toBe(200);
+  });
+});
+
+describe("library clips", () => {
+  const post = (q: string) => handleSampleRoute(new URL(`https://x/api/samples?${q}`), new Request("https://x", { method: "POST", body: new Uint8Array([1, 2, 3]) }), env);
+  it("upload without a pad, and never replace one another", async () => {
+    const a = await (await post("clip=1&name=a&durationMs=500"))!.json();
+    const b = await (await post("clip=1&name=b&durationMs=500"))!.json();
+    expect(a.pad).toBe(`c:${a.id}`);
+    expect(rows.map((r) => r.id).sort()).toEqual([a.id, b.id].sort());
+  });
+  it("are capped", async () => {
+    for (let i = 0; i < MAX_CLIPS; i++) rows.push(clip(`k${i}`, me));
+    expect((await post("clip=1&name=a&durationMs=500"))!.status).toBe(409);
+  });
+});

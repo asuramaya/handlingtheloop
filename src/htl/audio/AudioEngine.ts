@@ -20,7 +20,7 @@ import { type ShelfItem } from "../studio/shelf";
 import type { ClipSpec } from "../studio/studio";
 import { decode as decodeBake, encode as encodeBake } from "../studio/bake";
 import { ENGINE_RATE_MAX, ENGINE_RATE_MIN } from "./stretchWorklet";
-import { type FxPrint, type SourceRef } from "../studio/source";
+import { isClip, type FxPrint, type SourceRef } from "../studio/source";
 import { Eq3 } from "./Eq3";
 import type { FxDevice } from "./Fx";
 import { DelayFx } from "./DelayFx";
@@ -224,6 +224,10 @@ export class AudioEngine {
   /** Bakes a block's region into a persistent store, from wherever this board can get the track. */
   readonly baker: Baker;
   private readonly acquirer: SourceAcquirer;
+  /** ★ CLIPS IN MEMORY (studio/source.ts CLIP_PREFIX): a recording or an imported file, decoded, by its
+   *  `clip:` id. The acquirer reads them like a cached track, so a pad plays its clip at once and a
+   *  `clip:local-…` (not uploaded) still plays on the device that made it. */
+  readonly clipBuffers = new Map<string, AudioBuffer>();
   /** Where a track's bytes come from when no deck holds it: this device's saved copy, else the
    *  network. App injects it (the engine stays free of storage and network code). */
   trackSource: { stored: (vid: string) => Promise<ArrayBuffer | null>; download: (vid: string) => Promise<ArrayBuffer | null> } | null = null;
@@ -426,9 +430,9 @@ export class AudioEngine {
     this.acquirer = new SourceAcquirer({
       deckFor: (vid) => this.deckForVideo?.(vid) ?? null,
       deckRegion: (id, start, end, stems) => this.deck(id).regionPcm(start, end, stems as StemName[] | undefined),
-      cached: (vid) => getCachedTrack(vid)?.buffer ?? null,
-      stored: (vid) => this.trackSource?.stored(vid) ?? Promise.resolve(null),
-      download: (vid) => this.trackSource?.download(vid) ?? Promise.resolve(null),
+      cached: (vid) => this.clipBuffers.get(vid) ?? getCachedTrack(vid)?.buffer ?? null,
+      stored: (vid) => this.keepClip(vid, this.trackSource?.stored(vid) ?? Promise.resolve(null)),
+      download: (vid) => this.keepClip(vid, this.trackSource?.download(vid) ?? Promise.resolve(null)),
       decode: (bytes) => decodeAudio(this.ctx, bytes),
     });
     this.baker = new Baker(idbBakeKv, {
@@ -1767,6 +1771,19 @@ export class AudioEngine {
         s.out = out;
       }
     }
+  }
+
+  /** A CLIP's bytes, as they arrive: also decoded into `clipBuffers` (a clip is ≤ 30 s), so its whole length
+   *  is known to the sample editor and its pads play from memory from now on. Tracks pass straight through. */
+  private keepClip(vid: string, got: Promise<ArrayBuffer | null>): Promise<ArrayBuffer | null> {
+    if (!isClip(vid)) return got;
+    return got.then(async (bytes) => {
+      if (bytes && !this.clipBuffers.has(vid)) {
+        const buf = await decodeAudio(this.ctx, bytes.slice(0)).catch(() => null);
+        if (buf) this.clipBuffers.set(vid, buf);
+      }
+      return bytes;
+    });
   }
 
   warmStudio(): void {

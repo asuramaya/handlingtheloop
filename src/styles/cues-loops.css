@@ -244,10 +244,11 @@ body:not(.no-glow) .pad.fx2.latched {
   border-color: var(--accent);
   color: var(--text);
 }
+/* An active loop is your LOOP colour (Settings ▸ Colours), as the loop is on the waveform. */
 .loop-btn.on {
-  background: rgba(110, 231, 168, 0.18);
-  border-color: #6ee7a8;
-  color: #6ee7a8;
+  background: color-mix(in srgb, var(--wv-loop, #6ee7a8) 18%, transparent);
+  border-color: var(--wv-loop, #6ee7a8);
+  color: var(--wv-loop, #6ee7a8);
 }
 /* IN/OUT pad armed for boundary fine-adjust (Shift-IN / Shift-OUT): a live amber
    glow says "the wave + arrow keys now move this edge". */

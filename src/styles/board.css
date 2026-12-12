@@ -2258,14 +2258,16 @@ body.no-glow .hw-btn.shift.on {
   border-color: var(--accent);
   color: var(--text);
 }
-.hotcues .pad:nth-child(1).set { background: #ff5d73; color: #06080c; box-shadow: 0 0 10px #ff5d73; }
-.hotcues .pad:nth-child(2).set { background: #ffb13c; color: #06080c; box-shadow: 0 0 10px #ffb13c; }
-.hotcues .pad:nth-child(3).set { background: #ffe24a; color: #06080c; box-shadow: 0 0 10px #ffe24a; }
-.hotcues .pad:nth-child(4).set { background: #6ee7a8; color: #06080c; box-shadow: 0 0 10px #6ee7a8; }
-.hotcues .pad:nth-child(5).set { background: #36c2ff; color: #06080c; box-shadow: 0 0 10px #36c2ff; }
-.hotcues .pad:nth-child(6).set { background: #7b9cff; color: #06080c; box-shadow: 0 0 10px #7b9cff; }
-.hotcues .pad:nth-child(7).set { background: #c77bff; color: #06080c; box-shadow: 0 0 10px #c77bff; }
-.hotcues .pad:nth-child(8).set { background: #ff7bd0; color: #06080c; box-shadow: 0 0 10px #ff7bd0; }
+/* The HOT CUE colours, the same as their markers on the waveform. Not the sampler's pads, which share the
+   row: a sample pad is its deck's colour, as its editor is (operator, 2026-12-11, "color matching"). */
+.hotcues:not(.smp-bank) .pad:nth-child(1).set { background: #ff5d73; color: #06080c; box-shadow: 0 0 10px #ff5d73; }
+.hotcues:not(.smp-bank) .pad:nth-child(2).set { background: #ffb13c; color: #06080c; box-shadow: 0 0 10px #ffb13c; }
+.hotcues:not(.smp-bank) .pad:nth-child(3).set { background: #ffe24a; color: #06080c; box-shadow: 0 0 10px #ffe24a; }
+.hotcues:not(.smp-bank) .pad:nth-child(4).set { background: #6ee7a8; color: #06080c; box-shadow: 0 0 10px #6ee7a8; }
+.hotcues:not(.smp-bank) .pad:nth-child(5).set { background: #36c2ff; color: #06080c; box-shadow: 0 0 10px #36c2ff; }
+.hotcues:not(.smp-bank) .pad:nth-child(6).set { background: #7b9cff; color: #06080c; box-shadow: 0 0 10px #7b9cff; }
+.hotcues:not(.smp-bank) .pad:nth-child(7).set { background: #c77bff; color: #06080c; box-shadow: 0 0 10px #c77bff; }
+.hotcues:not(.smp-bank) .pad:nth-child(8).set { background: #ff7bd0; color: #06080c; box-shadow: 0 0 10px #ff7bd0; }
 
 .crossfader {
   width: 100%;
@@ -2860,9 +2862,9 @@ body.no-glow .hw-btn.shift.on {
   outline-offset: 1px;
 }
 .lane-bpm.mchip.grid-editing {
-  color: #ffd666;
-  border-color: #ffd666;
-  background: rgba(255, 214, 102, 0.14);
+  color: var(--wv-marker, #ffd666);
+  border-color: var(--wv-marker, #ffd666);
+  background: color-mix(in srgb, var(--wv-marker, #ffd666) 14%, transparent);
   letter-spacing: 0.04em;
   font-weight: 700;
 }
@@ -2877,7 +2879,7 @@ body.no-glow .hw-btn.shift.on {
   gap: 4px;
   padding: 4px;
   max-width: calc(100% - 16px);
-  border: 1px solid rgba(255, 214, 102, 0.55);
+  border: 1px solid color-mix(in srgb, var(--wv-marker, #ffd666) 55%, transparent);
   border-radius: 10px;
   background: rgba(8, 10, 14, 0.88);
   backdrop-filter: blur(6px);
@@ -2900,19 +2902,19 @@ body.no-glow .hw-btn.shift.on {
   cursor: pointer;
 }
 .grid-edit-bar button:hover:not(:disabled) {
-  border-color: #ffd666;
+  border-color: var(--wv-marker, #ffd666);
 }
 .grid-edit-bar button:disabled {
   opacity: 0.4;
   cursor: default;
 }
 .grid-edit-bar .geb-one {
-  color: #ffd666;
-  border-color: rgba(255, 214, 102, 0.6);
+  color: var(--wv-marker, #ffd666);
+  border-color: color-mix(in srgb, var(--wv-marker, #ffd666) 60%, transparent);
 }
 .grid-edit-bar .geb-done {
-  background: #ffd666;
-  border-color: #ffd666;
+  background: var(--wv-marker, #ffd666);
+  border-color: var(--wv-marker, #ffd666);
   color: #10131a;
 }
 .grid-edit-bar .geb-state {

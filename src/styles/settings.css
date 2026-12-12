@@ -256,7 +256,7 @@
   line-height: 1;
 }
 .bind-clear:hover {
-  color: var(--neon-pink, #ff5c8a);
+  color: var(--danger);
 }
 
 /* Tabs: head + tabs stay put, only the body scrolls. */
@@ -283,7 +283,7 @@
 }
 .settings-tab.on {
   color: var(--text);
-  border-bottom-color: var(--neon-purple);
+  border-bottom-color: var(--accent);
 }
 .settings-body {
   flex: 1;
@@ -1849,6 +1849,10 @@
   border-bottom: 1px solid var(--line);
   transition: background 0.1s;
 }
+/* The browser's own blue otherwise (2026-12-11 colour pass). */
+.sync-row input[type="checkbox"] {
+  accent-color: var(--accent);
+}
 .sync-row:hover {
   background: var(--panel-2);
 }
@@ -2313,7 +2317,7 @@
 .settings-nav-btn:hover .settings-nav-icon,
 .settings-nav-btn.open .settings-nav-icon {
   color: var(--text);
-  border-color: var(--neon-purple);
+  border-color: var(--accent);
 }
 .settings-nav-sep {
   color: var(--muted);
@@ -2391,8 +2395,12 @@
    selected setting"): at a glance the list says where you are, the way the chin buttons do. */
 .settings-nav-item.on,
 .settings-nav-item.on:hover {
-  color: #fff;
-  background: var(--neon-purple);
+  color: var(--text);
+  /* In YOUR colour (operator, 2026-12-11: "color matching"), not a fixed purple no setting reached: the
+     settings screen is where you pick it, and it showed you a different one. A strong tint rather than the
+     colour itself, so the text stays readable whatever accent you choose. */
+  background: color-mix(in srgb, var(--accent) 42%, var(--panel));
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 /* ── Settings ▸ Turntable tiles: a gesture's curve, its readout and its control(s), together. ── */
@@ -2547,7 +2555,7 @@
 }
 .settings-search input:focus {
   outline: none;
-  border-color: var(--neon-purple);
+  border-color: var(--accent);
 }
 .search-group {
   margin-bottom: 12px;
@@ -2558,7 +2566,7 @@
   padding: 0;
   background: none;
   border: none;
-  color: var(--neon-purple);
+  color: var(--accent);
   font: 700 12px/1 ui-monospace, monospace;
   letter-spacing: 0.8px;
   text-transform: uppercase;
@@ -2622,7 +2630,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--neon-purple);
+  background: var(--accent);
   flex: none;
 }
 .settings-nav-item.on .settings-nav-dot {

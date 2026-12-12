@@ -16,6 +16,9 @@
   --neon-purple: #b06bff;
   --accent: var(--neon-cyan); /* global default; decks/banks override per-side */
   --shift: #ffd250; /* SHIFT-mode / alt-action highlight (customisable: "Accents") */
+  /* DANGER — delete, clear, an error. One fixed red, not a deck's colour: danger buttons used deck B's
+     colour (--neon-pink), so re-colouring deck B re-coloured every delete (2026-12-11 colour pass). */
+  --danger: #ff4d5e;
 }
 
 * {
@@ -864,10 +867,42 @@ body {
   letter-spacing: 0;
   text-transform: none;
 }
+/* Drawn like the app's other faders, not the browser's own slider tinted (2026-12-11 colour pass: the
+   native one painted a saturated bar in the accent that nothing else on the board looks like). */
 .fx-preset-menu .smp-gain {
   width: calc(100% - 8px);
   margin: 2px 4px 8px;
-  accent-color: var(--accent);
+  height: 18px;
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.fx-preset-menu .smp-gain::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 30%, var(--line));
+}
+.fx-preset-menu .smp-gain::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 30%, var(--line));
+}
+.fx-preset-menu .smp-gain::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  background: var(--panel);
+}
+.fx-preset-menu .smp-gain::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  background: var(--panel);
 }
 
 /* Crossfader — glowing cap over a cyan→magenta (A↔B) track */

@@ -1368,7 +1368,8 @@ export function WaveformViewport(props: WaveformViewportProps) {
       // GRID EDIT open: every line in the edit colour with each bar's 1 heavier, and the analysed
       // grid underneath as faint ghosts, so how far the hand has moved it is always visible.
       if (p.gridEditing) {
-        const editCol = "rgba(255, 214, 102, 0.9)";
+        // In your Beat grid colour (Settings ▸ Colours), as the grid-edit bar above the lane is.
+        const editCol = lightRgba(p.markerColor, 0, 0.9);
         const lwE = Math.max(1, 1.5 * dpr);
         const ghost = analysedGrid(deck);
         if (ghost) {
@@ -1386,7 +1387,7 @@ export function WaveformViewport(props: WaveformViewportProps) {
           if (t < left || t > right || t < 0 || t > dur) return;
           const one = (((i - downbeat) % beatsPerBar) + beatsPerBar) % beatsPerBar === 0;
           const wpx = one ? lwE * 2 : lwE;
-          ctx.fillStyle = one ? "rgba(255, 214, 102, 1)" : editCol;
+          ctx.fillStyle = one ? lightRgba(p.markerColor, 0, 1) : editCol;
           ctx.fillRect(toX(t) - wpx / 2, 0, wpx, h);
         };
         if (beats && beats.length) for (let i = 0; i < beats.length; i++) mark(beats[i], i);
@@ -1399,7 +1400,7 @@ export function WaveformViewport(props: WaveformViewportProps) {
       const fl = gridFlash(deck);
       if (fl) {
         const k = fl.k;
-        ctx.fillStyle = `rgba(255, 236, 160, ${0.85 * k})`;
+        ctx.fillStyle = lightRgba(p.markerColor, 0.45, 0.85 * k);
         const lw = Math.max(1, 2 * dpr);
         const glow = (t: number) => {
           if (t < left || t > right || t < 0 || t > dur) return;
@@ -1423,7 +1424,7 @@ export function WaveformViewport(props: WaveformViewportProps) {
         const tw = ctx.measureText(text).width;
         ctx.fillStyle = `rgba(4, 6, 10, ${0.82 * k})`;
         ctx.fillRect(bx, by, tw + 12 * dpr, 17 * dpr);
-        ctx.fillStyle = `rgba(255, 236, 160, ${k})`;
+        ctx.fillStyle = lightRgba(p.markerColor, 0.45, k);
         ctx.fillText(text, bx + 6 * dpr, by + 12.5 * dpr);
       }
     }

@@ -212,7 +212,7 @@
   color: var(--muted);
 }
 .lib-mine-err {
-  color: var(--neon-pink, #ff5c8a);
+  color: var(--danger);
   word-break: break-word;
 }
 /* Collapsed "shared with you" disclosure: tucks away non-owned (un-importable) service
@@ -899,10 +899,10 @@ th.col-thumb {
 
 /* Multi-selected rows */
 .track-table tbody tr.selected {
-  background: rgba(0, 229, 255, 0.12);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 .track-table tbody tr.selected.loaded {
-  background: color-mix(in srgb, var(--row-deck, #6ee7a8) 16%, rgba(0, 229, 255, 0.12));
+  background: color-mix(in srgb, var(--row-deck, #6ee7a8) 16%, color-mix(in srgb, var(--accent) 12%, transparent));
 }
 .track-table tbody tr {
   user-select: none;
@@ -924,7 +924,7 @@ th.col-thumb {
   font-weight: 600;
 }
 .track-table tbody tr.tt-cursor.selected {
-  background: rgba(0, 229, 255, 0.16);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 /* Cursor ON a deck's row: the deck keeps the fill and the title colour, the cursor keeps its lime
    edge and outline — "this is loaded" and "LOAD grabs this" at once. */
@@ -1130,7 +1130,7 @@ th.col-thumb {
   color: var(--neon-lime) !important;
 }
 .ctx-danger {
-  color: var(--neon-pink) !important;
+  color: var(--danger) !important;
 }
 
 /* Styled prompt/confirm dialogs (replace browser confirm/prompt) */
@@ -1173,7 +1173,7 @@ th.col-thumb {
   font-weight: 700;
 }
 .dialog-danger {
-  background: var(--neon-pink) !important;
+  background: var(--danger) !important;
   color: #11030a !important;
   border-color: var(--neon-pink) !important;
   font-weight: 700;

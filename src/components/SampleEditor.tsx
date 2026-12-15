@@ -3,7 +3,7 @@ import type { SourceRef } from "@htl/studio/source";
 import { peakColumns } from "@htl/studio/peaks";
 import { ValueCell } from "./ValueCell";
 import { StemPicker, STEMS } from "./StemPicker";
-import { paintStemStack, STACK_ORDER, type StemLayer } from "./stemStack";
+import { litFirst, paintStemStack, STACK_ORDER, type StemLayer } from "./stemStack";
 
 // THE SAMPLE EDITOR (operator, 2026-12-02: "nuanced, powerful sample controls … take inspiration from
 // ableton live audio tweaking and sampler controller for each pad"). Ableton's Simpler for a deck's SMP
@@ -93,6 +93,25 @@ export function SampleEditor({
   const stemMaskNow = stems?.mask ?? 0;
   const canvas = useRef<HTMLCanvasElement>(null);
   const box = useRef<HTMLDivElement>(null);
+  // ★ DRAWN AT THE SIZE IT IS SHOWN (operator, 2026-12-15: "looks low res when closed and opened again,
+  // sometimes blacks out"). On a reopen the peaks are already made, so the first draw happens while the
+  // menu is still opening and the canvas is a fraction of its size (measured 56×96 in a 422×147 box), or 0
+  // (nothing at all). Nothing else changes after that, so the picture stayed stretched or empty. The
+  // canvas's own size is part of what is drawn: it redraws whenever the box settles at a new size.
+  const [px, setPx] = useState({ w: 0, h: 0 });
+  useEffect(() => {
+    const c = canvas.current;
+    if (!c) return;
+    const read = () => {
+      const w = Math.round(c.clientWidth * devicePixelRatio);
+      const h = Math.round(c.clientHeight * devicePixelRatio);
+      setPx((o) => (o.w === w && o.h === h ? o : { w, h }));
+    };
+    read();
+    const ro = new ResizeObserver(read);
+    ro.observe(c);
+    return () => ro.disconnect();
+  }, []);
   const start = drag?.edge === "start" ? drag.t : drag?.edge === "move" ? s.start + drag.t : s.start;
   const end = drag?.edge === "end" ? drag.t : drag?.edge === "move" ? s.end + drag.t : s.end;
   const W = win.b - win.a;
@@ -110,8 +129,10 @@ export function SampleEditor({
   useEffect(() => {
     const c = canvas.current;
     if (!c) return;
-    const w = (c.width = c.clientWidth * devicePixelRatio);
-    const h = (c.height = c.clientHeight * devicePixelRatio);
+    const { w, h } = px;
+    if (!w || !h) return; // not laid out yet: the observer draws it once it is
+    c.width = w;
+    c.height = h;
     const g = c.getContext("2d");
     if (!g) return;
     g.clearRect(0, 0, w, h);
@@ -154,7 +175,7 @@ export function SampleEditor({
         idx[i] = Math.max(0, Math.min(w - 1, Math.round(((t - win.a) / W) * w)));
         scale[i] = t >= start && t <= end ? env(t) * gainK : 1;
       }
-      const layers: StemLayer[] = STACK_ORDER.map((n, k) => {
+      const all: StemLayer[] = STACK_ORDER.map((n, k) => {
         const c = over(stacked[k], lastStacked.current);
         const amp = new Float32Array(w);
         for (let i = 0; i < w; i++) amp[i] = c[idx[i]];
@@ -162,7 +183,19 @@ export function SampleEditor({
         // Lit when this pad plays it: an empty set is the whole mix, so every layer.
         return { amp, color: st.color, alpha: !stemMaskNow || stemMaskNow & st.bit ? 1 : 0.16 };
       });
+      // ★ THE STEMS THIS PAD PLAYS SIT ON THE CENTRE LINE (operator, 2026-12-15, of VOICE picked: "looks
+      // weird"). In the fixed drums-bass-vocals-other order a picked vocal was a thin shell around faint
+      // drums and bass. Lit layers stack first, so what you will hear is a solid waveform about the centre
+      // and the rest is a faint fringe outside it. The outline (all four together) does not change.
+      const layers = litFirst(all);
       paintStemStack(g, layers, w, mid, mid - 2, scale);
+      // Outside the sample, faded back, as the single waveform is: the slice must read at a glance.
+      g.save();
+      g.globalCompositeOperation = "destination-out";
+      g.globalAlpha = 0.6;
+      g.fillRect(0, 0, Math.floor(lo * w), h);
+      g.fillRect(Math.ceil(hi * w), 0, w - Math.ceil(hi * w), h);
+      g.restore();
     }
     if (!stacked)
     for (let i = 0; i < w; i++) {
@@ -198,7 +231,7 @@ export function SampleEditor({
     g.lineTo(x1 - fo * pps, 1);
     g.lineTo(x1, h - 1);
     if (fi > 0 || fo > 0) g.stroke();
-  }, [peaks, stacked?.[0], stacked?.[1], stacked?.[2], stacked?.[3], stemMaskNow, win.a, win.b, start, end, s.fadeIn, s.fadeOut, s.rev, state.gain]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [px, peaks, stacked?.[0], stacked?.[1], stacked?.[2], stacked?.[3], stemMaskNow, win.a, win.b, start, end, s.fadeIn, s.fadeOut, s.rev, state.gain]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const tAt = (clientX: number) => {
     const r = box.current!.getBoundingClientRect();

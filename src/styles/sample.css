@@ -281,3 +281,16 @@
     height: 40px;
   }
 }
+
+/* ★ WHERE THE SOUND COMES FROM (PadSource): DECK · MIC · MASTER · IMPORT, the editor's first row. While a
+   take runs, its button is the stop, in the danger colour, with the time. */
+.samp-source button.rec-live {
+  color: var(--text);
+  background: color-mix(in srgb, var(--danger, #ff4d5e) 38%, var(--panel));
+  border-color: var(--danger, #ff4d5e);
+}
+/* A file held over a pad: it lands here. */
+.pad.smp.drop {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}

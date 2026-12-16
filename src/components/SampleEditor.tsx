@@ -38,6 +38,7 @@ export function SampleEditor({
   onClose,
   stems,
   clipLen,
+  source,
 }: {
   state: SampleState;
   locked: boolean;
@@ -54,6 +55,8 @@ export function SampleEditor({
   stems?: { mask: number; onCommit: (mask: number) => void };
   /** A CLIP's whole length (seconds): the window is the clip, no margin, and nothing drags past its ends. */
   clipLen?: number;
+  /** Where the sound comes from (PadSource): the first row, above the stems. */
+  source?: React.ReactNode;
 }) {
   const s = state.source;
   const len = s.end - s.start;
@@ -255,6 +258,11 @@ export function SampleEditor({
           </button>
         )}
       </div>
+      {source && (
+        <div className="samp-line" data-ctl="source">
+          {source}
+        </div>
+      )}
       {stems && (
         <div className="samp-line" data-ctl="stems">
           <StemPicker full mask={stems.mask} onCommit={(m) => !locked && stems.onCommit(m)} />
@@ -296,7 +304,7 @@ export function SampleEditor({
         <button className={`samp-tog ${s.rev ? "on" : ""}`} aria-pressed={!!s.rev} disabled={locked} onClick={() => shape({ rev: !s.rev })} data-ctl="rev">
           Reverse
         </button>
-        {state.free !== undefined && (
+        {state.free !== undefined && clipLen === undefined /* a clip has no tempo to follow */ && (
           <span className="samp-seg" role="group" aria-label="Tempo">
             <button className={!state.free ? "on" : ""} disabled={locked} onClick={() => onChange({ free: false })} title="Stretched to the song's tempo">
               Sync

@@ -1,4 +1,5 @@
 import { isClip } from "@htl/studio/source";
+import { PadSource } from "./PadSource";
 import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { useEmit, useRefresh } from "../App/spine";
 import type { Deck, FxKind, PadMode } from "@htl/audio";
@@ -314,7 +315,11 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
     if (locked) return; // watch-only: see the lock note above changePadMode
     if (!sampler) return;
     if (pad.kind === "empty") {
-      if (pad.hasTrack && !shift) { sampler.assignRegion(pad.index); refresh(); }
+      if (shift) return;
+      if (pad.hasTrack) { sampler.assignRegion(pad.index); refresh(); return; }
+      // Nothing to grab: where else its sound can come from (record / import).
+      const el = document.querySelector(`.bank[data-deck="${id}"] .smp-bank [data-cue="${(pad.index % 8) + 1}"]`)?.getBoundingClientRect();
+      setSmpEdit({ i: pad.index, x: el ? el.left + el.width / 2 : 40, y: el ? el.top + el.height / 2 : 40 });
       return;
     }
     if (shift) { sampler.clearPad(pad.index); refresh(); return; } // SHIFT on a filled pad = clear it
@@ -336,7 +341,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
   };
   // Touch long-press on a sample pad opens its config menu — the right-click equivalent, which was
   // desktop-only (so inaccessible on touch). Shared by SMP + GLBL; tap still triggers immediately.
-  const smpLong = useLongPress<SamplerPad>((pad, x, y) => { if (locked) return; if (pad.kind !== "empty") (pad.route === "master" ? setSmpMenu : setSmpEdit)({ i: pad.index, x, y }); });
+  const smpLong = useLongPress<SamplerPad>((pad, x, y) => { if (locked) return; if (pad.route === "master") { if (pad.kind !== "empty") setSmpMenu({ i: pad.index, x, y }); } else setSmpEdit({ i: pad.index, x, y }); });
   // Press a GLOBAL pad: empty → file picker; filled → trigger (SHIFT = clear). Same grammar as SMP.
   const glbDown = (pad: SamplerPad) => {
     if (locked) return; // watch-only: see the lock note above changePadMode
@@ -673,19 +678,30 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               className={`pad smp ${pad.kind === "empty" ? "" : "set"} ${pad.playing ? "playing" : ""} ${pad.stems ? "stemmed" : ""}`}
               data-cue={i + 1}
               data-hw={hw(id, `hotcue${i + 1}`)}
-              disabled={pad.kind === "empty" && !pad.hasTrack}
               title={
                 pad.kind === "empty"
-                  ? pad.hasTrack ? `Slice a region from deck ${id}` : `Load a track on deck ${id} first`
+                  ? pad.hasTrack ? `Slice a region from deck ${id} · hold for mic / master / import` : "Record or import a sound"
                   : `${pad.name || "sample"} · ${pad.mode}${pad.stems ? ` · ${pad.stems.join("+")}` : ""} — tap to play · SHIFT = clear · right-click for options`
               }
               onPointerDown={(e) => { if (e.button === 0) smpDown(pad); }}
               onPointerUp={() => smpUp(pad)}
               onPointerLeave={() => smpUp(pad)}
               {...smpLong.bind(pad)}
-              onContextMenu={(e) => { e.preventDefault(); if (pad.kind !== "empty") setSmpEdit({ i: pad.index, x: e.clientX, y: e.clientY }); }}
+              onContextMenu={(e) => { e.preventDefault(); setSmpEdit({ i: pad.index, x: e.clientX, y: e.clientY }); }}
+              // ★ DROP A FILE ON ANY PAD (desktop): it is imported onto that pad.
+              onDragOver={(e) => { if (!locked && e.dataTransfer.types.includes("Files")) { e.preventDefault(); e.currentTarget.classList.add("drop"); } }}
+              onDragLeave={(e) => e.currentTarget.classList.remove("drop")}
+              onDrop={(e) => {
+                e.currentTarget.classList.remove("drop");
+                if (locked) return;
+                const f = e.dataTransfer.files?.[0];
+                if (!f) return;
+                e.preventDefault();
+                e.stopPropagation(); // the board's own drop (load a track) must not take it too
+                void sampler.importClip(pad.index, f).then(() => refresh());
+              }}
             >
-              {shift && pad.kind !== "empty" ? <span className="pad-clr">CLR</span> : pad.kind === "empty" ? (pad.hasTrack ? "+" : "—") : pad.name || i + 1}
+              {shift && pad.kind !== "empty" ? <span className="pad-clr">CLR</span> : pad.kind === "empty" ? "+" : pad.name || i + 1}
               {!shift && pad.stems && <span className="pad-stem" aria-hidden="true">{pad.stems.map((s) => s[0].toUpperCase()).join("")}</span>}
               <span className="kbd">{i + 1}</span>
             </button>
@@ -1241,7 +1257,17 @@ function SampleEditPop({ at, owner, sampler, locked, onClose, refresh }: { at: {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [onClose]);
-  if (!state || !pad) return null;
+  if (!pad) return null;
+  const source = <PadSource pad={at.i} source={state?.source ?? null} hasTrack={!!pad.hasTrack} sampler={sampler} locked={locked} onDone={refresh} />;
+  // AN EMPTY PAD: only where its sound will come from.
+  if (!state)
+    return (
+      <Menu cover={`.bank[data-deck="${owner.id}"]`} drill fit={440} className="smp-menu samp-menu" x={at.x} y={at.y} head={`PAD ${(at.i % 8) + 1}`} onClose={onClose}>
+        <div className="samp-line" data-ctl="source">
+          {source}
+        </div>
+      </Menu>
+    );
   // A CLIP (a recording / an imported file): no track around it and no stems of its own.
   const clip = isClip(state.source.videoId);
   return (
@@ -1257,7 +1283,6 @@ function SampleEditPop({ at, owner, sampler, locked, onClose, refresh }: { at: {
         locked
           ? []
           : [
-              { glyph: "↻", title: "Re-slice this pad from the deck", onClick: () => { sampler.assignRegion(at.i); onClose(); refresh(); } },
               { glyph: "✕", title: "Clear this pad", danger: true, onClick: () => { sampler.clearPad(at.i); onClose(); refresh(); } },
             ]
       }
@@ -1268,6 +1293,7 @@ function SampleEditPop({ at, owner, sampler, locked, onClose, refresh }: { at: {
         peaksOf={sampler.peaksOf}
         onPlay={() => sampler.trigger(at.i)}
         onChange={(v, g) => !locked && sampler.editSample(at.i, v, g)}
+        source={source}
         clipLen={clip ? sampler.clipLength(state.source.videoId) ?? state.source.end : undefined}
         stems={owner.hasStems && !clip ? { mask: stemsToMask(pad.stems), onCommit: (m) => { if (locked) return; sampler.setStems(at.i, m === 0 ? undefined : maskToStems(m)); refresh(); } } : undefined}
       />

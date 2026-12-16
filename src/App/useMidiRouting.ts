@@ -345,9 +345,11 @@ export function useMidiRouting(deps: MidiRoutingDeps) {
             // mode exactly; a base block only says the family, so a live peer survives it.
             const peer = ev.padBank === "cue2" || ev.padBank === "fx2" || ev.padBank === "roll" || ev.padBank === "global";
             const family = deck.padMode === "fx2" ? "fx" : deck.padMode === "roll" ? "loop" : deck.padMode === "global" ? "sampler" : deck.padMode === "cue2" ? "cue" : deck.padMode;
-            if (peer ? deck.padMode !== ev.padBank : family !== ev.padBank) {
-              deck.setPadMode(ev.padBank);
-              emitRef.current({ kind: "board", deck: id, id: "padMode", arg: ev.padBank });
+            // The shifted sampler bank (GLOBAL) is the sampler now: GLBL is gone.
+            const want = ev.padBank === "global" ? "sampler" : ev.padBank;
+            if (want === "sampler" ? deck.padMode !== "sampler" : peer ? deck.padMode !== want : family !== want) {
+              deck.setPadMode(want);
+              emitRef.current({ kind: "board", deck: id, id: "padMode", arg: want });
             }
           }
           // Pad workflow: triggering an EXISTING hot cue or a beat loop WHILE PAUSED drops

@@ -21,6 +21,7 @@ const fakeDb = {
           const [id, user_id, pad, name, r2_key, content_type, duration_ms, bytes, created_at] = args as never[];
           rows.push({ id, user_id, pad, name, r2_key, content_type, duration_ms, bytes, created_at });
         }
+        if (/^UPDATE user_samples SET pad/.test(sql)) rows = rows.map((r) => (r.id === args[1] && r.user_id === args[2] ? { ...r, pad: args[0] as string } : r));
         if (/^DELETE FROM user_samples WHERE user_id = \? AND pad/.test(sql)) rows = rows.filter((r) => !(r.user_id === args[0] && r.pad === args[1]));
         return {};
       },
@@ -94,5 +95,17 @@ describe("library clips", () => {
   it("are capped", async () => {
     for (let i = 0; i < MAX_CLIPS; i++) rows.push(clip(`k${i}`, me));
     expect((await post("clip=1&name=a&durationMs=500"))!.status).toBe(409);
+  });
+});
+
+describe("GLBL slots become library clips", () => {
+  it("PATCH turns the owner's g<n> row into c:<id>; not someone else's", async () => {
+    rows.push({ ...clip("c1", "u-guest"), pad: "g3" });
+    const patch = (id: string) => handleSampleRoute(new URL(`https://x/api/samples/${id}`), new Request("https://x", { method: "PATCH" }), env);
+    me = "u-stranger";
+    expect((await patch("c1"))!.status).toBe(404);
+    me = "u-guest";
+    expect((await (await patch("c1"))!.json()).pad).toBe("c:c1");
+    expect(rows[0].pad).toBe("c:c1");
   });
 });

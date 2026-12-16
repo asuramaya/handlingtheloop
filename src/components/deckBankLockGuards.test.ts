@@ -20,11 +20,8 @@ const SRC = readFileSync(join(__dirname, "DeckControls.tsx"), "utf8");
 
 const HANDLERS = [
   "changePadMode", // mutates the deck AND emits the bank switch
-  "openGlbPicker", // opens the file picker that assigns a global pad
-  "onGlbFile", // assigns the chosen file to a pad
   "smpDown", // grab a region / trigger / clear
   "smpUp", // release a gate voice
-  "glbDown", // the global one-shot bank
   "fxReveal", // opens a device menu whose actions mutate
   "fxPadDown", // throws an effect + emits
   "fxPadUp", // releases it + emits

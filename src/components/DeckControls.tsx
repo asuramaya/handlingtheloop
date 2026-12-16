@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { useEmit, useRefresh } from "../App/spine";
 import type { Deck, FxKind, PadMode } from "@htl/audio";
 import { HOT_CUE_BANK, cueBankBase, PAD_MODE_SHIFT, PAD_MODE_RESERVED } from "@htl/audio";
-import { deckPadBase, GLOBAL_COUNT, type SamplerApi, type SamplerPad } from "./useSampler";
+import { deckPadBase, type SamplerApi, type SamplerPad } from "./useSampler";
 import { setKitBank, useKitBank } from "@htl/state/kitBank";
 import { padsForDeck, fxPadArg, fxPadPress, fxPadRelease, fxPadIsOn } from "./fxPads";
 import { stemsToMask, maskToStems } from "./StemPicker";
@@ -115,7 +115,7 @@ const PAD_MODE_BTNS: { base: PadMode; label: string; shiftLabel: string; kbd: st
   { base: "cue", label: "CUE", shiftLabel: "CUE2", kbd: "U" }, // CUE2 = hot cues 9–16
   { base: "fx", label: "FX", shiftLabel: "FX2", kbd: "I" },
   { base: "loop", label: "LOOP", shiftLabel: "ROLL", kbd: "O" },
-  { base: "sampler", label: "SMP", shiftLabel: "GLBL", kbd: "P" },
+  { base: "sampler", label: "SMP", shiftLabel: "SMP", kbd: "P" }, // GLBL is gone (2026-12-11): one pad matrix
 ];
 
 // One deck's performance controls: jog / loop section, hot-cue pads, then the
@@ -255,25 +255,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
   const smpBase = deckPadBase(id);
   const kitBank = useKitBank(); // the KIT bank the SMP pads play (kitBank.ts)
   const smpPads: SamplerPad[] = sampler ? sampler.pads.slice(smpBase, smpBase + 8) : [];
-  // GLOBAL pad-mode (SMP-shift): the account's 8 GLOBAL one-shots (the bank that also lives on the
-  // top strip). Triggered/assigned right here so the strip can shed them.
-  const glbPads: SamplerPad[] = sampler ? sampler.pads.slice(0, GLOBAL_COUNT) : [];
-  const [smpMenu, setSmpMenu] = useState<{ i: number; x: number; y: number } | null>(null);
   const [smpEdit, setSmpEdit] = useState<{ i: number; x: number; y: number } | null>(null); // the pad open in the sample editor
-  const glbFileInput = useRef<HTMLInputElement>(null);
-  const glbPickPad = useRef<number | null>(null);
-  const openGlbPicker = (i: number) => {
-    if (locked) return; // watch-only: see the lock note above changePadMode
-    glbPickPad.current = i;
-    glbFileInput.current?.click();
-  };
-  const onGlbFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (locked) return; // watch-only: see the lock note above changePadMode
-    const f = e.target.files?.[0];
-    const i = glbPickPad.current;
-    e.target.value = "";
-    if (f && i != null && sampler) void sampler.assignFile(i, f);
-  };
   // Press a LOCAL sample pad: empty (track loaded) → grab a region; filled → trigger (gate =
   // hold, loop = toggle, one-shot = retrigger). Mirrors the global strip's pad behaviour.
   // NOTE REPEAT (MPC-style): pick a division and a HELD pad repeats on THIS deck's grid until
@@ -340,18 +322,8 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
     if (sampler && pad.mode === "gate") { sampler.release(pad.index); refresh(); }
   };
   // Touch long-press on a sample pad opens its config menu — the right-click equivalent, which was
-  // desktop-only (so inaccessible on touch). Shared by SMP + GLBL; tap still triggers immediately.
-  const smpLong = useLongPress<SamplerPad>((pad, x, y) => { if (locked) return; if (pad.route === "master") { if (pad.kind !== "empty") setSmpMenu({ i: pad.index, x, y }); } else setSmpEdit({ i: pad.index, x, y }); });
-  // Press a GLOBAL pad: empty → file picker; filled → trigger (SHIFT = clear). Same grammar as SMP.
-  const glbDown = (pad: SamplerPad) => {
-    if (locked) return; // watch-only: see the lock note above changePadMode
-    if (!sampler) return;
-    if (pad.kind === "empty") { openGlbPicker(pad.index); return; }
-    if (shift) { sampler.clearPad(pad.index); refresh(); return; }
-    if (pad.mode === "loop" || pad.mode === "bounce") pad.playing ? sampler.stop(pad.index) : sampler.trigger(pad.index);
-    else sampler.trigger(pad.index);
-    refresh();
-  };
+  // desktop-only (so inaccessible on touch). Opens the sample editor; tap still triggers immediately.
+  const smpLong = useLongPress<SamplerPad>((pad, x, y) => { if (locked) return; setSmpEdit({ i: pad.index, x, y }); });
   // Right-click an FX pad = REVEAL its effect's control surface in the rack below (tweak / "mode
   // making"). No load — the device is already a live resident; this just selects its tab. CENS has
   // no backing device, so it has nothing to reveal. (Touch reveals via the rack tabs directly.)
@@ -709,36 +681,6 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
         </div>
         )}
 
-        {/* GLOBAL (SMP-shift) — the account's 8 GLOBAL one-shots (master-routed, uploaded clips).
-            The same bank as the top strip; here so the strip can become controls-only. Empty = ＋
-            (file picker); filled = tap to play · SHIFT = clear · right-click for options. */}
-        {deck.padMode === "global" && sampler && (
-        <div className="hotcues smp-bank glb-bank">
-          <input ref={glbFileInput} type="file" accept="audio/*" hidden onChange={onGlbFile} />
-          {glbPads.map((pad, i) => (
-            <button
-              key={pad.index}
-              className={`pad smp glb ${pad.kind === "empty" ? "" : "set"} ${pad.playing ? "playing" : ""} ${pad.uploading ? "uploading" : ""}`}
-              data-cue={i + 1}
-              data-hw={hw(id, `hotcue${i + 1}`)}
-              title={
-                pad.kind === "empty"
-                  ? "Load an audio file into this global pad"
-                  : `${pad.name || "sample"} · ${pad.mode} — tap to play · SHIFT = clear · right-click for options`
-              }
-              onPointerDown={(e) => { if (e.button === 0) glbDown(pad); }}
-              onPointerUp={() => smpUp(pad)}
-              onPointerLeave={() => smpUp(pad)}
-              {...smpLong.bind(pad)}
-              onContextMenu={(e) => { e.preventDefault(); if (pad.kind !== "empty") setSmpMenu({ i: pad.index, x: e.clientX, y: e.clientY }); }}
-            >
-              {shift && pad.kind !== "empty" ? <span className="pad-clr">CLR</span> : pad.kind === "empty" ? "＋" : pad.name || i + 1}
-              <span className="kbd">{i + 1}</span>
-            </button>
-          ))}
-        </div>
-        )}
-
         {/* FX pad-mode: 8 fixed performance effects (Throws + Motion). All 8 are ALWAYS armed —
             every backing effect is a permanent dormant resident of the rack. Tap = throw (hold-FX
             glow while held); right-click = reveal that effect's panel below to dial it in. */}
@@ -880,52 +822,6 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
           </Menu>
         )}
         {smpEdit && sampler && <SampleEditPop at={smpEdit} owner={{ id, hasStems: !!deck.hasStems }} sampler={sampler} locked={!!locked} onClose={() => setSmpEdit(null)} refresh={refresh} />}
-        {smpMenu && sampler && (
-          <Menu
-            // On a phone the pad's menu takes over this deck's controls, as the effect menus do
-            // (operator, 2026-11-17: "some menus clip out of bounds, apply this pattern on mobile").
-            cover={`.bank[data-deck="${id}"]`}
-            // …and on a desk the same page, sized to its content: PITCH was below the fold of a 240 px menu.
-            drill
-            fit
-            className="smp-menu"
-            x={smpMenu.x}
-            y={smpMenu.y}
-            // A pad's name is its BANK and its place in it (operator, 2026-11-09: "its not a pad its
-            // local n or global n"): pads 0-7 are the GLOBAL bank, 8-15 / 16-23 each deck's LOCAL one.
-            head={sampler.pads[smpMenu.i].route === "master" ? `GLOBAL ${smpMenu.i + 1}` : `LOCAL ${((smpMenu.i - 8) % 8) + 1}`}
-            onClose={() => setSmpMenu(null)}
-            acts={[
-              // Glyphs, like every other menu in the app — these were sentences at the bottom of
-              // their own second implementation. Re-slice only makes sense for a LOCAL region pad;
-              // a global pad carries an uploaded file.
-              { glyph: "✕", title: "Clear this pad", danger: true, onClick: () => { sampler.clearPad(smpMenu.i); setSmpMenu(null); refresh(); } },
-            ]}
-          >
-            {/* A GLOBAL pad's menu (an uploaded clip). A deck pad opens its sample editor instead, which
-                holds everything this did (SampleEditPop). */}
-            <div className="ctx-label">Mode</div>
-            {/* One letter each, like the stem cells above: S(hot) G(ate) L(oop) B(ounce). The words
-                were the only thing in either menu still spelling itself out. */}
-            <div className="smp-modes">
-              {([
-                { m: "oneshot", ch: "S", label: "One-shot" },
-                { m: "gate", ch: "G", label: "Gate" },
-                { m: "loop", ch: "L", label: "Loop" },
-                { m: "bounce", ch: "B", label: "Bounce" },
-              ] as const).map((x) => (
-                <button key={x.m} className={sampler.pads[smpMenu.i].mode === x.m ? "active" : ""} title={x.label} aria-label={x.label} onClick={() => { sampler.setMode(smpMenu.i, x.m); refresh(); }}>
-                  {x.ch}
-                </button>
-              ))}
-            </div>
-            <div className="ctx-label smp-lvl"><span>Level</span><span className="smp-lvl-val">{Math.round(sampler.pads[smpMenu.i].gain * 100)}%</span></div>
-            <input className="smp-gain" type="range" min={0} max={1.5} step={0.05} value={sampler.pads[smpMenu.i].gain} onChange={(e) => { sampler.setGain(smpMenu.i, Number(e.target.value)); refresh(); }} />
-            {/* Pitch: varispeed repitch in semitones (play one grab as any note). Dbl-click the row label to reset. */}
-            <div className="ctx-label smp-lvl" onDoubleClick={() => { sampler.setPitch(smpMenu.i, 0); refresh(); }}><span>Pitch</span><span className="smp-lvl-val">{sampler.pads[smpMenu.i].pitch > 0 ? "+" : ""}{sampler.pads[smpMenu.i].pitch} st</span></div>
-            <input className="smp-gain smp-pitch" type="range" min={-12} max={12} step={1} value={sampler.pads[smpMenu.i].pitch} onChange={(e) => { sampler.setPitch(smpMenu.i, Number(e.target.value)); refresh(); }} />
-          </Menu>
-        )}
 
         {/* The − / + nudge steppers and the ±range pill buttons that used to live here are both
             gone now — TEMPO/KEY are adjusted by drag/scroll/tap on the cells themselves below,

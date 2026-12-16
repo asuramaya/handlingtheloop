@@ -14,8 +14,9 @@ import {
   deleteSample,
   listSamples,
   sampleAudioUrl,
-  uploadSample,
   uploadClip,
+  adoptClip,
+  fetchClip,
   type SampleDto,
 } from "@htl/media";
 import type { Me } from "@htl/account";
@@ -23,6 +24,7 @@ import type { Division } from "@htl/clock/noteRepeat";
 import { chopPlan, deckGrab, fitTempo, type ShelfItem, shelfItem, stemsPhrase } from "../htl/studio/shelf";
 import { detectOnsets } from "../htl/studio/warp";
 import { clipVid, normalizeSource, type SourceRef } from "@htl/studio/source";
+import { planGlobalMove } from "@htl/studio/globalMove";
 import type { SampleState } from "./SampleEditor";
 import { type BoardPad, KIT_NOTE0, type KitPad, kitRouteShown, padLayers } from "@htl/studio/arrangement";
 import { deckKitPad, useKitBank } from "@htl/state/kitBank";
@@ -559,6 +561,40 @@ export function useSampler(
     [engine, kitIdx, me?.user],
   );
 
+  /**
+   * ★ GLBL MOVES INTO THE KIT, once per account (globalMove.ts): each GLBL clip lands on a bank H pad with
+   * its name, mode, gain and pitch, then its server row becomes a library clip so it is not moved again.
+   * Call AFTER the account's kit is in (App), so a pad the account already holds is never written over.
+   */
+  const migrateGlobals = useCallback(async (): Promise<number> => {
+    if (!me?.user) return 0;
+    const rows = (await listSamples().catch(() => [])).filter((r) => /^g\d+$/.test(r.pad));
+    let moved = 0;
+    for (const { row, kit: k } of planGlobalMove(rows, engine.studio.kit)) {
+      if (k != null) {
+        let dur = (row.durationMs ?? 0) / 1000;
+        if (!(dur > 0)) {
+          const bytes = await fetchClip(row.id);
+          const buf = bytes ? await decodeAudio(engine.ctx, bytes).catch(() => null) : null;
+          if (!buf) continue; // unreadable: leave it as it is
+          dur = buf.duration;
+        }
+        const meta = globalMeta.current[row.pad];
+        engine.studio.loadPad(k, {
+          name: row.name || "Sample",
+          source: { videoId: clipVid(row.id), start: 0, end: dur },
+          ...(meta?.gain !== undefined && meta.gain !== 1 ? { gain: meta.gain } : {}),
+          ...(meta?.pitch ? { pitch: meta.pitch } : {}),
+          ...(meta?.mode && meta.mode !== "oneshot" ? { mode: meta.mode } : {}),
+        });
+        moved++;
+      }
+      await adoptClip(row.id);
+    }
+    if (moved) engine.warmStudio();
+    return moved;
+  }, [engine, me?.user]);
+
   /** A clip's whole length in seconds, once this device has it decoded (else undefined). */
   const clipLength = useCallback((vid: string) => engine.clipBuffers.get(vid)?.duration, [engine]);
 
@@ -749,110 +785,6 @@ export function useSampler(
       });
     },
     [engine, loaded.A, loaded.B, kitIdx],
-  );
-
-  // Assign an uploaded file to a global pad: validate → decode (for instant play) → upload.
-  const assignFile = useCallback(
-    async (i: number, file: File) => {
-      const gi = globalSlot(i);
-      setError(null);
-      if (file.size > MAX_SAMPLE_BYTES) {
-        setError(`“${file.name}” is too big (max ${Math.round(MAX_SAMPLE_BYTES / 1024 / 1024)} MB).`);
-        return;
-      }
-      const raw = await file.arrayBuffer();
-      let buf: AudioBuffer;
-      try {
-        buf = await decodeAudio(engine.ctx, raw.slice(0)); // decode a COPY (decodeAudioData detaches it)
-      } catch {
-        setError(`Couldn't decode “${file.name}”.`);
-        return;
-      }
-      if (buf.duration * 1000 > MAX_SAMPLE_MS + 50) {
-        setError(`“${file.name}” is ${buf.duration.toFixed(1)}s — samples must be ≤ ${MAX_SAMPLE_MS / 1000}s.`);
-        return;
-      }
-      const name = file.name.replace(/\.[^.]+$/, "").slice(0, 60) || "Sample";
-      fileBuffers.current[gi] = buf;
-      setGlobals((prev) => {
-        const next = [...prev];
-        next[gi] = { ...next[gi], name, ready: true, uploading: !!me?.user };
-        return next;
-      });
-      if (!me?.user) {
-        setError("Sign in to save samples to your account — this one is loaded for now but won't persist.");
-        return;
-      }
-      try {
-        const dto = await uploadSample(GLOBAL_PADS[gi], name, buf.duration * 1000, raw, file.type || "audio/wav");
-        setGlobals((prev) => {
-          const next = [...prev];
-          next[gi] = { ...next[gi], sampleId: dto.id, uploading: false };
-          return next;
-        });
-      } catch (e) {
-        setGlobals((prev) => {
-          const next = [...prev];
-          next[gi] = { ...next[gi], uploading: false };
-          return next;
-        });
-        setError(`Upload failed: ${(e as Error).message}`);
-      }
-    },
-    [engine, me?.user],
-  );
-
-  // Drop a recorded take (mic / deck / master capture) onto the FIRST FREE global pad — captures
-  // are OWNED audio, so they join the global tier (always-available, master-routed, uploadable),
-  // never the per-song region pads. Returns the pad index used, or null if every GLBL pad is full.
-  const captureToGlobal = useCallback(
-    async (take: { buffer: AudioBuffer; blob: Blob }, label = "Take"): Promise<number | null> => {
-      const gi = globals.findIndex((g) => !g.sampleId && !g.uploading && !g.ready);
-      if (gi < 0) {
-        setError(`All ${GLOBAL_COUNT} GLBL pads are full — clear one (SMP+shift) to capture.`);
-        return null;
-      }
-      setError(null);
-      const name = label.slice(0, 60) || "Take";
-      fileBuffers.current[gi] = take.buffer;
-      setGlobals((prev) => {
-        const next = [...prev];
-        next[gi] = { ...next[gi], name, ready: true, uploading: !!me?.user };
-        return next;
-      });
-      if (!me?.user) {
-        setError("Sign in to keep captures — this take is loaded for now but won't persist.");
-        return gi;
-      }
-      try {
-        const raw = await take.blob.arrayBuffer();
-        if (raw.byteLength > MAX_SAMPLE_BYTES) {
-          // loaded locally above, but too big to persist (a long WAV capture exceeds the cap)
-          setError(`Take is ${(raw.byteLength / 1024 / 1024).toFixed(1)} MB — too big to save (loaded for this session only).`);
-          setGlobals((prev) => {
-            const next = [...prev];
-            next[gi] = { ...next[gi], uploading: false };
-            return next;
-          });
-          return gi;
-        }
-        const dto = await uploadSample(GLOBAL_PADS[gi], name, take.buffer.duration * 1000, raw, take.blob.type || "audio/wav");
-        setGlobals((prev) => {
-          const next = [...prev];
-          next[gi] = { ...next[gi], sampleId: dto.id, uploading: false };
-          return next;
-        });
-      } catch (e) {
-        setGlobals((prev) => {
-          const next = [...prev];
-          next[gi] = { ...next[gi], uploading: false };
-          return next;
-        });
-        setError(`Capture upload failed: ${(e as Error).message}`);
-      }
-      return gi;
-    },
-    [globals, me?.user],
   );
 
   const clearPad = useCallback(
@@ -1067,7 +999,7 @@ export function useSampler(
   );
   applyRemoteRef.current = applyRemote;
 
-  return { pads, error, setError, clearError: () => setError(null), trigger, release, stop, holdRepeat, releaseRepeat, sampleOf, editSample, peaksOf, takes: engine.takes, applyRemote, snapshotPads, applyPadsSnapshot, assignRegion, assignFile, assignClip, importClip, clipLength, captureToGlobal, clearPad, setMode, setGain, setStems, setPitch };
+  return { pads, error, setError, clearError: () => setError(null), trigger, release, stop, holdRepeat, releaseRepeat, sampleOf, editSample, peaksOf, takes: engine.takes, applyRemote, snapshotPads, applyPadsSnapshot, assignRegion, assignClip, importClip, clipLength, migrateGlobals, clearPad, setMode, setGain, setStems, setPitch };
 }
 
 export type SamplerApi = ReturnType<typeof useSampler>;

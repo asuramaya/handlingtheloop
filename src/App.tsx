@@ -1612,7 +1612,7 @@ function AppBody() {
       chainNext: (_deck, id) => { const c = fxCtlFor(id); if (!c?.boardMenu.isOpen()) c?.stepChain(1); },
       padModeCue: (deck, id, s) => padModeKey(deck, id, s ? "cue2" : "cue"), // SHIFT → hot cues 9–16
       padModeLoop: (deck, id, s) => padModeKey(deck, id, s ? "roll" : "loop"),
-      padModeSampler: (deck, id, s) => padModeKey(deck, id, s ? "global" : "sampler"),
+      padModeSampler: (deck, id) => padModeKey(deck, id, "sampler"), // GLBL is gone: SHIFT+SMP is SMP
       padModeFx: (deck, id, s) => padModeKey(deck, id, s ? "fx2" : "fx"),
     };
     // The 8 pads (keys 1-8) route by the deck's pad mode: Hot Cue → cue, Loop → beat-loop
@@ -2272,17 +2272,6 @@ function AppBody() {
       void putKit(ops).then((ok) => { if (!ok) kitSent.current = ""; });
     }, 2000);
   }, [engine]);
-  const accountId = me?.user?.id;
-  useEffect(() => {
-    if (!accountId) return;
-    let dead = false;
-    void fetchKit().then((ops) => {
-      if (dead || !ops || roomRef.current?.attachment.to === "rig") return;
-      engine.studio.adopt(ops); // the room hears the pads that won, with their own stamps
-      engine.warmStudio();
-    });
-    return () => { dead = true; };
-  }, [accountId, engine]);
   const persistPending = useRef(false);
   const lastPersist = useRef<string>("");
   const persistSession = useCallback((immediate = false) => {
@@ -3735,6 +3724,22 @@ function AppBody() {
   }, [sampler.applyRemote]);
   // The pad board rides the snapshot (built into buildSnapshot, applied by useSessionSync).
   samplerPadsRef.current = { snapshot: sampler.snapshotPads, apply: sampler.applyPadsSnapshot };
+  // THE ACCOUNT'S KIT, adopted when this device signs in (queueKitSave above sends ours up); then the old
+  // GLBL clips move onto bank H, once, now that the account's pads are known (useSampler migrateGlobals).
+  const accountId = me?.user?.id;
+  const migrateRef = useRef(sampler.migrateGlobals);
+  migrateRef.current = sampler.migrateGlobals;
+  useEffect(() => {
+    if (!accountId) return;
+    let dead = false;
+    void fetchKit().then(async (ops) => {
+      if (dead || !ops || roomRef.current?.attachment.to === "rig") return;
+      engine.studio.adopt(ops); // the room hears the pads that won, with their own stamps
+      engine.warmStudio();
+      await migrateRef.current();
+    });
+    return () => { dead = true; };
+  }, [accountId, engine]);
   // Bridge to the sampler's trigger/release (set by BoardBar) so MIDI-learned + 1-8
   // keyboard pads fire the sampler without threading the api through the keymap effect.
   const samplerCtl = useRef<{ trigger: (i: number) => void; release: (i: number) => void } | null>(null);

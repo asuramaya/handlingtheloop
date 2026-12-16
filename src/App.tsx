@@ -34,6 +34,8 @@ import { jogMode } from "./components/jogMode";
 import { markerStyleOf } from "./components/markerStyle";
 import { fetchMeta, searchYouTube } from "@htl/media";
 import { fetchClip } from "@htl/media/samples";
+import { accountKitOps, fetchKit, putKit } from "@htl/media/kitSync";
+import { kitFieldOps } from "@htl/studio/arrangement";
 import { clipIdOf, isClip, isLocalClip } from "@htl/studio/source";
 import { LibraryPanel, type LibraryHandle } from "./components/LibraryPanel";
 import { autoLine } from "./components/automixStatus";
@@ -2251,6 +2253,36 @@ function AppBody() {
     return { ...s, rev: publishRev.current, by: deviceId() };
   }, []);
 
+  // ★ THE KIT FOLLOWS THE ACCOUNT (operator, 2026-12-11; server/kit.ts). Signed in, this board's pads are
+  // merged into the account's copy as they change (at most every 2 s), and the account's copy is merged in
+  // when this device signs in, so every device of the account plays the same 8×16 matrix. Per pad, the later
+  // stamp wins on both ends. Never while this board shows someone else's (visiting / jamming: the same guard
+  // as the local save above, which calls this only after passing it).
+  const kitSent = useRef("");
+  const kitTimer = useRef<number | undefined>(undefined);
+  const queueKitSave = useCallback(() => {
+    if (!signedInRef.current || kitTimer.current !== undefined) return;
+    kitTimer.current = window.setTimeout(() => {
+      kitTimer.current = undefined;
+      if (!signedInRef.current || roomRef.current?.attachment.to === "rig") return;
+      const ops = accountKitOps(kitFieldOps(engine.studio.doc));
+      const text = JSON.stringify(ops);
+      if (text === kitSent.current) return;
+      kitSent.current = text;
+      void putKit(ops).then((ok) => { if (!ok) kitSent.current = ""; });
+    }, 2000);
+  }, [engine]);
+  const accountId = me?.user?.id;
+  useEffect(() => {
+    if (!accountId) return;
+    let dead = false;
+    void fetchKit().then((ops) => {
+      if (dead || !ops || roomRef.current?.attachment.to === "rig") return;
+      engine.studio.adopt(ops); // the room hears the pads that won, with their own stamps
+      engine.warmStudio();
+    });
+    return () => { dead = true; };
+  }, [accountId, engine]);
   const persistPending = useRef(false);
   const lastPersist = useRef<string>("");
   const persistSession = useCallback((immediate = false) => {
@@ -2268,6 +2300,7 @@ function AppBody() {
       // an old one still open) saves to the same place, and its empty song must not erase this one.
       const stored = loadSession()?.song;
       saveSession(stored && snap.song ? { ...snap, song: mergePacked(stored, snap.song) } : snap);
+      queueKitSave();
     };
     if (immediate) {
       doSave();
@@ -2279,7 +2312,7 @@ function AppBody() {
       persistPending.current = false;
       doSave();
     });
-  }, [buildSnapshot]);
+  }, [buildSnapshot, queueKitSave]);
 
   // Per-deck load guard: a monotonic token + an AbortController so that loading a
   // new track to a deck cancels any in-flight load and discards its late results

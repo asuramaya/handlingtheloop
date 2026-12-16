@@ -814,6 +814,24 @@ export class Studio {
     if (this.docState !== before) this.changed();
   }
 
+  /** ★ OPS FROM ELSEWHERE THAT THIS BOARD NOW OWNS (the account's kit, server/kit.ts): applied like
+   *  `apply`, and the ones that WON handed to the room with their own stamps, so the room converges on
+   *  them too. Not undoable: it is a restore, not an edit. */
+  adopt(ops: readonly Op[]): Op[] {
+    const won: Op[] = [];
+    for (const o of ops) {
+      const before = this.docState;
+      if (o.stamp.t > this.lastStamp) this.lastStamp = o.stamp.t;
+      this.docState = applyAll(this.docState, [o]);
+      if (this.docState !== before) won.push(o);
+    }
+    if (won.length) {
+      this.changed();
+      this.d.onOps?.(won);
+    }
+    return won;
+  }
+
   /** The whole document, packed, for the board snapshot. */
   snapshot(): PackedDoc {
     return packDoc(this.docState);

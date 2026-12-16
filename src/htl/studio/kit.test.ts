@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { applyAll, emptyDoc, fingerprint, KIT_PADS, kitOf, kitRoute, kitRouteShown, normalizeBoardPad, putKitPad, type Op } from "./arrangement";
+import { applyAll, emptyDoc, fingerprint, KIT_PADS, kitFieldOps, kitOf, kitRoute, kitRouteShown, mergeKitOps, normalizeBoardPad, putKitPad, type Op } from "./arrangement";
 import { decodeSongOps, encodeSongOps } from "./songWire";
 import { Studio } from "./studio";
 import { SourceAcquirer } from "./acquire";
+import { accountKitOps } from "../media/kitSync";
 import { clipIdOf, clipVid, isClip, isLocalClip } from "./source";
 
 let t = 1000;
@@ -99,5 +100,28 @@ describe("THE KIT — 8 banks × 16 pads, song data", () => {
     for (const ops of wire.splice(0)) B.apply(ops);
     expect(B.kit[2].route).toBeUndefined();
     expect(fingerprint(B.doc)).toBe(fingerprint(A.doc));
+  });
+
+  it("THE ACCOUNT'S KIT: a new device adopts it, and the room hears the pads that won with their own stamps", () => {
+    const home = board("dev1");
+    home.loadPad(0, kick);
+    home.loadPad(7, snare);
+    const account = mergeKitOps(kitFieldOps(home.doc));
+    const sent: Op[][] = [];
+    const fresh = board("dev2", (ops) => sent.push(ops));
+    fresh.loadPad(7, { ...snare, name: "newer snare" }); // this device changed pad 7 later
+    const won = fresh.adopt(account);
+    expect(won.map((o) => o.field)).toEqual(["p0"]); // pad 7 here is newer and stays
+    expect(fresh.kit[0].name).toBe("kick");
+    expect(fresh.kit[7].name).toBe("newer snare");
+    expect(sent.at(-1)!.map((o) => o.field)).toEqual(["p0"]);
+    expect(sent.at(-1)![0].stamp).toEqual(account[0].stamp); // its own stamp, not a new one
+  });
+
+  it("a pad holding a clip only this device has is not put on the account", () => {
+    const b = board();
+    b.loadPad(1, { name: "rec", source: { videoId: clipVid("local-9"), start: 0, end: 1 } });
+    b.loadPad(2, { name: "up", source: { videoId: clipVid("abc"), start: 0, end: 1 } });
+    expect(accountKitOps(kitFieldOps(b.doc)).map((o) => o.field)).toEqual(["p2"]);
   });
 });

@@ -4,6 +4,7 @@
 // route bodies are grouped under ./routes/*. This file keeps only the request entry point, the
 // WebSocket session upgrade, the OpenGraph unfurl, the DO→Worker internal bridges, and the
 // dispatcher that chains the route groups.
+import { handleKitRoute } from "../server/kit";
 import { type Env, type ExecutionContext, json, sessionUser } from "./shared";
 import { handleAudioRoutes } from "./routes/audio";
 import { handleCatalogRoutes } from "./routes/catalog";
@@ -55,6 +56,10 @@ async function handleApi(url: URL, req: Request, env: Env, ctx: ExecutionContext
     // Sampler global-pad clips (D1 index + R2 bytes), account-gated. Null when not its path.
     const sampleRes = await handleSampleRoute(url, req, env);
     if (sampleRes) return sampleRes;
+
+    // The KIT's account copy (server/kit.ts): the pad matrix follows the account. Null when not its path.
+    const kitRes = await handleKitRoute(url, req, env);
+    if (kitRes) return kitRes;
 
     // The SOUND LIBRARY (server/library.ts): an account's sounds, as references. Null when not its path.
     const libRes = await handleLibraryRoute(url, req, env);

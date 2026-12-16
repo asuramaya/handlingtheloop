@@ -174,36 +174,42 @@ the bake renders them into the audio offline, on every device. Turning the deck'
 afterwards does not change the pad. A printed sound plays on the master, so it is not
 processed by the deck's effects a second time. See [audio-io.md](./audio-io.md).
 
-## Sampler — 24 pads, three banks
+## Sampler — the kit pads (as of 2026-12-16)
 
 `Sampler.ts` (voice engine, and the one place the **pad layout** is written down) +
-`useSampler.ts` (state) + the pad grid inside `DeckControls.tsx` / the GLBL strip in
-`BoardIo.tsx`. Pads are one **flat index** routed by position:
+`useSampler.ts` (state) + the pad grid inside `DeckControls.tsx`. Pads are one **flat index**:
 
-| Index | Bank | Route | What a pad holds |
-| --- | --- | --- | --- |
-| 0–7 | **GLBL** (global) | master, post-crossfade | an uploaded/recorded clip, account-stored |
-| 8–15 | **SMP**, deck A | `deckA.rack.inject` — joins the master chain, so the deck's FX shape it | kit pads 1–8 of the bank on show |
-| 16–23 | **SMP**, deck B | `deckB.rack.inject` | kit pads 9–16 of the bank on show |
+| Index | Bank | What a pad holds |
+| --- | --- | --- |
+| 0–7 | *(dormant — was GLBL)* | nothing: GLBL was removed 2026-12-11; the voices stay in the layout so learned MIDI indices do not shift |
+| 8–15 | **SMP**, deck A | kit pads 1–8 of the bank on show |
+| 16–23 | **SMP**, deck B | kit pads 9–16 of the bank on show |
 
-On a deck, **SMP** is the pad-mode showing that deck's 8 pads and **GLBL** is its
-shift peer showing the 8 global ones — so a deck's 8 physical pads reach both banks.
-
-- **SMP pads are the kit** (as of 2026-12-07; ruling 929a81ea). A press plays a kit pad
-  (`engine.studio.kit`, 8 banks of 16, `kitBank.ts`). A grab is a kit edit the room gets:
-  a reference to a slice of the track (the active loop, else 4 beats from the playhead),
-  carrying the stems you could hear and the deck's printed effects (see above). Every board
-  bakes it from its own copy of the track. A printed sound plays on the master instead of
-  `rack.inject`. **Right-click ▸ Edit sample** opens the sample editor (`SampleEditor.tsx`,
-  moved here from the retired song panel on 2026-12-05). The old per-videoId region store is
-  migrated into kit bank A once per track and then dropped.
-- **Global pads (GLBL)** are uploaded or recorded clips (≤30 s, ≤12 MB — `MAX_SAMPLE_MS` /
-  `MAX_SAMPLE_BYTES`), account-stored in R2+D1 (`server/samples.ts` `handleSampleRoute`,
-  wired in `worker/index.ts`; the table self-creates via `ensureUserSamples`, so the
-  `0011_samples.sql` migration is optional). A recorder take lands in the next free GLBL pad.
+- **SMP pads are the kit** (ruling 929a81ea). A press plays a kit pad (`engine.studio.kit`, 8 banks
+  of 16, `kitBank.ts`). Every pad edit is a kit op the room gets; every board bakes the audio from
+  its own copy of the source (no audio on the wire).
+- **What a pad holds** — a reference, either a **slice of a track** (a grab: the active loop, else 4
+  beats from the playhead, carrying the stems you could hear and the deck's printed effects), or an
+  **owned clip** (`c:<id>` in `/api/samples`, ≤30 s, ≤12 MB): a MIC or MASTER take, or an IMPORTed
+  file (or one dropped on the pad). The source picker is `PadSource.tsx`; a new sound keeps the pad's
+  mode and route (`padKeeps`).
+- **Where a pad sounds** — `BoardPad.route` (`KitRoute`): `A` / `B` (that deck's `rack.inject`, so
+  the master chain, EQ and fader shape it), `master` (past both decks), or **into a named chain**
+  (`"A:<chain>"`, stored by name; `FxRack.chainInput` connects it to that chain's head, and a name the
+  deck no longer has falls back to the channel). A printed sound plays on the master by default so
+  it is not processed twice.
+- **The pad's menu is its sample editor** (`SampleEditor.tsx`, right-click / long-press): the
+  waveform with start/end and whole-slice move, Pitch · Fine · Gain · Fade in · Fade out, Rev and
+  Sync, the stems as dots, the play mode, and the route as a dropdown from the name row. Waveforms
+  come from `src/htl/studio/samplePeek.ts` (any slice, baked on demand, batched per draw).
+- **GLBL is gone** (2026-12-11, PR #25): its clips moved onto kit bank H (`migrateGlobals`; the
+  server turns a row's pad `g<n>` into `c:<id>` via `PATCH /api/samples/:id`), and the mixer's record
+  button went with it (recording is the pad source's MIC / MASTER).
+- **The kit follows the account** (PR #24): `GET/PUT /api/kit` (`server/kit.ts`, table `user_kit`,
+  migration 0042) stores the kit fields, merged per pad; a fresh device adopts them.
 
 Per-pad mode (oneshot/gate/loop/bounce) + gain + pitch; one voice per pad (retrigger
-replaces). MIDI: `sampler0..23` learnable actions, **the same flat index** — `controls.ts`
+replaces). MIDI: `sampler0..23` learnable actions, **the same flat index** (0–7 now play nothing) — `controls.ts`
 derives its count and labels from `Sampler.ts` so the two cannot drift (they did once:
 a 12-global learn list against an 8-global sampler mapped every learned pad past the
 eighth onto the wrong one, and named four pads that do not exist).

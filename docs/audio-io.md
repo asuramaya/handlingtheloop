@@ -11,7 +11,7 @@ headphone cue, second device). Source of truth: `src/htl/audio/` (`AudioEngine`,
                          mic sidechain dips musicBus.gain
                                       │
  deck A (rack/EQ/fader/xfade) ─┐      ▼
- deck B (rack/EQ/fader/xfade) ─┴─→ musicBus ─┐   global pads, printed SMP sounds,
+ deck B (rack/EQ/fader/xfade) ─┴─→ musicBus ─┐   master-routed pads, printed SMP sounds,
    ▲ SMP pads, scratch: rack.inject           │   studioBus, mic talkover (route "master")
    ▲ mic (route A/B):   rack.micIn            ▼        │
                                            master ◀────┘
@@ -44,26 +44,27 @@ cross-deck pumping when two decks sum over the ceiling (fxlab `--master-duck`). 
 limiters** (`setPerDeckLimiter`, one `CompFx` on each `deck.output → xfade` edge) exist too. They
 are off by default and are built only the first time someone turns them on.
 
-## Samplers — 24 voices, 3 banks (`useSampler.ts`)
+## Samplers — the kit pads (`useSampler.ts`, as of 2026-12-16)
 
-| Bank | Pads | Source | Routes to | Storage / sync |
+| Voices | Pads | Source | Routes to | Storage / sync |
 |---|---|---|---|---|
-| **Global (GLBL)** | 0–7 | Uploaded files **or** captured clips | **Master** (un-ducked, cuts through) | Account-stored (D1 + R2, `server/samples.ts`); syncs across your devices; guests fetch via the room-membership gate (#48) |
-| **Deck A SMP** | 8–15 | Kit pads 1–8 of the bank on show | **Deck A** `rack.inject` (master chain → fader → crossfader), tempo-synced to the deck | The **kit** (`engine.studio.kit`, part of the arrangement document): a grab, clear or edit is an op the room gets; every board bakes the audio from its own copy of the track (no audio on the wire) |
-| **Deck B SMP** | 16–23 | Kit pads 9–16 of the bank on show | **Deck B** `rack.inject` | Same |
+| 0–7 | *(dormant)* | — | — | Was GLBL, removed 2026-12-11; its clips moved to kit bank H. Kept so the flat index (and learned MIDI) does not shift |
+| 8–15 | **Deck A SMP** — kit pads 1–8 of the bank on show | A track slice (grab), or an owned clip: a MIC / MASTER take or an imported file | The pad's **route**: deck A or B (`rack.inject`: master chain → fader → crossfader), `master`, or into a deck's named chain (`FxRack.chainInput`) | The **kit** (`engine.studio.kit`, part of the arrangement document): every edit is an op the room gets; every board bakes from its own copy (no audio on the wire). Clips live in D1 + R2 (`server/samples.ts`, pad `c:<id>`); the kit itself follows the account (`/api/kit`, `user_kit`) |
+| 16–23 | **Deck B SMP** — kit pads 9–16 | Same | Same | Same |
 
-**The SMP pads are the kit** (ruling 929a81ea). The old per-track region store moves into kit
-bank A once per track and then forgets that track. There are 8 kit banks (A–H, `kitBank.ts`, 16
+**The SMP pads are the kit** (ruling 929a81ea). There are 8 kit banks (A–H, `kitBank.ts`, 16
 pads each). Which bank is on show is this device's view, not room state. A grab takes the active
 loop, or 4 beats from the playhead if there is no loop. It records the **stems you can hear** (a
 subset, or the full mix) and the **deck's effects as they are now** (`SourceRef.fx`: the EQ and the
 master-chain devices, as data). Both are printed into the audio at bake, on every device. A
-printed sound plays on the master, so it does not pass through the deck's effects a second time.
+printed sound with no route chosen plays on the master, so it does not pass through the deck's
+effects a second time.
 
-Per-pad: **mode** (`oneshot` · `gate` · `loop` · `bounce`), **gain**, **pitch** (semitone varispeed).
-**Right-click an SMP pad ▸ Edit sample** (`SampleEditor.tsx`) for start/end, transpose, detune,
-gain, fades, reverse, tempo sync/free and mode. It moved there from the retired song panel on
-2026-12-05. Each change is a kit edit; a drag is one undo.
+Per-pad: **mode** (`oneshot` · `gate` · `loop` · `bounce`), **gain**, **pitch**, **stems**, **route**.
+**Right-click (or long-press) an SMP pad** for its sample editor (`SampleEditor.tsx`): the source
+(DECK / MIC / MASTER / IMPORT), start/end and whole-slice move, pitch, fine, gain, fades, reverse,
+tempo sync, stems, mode and route. Each change is a kit edit; a drag is one undo. A new sound on a
+pad keeps its mode and route.
 
 ## Recorders — capture → Take → pad (`Recorder.ts`, `ringRecorderWorklet.ts`)
 
@@ -77,7 +78,12 @@ gain, fades, reverse, tempo sync/free and mode. It moved there from the retired 
 - **Master ring** ("grab what just happened"): `ringRecorderWorklet` holds a rolling **24 s** circular
   buffer on `masterOut`; a `grab` message dumps the last N seconds *retroactively*. The node is always
   pulled (its silent output stays wired toward the destination) so the ring stays fresh.
-- A **Take** = `{ decoded buffer, WAV blob }`; captures land on the next free **global** pad.
+  *(As of 2026-12-16 nothing in the UI calls it: `grabBars` / `grabRing` lost their caller with
+  the mixer record button. The ring still runs; whether a pad source gets a "grab the last N bars"
+  choice is open.)*
+- A **Take** = `{ decoded buffer, WAV blob }`. A capture is started from a pad's own source picker
+  (`PadSource.tsx`: MIC or MASTER, ≤30 s) and lands on **that pad** as an owned clip (`assignClip`);
+  the mixer's record button and the global pads it fed were removed 2026-12-11.
 
 ## Mic — live input (`MicInput.ts`)
 
@@ -96,7 +102,7 @@ gain, fades, reverse, tempo sync/free and mode. It moved there from the retired 
 
 ## Outputs — routing + devices (`AudioEngine.ts`)
 
-- **Master → PA:** `musicBus + global pads + studioBus + mic → master → headroom → limiter → masterOut → ctx.destination`.
+- **Master → PA:** `musicBus + master-routed pads + studioBus + mic → master → headroom → limiter → masterOut → ctx.destination`.
   `setSinkId(deviceId)` routes the whole context to a chosen device (Chromium/Edge: `AudioContext.setSinkId`).
 - **Headphone CUE / PFL (2nd device):** deck **pre-fader** cueSends + mic monitor → `cueMaster`; a tap of
   `master` → `cueMasterSend`; both blend into `cueOut` → `MediaStreamDestination` → hidden `<audio>` →

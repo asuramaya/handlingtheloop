@@ -139,7 +139,17 @@ Schema lives in `migrations/`. Order matters; `wrangler` tracks what's applied.
 wrangler d1 migrations apply htl-db --local    # dev / wrangler dev
 wrangler d1 migrations apply htl-db --remote    # production
 ```
-`wrangler` records what it has applied, so run `apply` rather than executing a file by hand: most migrations are `CREATE TABLE IF NOT EXISTS`, but 12 are `ALTER TABLE … ADD COLUMN` (fails on a second run) and `0027` drops `user_cookies`. Most tables also have a runtime `ensure*` helper in `server/db/` that mirrors its migration (guarded once per isolate by `server/db/once.ts`), so a deploy that lands before its migration mostly self-heals; still migrate before or with the deploy. As of 2026-12-07 the latest migration is `0041_lyrics_lookup.sql`.
+`wrangler` records what it has applied, so run `apply` rather than executing a file by hand: most migrations are `CREATE TABLE IF NOT EXISTS`, but 12 are `ALTER TABLE … ADD COLUMN` (fails on a second run) and `0027` drops `user_cookies`. Most tables also have a runtime `ensure*` helper in `server/db/` that mirrors its migration (guarded once per isolate by `server/db/once.ts`), so a deploy that lands before its migration mostly self-heals; still migrate before or with the deploy. As of 2026-12-16 the latest migration is `0042_user_kit.sql`.
+
+> **The remote migration log is behind the schema (found 2026-12-16).** `wrangler d1 migrations
+> list htl-db --remote` reports 0030–0037 and 0039–0042 as unapplied, yet production has most of
+> them: the runtime `ensure*` helpers created the tables and columns. So `migrations apply --remote`
+> would **fail** on the first `ADD COLUMN` that already exists (0039's `bug_reports.kind`, for
+> one). For the 2026-12-16 deploy only 0042 was run, by hand and idempotently (`wrangler d1 execute
+> htl-db --remote --file migrations/0042_user_kit.sql`). Still missing then: 0040's
+> `track_analysis.ref_*` columns, which `server/db/analysis.ts` adds at runtime on first use.
+> Before relying on `apply` again, reconcile the log: check each listed migration against the
+> live schema and record the ones already present in `d1_migrations`.
 
 ## First-run
 

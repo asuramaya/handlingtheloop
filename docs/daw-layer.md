@@ -1,7 +1,8 @@
 # STUDIO MODE — a remix-native DAW layer for htl
 
-> **Status as of 2026-12-07** (branch `daw-beat-fixes` @ `392bd59`): the clock, note repeat,
-> the per-deck take looper, the 128-pad kit and the sample editor are **live**. The SONG
+> **Status as of 2026-12-16** (`main` @ `f8c79b4`, deployed): the clock, note repeat,
+> the per-deck take looper, the 128-pad kit (clips, sources, routing, on the account) and the
+> sample editor are **live**. The SONG
 > arranger was built (2026-11-30 → 12-02) and **retired 2026-12-05** by the operator; its UI
 > is gone and most of its engine was pruned 2026-12-07. §0 is the current state; §7 onward
 > keeps the plan and the build log as history.
@@ -16,7 +17,7 @@
 
 ---
 
-## 0. Current state (2026-12-07)
+## 0. Current state (2026-12-16)
 
 **The direction changed.** Operator, 2026-12-05: *"just abandoning the production dream"* —
 the arranger goes, the sampler technology stays in the DJ setting. What follows in §1–§7
@@ -36,12 +37,28 @@ is the original plan; read it as the record of why the parts below exist.
   bank's pads 1–8, deck B 9–16 (`state/kitBank.ts` `deckKitPad`). A grab is a `SourceRef`
   with the deck's FX printed in (`fb84802`), baked per board (`bake.ts`, `bakeStore.ts`,
   `acquire.ts`), played by `AudioEngine.playKitPad`.
-- **The sample editor** — `components/SampleEditor.tsx`, `styles/sample.css`. Right-click
-  an SMP pad → ✎ Edit sample; it floats over the board. Waveform with start/end draggable
-  out as well as in, fades drawn on the waveform; knobs are the board's own `ValueCell`s in
-  one row (transpose, detune, gain, fade in/out), switches grouped (reverse, tempo sync/free,
-  mode). Every change is a kit edit the room gets; a drag is one undo (`eb1e6c3`,
-  2026-12-07).
+- **The sampler merge** (PRs #21–#25, merged and deployed 2026-12-16):
+  - **Clips on any pad** — a pad holds a track slice *or* an owned clip (`c:<id>` in
+    `/api/samples`). Sources: DECK grab, MIC or MASTER take, IMPORT / file drop
+    (`PadSource.tsx`). A new sound keeps the pad's mode and route (`padKeeps`).
+  - **Routing** — `BoardPad.route` (`KitRoute`): own deck, `A`, `B`, `master`, or into a
+    deck's named chain (`"A:<chain>"`, by name; `FxRack.chainInput`, a missing name falls back
+    to the channel). Rides the kit op like every pad field (`kit.test.ts` two-board chain route).
+  - **The kit follows the account** — `GET/PUT /api/kit` (`server/kit.ts`, `user_kit`,
+    migration 0042), merged per pad by `mergeKitOps`; a fresh device adopts it.
+  - **GLBL removed** — its clips moved to kit bank H (`migrateGlobals`, server
+    `PATCH /api/samples/:id` `g<n>` → `c:<id>`); the mixer record button went too. Voices 0–7
+    stay in `Sampler.ts`'s flat index, dormant (deleting them is obligation eca3f716).
+- **The sample editor** — `components/SampleEditor.tsx`, `styles/sample.css`. It IS the
+  SMP pad's menu (right-click / long-press; PR #19), the same layout on phone and desk.
+  Redesigned with the operator 2026-12-15/16 (PR #26; the reading behind it is
+  `docs/ui-calm.md`): name row `‹ name  → route ▾  ▶  ✕` with the route as a dropdown (each
+  deck with its chains under it, then Master); the waveform (start/end out as well as in,
+  whole-slice move, fades drawn in, stems stacked with the played ones on the centre line);
+  untiled knobs Pitch · Fine · Gain · Fade in · Fade out; one fixed-height chip line —
+  source ▾, stem dots, mode ▾, Rev, Sync — where a chip opens its choices in place. Waveforms
+  come from `studio/samplePeek.ts` (baked on demand, batched per draw, re-asked after the
+  baker drops one). Every change is a kit edit the room gets; a drag is one undo.
 
 **In the tree, no UI** — kept by `db241f5` because shrinking the song document would
 change the wire: the arrangement document and its playback (lanes, region/pad blocks,
@@ -64,7 +81,9 @@ pads is `kitdeckaccept.mjs`.
 - Song/kit ops are sent on deck A's `board` intent (`App.tsx`, `SONG_ACTION`). The §8
   step-2 recommendation (a sibling global registry) was not taken. Whether a co-DJ seated
   only on deck B can edit the kit was not verified for this revision.
-- Vocal recording (stage 5) was never built.
+- Vocal recording on a timeline (stage 5) was never built; a MIC take onto a pad is (PR #22).
+- Two-account room run of the sampler merge with real engines: not done (wire and snapshot
+  are covered by `kit.test.ts`).
 - The phone run of `clocklab` (§8 step 0) is still owed.
 
 ---

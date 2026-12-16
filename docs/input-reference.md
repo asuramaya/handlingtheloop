@@ -95,7 +95,7 @@ None of these change anything until grid edit is open; outside it they only show
 | `padModeCue` | `U` | Pad mode: Hot Cue (cues 1–8) | Hot Cue 2 (cues 9–16) |
 | `padModeFx` | `I` | Pad mode: FX | FX2 |
 | `padModeLoop` | `O` | Pad mode: Loop | Roll |
-| `padModeSampler` | `P` | Pad mode: Sampler (this deck's pads) | Global sampler |
+| `padModeSampler` | `P` | Pad mode: Sampler (this deck's kit pads) | the same (GLBL was removed 2026-12-11; the Settings label still says "Global") |
 | `chainPrev` | `,` | Previous FX chain (re-aims the FX pads); with an FX board menu open, back one level | — |
 | `chainNext` | `.` | Next FX chain; does nothing while an FX board menu is open | — |
 | `hotcue1`…`hotcue8` | `1`…`8` | Pad *n*, by the deck's pad mode (table below) | by pad mode (table below) |
@@ -108,8 +108,8 @@ What pad keys `1`–`8` do in each mode (`HANDLERS.hotcueN`):
 | `cue` / `cue2` | Hot cue *n* (or 8+*n*): empty → store it here; set → jump there and play, from pause too. Grid lock quantizes the jump only when Settings `gridLockCues` allows (`quantizedHotCue`) | With a loop active and the slot empty: save the loop there. Otherwise clear the slot |
 | `loop` / `roll` | Beat loop of size `LOOP_BEATS[n-1]` (1/16 … 8); same size again exits | same |
 | `fx` / `fx2` | FX pad *n* (`fxPadPress`): a tap latches, a hold lets go on key-up | Toggle the latch |
-| `sampler` | Deck sampler pad. Empty → capture the deck's loop into it; full → play | Clear the pad |
-| `global` | Global sampler pad *n* (an empty global pad does not capture) | Clear the pad |
+| `sampler` | Deck kit pad. Empty → capture the deck's loop into it; full → play | Clear the pad |
+| `global` | *(retired 2026-12-11)* a deck left in `global` mode is read as `sampler` | — |
 
 ### Stems
 

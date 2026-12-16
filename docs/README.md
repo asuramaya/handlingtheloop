@@ -20,6 +20,16 @@ status. Dated history inside a doc was left as history. Where a claim could only
 be checked by running something (hardware, production config, harnesses), the doc
 says it was not re-run.
 
+## The 2026-12-16 pass
+
+After the sampler merge (PRs #18–#26) was merged and deployed, every doc that described the
+sampler was brought up to date: GLBL is gone, any kit pad holds a track slice or an owned clip
+(DECK / MIC / MASTER / IMPORT), each pad has a route (a deck, the master, or into a deck's chain),
+the kit follows the account (`/api/kit`, migration 0042), and the pad's menu is the sample editor.
+Touched: README, ROADMAP (plus the load stutter under known bugs), DEPLOY (the migration log is
+behind the live schema), docs/fx-rack, audio-io, daw-layer §0, accounts, map, input-reference,
+ddj-flx4, and this index. New: [ui-calm](./ui-calm.md).
+
 ## The inventory
 
 Sizes are non-test files · lines.
@@ -48,7 +58,7 @@ Sizes are non-test files · lines.
 | `src/htl/gamepad` | 3 · 0.4k | [input-reference](./input-reference.md) · [control-surfaces](./control-surfaces.md) | current; full button map + every keyboard action |
 | `src/htl/usage` — the listening-time meter | 2 · 0.3k | [usage-ledger](./usage-ledger.md) | current (server side too: tokens, reports, migrations 0030–0036) |
 | `src/htl/persistence`, `fingerprint`, `replay`, `board`, `testing` | small | — | `fingerprint` is covered by [identify](./identify.md) |
-| `migrations/` — 41 D1 migrations (latest `0041`) | — | [DEPLOY](../DEPLOY.md) (how to apply; not all are additive) | schema itself undocumented |
+| `migrations/` — 41 D1 migrations (latest `0042`, no `0038`; the remote log is behind the schema, see DEPLOY) | — | [DEPLOY](../DEPLOY.md) (how to apply; not all are additive) | schema itself undocumented |
 | `scripts/` — 13 lab/harness folders + one-off scripts | 68 · 16.6k | [DEV](../DEV.md) (table of harnesses) | listed; several `clocklab` arranger harnesses not re-run since the prune |
 | `engine/` — Rust DSP spike | 8 · 0.6k | — | **PARKED**; nothing uses it |
 

@@ -554,6 +554,13 @@ export interface BoardPad extends KitPad {
   route?: KitRoute;
 }
 
+/** What a pad keeps when a NEW sound lands on it (a grab, a take, a file): how a press plays it and where it
+ *  sounds belong to the pad; gain, pitch, fades and tempo belonged to the sound it replaced. */
+export const padKeeps = (p: BoardPad | undefined): Pick<BoardPad, "mode" | "route"> => ({
+  ...(p?.mode ? { mode: p.mode } : {}),
+  ...(p?.route ? { route: p.route } : {}),
+});
+
 /** Where a kit pad sounds: see BoardPad.route. */
 export type KitRoute = "own" | "A" | "B" | "master" | `${"A" | "B"}:${string}`;
 /** Where a voice actually goes once "own" is resolved. */

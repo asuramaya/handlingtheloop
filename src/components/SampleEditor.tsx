@@ -33,6 +33,13 @@ export interface SampleState {
   route?: KitRoute;
 }
 
+const MODES = [
+  { m: "oneshot", word: "One-shot", label: "Plays to its end" },
+  { m: "gate", word: "Gate", label: "Plays while held" },
+  { m: "loop", word: "Loop", label: "Loops until pressed again" },
+  { m: "bounce", word: "Bounce", label: "Loops forward, then back" },
+] as const;
+
 export function SampleEditor({
   state,
   locked,
@@ -63,8 +70,8 @@ export function SampleEditor({
   stems?: { mask: number; onCommit: (mask: number) => void };
   /** A CLIP's whole length (seconds): the window is the clip, no margin, and nothing drags past its ends. */
   clipLen?: number;
-  /** Where the sound comes from (PadSource): the first row, above the stems. */
-  source?: React.ReactNode;
+  /** Where the sound comes from (PadSource), given the callback that reports a recording's live label. */
+  source?: (onRec: (label: string | null) => void) => React.ReactNode;
   /** Each deck's chains by name (its FX rack, the master chain left out): the route's second row. */
   chains?: { A: readonly string[]; B: readonly string[] };
   /** The deck whose pad this is: what "own" (the default route) lights. */
@@ -74,9 +81,24 @@ export function SampleEditor({
   /** Clear the pad, at the end of the name row. */
   onClear?: () => void;
 }) {
-  const [chainsOpen, setChainsOpen] = useState(false);
+  // Which chip is open (its choices fill the chip line), and a recording's live label for the source chip.
+  const [open, setOpen] = useState<null | "source" | "mode" | "route">(null);
+  const [recLabel, setRecLabel] = useState<string | null>(null);
   const s = state.source;
   const len = s.end - s.start;
+  // A new sound on the pad (a grab, a take, a file) is the source row's answer: the line goes back.
+  useEffect(() => {
+    setOpen((o) => (o === "source" && !recLabel ? null : o));
+  }, [s.videoId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Where it sounds: the lit deck ("own" lights the pad's own), its chain, and the chains it can go into.
+  const routeDeck = kitRouteDeck(state.route) ?? (state.route === "own" ? ownDeck ?? null : null);
+  const routeChain = kitRouteChain(state.route);
+  const routeHave = routeDeck && chains ? chains[routeDeck] : [];
+  const routeChains = routeChain && !routeHave.includes(routeChain) ? [...routeHave, routeChain] : [...routeHave];
+  const pickRoute = (r: KitRoute) => {
+    setOpen(null);
+    if (r !== state.route) onChange({ route: r });
+  };
   // The window: the sample with a margin either side, so an edge can be dragged OUT. Re-centred when
   // the slice changes (after a drag), never during one.
   const winFor = () => (clipLen !== undefined ? { a: 0, b: Math.max(clipLen, s.end) } : { a: Math.max(0, s.start - len * 0.5), b: s.end + len * 0.5 });
@@ -301,12 +323,12 @@ export function SampleEditor({
         )}
         <SampleName name={state.name} locked={locked} onRename={(name) => onChange({ name })} />
         <span className="samp-len">{ms(end - start)}</span>
+        <span className="samp-hint" />
         {onPlay && (
-          <button title="Play it" onClick={onPlay}>
+          <button className="samp-play" title="Play it" aria-label="Play it" onClick={onPlay}>
             ▶
           </button>
         )}
-        <span className="samp-hint" />
         {onClear && (
           <button className="samp-clear" onClick={onClear} aria-label="Clear this pad" title="Clear this pad">
             ✕
@@ -318,32 +340,6 @@ export function SampleEditor({
           </button>
         )}
       </div>
-      {source && (
-        <div className="samp-line" data-ctl="source">
-          {source}
-        </div>
-      )}
-      {stems && (
-        <div className="samp-line" data-ctl="stems">
-          <StemPicker full mask={stems.mask} onCommit={(m) => !locked && stems.onCommit(m)} />
-        </div>
-      )}
-      {state.mode !== undefined && (
-        <div className="samp-line" data-ctl="mode">
-          <span className="smp-modes" role="group" aria-label="Mode">
-            {([
-              { m: "oneshot", word: "One-shot", label: "Plays to its end" },
-              { m: "gate", word: "Gate", label: "Plays while held" },
-              { m: "loop", word: "Loop", label: "Loops until pressed again" },
-              { m: "bounce", word: "Bounce", label: "Loops forward, then back" },
-            ] as const).map((x) => (
-              <button key={x.m} className={state.mode === x.m ? "active" : ""} disabled={locked} title={x.label} onClick={() => onChange({ mode: x.m })}>
-                {x.word}
-              </button>
-            ))}
-          </span>
-        </div>
-      )}
       <div className="samp-wave" ref={box} onPointerMove={move} onPointerUp={up} onPointerCancel={() => setDrag(null)}>
         <canvas ref={canvas} />
         {!peaks && !stacked && <span className="samp-wait">…</span>}
@@ -376,70 +372,90 @@ export function SampleEditor({
         )}
 
       </div>
-      {state.route !== undefined && (
-        // ★ WHERE IT SOUNDS, ONE ROW (operator, 2026-12-15: "own deck is a bit redundant, when a/b/master are
-        // options ... can we make it 1 row instead of 2"). A deck's channel (its effects, EQ and fader), or the
-        // MASTER: straight to the room past both decks, the master limiter still on it. A pad's own deck is
-        // simply that deck lit ("own" stays the stored default). The lit deck names its chain; tapped again it
-        // offers that deck's chains in the same row (CHANNEL = the whole deck), and a pick puts the row back.
-        <div className="samp-line" data-ctl="route">
-          {(() => {
-            const d = kitRouteDeck(state.route) ?? (state.route === "own" ? ownDeck ?? null : null);
-            const cur = kitRouteChain(state.route);
-            const have = d && chains ? chains[d] : [];
-            const pick = (r: KitRoute) => {
-              setChainsOpen(false);
-              if (r !== state.route) onChange({ route: r });
-            };
-            if (chainsOpen && d) {
-              const names = cur && !have.includes(cur) ? [...have, cur] : [...have];
-              return (
-                <div className="smp-modes samp-route samp-chains" role="group" aria-label={`Which of deck ${d}'s chains`}>
-                  <button className={!cur ? "active" : ""} disabled={locked} title={`Deck ${d}'s whole channel`} onClick={() => pick(d)}>
-                    {d} · Channel
+      {/* ★ MORE SAMPLE, LESS GRID (operator, 2026-12-15: "get rid of this grid its not very attractive, more
+          sample less grid"; the one-line layout chosen). Every choice is one CHIP showing only what is set:
+          where the sound comes from, the stems it plays (dots, one tap each), how a press plays it, and where
+          it sounds. A chip tapped opens its choices in this same line; a pick (or ‹) puts the line back. The
+          source row stays mounted while closed, so a recording keeps running and its chip shows the time. */}
+      {source && (
+        <div className="samp-line samp-open" data-ctl="source" hidden={open !== "source"}>
+          <button className="samp-shut" aria-label="Back" title="Back" onClick={() => setOpen(null)}>
+            ‹
+          </button>
+          {source(setRecLabel)}
+        </div>
+      )}
+      {open === "mode" && state.mode !== undefined && (
+        <div className="samp-line samp-open" data-ctl="mode">
+          <button className="samp-shut" aria-label="Back" title="Back" onClick={() => setOpen(null)}>
+            ‹
+          </button>
+          <span className="smp-modes" role="group" aria-label="How a press plays it">
+            {MODES.map((x) => (
+              <button key={x.m} className={state.mode === x.m ? "active" : ""} disabled={locked} title={x.label} onClick={() => { setOpen(null); if (state.mode !== x.m) onChange({ mode: x.m }); }}>
+                {x.word}
+              </button>
+            ))}
+          </span>
+        </div>
+      )}
+      {open === "route" && state.route !== undefined && (
+        <div className="samp-line samp-open" data-ctl="route">
+          <button className="samp-shut" aria-label="Back" title="Back" onClick={() => setOpen(null)}>
+            ‹
+          </button>
+          <span className="smp-modes samp-route" role="group" aria-label="Where it sounds">
+            {(["A", "B"] as const).map((x) => (
+              <button key={x} className={routeDeck === x && !routeChain ? "active" : ""} disabled={locked} title={`Through deck ${x}'s channel: its effects, EQ and fader`} onClick={() => pickRoute(x)}>
+                Deck {x}
+              </button>
+            ))}
+            <button className={state.route === "master" ? "active" : ""} disabled={locked} title="Straight to the room, past both decks (the master limiter still on it)" onClick={() => pickRoute("master")}>
+              Master
+            </button>
+            {routeDeck &&
+              routeChains.map((n) => {
+                const gone = !(chains?.[routeDeck] ?? []).includes(n);
+                return (
+                  <button
+                    key={n}
+                    className={`${routeChain === n ? "active" : ""} ${gone ? "gone" : ""}`}
+                    disabled={locked}
+                    title={gone ? `${n}: deck ${routeDeck} has no chain by this name now, so it plays through the channel` : `Into ${n}, then deck ${routeDeck}'s master chain and fader`}
+                    onClick={() => pickRoute(`${routeDeck}:${n}`)}
+                  >
+                    {routeDeck} · {n}
                   </button>
-                  {names.map((n) => {
-                    const gone = !have.includes(n);
-                    return (
-                      <button
-                        key={n}
-                        className={`${cur === n ? "active" : ""} ${gone ? "gone" : ""}`}
-                        disabled={locked}
-                        title={gone ? `${n}: deck ${d} has no chain by this name now, so it plays through the channel` : `Into ${n}, then deck ${d}'s master chain and fader`}
-                        onClick={() => pick(`${d}:${n}`)}
-                      >
-                        {n}
-                      </button>
-                    );
-                  })}
-                </div>
-              );
-            }
-            return (
-              <div className="smp-modes samp-route" role="group" aria-label="Where it sounds">
-                {(["A", "B"] as const).map((x) => {
-                  const on = d === x;
-                  const more = on && (have.length > 0 || !!cur);
-                  const twice = s.fx ? " (its deck's effects are already printed in: they add on top)" : "";
-                  return (
-                    <button
-                      key={x}
-                      className={on ? "active" : ""}
-                      disabled={locked}
-                      title={(on && more ? `Deck ${x}: tap for its chains` : `Through deck ${x}'s channel: its effects, EQ and fader`) + twice}
-                      onClick={() => (on ? more && setChainsOpen(true) : pick(x))}
-                    >
-                      {on && cur ? `${x} · ${cur}` : `Deck ${x}`}
-                      {more && <span className="samp-more">▾</span>}
-                    </button>
-                  );
-                })}
-                <button className={state.route === "master" ? "active" : ""} disabled={locked} title="Straight to the room, past both decks (the master limiter still on it)" onClick={() => pick("master")}>
-                  Master
-                </button>
-              </div>
-            );
-          })()}
+                );
+              })}
+          </span>
+        </div>
+      )}
+      {open === null && (
+        <div className="samp-line samp-chips" data-ctl="chips">
+          {source && (
+            <button className={`samp-chip ${recLabel ? "rec-live" : ""}`} disabled={locked && !recLabel} title="Where the sound comes from: this deck, the mic, the room, a file" onClick={() => setOpen("source")}>
+              {recLabel ?? (clipLen !== undefined ? "Clip" : "Deck")}
+              <span className="samp-more">▾</span>
+            </button>
+          )}
+          {stems && (
+            <span className="samp-dots">
+              <StemPicker mask={stems.mask} onCommit={(m) => !locked && stems.onCommit(m)} />
+            </span>
+          )}
+          {state.mode !== undefined && (
+            <button className="samp-chip" disabled={locked} title="How a press plays it" onClick={() => setOpen("mode")}>
+              {MODES.find((x) => x.m === state.mode)?.word ?? "One-shot"}
+              <span className="samp-more">▾</span>
+            </button>
+          )}
+          {state.route !== undefined && (
+            <button className="samp-chip samp-chip-route" disabled={locked} title={`Where it sounds${s.fx && state.route !== "master" ? " (its deck's effects are already printed in: a deck's add on top)" : ""}`} onClick={() => setOpen("route")}>
+              <span className="samp-chip-text">→ {state.route === "master" ? "Master" : routeChain ? `${routeDeck} · ${routeChain}` : `Deck ${routeDeck ?? ""}`}</span>
+              <span className="samp-more">▾</span>
+            </button>
+          )}
         </div>
       )}
     </div>

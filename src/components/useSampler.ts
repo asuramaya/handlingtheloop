@@ -26,7 +26,7 @@ import { detectOnsets } from "../htl/studio/warp";
 import { clipVid, normalizeSource, type SourceRef } from "@htl/studio/source";
 import { planGlobalMove } from "@htl/studio/globalMove";
 import type { SampleState } from "./SampleEditor";
-import { type BoardPad, KIT_NOTE0, type KitPad, kitRouteShown, padLayers } from "@htl/studio/arrangement";
+import { type BoardPad, KIT_NOTE0, type KitPad, kitRouteShown, padLayers, padKeeps } from "@htl/studio/arrangement";
 import { deckKitPad, useKitBank } from "@htl/state/kitBank";
 import type { GlobalPadSnapshot, PadsSnapshot, RegionPadSnapshot } from "@htl/state/session";
 
@@ -536,7 +536,7 @@ export function useSampler(
       const name = clip.name.slice(0, 40) || "Sample";
       const local = clipVid(`local-${crypto.randomUUID()}`);
       engine.clipBuffers.set(local, clip.buffer);
-      engine.studio.loadPad(k, { source: { videoId: local, start: 0, end: clip.buffer.duration }, name });
+      engine.studio.loadPad(k, { ...padKeeps(engine.studio.kit[k]), source: { videoId: local, start: 0, end: clip.buffer.duration }, name });
       if (!me?.user) {
         setError("Sign in to keep it: this sample plays here for now, but isn't saved.");
         return true;
@@ -772,7 +772,7 @@ export function useSampler(
       const name = stems?.length === 1 ? `${stems[0]} ${kind}` : kind;
       // …with the deck's EFFECTS as they are now, printed into it (studio/source.ts FxPrint): the pad
       // keeps the sound you grabbed, whatever the deck's knobs do next.
-      engine.studio.loadPad(kitIdx(i), { source: normalizeSource({ videoId: vid, start, end, stems, fx: d.fxPrint() }), srcBpm: g?.bpm, name });
+      engine.studio.loadPad(kitIdx(i), { ...padKeeps(engine.studio.kit[kitIdx(i)]), source: normalizeSource({ videoId: vid, start, end, stems, fx: d.fxPrint() }), srcBpm: g?.bpm, name });
       // Warm the slice now → the first tap is instant. This used to decide FOR the deck whether an
       // extract was even needed (`!stems ? d.buffer : d.stemBuffer(...)`, gated on ownStems) — which
       // is regionPcm's resident-vs-worklet choice, re-implemented in the caller, and therefore free

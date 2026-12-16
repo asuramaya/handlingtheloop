@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyAll, emptyDoc, fingerprint, KIT_PADS, kitFieldOps, kitOf, kitRoute, kitRouteChain, kitRouteDeck, kitRouteShown, mergeKitOps, normalizeBoardPad, putKitPad, type Op } from "./arrangement";
+import { applyAll, emptyDoc, fingerprint, KIT_PADS, kitFieldOps, kitOf, kitRoute, kitRouteChain, padKeeps, kitRouteDeck, kitRouteShown, mergeKitOps, normalizeBoardPad, putKitPad, type Op } from "./arrangement";
 import { decodeSongOps, encodeSongOps } from "./songWire";
 import { Studio } from "./studio";
 import { SourceAcquirer } from "./acquire";
@@ -87,6 +87,12 @@ describe("THE KIT — 8 banks × 16 pads, song data", () => {
     expect(kitRouteShown({ ...kick })).toBe("own");
     expect(normalizeBoardPad({ ...kick, route: "B" })!.route).toBe("B");
     expect(normalizeBoardPad({ ...kick, route: "C" })!.route).toBeUndefined();
+  });
+
+  it("a NEW sound on a pad keeps how it plays and where it sounds, not the old sound's own settings", () => {
+    expect(padKeeps({ ...kick, mode: "loop", route: "A:CHAIN 1", gain: 0.5, pitch: 3 })).toEqual({ mode: "loop", route: "A:CHAIN 1" });
+    expect(padKeeps({ ...kick })).toEqual({});
+    expect(padKeeps(undefined)).toEqual({});
   });
 
   it("ROUTING into a chain of a deck: kept by name, resolved as given, junk refused", () => {

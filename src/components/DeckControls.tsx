@@ -1184,7 +1184,7 @@ function SampleEditPop({ at, owner, sampler, locked, onClose, refresh }: { at: {
         peaksOf={sampler.peaksOf}
         onPlay={() => sampler.trigger(at.i)}
         onChange={(v, g) => !locked && sampler.editSample(at.i, v, g)}
-        source={source}
+        source={(onRec) => <PadSource pad={at.i} source={state.source} hasTrack={!!pad.hasTrack} sampler={sampler} locked={locked} onDone={refresh} onRec={onRec} />}
         chains={sampler.chainsOf()}
         ownDeck={owner.id}
         onBack={onClose}

@@ -1,5 +1,17 @@
 # Engine spec — cross-platform sliding-window stem paging
 
+**Decision (2026-12-16): deferred, not building now.** The crash this was written for (two long
+stem tracks on an iPhone) was a load-time transient, fixed by the streaming pack (Step 0a, below);
+over the 600 MB budget a deck degrades to the plain mix rather than crashing. Building the pager
+means rewriting the stretch worklet's PCM access and everything that reads anywhere in a track
+(scratch, loops, hot cues, beat jumps, sample grabs, region extraction), where a page miss would be
+audible silence. Two cheap steps decide whether it is ever worth it:
+1. **Count the fallbacks.** Nothing records when a phone declines stems for the budget; log it
+   (track length, device) and see how often phones lose stems.
+2. **Run the Step 1 spike on a physical iPhone** (`engine/test/sab-ring-spike.html`) and record
+   GO/NO-GO here.
+Build only if (1) shows phones losing stems often and (2) says GO. Owner: the engine lane.
+
 **Status (as of 2026-12-07):** the pager itself is not built. Steps 0a and 0b of §10 shipped, and
 the Step 1 spike exists, with no recorded verdict. **Owner:** engine/audio.
 **Supersedes:** the `DESKTOP_FREE_STEMS_SECONDS` length cap (still in `Deck.ts`, 480 s; desktop

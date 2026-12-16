@@ -45,7 +45,7 @@ Sizes are non-test files · lines.
 | `src/htl/studio` — the kit, bake, take looper, the song document | 23 · 4.6k | [daw-layer](./daw-layer.md) | current; the arranger UI is retired, its engine pruned |
 | `src/App` — spine, 7 concern hooks, pure rule modules | 27 · 4.5k | [app-architecture](./app-architecture.md) · [deck-write-origin](./deck-write-origin.md) | current |
 | `src/htl/analysis` — LOD pyramid, beatgrid, sections, key, palette | 12 · 3.4k | [analysis](./analysis.md) · [analysis-reversioning](./analysis-reversioning.md) | current (`ANALYSIS_VERSION` 10) |
-| `src/htl/stems` — cache, separator worker, model registry, GPU queue | 12 · 3.1k | [stems](./stems.md) · [engine-stem-paging](./engine-stem-paging.md) (partly built) | current |
+| `src/htl/stems` — cache, separator worker, model registry, GPU queue | 12 · 3.1k | [stems](./stems.md) · [engine-stem-paging](./engine-stem-paging.md) (streaming pack + budget built; the pager is not, deferred 2026-12-16) | current |
 | `src/htl/lyrics` — LRCLIB lookup, alignment to the vocal stem | 10 · 2.8k | [lyrics](./lyrics.md) | current (2026-12-07). Whisper is gone; LRCLIB + `lrcAlign.ts` replaced it |
 | `src/htl/state` — settings, account sync, session snapshot, kit bank | 18 · 2.4k | [sync](./sync.md) | current |
 | `src/components/social` | 23 · 2.3k | [people](./people.md) · [social-layer](./social-layer.md) (plan + ★ CURRENT STATE) | current (2026-12-07) |

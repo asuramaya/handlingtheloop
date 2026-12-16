@@ -61,9 +61,10 @@ is going. Companion to the [README](./README.md).
   with the MIDI maps, colour themes and keymaps; restore lives in Settings ▸ Audio.
 - **Stems**: HT-Demucs (opt-in; default is the plain mix), separated on a
   WebGPU desktop — the session host only — and shared through R2 so phones
-  download rather than compute. Per-device stem rendering; sliding-window OPFS
-  paging keeps resident PCM under a byte budget; a set that lands under a playing
-  deck swaps in seamlessly.
+  download rather than compute. Per-device stem rendering; on mobile, stems pack
+  to int16 as they stream and a 600 MB two-deck budget falls back to the plain mix
+  when exceeded (an OPFS pager is designed, not built: docs/engine-stem-paging.md);
+  a set that lands under a playing deck swaps in seamlessly.
 - **Sampler**: the SMP pads play a 128-pad kit (8 banks × 16; deck A pads 1–8,
   deck B 9–16) with a **sample editor** per pad (start/end, transpose, detune,
   gain, fades, reverse, sync/free, mode, stems, route), note repeat and a

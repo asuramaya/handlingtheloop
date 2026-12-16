@@ -349,7 +349,7 @@ Stating that now is better than letting it become a silent blocker on everything
 Today whole-track PCM is resident in the stretch worklet. **There is no pager.** (Checked:
 OPFS appears nowhere in the audio path — only in `DebugTab.tsx`. `docs/stems.md` is
 correct that no pager exists; the ROADMAP's "sliding-window OPFS paging keeps resident
-PCM under a byte budget" does **not** describe the tree. `docs/engine-stem-paging.md` is
+PCM under a byte budget" did **not** describe the tree (corrected in the ROADMAP and README 2026-12-16). `docs/engine-stem-paging.md` is
 explicitly labelled design-not-built.) `trackCache` holds `MAX_ENTRIES = isMobile() ? 2 :
 16`, and the iOS OOM thread `971d5eb2` is still open.
 

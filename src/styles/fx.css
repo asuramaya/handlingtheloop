@@ -4274,3 +4274,79 @@ body:not(.no-glow) .fx-mix-fill::after {
 /* The COMP time section is the SAME square beside the curve on a phone as on a desktop (operator,
    2026-11-30: "i dont lke this split on mobile, just keep it the same layout as desktop split
    vertically like this"). Below 768 px it used to drop under the curve as a full-width strip. */
+
+/* ★ THE SAMPLER'S PAGES (operator, 2026-12-11: the SMP bank menu and a pad's menu, "the mobile equivalents
+   to the desktop views", "and no scroll?"). Every row is equal cells across the full width of the page —
+   eight banks, six repeat values, four loop lengths, four stems, four modes — so no row is ever wider than
+   the page and nothing falls off its edge. The cells are as tall as the pointer needs: 28 px for a cursor,
+   44 px for a finger, and 34 px on a phone held sideways, where the deck is half as tall and the page has
+   to fit in it without scrolling. */
+.fx-preset-menu.smp-menu .smp-modes,
+.fx-preset-menu.smp-menu .stem-pick {
+  gap: 4px;
+  padding: 2px 6px 6px;
+}
+.fx-preset-menu.smp-menu .smp-modes button,
+.fx-preset-menu.smp-menu .stem-cell {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: none;
+  aspect-ratio: auto;
+  height: 28px;
+  padding: 0;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.fx-preset-menu.smp-menu .smp-modes button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.fx-preset-menu.smp-menu .smp-gain {
+  margin-bottom: 6px;
+}
+/* On touch a row is not a fixed height: it gives way to the deck it covers. A tall phone gets a
+   finger's 44 px; a short one (an SE) squeezes every row a little rather than push the last slider
+   under the foot, and never below 36 px. */
+@media (pointer: coarse) {
+  .fx-preset-menu.smp-menu .smp-modes button,
+  .fx-preset-menu.smp-menu .stem-cell {
+    height: auto;
+    font-size: 15px;
+  }
+  .fx-preset-menu.smp-menu > .fx-menu-body > .smp-modes,
+  .fx-preset-menu.smp-menu > .fx-menu-body > .stem-pick {
+    flex: 0 1 46px;
+    min-height: 36px;
+    box-sizing: border-box;
+    gap: 6px;
+    padding-bottom: 2px;
+  }
+  .fx-preset-menu.smp-menu .smp-gain {
+    height: 28px;
+    margin-top: 0;
+    margin-bottom: 4px;
+  }
+  .fx-preset-menu.smp-menu .ctx-label {
+    padding-top: 4px;
+    padding-bottom: 2px;
+  }
+}
+@media (pointer: coarse) and (max-height: 560px) {
+  .fx-preset-menu.smp-menu .smp-modes button,
+  .fx-preset-menu.smp-menu .stem-cell {
+    font-size: 13px;
+  }
+  .fx-preset-menu.smp-menu > .fx-menu-body > .smp-modes,
+  .fx-preset-menu.smp-menu > .fx-menu-body > .stem-pick {
+    flex-basis: 36px;
+    min-height: 30px;
+  }
+  .fx-preset-menu.smp-menu .ctx-label {
+    padding-top: 2px;
+  }
+  .fx-preset-menu.smp-menu .smp-gain {
+    height: 24px;
+    margin-top: 0;
+    margin-bottom: 2px;
+  }
+}

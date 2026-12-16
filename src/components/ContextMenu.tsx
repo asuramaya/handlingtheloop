@@ -14,6 +14,7 @@ import { SHEET_QUERY, useMediaQuery } from "../htl/state/usePhone";
 // that same box with the same foot: back, Default, the verbs. No second window hung beside the first.
 const DRILL_W = 240;
 const DRILL_H = 380;
+const FIT_W = 264;
 let drillBox: { left: number; top: number; w: number; h: number } | null = null;
 const coverRect = (sel: string | undefined) => {
   if (!sel) return null;
@@ -41,7 +42,7 @@ export interface MenuAct {
   danger?: boolean;
   onClick: () => void;
 }
-export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, cover, drill: drillOnDesk, sheet, children }: { x: number; y: number; /** On a phone, a card that slides up from the bottom (the library's menus) instead of a popup at the tap. */ sheet?: boolean; /** On a phone, lay the menu over this section (a selector) — see coverRect. */ cover?: string; /** On a desk, open as the fixed drill-down popover (the effect menus); otherwise a desk keeps the plain menu. */ drill?: boolean; head?: React.ReactNode; acts?: MenuAct[]; onClose: () => void; wide?: boolean; innerRef?: React.Ref<HTMLDivElement>; /** Stacking tier. Omit for a menu opened from the page; 3 for one opened from INSIDE another menu or its flyout — those sit at 41 and 43, so a row menu spawned from them has to clear both or it opens underneath what spawned it. */ layer?: 3 | 4; /** ★ THE CHIN — pinned under the scroll, not carried by it. See MENU_CHIN below. */ chin?: React.ReactNode; children: React.ReactNode }) {
+export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, cover, drill: drillOnDesk, fit, className, sheet, children }: { x: number; y: number; /** On a desk, the drill popover is as tall as its content (to the viewport), never the fixed DRILL_H box: a page of controls that must not scroll. */ fit?: boolean; /** Extra class on the menu box, for a caller that styles its own contents. */ className?: string; /** On a phone, a card that slides up from the bottom (the library's menus) instead of a popup at the tap. */ sheet?: boolean; /** On a phone, lay the menu over this section (a selector) — see coverRect. */ cover?: string; /** On a desk, open as the fixed drill-down popover (the effect menus); otherwise a desk keeps the plain menu. */ drill?: boolean; head?: React.ReactNode; acts?: MenuAct[]; onClose: () => void; wide?: boolean; innerRef?: React.Ref<HTMLDivElement>; /** Stacking tier. Omit for a menu opened from the page; 3 for one opened from INSIDE another menu or its flyout — those sit at 41 and 43, so a row menu spawned from them has to clear both or it opens underneath what spawned it. */ layer?: 3 | 4; /** ★ THE CHIN — pinned under the scroll, not carried by it. See MENU_CHIN below. */ chin?: React.ReactNode; children: React.ReactNode }) {
   const box = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number; flipped: boolean; w?: number; h?: number } | null>(null);
   const phone = useMediaQuery(SHEET_QUERY);
@@ -73,9 +74,17 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
   // pointerdown seen since mount. One real pointerdown — a fresh tap, on an item or outside —
   // disarms the guard for good, so a fast right-click-then-click on desktop is never eaten (its
   // click is preceded by its own pointerdown) and dismissal is not delayed by a millisecond.
+  //   · the lift ITSELF. On a phone a covering menu lands where the finger already is, and Chrome turns
+  //     the end of that press into a tap at the lift point: on a small phone (an SE) the pad you held
+  //     sits exactly under the pad menu's LEVEL slider, so letting go set the level to 5 %. Cancelling the
+  //     opening press's touchend stops the browser making a tap of it; its listeners (the long-press
+  //     timer, the audio unlock) still hear it.
   const settled = useRef(false);
   useEffect(() => {
     const onDown = () => { settled.current = true; };
+    const lift = (e: Event) => {
+      if (!settled.current && e.cancelable) e.preventDefault();
+    };
     const swallow = (e: Event) => {
       if (settled.current) return;
       e.stopPropagation();
@@ -84,7 +93,9 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
     window.addEventListener("pointerdown", onDown, true);
     window.addEventListener("click", swallow, true);
     window.addEventListener("contextmenu", swallow, true);
+    window.addEventListener("touchend", lift, { capture: true, passive: false });
     return () => {
+      window.removeEventListener("touchend", lift, true);
       window.removeEventListener("pointerdown", onDown, true);
       window.removeEventListener("click", swallow, true);
       window.removeEventListener("contextmenu", swallow, true);
@@ -133,7 +144,9 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
     // body's full scroll height plus everything around it, measured the same whether or not it is sized.
     const body = el.querySelector<HTMLElement>(".fx-menu-body");
     const natural = body ? el.offsetHeight - body.clientHeight + body.scrollHeight : measured.height;
-    const r = drill ? { width: Math.min(DRILL_W, vw - 2 * M), height: Math.min(DRILL_H, natural, vh - 2 * M) } : measured;
+    // ★ A PAGE OF CONTROLS DOES NOT SCROLL (operator, 2026-12-11, the sampler menus: "and no scroll?"). A
+    // `fit` page is a little wider and exactly as tall as it is, so its last slider is never below a fold.
+    const r = drill ? { width: Math.min(fit ? FIT_W : DRILL_W, vw - 2 * M), height: Math.min(fit ? Infinity : DRILL_H, natural, vh - 2 * M) } : measured;
     let left = x;
     const flipped = x + r.width > vw - M;
     if (flipped) left = x - r.width; // flip to the cursor's left
@@ -147,7 +160,7 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
       return setPos({ left, top, flipped, w: r.width, h: r.height });
     }
     setPos({ left, top, flipped });
-  }, [x, y, children, covering, cover, phone, sheeting]);
+  }, [x, y, children, covering, cover, phone, sheeting, fit]);
   const menu = (
     <>
       <div className={`fx-menu-backdrop ${layer ? `layer-${layer}` : ""} ${sheeting ? "fx-sheet-scrim" : ""}`} onClick={onClose} onContextMenu={(e) => { e.preventDefault(); onClose(); }} />
@@ -157,7 +170,7 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
           if (typeof innerRef === "function") innerRef(n);
           else if (innerRef) (innerRef as React.MutableRefObject<HTMLDivElement | null>).current = n;
         }}
-        className={`fx-palette fx-preset-menu ${wide ? "fx-chain-menu" : ""} ${layer ? `layer-${layer}` : ""} ${pos?.flipped ? "flip-left" : ""} ${covering ? "fx-menu-cover" : ""} ${sheeting ? "fx-menu-sheet" : ""}`}
+        className={`fx-palette fx-preset-menu ${wide ? "fx-chain-menu" : ""} ${layer ? `layer-${layer}` : ""} ${pos?.flipped ? "flip-left" : ""} ${covering ? "fx-menu-cover" : ""} ${sheeting ? "fx-menu-sheet" : ""} ${className ?? ""}`}
         role="menu"
         // Hidden for the one frame between mount and measurement — an unplaced menu flashing at
         // the cursor before jumping is the same flicker this is meant to remove.

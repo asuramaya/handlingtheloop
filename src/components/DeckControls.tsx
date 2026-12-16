@@ -812,7 +812,14 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             x={smpOpts.x}
             y={smpOpts.y}
             head={`SMP ${id}`}
-            wide
+            // ★ ONE PAGE ON EVERY SCREEN (operator, 2026-12-11: "the mobile equivalents to the desktop views").
+            // A phone lays it over this deck's controls, a desk opens the same page as a popover at the
+            // cursor; the verbs sit in its foot either way. It used to float at the tap on a phone and lose
+            // its LOOP row off the bottom, and lose bank H and the triplet T off the side on a desk.
+            cover={`.bank[data-deck="${id}"]`}
+            drill
+            fit
+            className="smp-menu"
             onClose={() => setSmpOpts(null)}
             acts={[
               { glyph: shift ? "↶" : TAKE_REC_GLYPH[takePhase], title: shift ? "Undo the last take" : TAKE_REC_TITLE[takePhase], onClick: () => { takeRecPress(); setSmpOpts(null); } },
@@ -861,6 +868,10 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             // On a phone the pad's menu takes over this deck's controls, as the effect menus do
             // (operator, 2026-11-17: "some menus clip out of bounds, apply this pattern on mobile").
             cover={`.bank[data-deck="${id}"]`}
+            // …and on a desk the same page, sized to its content: PITCH was below the fold of a 240 px menu.
+            drill
+            fit
+            className="smp-menu"
             x={smpMenu.x}
             y={smpMenu.y}
             // A pad's name is its BANK and its place in it (operator, 2026-11-09: "its not a pad its

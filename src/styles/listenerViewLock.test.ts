@@ -43,6 +43,7 @@ describe("a listener looks but does not drive", () => {
   });
 
   test("the phone really does hide the unfocused deck — which is why looking had to be freed", () => {
-    expect(board).toMatch(/\.bank:not\(\.focused\)\s*\{\s*display:\s*none/);
+    // (still hidden, except while it holds an open menu: Tab must not take an open editor away)
+    expect(board).toMatch(/\.bank:not\(\.focused\)(:not\(:has\(\.fx-preset-menu\)\))?\s*\{\s*display:\s*none/);
   });
 });

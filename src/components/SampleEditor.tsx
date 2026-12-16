@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import type { SourceRef } from "@htl/studio/source";
 import { peakColumns } from "@htl/studio/peaks";
+import { kitRouteChain, kitRouteDeck, type KitRoute } from "@htl/studio/arrangement";
 import { ValueCell } from "./ValueCell";
 import { StemPicker, STEMS } from "./StemPicker";
-import { paintStemStack, STACK_ORDER, type StemLayer } from "./stemStack";
+import { litFirst, paintStemStack, STACK_ORDER, type StemLayer } from "./stemStack";
 
 // THE SAMPLE EDITOR (operator, 2026-12-02: "nuanced, powerful sample controls … take inspiration from
 // ableton live audio tweaking and sampler controller for each pad"). Ableton's Simpler for a deck's SMP
@@ -27,9 +28,17 @@ export interface SampleState {
   free?: boolean;
   /** Kit pads: how a press plays it. Undefined = not offered. */
   mode?: "oneshot" | "gate" | "loop" | "bounce";
-  /** Kit pads: where it sounds ("own" = the pressing deck's channel). Undefined = not offered. */
-  route?: "own" | "A" | "B" | "master";
+  /** Kit pads: where it sounds ("own" = the pressing deck's channel; "A:<chain>" = into one of its chains).
+   *  Undefined = not offered. */
+  route?: KitRoute;
 }
+
+const MODES = [
+  { m: "oneshot", word: "One-shot", label: "Plays to its end" },
+  { m: "gate", word: "Gate", label: "Plays while held" },
+  { m: "loop", word: "Loop", label: "Loops until pressed again" },
+  { m: "bounce", word: "Bounce", label: "Loops forward, then back" },
+] as const;
 
 export function SampleEditor({
   state,
@@ -41,6 +50,10 @@ export function SampleEditor({
   stems,
   clipLen,
   source,
+  chains,
+  ownDeck,
+  onBack,
+  onClear,
 }: {
   state: SampleState;
   locked: boolean;
@@ -57,11 +70,38 @@ export function SampleEditor({
   stems?: { mask: number; onCommit: (mask: number) => void };
   /** A CLIP's whole length (seconds): the window is the clip, no margin, and nothing drags past its ends. */
   clipLen?: number;
-  /** Where the sound comes from (PadSource): the first row, above the stems. */
-  source?: React.ReactNode;
+  /** Where the sound comes from (PadSource), given the callback that reports a recording's live label. */
+  source?: (onRec: (label: string | null) => void) => React.ReactNode;
+  /** Each deck's chains by name (its FX rack, the master chain left out): the route's second row. */
+  chains?: { A: readonly string[]; B: readonly string[] };
+  /** The deck whose pad this is: what "own" (the default route) lights. */
+  ownDeck?: "A" | "B";
+  /** ‹ at the start of the name row: leave the editor (it sits in a menu with no foot). */
+  onBack?: () => void;
+  /** Clear the pad, at the end of the name row. */
+  onClear?: () => void;
 }) {
+  // Which chip is open (its choices fill the chip line), and a recording's live label for the source chip.
+  const [open, setOpen] = useState<null | "source" | "mode" | "route">(null);
+  const [recLabel, setRecLabel] = useState<string | null>(null);
   const s = state.source;
   const len = s.end - s.start;
+  // A new sound on the pad (a grab, a take, a file) is the source row's answer: the line goes back.
+  useEffect(() => {
+    setOpen((o) => (o === "source" && !recLabel ? null : o));
+  }, [s.videoId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Where it sounds: the lit deck ("own" lights the pad's own), its chain, and the chains it can go into.
+  const routeDeck = kitRouteDeck(state.route) ?? (state.route === "own" ? ownDeck ?? null : null);
+  const routeChain = kitRouteChain(state.route);
+  // Each deck's chains for the dropdown; the pad's own chain stays listed (struck) under its deck if it is gone.
+  const chainsUnder = (d: "A" | "B") => {
+    const have = chains?.[d] ?? [];
+    return routeDeck === d && routeChain && !have.includes(routeChain) ? [...have, routeChain] : [...have];
+  };
+  const pickRoute = (r: KitRoute) => {
+    setOpen(null);
+    if (r !== state.route) onChange({ route: r });
+  };
   // The window: the sample with a margin either side, so an edge can be dragged OUT. Re-centred when
   // the slice changes (after a drag), never during one.
   const winFor = () => (clipLen !== undefined ? { a: 0, b: Math.max(clipLen, s.end) } : { a: Math.max(0, s.start - len * 0.5), b: s.end + len * 0.5 });
@@ -93,6 +133,25 @@ export function SampleEditor({
   const stemMaskNow = stems?.mask ?? 0;
   const canvas = useRef<HTMLCanvasElement>(null);
   const box = useRef<HTMLDivElement>(null);
+  // ★ DRAWN AT THE SIZE IT IS SHOWN (operator, 2026-12-15: "looks low res when closed and opened again,
+  // sometimes blacks out"). On a reopen the peaks are already made, so the first draw happens while the
+  // menu is still opening and the canvas is a fraction of its size (measured 56×96 in a 422×147 box), or 0
+  // (nothing at all). Nothing else changes after that, so the picture stayed stretched or empty. The
+  // canvas's own size is part of what is drawn: it redraws whenever the box settles at a new size.
+  const [px, setPx] = useState({ w: 0, h: 0 });
+  useEffect(() => {
+    const c = canvas.current;
+    if (!c) return;
+    const read = () => {
+      const w = Math.round(c.clientWidth * devicePixelRatio);
+      const h = Math.round(c.clientHeight * devicePixelRatio);
+      setPx((o) => (o.w === w && o.h === h ? o : { w, h }));
+    };
+    read();
+    const ro = new ResizeObserver(read);
+    ro.observe(c);
+    return () => ro.disconnect();
+  }, []);
   const start = drag?.edge === "start" ? drag.t : drag?.edge === "move" ? s.start + drag.t : s.start;
   const end = drag?.edge === "end" ? drag.t : drag?.edge === "move" ? s.end + drag.t : s.end;
   const W = win.b - win.a;
@@ -110,8 +169,10 @@ export function SampleEditor({
   useEffect(() => {
     const c = canvas.current;
     if (!c) return;
-    const w = (c.width = c.clientWidth * devicePixelRatio);
-    const h = (c.height = c.clientHeight * devicePixelRatio);
+    const { w, h } = px;
+    if (!w || !h) return; // not laid out yet: the observer draws it once it is
+    c.width = w;
+    c.height = h;
     const g = c.getContext("2d");
     if (!g) return;
     g.clearRect(0, 0, w, h);
@@ -154,7 +215,7 @@ export function SampleEditor({
         idx[i] = Math.max(0, Math.min(w - 1, Math.round(((t - win.a) / W) * w)));
         scale[i] = t >= start && t <= end ? env(t) * gainK : 1;
       }
-      const layers: StemLayer[] = STACK_ORDER.map((n, k) => {
+      const all: StemLayer[] = STACK_ORDER.map((n, k) => {
         const c = over(stacked[k], lastStacked.current);
         const amp = new Float32Array(w);
         for (let i = 0; i < w; i++) amp[i] = c[idx[i]];
@@ -162,7 +223,19 @@ export function SampleEditor({
         // Lit when this pad plays it: an empty set is the whole mix, so every layer.
         return { amp, color: st.color, alpha: !stemMaskNow || stemMaskNow & st.bit ? 1 : 0.16 };
       });
+      // ★ THE STEMS THIS PAD PLAYS SIT ON THE CENTRE LINE (operator, 2026-12-15, of VOICE picked: "looks
+      // weird"). In the fixed drums-bass-vocals-other order a picked vocal was a thin shell around faint
+      // drums and bass. Lit layers stack first, so what you will hear is a solid waveform about the centre
+      // and the rest is a faint fringe outside it. The outline (all four together) does not change.
+      const layers = litFirst(all);
       paintStemStack(g, layers, w, mid, mid - 2, scale);
+      // Outside the sample, faded back, as the single waveform is: the slice must read at a glance.
+      g.save();
+      g.globalCompositeOperation = "destination-out";
+      g.globalAlpha = 0.6;
+      g.fillRect(0, 0, Math.floor(lo * w), h);
+      g.fillRect(Math.ceil(hi * w), 0, w - Math.ceil(hi * w), h);
+      g.restore();
     }
     if (!stacked)
     for (let i = 0; i < w; i++) {
@@ -198,7 +271,7 @@ export function SampleEditor({
     g.lineTo(x1 - fo * pps, 1);
     g.lineTo(x1, h - 1);
     if (fi > 0 || fo > 0) g.stroke();
-  }, [peaks, stacked?.[0], stacked?.[1], stacked?.[2], stacked?.[3], stemMaskNow, win.a, win.b, start, end, s.fadeIn, s.fadeOut, s.rev, state.gain]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [px, peaks, stacked?.[0], stacked?.[1], stacked?.[2], stacked?.[3], stemMaskNow, win.a, win.b, start, end, s.fadeIn, s.fadeOut, s.rev, state.gain]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const tAt = (clientX: number) => {
     const r = box.current!.getBoundingClientRect();
@@ -237,7 +310,6 @@ export function SampleEditor({
     const next = { ...s, [drag.edge]: Math.max(0, drag.t) };
     if (next.end - next.start <= 30) onChange({ source: next });
   };
-  const ms = (x: number) => `${Math.round(x * 1000)} ms`;
   const st = Math.trunc(state.pitch);
   const cents = Math.round((state.pitch - st) * 100);
   const db = state.gain > 0 ? 20 * Math.log10(state.gain) : -60;
@@ -246,45 +318,75 @@ export function SampleEditor({
   return (
     <div className="samp" onPointerDown={(e) => e.stopPropagation()} data-sample-editor>
       <div className="samp-bar">
+        {onBack && (
+          <button className="samp-back" onClick={onBack} aria-label="Back" title="Back">
+            ‹
+          </button>
+        )}
         <SampleName name={state.name} locked={locked} onRename={(name) => onChange({ name })} />
-        <span className="samp-len">{ms(end - start)}</span>
+        <span className="samp-hint" />
+        {/* Where it sounds, in the name row (operator, 2026-12-15: the chain selector "cuts out terribly maybe
+            move to header lots of space"); its choices still open in the chip line below. */}
+        {state.route !== undefined && (
+          <button className="samp-chip samp-chip-route" disabled={locked} title={`Where it sounds${s.fx && state.route !== "master" ? " (its deck's effects are already printed in: a deck's add on top)" : ""}`} aria-expanded={open === "route"} onClick={() => setOpen((o) => (o === "route" ? null : "route"))}>
+            <span className="samp-chip-text">→ {state.route === "master" ? "Master" : routeChain ? `${routeDeck} · ${routeChain}` : `Deck ${routeDeck ?? ""}`}</span>
+            <span className="samp-more">▾</span>
+          </button>
+        )}
         {onPlay && (
-          <button title="Play it" onClick={onPlay}>
+          <button className="samp-play" title="Play it" aria-label="Play it" onClick={onPlay}>
             ▶
           </button>
         )}
-        <span className="samp-hint" />
+        {onClear && (
+          <button className="samp-clear" onClick={onClear} aria-label="Clear this pad" title="Clear this pad">
+            ✕
+          </button>
+        )}
         {onClose && (
           <button className="samp-close" onClick={onClose} aria-label="Close the sample editor">
             ✕
           </button>
         )}
-      </div>
-      {source && (
-        <div className="samp-line" data-ctl="source">
-          {source}
-        </div>
-      )}
-      {stems && (
-        <div className="samp-line" data-ctl="stems">
-          <StemPicker full mask={stems.mask} onCommit={(m) => !locked && stems.onCommit(m)} />
-        </div>
-      )}
-      {state.mode !== undefined && (
-        <div className="samp-line" data-ctl="mode">
-          <span className="smp-modes" role="group" aria-label="Mode">
-            {([
-              { m: "oneshot", word: "One-shot", label: "Plays to its end" },
-              { m: "gate", word: "Gate", label: "Plays while held" },
-              { m: "loop", word: "Loop", label: "Loops until pressed again" },
-              { m: "bounce", word: "Bounce", label: "Loops forward, then back" },
-            ] as const).map((x) => (
-              <button key={x.m} className={state.mode === x.m ? "active" : ""} disabled={locked} title={x.label} onClick={() => onChange({ mode: x.m })}>
-                {x.word}
+        {open === "route" && state.route !== undefined && (
+          <div className="samp-drop" role="menu" aria-label="Where it sounds" data-ctl="route">
+          {(["A", "B"] as const).map((d) => (
+            <div key={d} className="samp-drop-group">
+              <button role="menuitemradio" aria-checked={routeDeck === d && !routeChain} className={routeDeck === d && !routeChain ? "active" : ""} disabled={locked} title={`Through deck ${d}'s channel: its effects, EQ and fader`} onClick={() => pickRoute(d)}>
+                Deck {d}
               </button>
-            ))}
-          </span>
+              {chainsUnder(d).map((n) => {
+                const gone = !(chains?.[d] ?? []).includes(n);
+                const on = routeDeck === d && routeChain === n;
+                return (
+                  <button
+                    key={n}
+                    role="menuitemradio"
+                    aria-checked={on}
+                    className={`samp-drop-chain ${on ? "active" : ""} ${gone ? "gone" : ""}`}
+                    disabled={locked}
+                    title={gone ? `${n}: deck ${d} has no chain by this name now, so it plays through the channel` : `Into ${n}, then deck ${d}'s master chain and fader`}
+                    onClick={() => pickRoute(`${d}:${n}`)}
+                  >
+                    {n}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+          <div className="samp-drop-group">
+            <button role="menuitemradio" aria-checked={state.route === "master"} className={state.route === "master" ? "active" : ""} disabled={locked} title="Straight to the room, past both decks (the master limiter still on it)" onClick={() => pickRoute("master")}>
+              Master
+            </button>
+          </div>
         </div>
+        )}
+      </div>
+      {/* ★ WHERE IT SOUNDS, A DROPDOWN FROM ITS CHIP (operator, 2026-12-16: "the deck/chain selector is a bit
+          disorienting, needs work so it lives on the top strip somehow"). It hangs from the chip it was opened
+          by, over the waveform, so nothing below moves; each deck with its chains under it, then Master. */}
+      {open === "route" && state.route !== undefined && (
+        <div className="samp-drop-shade" onPointerDown={() => setOpen(null)} />
       )}
       <div className="samp-wave" ref={box} onPointerMove={move} onPointerUp={up} onPointerCancel={() => setDrag(null)}>
         <canvas ref={canvas} />
@@ -296,50 +398,70 @@ export function SampleEditor({
         <button className="samp-edge end" style={{ left: xOf(end) }} title={`END${rev ? " (reversed: heard first)" : ""} — drag`} onPointerDown={down("end")} data-edge="end" />
       </div>
       <div className="samp-ctl">
-        <Cell label="Transpose" value={st} min={-24} max={24} step={1} pivot={0} fmt={(v) => `${v > 0 ? "+" : ""}${v} st`} locked={locked} onChange={(v, g) => onChange({ pitch: v + cents / 100 }, g)} id="st" />
-        <Cell label="Detune" value={cents} min={-50} max={50} step={1} pivot={0} fmt={(v) => `${v > 0 ? "+" : ""}${v} ct`} locked={locked} onChange={(v, g) => onChange({ pitch: st + v / 100 }, g)} id="ct" />
+        <Cell label="Pitch" value={st} min={-24} max={24} step={1} pivot={0} fmt={(v) => `${v > 0 ? "+" : ""}${v} st`} locked={locked} onChange={(v, g) => onChange({ pitch: v + cents / 100 }, g)} id="st" />
+        <Cell label="Fine" value={cents} min={-50} max={50} step={1} pivot={0} fmt={(v) => `${v > 0 ? "+" : ""}${v} ct`} locked={locked} onChange={(v, g) => onChange({ pitch: st + v / 100 }, g)} id="ct" />
         <Cell label="Gain" value={Math.round(db * 2) / 2} min={-36} max={12} step={0.5} pivot={0} fmt={(v) => `${v > 0 ? "+" : ""}${v.toFixed(1)} dB`} locked={locked} onChange={(v, g) => onChange({ gain: 10 ** (v / 20) }, g)} id="db" />
         <Cell label="Fade in" value={Math.round((s.fadeIn ?? 0) * 1000)} min={0} max={Math.max(1, Math.min(2000, Math.round(len * 1000)))} step={1} fmt={(v) => `${v} ms`} locked={locked} onChange={(v, g) => shape({ fadeIn: v / 1000 }, g)} id="fi" />
         <Cell label="Fade out" value={Math.round((s.fadeOut ?? 0) * 1000)} min={0} max={Math.max(1, Math.min(4000, Math.round(len * 1000)))} step={1} fmt={(v) => `${v} ms`} locked={locked} onChange={(v, g) => shape({ fadeOut: v / 1000 }, g)} id="fo" />
       </div>
-      <div className="samp-row">
-        <button className={`samp-tog ${s.rev ? "on" : ""}`} aria-pressed={!!s.rev} disabled={locked} onClick={() => shape({ rev: !s.rev })} data-ctl="rev">
-          Reverse
-        </button>
-        {state.free !== undefined && clipLen === undefined /* a clip has no tempo to follow */ && (
-          <span className="samp-seg" role="group" aria-label="Tempo">
-            <button className={!state.free ? "on" : ""} disabled={locked} onClick={() => onChange({ free: false })} title="Stretched to the song's tempo">
-              Sync
-            </button>
-            <button className={state.free ? "on" : ""} disabled={locked} onClick={() => onChange({ free: true })} title="At its own speed (only Transpose changes it)">
-              Free
-            </button>
+      {/* ★ MORE SAMPLE, LESS GRID (operator, 2026-12-15: "get rid of this grid its not very attractive, more
+          sample less grid"; the one-line layout chosen). Every choice is one CHIP showing only what is set:
+          where the sound comes from, the stems it plays (dots, one tap each), how a press plays it, and where
+          it sounds. A chip tapped opens its choices in this same line; a pick (or ‹) puts the line back. The
+          source row stays mounted while closed, so a recording keeps running and its chip shows the time. */}
+      {source && (
+        <div className="samp-line samp-open" data-ctl="source" hidden={open !== "source"}>
+          <button className="samp-shut" aria-label="Back" title="Back" onClick={() => setOpen(null)}>
+            ‹
+          </button>
+          {source(setRecLabel)}
+        </div>
+      )}
+      {open === "mode" && state.mode !== undefined && (
+        <div className="samp-line samp-open" data-ctl="mode">
+          <button className="samp-shut" aria-label="Back" title="Back" onClick={() => setOpen(null)}>
+            ‹
+          </button>
+          <span className="smp-modes" role="group" aria-label="How a press plays it">
+            {MODES.map((x) => (
+              <button key={x.m} className={state.mode === x.m ? "active" : ""} disabled={locked} title={x.label} onClick={() => { setOpen(null); if (state.mode !== x.m) onChange({ mode: x.m }); }}>
+                {x.word}
+              </button>
+            ))}
           </span>
-        )}
-
-      </div>
-      {state.route !== undefined && (
-        // ★ WHERE IT SOUNDS (operator, 2026-12-11: "routing per sample to existing chains"): the channel of
-        // the deck whose pad plays it, a chosen deck's (its effects, EQ and fader), or straight to the room.
-        // A sound with a deck's effects printed in starts on the master (kitRoute); any choice is kept.
-        <div className="samp-line" data-ctl="route">
-          <div className="smp-modes samp-route" role="group" aria-label="Where it sounds">
-            {(
-              [
-                ["own", "Own deck", "Through the channel of the deck whose pad plays it"],
-                ["A", "Deck A", "Through deck A's channel: its effects, EQ and fader"],
-                ["B", "Deck B", "Through deck B's channel: its effects, EQ and fader"],
-                ["master", "Master", "Straight to the room mix, past both decks"],
-              ] as const
-            ).map(([r, label, title]) => {
-              const twice = !!s.fx && r !== "master" ? " (its deck's effects are already printed in: they add on top)" : "";
-              return (
-                <button key={r} className={state.route === r ? "active" : ""} disabled={locked} title={title + twice} onClick={() => onChange({ route: r })}>
-                  {label}
-                </button>
-              );
-            })}
-          </div>
+        </div>
+      )}
+      {(open === null || open === "route") && (
+        <div className="samp-line samp-chips" data-ctl="chips">
+          {source && (
+            <button className={`samp-chip ${recLabel ? "rec-live" : ""}`} disabled={locked && !recLabel} title="Where the sound comes from: this deck, the mic, the room, a file" onClick={() => setOpen("source")}>
+              {recLabel ?? (clipLen !== undefined ? "Clip" : "Deck")}
+              <span className="samp-more">▾</span>
+            </button>
+          )}
+          {stems && (
+            <span className="samp-dots">
+              <StemPicker mask={stems.mask} onCommit={(m) => !locked && stems.onCommit(m)} />
+            </span>
+          )}
+          {state.mode !== undefined && (
+            <button className="samp-chip" disabled={locked} title="How a press plays it" onClick={() => setOpen("mode")}>
+              {MODES.find((x) => x.m === state.mode)?.word ?? "One-shot"}
+              <span className="samp-more">▾</span>
+            </button>
+          )}
+          {/* Reverse and tempo: two quiet toggles at the line's end, lit when on (operator, 2026-12-15:
+              "its cluttered"; one row fewer, no boxes). */}
+          <span className="samp-flags">
+            <button className={`samp-flag ${s.rev ? "on" : ""}`} aria-pressed={!!s.rev} disabled={locked} onClick={() => shape({ rev: !s.rev })} title="Reverse: play it backwards" data-ctl="rev">
+              Rev
+            </button>
+            {state.free !== undefined && clipLen === undefined /* a clip has no tempo to follow */ && (
+              <button className={`samp-flag ${!state.free ? "on" : ""}`} aria-pressed={!state.free} disabled={locked} onClick={() => onChange({ free: !state.free })} title={state.free ? "Free: at its own speed (tap to follow the song's tempo)" : "Sync: stretched to the song's tempo (tap to play at its own speed)"} data-ctl="sync">
+                Sync
+              </button>
+            )}
+          </span>
         </div>
       )}
     </div>

@@ -547,9 +547,30 @@ export interface BoardPad extends KitPad {
    *  straight to the room. Absent = the default: its own deck's channel, or the master for a sound with a
    *  deck's effects PRINTED in (through the deck that printed them it would get them twice). A choice made
    *  is always kept, a printed one too. Sound only: the TIMING is still the grid of the deck whose pad was
-   *  pressed (ruling 3efa87e3). */
-  route?: "own" | "A" | "B" | "master";
+   *  pressed (ruling 3efa87e3).
+   *  ★ "A:<chain>" / "B:<chain>" (operator, 2026-12-15: "route into chains inside the deck too"): INTO one
+   *  chain of that deck's rack, by NAME (names are what travel between boards, as a chain's do), then on
+   *  through the deck's master chain and fader. A name the deck no longer has plays through its channel. */
+  route?: KitRoute;
 }
+
+/** What a pad keeps when a NEW sound lands on it (a grab, a take, a file): how a press plays it and where it
+ *  sounds belong to the pad; gain, pitch, fades and tempo belonged to the sound it replaced. */
+export const padKeeps = (p: BoardPad | undefined): Pick<BoardPad, "mode" | "route"> => ({
+  ...(p?.mode ? { mode: p.mode } : {}),
+  ...(p?.route ? { route: p.route } : {}),
+});
+
+/** Where a kit pad sounds: see BoardPad.route. */
+export type KitRoute = "own" | "A" | "B" | "master" | `${"A" | "B"}:${string}`;
+/** Where a voice actually goes once "own" is resolved. */
+export type KitDest = Exclude<KitRoute, "own">;
+const isKitRoute = (v: unknown): v is KitRoute =>
+  v === "own" || v === "A" || v === "B" || v === "master" || (typeof v === "string" && /^[AB]:./.test(v) && v.length <= 34 && v.trim() === v);
+/** A route's deck ("A" / "B"), or null for the master / own. */
+export const kitRouteDeck = (r: KitRoute | undefined): "A" | "B" | null => (r && (r[0] === "A" || r[0] === "B") && (r.length === 1 || r[1] === ":") ? (r[0] as "A" | "B") : null);
+/** A route's chain name, or null for a whole channel. */
+export const kitRouteChain = (r: KitRoute | undefined): string | null => (kitRouteDeck(r) && r!.length > 2 ? r!.slice(2) : null);
 
 const cleanKitPad = (e: unknown): KitPad | null => {
   if (!e || typeof e !== "object") return null;
@@ -599,7 +620,7 @@ export function mergeKitOps(...sets: readonly (readonly Op[])[]): Op[] {
 
 /** Where layer `l` of kit pad `p` sounds when played by `caller` (the pressing deck's channel, or the
  *  master): the pad's chosen route; without one, a printed sound on the master and any other on the caller's. */
-export function kitRoute(p: Pick<BoardPad, "route">, l: Pick<KitPad, "source">, caller?: "A" | "B" | "master"): "A" | "B" | "master" {
+export function kitRoute(p: Pick<BoardPad, "route">, l: Pick<KitPad, "source">, caller?: "A" | "B" | "master"): KitDest {
   const own = caller ?? "master";
   if (p.route === "own") return own;
   if (p.route) return p.route;
@@ -607,7 +628,7 @@ export function kitRoute(p: Pick<BoardPad, "route">, l: Pick<KitPad, "source">, 
 }
 
 /** The route a pad plays on as the editor shows it: its choice, else its default (kitRoute). */
-export function kitRouteShown(p: Pick<BoardPad, "route" | "source">): "own" | "A" | "B" | "master" {
+export function kitRouteShown(p: Pick<BoardPad, "route" | "source">): KitRoute {
   return p.route ?? (p.source.fx ? "master" : "own");
 }
 
@@ -618,7 +639,7 @@ export function normalizeBoardPad(v: unknown): BoardPad | null {
   const out: BoardPad = { ...base };
   if (typeof o.name === "string" && o.name.trim()) out.name = o.name.trim().slice(0, 40);
   if (o.mode === "gate" || o.mode === "loop" || o.mode === "bounce") out.mode = o.mode;
-  if (o.route === "own" || o.route === "A" || o.route === "B" || o.route === "master") out.route = o.route;
+  if (isKitRoute(o.route)) out.route = o.route;
   const layers = Array.isArray(o.layers) ? o.layers.map(cleanKitPad).filter((x): x is KitPad => !!x).slice(0, KIT_MAX_LAYERS - 1) : [];
   if (layers.length) out.layers = layers;
   return out;

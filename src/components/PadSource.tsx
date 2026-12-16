@@ -27,6 +27,7 @@ export function PadSource({
   sampler,
   locked,
   onDone,
+  onRec,
 }: {
   /** The deck pad (flat sampler index). */
   pad: number;
@@ -38,6 +39,8 @@ export function PadSource({
   locked: boolean;
   /** A new sound landed (the editor re-reads the pad). */
   onDone: () => void;
+  /** A recording's live label ("■ 0:03"), or null when none is running (the editor's source chip). */
+  onRec?: (label: string | null) => void;
 }) {
   const engine = useEngine();
   const [rec, setRec] = useState<Rec | null>(null);
@@ -89,6 +92,10 @@ export function PadSource({
 
   const clip = !!source && isClip(source.videoId);
   const clock = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+  const live = rec ? `■ ${clock}` : null;
+  const onRecRef = useRef(onRec);
+  onRecRef.current = onRec;
+  useEffect(() => onRecRef.current?.(live), [live]);
   const recBtn = (src: Rec) => (
     <button
       className={rec === src ? "active rec-live" : ""}

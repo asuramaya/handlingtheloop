@@ -26,9 +26,13 @@ const coverRect = (sel: string | undefined) => {
  *  section at touch size). `cover` may name fallbacks, "a || b": the menu lays over the FIRST section its
  *  content fits in, else the LAST (the largest, which a wide page then lays out in columns). Never a scroll,
  *  and never smaller than touch size to make it fit. */
-const coverPick = (sel: string | undefined, natural: number) => {
+const coverPick = (sel: string | undefined, natural: number, width: number) => {
   const rects = (sel ?? "").split("||").map((x) => coverRect(x.trim())).filter((r): r is DOMRect => !!r);
-  return rects.find((r) => r.height >= natural) ?? rects[rects.length - 1] ?? null;
+  // `natural` was measured at the menu's CURRENT width, so it says nothing about a narrower rect: the same
+  // rows wrap, and a wide page lays out in columns. A phone on its side has the deck's section as tall as
+  // the stage: measured two columns wide on the stage, the page "fit" the half-width section, moved there,
+  // and overflowed in one column. Only a rect at least as wide is judged by it.
+  return rects.find((r) => r.height >= natural && r.width >= width - 1) ?? rects[rects.length - 1] ?? null;
 };
 
 // ONE MENU, for every surface that opens one at a cursor. The FX preset menu, the chain menu, the
@@ -50,7 +54,7 @@ export interface MenuAct {
   danger?: boolean;
   onClick: () => void;
 }
-export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, cover, drill: drillOnDesk, fit, className, sheet, children }: { x: number; y: number; /** On a desk, the drill popover is as tall as its content (to the viewport), never the fixed DRILL_H box: a page of controls that must not scroll. A number is also its width (px). */ fit?: boolean | number; /** Extra class on the menu box, for a caller that styles its own contents. */ className?: string; /** On a phone, a card that slides up from the bottom (the library's menus) instead of a popup at the tap. */ sheet?: boolean; /** On a phone, lay the menu over this section (a selector) — see coverRect. */ cover?: string; /** On a desk, open as the fixed drill-down popover (the effect menus); otherwise a desk keeps the plain menu. */ drill?: boolean; head?: React.ReactNode; acts?: MenuAct[]; onClose: () => void; wide?: boolean; innerRef?: React.Ref<HTMLDivElement>; /** Stacking tier. Omit for a menu opened from the page; 3 for one opened from INSIDE another menu or its flyout — those sit at 41 and 43, so a row menu spawned from them has to clear both or it opens underneath what spawned it. */ layer?: 3 | 4; /** ★ THE CHIN — pinned under the scroll, not carried by it. See MENU_CHIN below. */ chin?: React.ReactNode; children: React.ReactNode }) {
+export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, cover, drill: drillOnDesk, fit, className, sheet, footless, children }: { /** A page that carries its own back and verbs in its first row: no foot (the sample editor; operator, 2026-12-15: "remove footer and combine with header"). A `head` then gets the back arrow. */ footless?: boolean; x: number; y: number; /** On a desk, the drill popover is as tall as its content (to the viewport), never the fixed DRILL_H box: a page of controls that must not scroll. A number is also its width (px). */ fit?: boolean | number; /** Extra class on the menu box, for a caller that styles its own contents. */ className?: string; /** On a phone, a card that slides up from the bottom (the library's menus) instead of a popup at the tap. */ sheet?: boolean; /** On a phone, lay the menu over this section (a selector) — see coverRect. */ cover?: string; /** On a desk, open as the fixed drill-down popover (the effect menus); otherwise a desk keeps the plain menu. */ drill?: boolean; head?: React.ReactNode; acts?: MenuAct[]; onClose: () => void; wide?: boolean; innerRef?: React.Ref<HTMLDivElement>; /** Stacking tier. Omit for a menu opened from the page; 3 for one opened from INSIDE another menu or its flyout — those sit at 41 and 43, so a row menu spawned from them has to clear both or it opens underneath what spawned it. */ layer?: 3 | 4; /** ★ THE CHIN — pinned under the scroll, not carried by it. See MENU_CHIN below. */ chin?: React.ReactNode; children: React.ReactNode }) {
   const box = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number; flipped: boolean; w?: number; h?: number } | null>(null);
   const phone = useMediaQuery(SHEET_QUERY);
@@ -142,7 +146,7 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
     if (sheeting) return setPos({ left: 0, top: 0, flipped: false });
     const body0 = el.querySelector<HTMLElement>(".fx-menu-body");
     const need = body0 ? el.offsetHeight - body0.clientHeight + body0.scrollHeight : el.getBoundingClientRect().height;
-    const sec = covering && phone ? coverPick(cover, need) : null;
+    const sec = covering && phone ? coverPick(cover, need, el.getBoundingClientRect().width) : null;
     if (sec) return setPos({ left: sec.left, top: sec.top, flipped: false, w: sec.width, h: sec.height });
     // On a desk a row's own menu (layer 3/4) is a page of the open box, not a second card at the cursor.
     if (covering && !phone && layer && drillBox) return setPos({ left: drillBox.left, top: drillBox.top, flipped: false, w: drillBox.w, h: drillBox.h });
@@ -223,6 +227,11 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
             else (the flyout names the preset it is previewing). */}
         {(head || (!covering && acts && acts.length > 0)) && (
         <div className={`fx-preset-head ${head ? "" : "no-title"}`}>
+          {head && footless && covering && (
+            <button className="fx-act fx-menu-back" aria-label="Back" title="Back" onClick={onClose}>
+              ‹
+            </button>
+          )}
           {head && <span className="fx-preset-title">{head}</span>}
           {!covering && acts && acts.length > 0 && (
             <span className="fx-menu-acts">
@@ -242,7 +251,7 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
                 and let the default button take half the space on the left, spread the rest equally"). */}
             {/* ★ THE FOOT IS ON EVERY PAGE, back arrow first (operator, 2026-11-17: "back arrow and footer strip
                 need to be global"): on the first page back closes the menu, on a drilled page it returns. */}
-            {(
+            {!footless && (
               <div className="fx-menu-foot">
                 <button className="fx-act fx-menu-back" aria-label="Back" title="Back" onClick={onClose}>
                   ‹

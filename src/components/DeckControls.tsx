@@ -1158,7 +1158,7 @@ function SampleEditPop({ at, owner, sampler, locked, onClose, refresh }: { at: {
   // AN EMPTY PAD: only where its sound will come from.
   if (!state)
     return (
-      <Menu cover={`.bank[data-deck="${owner.id}"] || main.stage`} drill fit={440} className="smp-menu samp-menu" x={at.x} y={at.y} head={`PAD ${(at.i % 8) + 1}`} onClose={onClose}>
+      <Menu cover={`.bank[data-deck="${owner.id}"] || main.stage`} drill fit={440} footless className="smp-menu samp-menu" x={at.x} y={at.y} head={`PAD ${(at.i % 8) + 1}`} onClose={onClose}>
         <div className="samp-line" data-ctl="source">
           {source}
         </div>
@@ -1176,13 +1176,7 @@ function SampleEditPop({ at, owner, sampler, locked, onClose, refresh }: { at: {
       x={at.x}
       y={at.y}
       onClose={onClose}
-      acts={
-        locked
-          ? []
-          : [
-              { glyph: "✕", title: "Clear this pad", danger: true, onClick: () => { sampler.clearPad(at.i); onClose(); refresh(); } },
-            ]
-      }
+      footless
     >
       <SampleEditor
         state={state}
@@ -1190,7 +1184,11 @@ function SampleEditPop({ at, owner, sampler, locked, onClose, refresh }: { at: {
         peaksOf={sampler.peaksOf}
         onPlay={() => sampler.trigger(at.i)}
         onChange={(v, g) => !locked && sampler.editSample(at.i, v, g)}
-        source={source}
+        source={(onRec) => <PadSource pad={at.i} source={state.source} hasTrack={!!pad.hasTrack} sampler={sampler} locked={locked} onDone={refresh} onRec={onRec} />}
+        chains={sampler.chainsOf()}
+        ownDeck={owner.id}
+        onBack={onClose}
+        onClear={locked ? undefined : () => { sampler.clearPad(at.i); onClose(); refresh(); }}
         clipLen={clip ? sampler.clipLength(state.source.videoId) ?? state.source.end : undefined}
         stems={owner.hasStems && !clip ? { mask: stemsToMask(pad.stems), onCommit: (m) => { if (locked) return; sampler.setStems(at.i, m === 0 ? undefined : maskToStems(m)); refresh(); } } : undefined}
       />

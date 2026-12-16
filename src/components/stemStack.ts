@@ -62,5 +62,12 @@ export function paintStemStack(
   ctx.restore();
 }
 
+/** Lit layers first (nearest the centre), each group in its own order: the stems a pad plays read as a
+ *  solid waveform about the centre line, the rest a faint fringe outside it. */
+export const litFirst = <L extends Pick<StemLayer, "alpha">>(layers: readonly L[]): L[] => [
+  ...layers.filter((l) => l.alpha === 1),
+  ...layers.filter((l) => l.alpha !== 1),
+];
+
 /** The four stems, in the order they stack (centre outward) — the order the deck's lanes run. */
 export const STACK_ORDER = ["drums", "bass", "vocals", "other"] as const;

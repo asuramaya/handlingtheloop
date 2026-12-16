@@ -13,7 +13,7 @@ import { Baker } from "../studio/bake";
 import { idbBakeKv } from "../studio/bakeStore";
 import { SourceAcquirer } from "../studio/acquire";
 import { renderSong } from "../studio/render";
-import { bufferPeaks } from "../studio/peaks";
+import { SamplePeek, type PeekBaker } from "../studio/samplePeek";
 import { detectOnsets, onsetIndex, stitchPieces, WARP_CAL_AT_SEC, WARP_PAD_SEC, WARP_GUARD_SEC, WARP_XFADE, warpBakePlan, warpKey, type WarpMarkers, warpSpeed, warpStoreKey, warpTrim } from "../studio/warp";
 import { hash32 } from "../studio/groove";
 import { type ShelfItem } from "../studio/shelf";
@@ -389,7 +389,9 @@ export class AudioEngine {
     this.deckB.output.connect(this.xfadeB);
     // Sampler routes: region pads inject at each deck's channel INJECT node (→ the master chain →
     // fader → crossfader); global pads at master (pre-limiter, post-crossfade).
-    this.sampler = new Sampler(this.ctx, { A: this.deckA.rack.inject, master: this.master, B: this.deckB.rack.inject });
+    this.sampler = new Sampler(this.ctx, { A: this.deckA.rack.inject, master: this.master, B: this.deckB.rack.inject }, (d, chain) =>
+      this.deck(d).rack.chainInput(chain),
+    );
     this.pads = new PadPerformer({
       nowServerMs: () => this.ctx.currentTime * 1000,
       toCtxTime: (ms) => ms / 1000,
@@ -1650,23 +1652,18 @@ export class AudioEngine {
    * The waveform of ANY slice of a track (the sample editor's window, wider than the sample so its
    * edges can be dragged OUT as well as in): baked on demand — the song re-renders when it lands.
    */
-  private peekKeys = new Map<string, string | Promise<string>>();
+  private readonly peek = new SamplePeek(this.bakerFor(), () => this.bakesReady());
   samplePeaks(source: SourceRef): Float32Array | null {
-    const id = JSON.stringify(source);
-    const k = this.peekKeys.get(id);
-    if (typeof k === "string") {
-      const buf = this.baker.voice(k);
-      if (buf) return bufferPeaks(buf);
-    }
-    if (!k) {
-      const p = this.baker.keyOf(source).then((key) => {
-        this.peekKeys.set(id, key);
-        return key;
-      });
-      this.peekKeys.set(id, p);
-      void p.then(() => this.baker.warm([source])).then(() => this.bakesReady());
-    }
-    return null;
+    return this.peek.peaks(source);
+  }
+  /** The baker, late-bound (the peek is a field made before the constructor sets the baker). */
+  private bakerFor(): PeekBaker {
+    return {
+      keyOf: (s) => this.baker.keyOf(s),
+      voice: (k) => this.baker.voice(k),
+      readiness: (k) => this.baker.readiness(k),
+      warm: (s) => this.baker.warm(s),
+    };
   }
 
 

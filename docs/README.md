@@ -28,7 +28,7 @@ Sizes are non-test files · lines.
 |---|---|---|---|
 | `src/htl/audio` — engine, decks, FX devices, worklets | 64 · 20.1k | [fx-rack](./fx-rack.md) · [audio-io](./audio-io.md) | current; the **DSP of each device** is documented only in its own file header |
 | `src/components` — the whole UI | 161 · 36.9k | [app-architecture](./app-architecture.md) (App.tsx decomposition) | **thin** — no doc covers the deck UI, the waveform, or the library panel as a whole |
-| `src/styles` | 17 · 21.7k | — | **none**. Conventions live in the CSS comments |
+| `src/styles` | 17 · 21.7k | [ui-calm](./ui-calm.md) (design reading + clutter checklist, 2026-12-15) | **thin**. Conventions live in the CSS comments |
 | `server/` + `worker/` — resolver, accounts, room, social, identify, usage, admin | 76 · 16.7k (server) | [rooms-server](./rooms-server.md) · [accounts](./accounts.md) · [youtube-relay](./youtube-relay.md) · [security-handoff](./security-handoff.md) · [identify](./identify.md) · [usage-ledger](./usage-ledger.md) | current; see *Code problems found* below |
 | `src/htl/automix` — auto-DJ, queue | 14 · 5.9k | [automix](./automix.md) · [automix-redesign](./automix-redesign.md) · [smart-fader](./smart-fader.md) | current |
 | `src/htl/room` — session protocol + client | 30 · 5.1k | [shared-session](./shared-session.md) · [sync](./sync.md) | current (25 intent kinds + the `board` action registry) |

@@ -312,13 +312,13 @@
   .fx-preset-menu.samp-menu .samp-bar {
     grid-column: 1 / -1;
   }
-  .fx-preset-menu.samp-menu .samp-line[data-ctl="source"] { grid-column: 1; grid-row: 2; }
-  .fx-preset-menu.samp-menu .samp-line[data-ctl="stems"] { grid-column: 1; grid-row: 3; }
-  .fx-preset-menu.samp-menu .samp-line[data-ctl="mode"] { grid-column: 1; grid-row: 4; }
-  .fx-preset-menu.samp-menu .samp-line[data-ctl="route"] { grid-column: 1; grid-row: 5; }
-  .fx-preset-menu.samp-menu .samp-row { grid-column: 1; grid-row: 6; }
-  .fx-preset-menu.samp-menu .samp-wave { grid-column: 2; grid-row: 2 / 5; min-height: 96px; }
-  .fx-preset-menu.samp-menu .samp-ctl { grid-column: 2; grid-row: 5 / 7; }
+  /* Sideways / wide: the waveform takes the left half at full height; the knobs and the chip line (or the
+     chip opened in its place) stack on the right. */
+  .fx-preset-menu.samp-menu .samp { grid-template-rows: auto auto auto minmax(0, 1fr); }
+  .fx-preset-menu.samp-menu .samp-wave { grid-column: 1; grid-row: 2 / 5; min-height: 96px; max-height: none; }
+  .fx-preset-menu.samp-menu .samp-ctl { grid-column: 2; grid-row: 2; }
+  .fx-preset-menu.samp-menu .samp-chips,
+  .fx-preset-menu.samp-menu .samp-open { grid-column: 2; grid-row: 3; align-self: start; }
 }
 /* Covering a whole stage, the waveform stops at a useful height: the rows stay where the thumb is. */
 .fx-preset-menu.samp-menu .samp-wave {
@@ -328,4 +328,617 @@
   padding-inline: 2px;
   letter-spacing: 0.01em;
   white-space: nowrap;
+}
+/* The chosen deck's chains, under the route: as many as it has, wrapping four to a row, a long name
+   cut with its full name in the title. */
+.samp-route.samp-chains {
+  flex-wrap: wrap;
+  padding-top: 0;
+}
+.samp-route.samp-chains button {
+  flex: 1 0 calc(25% - 4px);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.samp-route.samp-chains button.gone {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+
+/* ★ CALMER (operator, 2026-12-15: "work on interface so it does not look so overwhelming"). Every choice
+   used to be its own outlined box: about twenty of them. Now a ROW is one quiet track and only the chosen
+   option inside it is lit, so the eye finds what is set, not every option there is. Sizes and rows are
+   unchanged (touch sizes and the no-scroll fit hold). */
+.fx-preset-menu.samp-menu .samp-line > .smp-modes,
+.fx-preset-menu.samp-menu .samp-line > .stem-pick {
+  gap: 2px;
+  margin: 0 6px 6px;
+  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg, #000) 55%, var(--panel));
+}
+.fx-preset-menu.samp-menu .samp-line .smp-modes button,
+.fx-preset-menu.samp-menu .samp-line .stem-cell {
+  border-color: transparent;
+  background: transparent;
+  border-radius: 6px;
+}
+@media (hover: hover) {
+.fx-preset-menu.samp-menu .samp-line .smp-modes button:hover:not(:disabled) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+}
+.fx-preset-menu.samp-menu .samp-line .smp-modes button.active {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--accent) 30%, var(--panel));
+  color: var(--text);
+}
+/* A stem keeps its colour in its name; lit, its colour fills it. */
+@media (hover: hover) {
+.fx-preset-menu.samp-menu .samp-line .stem-cell:hover:not(:disabled) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--lane, var(--accent)) 10%, transparent);
+}
+}
+.fx-preset-menu.samp-menu .samp-line .stem-cell.on {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--lane, var(--accent)) 32%, var(--panel));
+}
+/* The switches under the knobs, the same: no outline until on. */
+.fx-preset-menu.samp-menu .samp-tog,
+.fx-preset-menu.samp-menu .samp-seg button {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--bg, #000) 55%, var(--panel));
+}
+.fx-preset-menu.samp-menu .samp-tog.on,
+.fx-preset-menu.samp-menu .samp-seg button.on {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--accent) 30%, var(--panel));
+}
+/* The name row carries the menu's own verbs now (no foot): ‹ leaves, ✕ clears the pad. */
+.samp-bar .samp-back {
+  font-size: 18px;
+  line-height: 1;
+}
+.samp-bar .samp-clear {
+  color: var(--danger, #e5484d);
+}
+.samp-bar .samp-clear:hover {
+  border-color: var(--danger, #e5484d);
+  color: var(--danger, #e5484d);
+}
+.fx-preset-menu.samp-menu .samp-bar {
+  flex-wrap: nowrap;
+}
+.fx-preset-menu.samp-menu .samp-bar .samp-hint {
+  flex: 1 1 auto;
+}
+.fx-preset-menu.samp-menu .samp-bar button {
+  border-color: transparent;
+}
+/* The lit deck's "more": its chains are a tap away. */
+.samp-route .samp-more {
+  margin-left: 4px;
+  font-size: 0.8em;
+  opacity: 0.7;
+}
+/* On a phone the editor covers the stage and is taller than its rows: the WAVEFORM takes the rest (no
+   blank band, now the foot is gone), which is also the bigger target for dragging its edges by finger. */
+@media (pointer: coarse) {
+  .fx-preset-menu.samp-menu .samp-wave {
+    max-height: none;
+  }
+}
+
+/* ★ THE CHIP LINE (operator, 2026-12-15: "more sample less grid"). One line under the switches: what each
+   choice IS, not every option it could be. */
+.fx-preset-menu.samp-menu .samp-chips {
+  display: flex;
+  flex-wrap: wrap; /* a narrow phone puts where-it-sounds on a second line rather than crushing it */
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px 6px;
+  min-width: 0;
+}
+.fx-preset-menu.samp-menu .samp-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 15px;
+  background: color-mix(in srgb, var(--bg, #000) 55%, var(--panel));
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.fx-preset-menu.samp-menu .samp-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+@media (hover: hover) {
+  .fx-preset-menu.samp-menu .samp-chip:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 22%, var(--panel));
+  }
+}
+.fx-preset-menu.samp-menu .samp-chip.rec-live {
+  background: color-mix(in srgb, var(--danger, #e5484d) 35%, var(--panel));
+}
+/* Where it sounds goes last and takes what is left, cut with an ellipsis rather than pushing out. */
+.fx-preset-menu.samp-menu .samp-chip-route {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  margin-left: auto;
+  color: var(--accent);
+}
+.fx-preset-menu.samp-menu .samp-chip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fx-preset-menu.samp-menu .samp-chip .samp-more {
+  margin-left: 5px;
+  font-size: 0.8em;
+  opacity: 0.6;
+}
+/* The stems as four coloured dots: hollow off, filled on (none on = the whole mix). */
+.fx-preset-menu.samp-menu .samp-dots {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+.fx-preset-menu.samp-menu .samp-dots .stem-pick {
+  display: flex;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  background: none;
+}
+.fx-preset-menu.samp-menu .samp-dots .stem-cell,
+.fx-preset-menu.samp-menu .samp-line .samp-dots .stem-cell {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  min-width: 0;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 2px solid color-mix(in srgb, var(--lane, var(--accent)) 70%, transparent);
+  border-radius: 50%;
+  background: transparent;
+  color: color-mix(in srgb, var(--lane, var(--accent)) 85%, var(--text));
+  font-size: 10px;
+  font-weight: 800;
+}
+.fx-preset-menu.samp-menu .samp-dots .stem-cell.on,
+.fx-preset-menu.samp-menu .samp-line .samp-dots .stem-cell.on {
+  background: var(--lane, var(--accent));
+  border-color: var(--lane, var(--accent));
+  color: #111;
+}
+/* A chip opened: its choices in the same line, ‹ first. */
+.fx-preset-menu.samp-menu .samp-open {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 6px;
+}
+.fx-preset-menu.samp-menu .samp-open[hidden] {
+  display: none;
+}
+.fx-preset-menu.samp-menu .samp-open > .smp-modes {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-left: 0;
+  flex-wrap: wrap;
+}
+.fx-preset-menu.samp-menu .samp-open > .smp-modes button {
+  flex: 1 0 auto;
+  padding-inline: 8px;
+}
+.fx-preset-menu.samp-menu .samp-shut {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  margin-bottom: 6px;
+  border: 0;
+  border-radius: 15px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 18px;
+  cursor: pointer;
+}
+/* The name row: the name and its length together on the left, play and clear on the right. */
+.fx-preset-menu.samp-menu .samp-bar {
+  gap: 4px;
+  padding: 4px 6px 6px;
+  border-bottom: 0;
+}
+.fx-preset-menu.samp-menu .samp-name {
+  flex: 0 1 auto;
+  field-sizing: content;
+  min-width: 3ch;
+  max-width: 14em;
+  font-size: 14px;
+}
+.fx-preset-menu.samp-menu .samp-len::before {
+  content: "· ";
+}
+.fx-preset-menu.samp-menu .samp-bar .samp-play {
+  color: var(--accent);
+  font-size: 14px;
+}
+@media (pointer: coarse) {
+  .fx-preset-menu.samp-menu .samp-chip,
+  .fx-preset-menu.samp-menu .samp-shut {
+    height: 40px;
+    border-radius: 20px;
+    font-size: 13px;
+  }
+  .fx-preset-menu.samp-menu .samp-shut {
+    width: 40px;
+  }
+  .fx-preset-menu.samp-menu .samp-dots .stem-cell,
+  .fx-preset-menu.samp-menu .samp-line .samp-dots .stem-cell {
+    width: 30px;
+    height: 30px;
+    font-size: 11px;
+  }
+  .fx-preset-menu.samp-menu .samp-bar button {
+    height: 36px;
+    min-width: 40px;
+  }
+}
+/* On a desk the popover is as tall as its content: give the waveform a real height of its own (the
+   option rows it used to share the page with are one chip line now). */
+@media (pointer: fine) {
+  .fx-preset-menu.samp-menu .samp-wave {
+    flex: 1 1 160px;
+    min-height: 100px;
+  }
+}
+/* On a desk the page is always wide enough for one line; it must not wrap while the menu is first measured
+   (before it is placed at its width), or the popover keeps that taller height with a blank band in it. */
+@media (pointer: fine) {
+  .fx-preset-menu.samp-menu .samp-chips {
+    flex-wrap: nowrap;
+  }
+}
+/* ★ ROUTE IN THE NAME ROW, SWITCHES SMALLER (operator, 2026-12-15: "reverse is too big, chain selector cuts
+   out terribly maybe move to header lots of space"). In the name row the route chip has the free middle;
+   the length gives way first, then the name, never the route below a few letters. */
+.fx-preset-menu.samp-menu .samp-bar .samp-chip-route {
+  flex: 0 1 auto;
+  min-width: 6em;
+  max-width: 60%;
+  height: 28px;
+  margin-left: 0;
+  padding: 0 10px;
+  border-radius: 14px;
+}
+.fx-preset-menu.samp-menu .samp-bar .samp-hint {
+  flex: 1 1 0;
+  min-width: 4px;
+}
+.fx-preset-menu.samp-menu .samp-bar .samp-len {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.fx-preset-menu.samp-menu .samp-bar .samp-name {
+  flex: 0 1 auto;
+  min-width: 3ch;
+}
+/* Reverse and Sync / Free: pills as wide as their words, Reverse left, the tempo pair right. */
+.fx-preset-menu.samp-menu .samp-row {
+  justify-content: space-between;
+  padding: 2px 6px 6px;
+}
+.fx-preset-menu.samp-menu .samp-row > * {
+  flex: 0 0 auto;
+}
+.fx-preset-menu.samp-menu .samp-row .samp-tog,
+.fx-preset-menu.samp-menu .samp-row .samp-seg button {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 15px;
+}
+.fx-preset-menu.samp-menu .samp-row .samp-seg {
+  border-radius: 15px;
+  background: color-mix(in srgb, var(--bg, #000) 55%, var(--panel));
+}
+.fx-preset-menu.samp-menu .samp-row .samp-seg button {
+  margin-left: 0;
+  background: transparent;
+}
+.fx-preset-menu.samp-menu .samp-row .samp-seg button.on {
+  background: color-mix(in srgb, var(--accent) 30%, var(--panel));
+}
+@media (pointer: coarse) {
+  .fx-preset-menu.samp-menu .samp-bar .samp-chip-route {
+    height: 36px;
+    border-radius: 18px;
+  }
+  .fx-preset-menu.samp-menu .samp-row .samp-tog,
+  .fx-preset-menu.samp-menu .samp-row .samp-seg button {
+    height: 40px;
+    padding: 0 18px;
+    border-radius: 20px;
+  }
+  .fx-preset-menu.samp-menu .samp-row .samp-seg {
+    border-radius: 20px;
+  }
+}
+/* A narrow page (a phone upright): the route chip keeps its words; the length steps out (the waveform shows
+   it), the name shortens. */
+.fx-preset-menu.samp-menu .samp-bar .samp-chip-route {
+  flex-shrink: 0;
+}
+@container samp (max-width: 420px) {
+  .fx-preset-menu.samp-menu .samp-bar .samp-len {
+    display: none;
+  }
+  .fx-preset-menu.samp-menu .samp-bar .samp-name {
+    flex: 1 1 0;
+    min-width: 3ch;
+  }
+  .fx-preset-menu.samp-menu .samp-bar .samp-hint {
+    display: none;
+  }
+}
+
+/* ★ CALM (operator, 2026-12-15: "read up on design a little, its cluttered"). What the reading says, applied:
+   - group by space, not boxes, and never a box inside a box (NN/g, common region; Refactoring UI: "use
+     fewer borders"): the knobs lose their tile and keep only the number, its name and the dot;
+   - one primary action, the rest quieter (Refactoring UI, the action pyramid): ▶ is the one lit button,
+     the route reads as coloured words, ✕ (destructive) is a quiet grey that only reddens under the hand;
+   - fewer rows (Koala's "not fussy" editor): Reverse and Sync are two small words at the chip line's end;
+   - quiet until chosen: chips are words with ▾, no pills; stems off are faint rings, on are filled. */
+.fx-preset-menu.samp-menu .samp-cell .vcell {
+  background: transparent;
+}
+.fx-preset-menu.samp-menu .samp-cell .vcell-knob-track {
+  stroke: transparent; /* at rest only the dot and the lit arc: no tile outline */
+}
+.fx-preset-menu.samp-menu .samp-cell .vcell:hover .vcell-knob-track,
+.fx-preset-menu.samp-menu .samp-cell .vcell:focus .vcell-knob-track {
+  stroke: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.fx-preset-menu.samp-menu .samp-ctl {
+  gap: 2px;
+}
+.fx-preset-menu.samp-menu .samp-chip {
+  padding: 0 8px;
+  background: transparent;
+  color: color-mix(in srgb, var(--text) 88%, var(--muted));
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  text-transform: none;
+}
+.fx-preset-menu.samp-menu .samp-chip.rec-live {
+  color: var(--danger, #e5484d);
+}
+.fx-preset-menu.samp-menu .samp-chip-route {
+  color: var(--accent);
+}
+.fx-preset-menu.samp-menu .samp-bar .samp-chip-route {
+  background: transparent;
+  padding: 0 6px;
+}
+.fx-preset-menu.samp-menu .samp-bar .samp-clear,
+.fx-preset-menu.samp-menu .samp-bar .samp-back {
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .fx-preset-menu.samp-menu .samp-chip:hover:not(:disabled),
+  .fx-preset-menu.samp-menu .samp-flag:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+  }
+  .fx-preset-menu.samp-menu .samp-bar .samp-clear:hover {
+    color: var(--danger, #e5484d);
+  }
+}
+/* Stems: a faint ring and letter while off, the stem's own colour filled while on. */
+.fx-preset-menu.samp-menu .samp-dots .stem-cell,
+.fx-preset-menu.samp-menu .samp-line .samp-dots .stem-cell {
+  border-width: 1.5px;
+  border-color: color-mix(in srgb, var(--lane, var(--accent)) 38%, transparent);
+  color: color-mix(in srgb, var(--lane, var(--accent)) 55%, var(--muted));
+}
+.fx-preset-menu.samp-menu .samp-dots .stem-cell.on,
+.fx-preset-menu.samp-menu .samp-line .samp-dots .stem-cell.on {
+  border-color: var(--lane, var(--accent));
+  color: #111;
+}
+/* Reverse and Sync: words at the line's end, grey off, accent on. */
+.fx-preset-menu.samp-menu .samp-flags {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  margin-left: auto;
+}
+.fx-preset-menu.samp-menu .samp-flag {
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 15px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.fx-preset-menu.samp-menu .samp-flag.on {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.fx-preset-menu.samp-menu .samp-flag:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+@media (pointer: coarse) {
+  .fx-preset-menu.samp-menu .samp-flag {
+    height: 40px;
+    padding: 0 12px;
+    border-radius: 20px;
+    font-size: 13px;
+  }
+}
+
+/* ★ NOTHING JIGGLES (operator, 2026-12-16: "the source/shot have a small bug that push it up from the bottom
+   in margin and jiggles the elements"). The chip line and a chip's choices in its place are ONE fixed
+   height, never wrapping, so opening a chip moves nothing above it (measured: 38 → 44 px on a desk, and a
+   phone's chip line wrapped to two lines, 94 → 52). */
+.fx-preset-menu.samp-menu .samp-chips,
+.fx-preset-menu.samp-menu .samp-open {
+  box-sizing: border-box;
+  flex-wrap: nowrap;
+  align-items: center;
+  height: 40px;
+  min-height: 40px;
+  padding: 4px 6px;
+  gap: 4px;
+  overflow: hidden;
+}
+.fx-preset-menu.samp-menu .samp-open > .smp-modes {
+  flex-wrap: nowrap;
+  padding: 0;
+  margin: 0;
+}
+.fx-preset-menu.samp-menu .samp-open .smp-modes button,
+.fx-preset-menu.samp-menu .samp-open > * button {
+  height: 30px;
+  min-height: 0;
+  margin: 0;
+}
+.fx-preset-menu.samp-menu .samp-shut {
+  margin: 0;
+}
+@media (pointer: coarse) {
+  .fx-preset-menu.samp-menu .samp-chips,
+  .fx-preset-menu.samp-menu .samp-open {
+    height: 50px;
+    min-height: 50px;
+    gap: 2px;
+    padding: 5px 4px;
+  }
+  .fx-preset-menu.samp-menu .samp-open .smp-modes button,
+  .fx-preset-menu.samp-menu .samp-open > * button {
+    height: 40px;
+  }
+  /* One line on a phone: tighter words, the dots a touch smaller. */
+  .fx-preset-menu.samp-menu .samp-chip {
+    padding: 0 7px;
+  }
+  .fx-preset-menu.samp-menu .samp-flag {
+    padding: 0 8px;
+  }
+  .fx-preset-menu.samp-menu .samp-dots .stem-pick {
+    gap: 3px;
+  }
+  .fx-preset-menu.samp-menu .samp-dots .stem-cell,
+  .fx-preset-menu.samp-menu .samp-line .samp-dots .stem-cell {
+    width: 28px;
+    height: 28px;
+  }
+}
+
+/* ★ WHERE IT SOUNDS: a dropdown hanging from its chip in the top strip (operator, 2026-12-16: "disorienting,
+   needs work so it lives on the top strip somehow"). Over the waveform, so nothing moves; each deck with its
+   chains indented under it, Master last; the lit one is where it sounds now. A tap outside closes it. */
+.fx-preset-menu.samp-menu .samp {
+  position: relative;
+}
+.fx-preset-menu.samp-menu .samp-bar {
+  position: relative;
+}
+.fx-preset-menu.samp-menu .samp-drop-shade {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+}
+.fx-preset-menu.samp-menu .samp-drop {
+  position: absolute;
+  top: calc(100% - 2px);
+  right: 40px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 170px;
+  max-width: min(260px, calc(100% - 12px));
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 55%), 0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent);
+}
+.fx-preset-menu.samp-menu .samp-drop-group {
+  display: flex;
+  flex-direction: column;
+}
+.fx-preset-menu.samp-menu .samp-drop-group + .samp-drop-group {
+  margin-top: 2px;
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--text) 7%, transparent);
+}
+.fx-preset-menu.samp-menu .samp-drop button {
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 650;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.fx-preset-menu.samp-menu .samp-drop .samp-drop-chain {
+  padding-left: 24px;
+  color: color-mix(in srgb, var(--text) 75%, var(--muted));
+  font-weight: 550;
+}
+.fx-preset-menu.samp-menu .samp-drop button.active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.fx-preset-menu.samp-menu .samp-drop button.gone {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+@media (hover: hover) {
+  .fx-preset-menu.samp-menu .samp-drop button:hover:not(:disabled):not(.active) {
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+  }
+}
+@media (pointer: coarse) {
+  .fx-preset-menu.samp-menu .samp-drop button {
+    height: 42px;
+    font-size: 14px;
+  }
+  .fx-preset-menu.samp-menu .samp-drop {
+    right: 48px;
+  }
+}
+/* A phone on its side: the dropdown's rows shorter, so the whole list stays inside the editor. */
+@media (pointer: coarse) and (max-height: 520px) {
+  .fx-preset-menu.samp-menu .samp-drop button {
+    height: 34px;
+  }
+  .fx-preset-menu.samp-menu .samp-drop {
+    padding: 4px;
+    gap: 0;
+  }
 }

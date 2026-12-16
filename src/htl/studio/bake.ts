@@ -174,8 +174,11 @@ export class Baker {
           if (src.rev || src.fadeIn || src.fadeOut) shapeChannels(channels, sampleRate, src);
           // The sound as it was heard: its effects printed in (a failed print falls back to the raw audio).
           if (src.fx && this.deps.print) ({ channels, sampleRate } = await this.deps.print(channels, sampleRate, src.fx).catch(() => ({ channels, sampleRate })));
-          await this.kv.put(key, encode(channels, sampleRate)).catch(() => {}); // a lost bake is re-derivable
+          // Ready the moment it is made; the store write follows on its own (operator, 2026-12-16: "loading
+          // the sample has a significant delay on first load" — it waited on IndexedDB before it could be
+          // drawn or played). A lost write only means baking again next session.
           this.admit(key, this.deps.toBuffer(channels, sampleRate));
+          void this.kv.put(key, encode(channels, sampleRate)).catch(() => {});
         }
       } finally {
         if (acquired) this.deps.release(videoId);

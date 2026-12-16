@@ -29,7 +29,8 @@ export interface PlayOpts {
   buffer: AudioBuffer;
   offset?: number; // seconds into the buffer (region start; 0 for a whole file)
   duration?: number; // seconds to play (region length; undefined = to the buffer's end)
-  route: SampleRoute;
+  /** A channel, or "A:<chain>" / "B:<chain>": into one chain of that deck's rack (BoardPad.route). */
+  route: SampleRoute | `${"A" | "B"}:${string}`;
   mode: SampleMode;
   gain?: number; // 0..1.5 (unity = 1)
   rate?: number; // playback rate (region voices tempo-sync to the deck; default 1 = original)
@@ -52,6 +53,8 @@ export class Sampler {
   constructor(
     private ctx: AudioContext,
     private routes: Record<SampleRoute, AudioNode>,
+    /** The door into a deck's chain by name (FxRack.chainInput). Absent: a chain route plays the channel. */
+    private chainIn?: (deck: "A" | "B", chain: string) => AudioNode,
   ) {
     this.tapAll = ctx.createGain();
     this.taps = { A: ctx.createGain(), master: ctx.createGain(), B: ctx.createGain() };
@@ -80,8 +83,12 @@ export class Sampler {
     if (o.rate && o.rate > 0) src.playbackRate.value = o.rate; // tempo-sync (region voices ride the deck rate)
     const g = this.ctx.createGain();
     g.gain.value = o.gain ?? 1;
-    src.connect(g).connect(this.routes[o.route] ?? this.routes.master);
-    g.connect(this.taps[o.route] ?? this.taps.master);
+    // A chain route sounds through that chain; its sidechain key is still its DECK's (the voice is in that
+    // deck's channel either way).
+    const ch = o.route.length > 2 && o.route[1] === ":" ? o.route.slice(2) : null;
+    const base = (ch ? o.route[0] : o.route) as SampleRoute;
+    src.connect(g).connect((ch && this.chainIn?.(base as "A" | "B", ch)) || this.routes[base] || this.routes.master);
+    g.connect(this.taps[base] ?? this.taps.master);
     const start = Math.max(0, Math.min(o.offset ?? 0, o.buffer.duration));
     const len = o.duration && o.duration > 0 ? o.duration : undefined;
     if (o.mode === "bounce") {

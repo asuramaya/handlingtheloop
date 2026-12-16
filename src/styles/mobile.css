@@ -307,7 +307,8 @@
   .stage .decks-row:has(> .bank.focused):not(:has(> .bank.expanded)) > .bank.focused {
     flex: 1 1 100%;
   }
-  .stage .decks-row:has(> .bank.focused):not(:has(> .bank.expanded)) > .bank:not(.focused) {
+  /* …unless it holds an open menu: Tab (focus to the other deck) would take the open editor away with it. */
+  .stage .decks-row:has(> .bank.focused):not(:has(> .bank.expanded)) > .bank:not(.focused):not(:has(.fx-preset-menu)) {
     display: none;
   }
 }

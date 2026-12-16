@@ -135,8 +135,9 @@ another machine; signed out, everything stays local.
 HT-Demucs, in the browser. Separation is opt-in (Settings ▸ Stems), runs once on a
 desktop with WebGPU, and is cached to R2, so **phones download rather than
 compute**; in a shared session only the host separates. Every device renders its
-own stems; a sliding-window OPFS pager keeps resident PCM under a byte budget so two
-stem decks fit on a phone. Per-stem volume/mute/solo, and stems drawn layered in
+own stems. On a phone the stems are packed to int16 as they stream in, and a 600 MB
+budget across both decks keeps them in memory; a second long set over it plays as the
+plain mix instead. Per-stem volume/mute/solo, and stems drawn layered in
 the waveform. *(On-device GPU separation is disabled on iOS — see
 [ROADMAP](./ROADMAP.md).)*
 
@@ -278,7 +279,7 @@ built, so they carry the *why* and the dead ends, not just the shape:
 | [fx-rack](./docs/fx-rack.md) | the device rack, stem chains, and the preset/chain bank engine |
 | [shared-session](./docs/shared-session.md) | rooms, anchors, intents, the attachment model |
 | [social-layer](./docs/social-layer.md) | profiles, follows, presence, notifications, the three surfaces |
-| [engine-stem-paging](./docs/engine-stem-paging.md) | the OPFS pager + SAB ring that make two stem decks fit on a phone |
+| [engine-stem-paging](./docs/engine-stem-paging.md) | design, **not built**: an OPFS pager + SAB ring that would bound stem memory by a window, not track length |
 | [audio-io](./docs/audio-io.md) | headphone cue, mic/line capture, recording |
 | [smart-fader](./docs/smart-fader.md) | the one-gesture transition |
 | [ddj-flx4](./docs/ddj-flx4.md) | the authoritative controller map (and the hardware's traps) |

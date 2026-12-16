@@ -48,6 +48,7 @@ interface DeckLaneProps {
   bandLayers: boolean;
   bandFromDeck: boolean;
   stemsFollowDeck: boolean;
+  stemsOneLane?: boolean;
   debrick: boolean;
   glow: boolean;
   markerThickness: number;
@@ -232,7 +233,7 @@ function LaneTitle({ name, artist }: { name: string; artist: string }) {
 
 // A full-width waveform lane. Deck A's lane sits directly above deck B's so the
 // beat grids line up vertically — that's what makes aligning the two obvious.
-export function DeckLane({ id, deck, accent, focused, onFocus, background, selectorColor, loopColor, markerColor, stripColor, freqColors, freqLow, freqMid, freqHigh, vividness, bandLayers, bandFromDeck, stemsFollowDeck, debrick, glow, markerThickness, markerStyle, lanesMeet, stemColors, meta, status, stemStatus, captions, captionSource, lyricStatus, windowSec, expanded, collapsed, onToggleExpand, onZoom, wheelSeeks, locked, refresh, onLoadFile, onLoadTrack, onJogStart, onJog, onJogEnd, onSeek, onBend, onReleaseBrake, onCensorToggle, onReprocessLyrics, onGridEdit }: DeckLaneProps) {
+export function DeckLane({ id, deck, accent, focused, onFocus, background, selectorColor, loopColor, markerColor, stripColor, freqColors, freqLow, freqMid, freqHigh, vividness, bandLayers, bandFromDeck, stemsFollowDeck, stemsOneLane, debrick, glow, markerThickness, markerStyle, lanesMeet, stemColors, meta, status, stemStatus, captions, captionSource, lyricStatus, windowSec, expanded, collapsed, onToggleExpand, onZoom, wheelSeeks, locked, refresh, onLoadFile, onLoadTrack, onJogStart, onJog, onJogEnd, onSeek, onBend, onReleaseBrake, onCensorToggle, onReprocessLyrics, onGridEdit }: DeckLaneProps) {
   // PHONE: the DECK header is a FOCUS control, not an expand control. Expanding solos one lane
   // by hiding the other — it buys waveform height by spending the second waveform, which is a
   // fair trade on a desktop and a bad one here: the phone already shows only ONE deck's controls
@@ -476,6 +477,7 @@ export function DeckLane({ id, deck, accent, focused, onFocus, background, selec
         bandLayers={bandLayers}
         bandFromDeck={bandFromDeck}
         stemsFollowDeck={stemsFollowDeck}
+        stemsOneLane={stemsOneLane}
         debrick={debrick}
         markerThickness={markerThickness}
         markerStyle={markerStyle}

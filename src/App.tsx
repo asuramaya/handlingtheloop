@@ -5340,6 +5340,7 @@ function AppBody() {
               bandLayers={settings.bandLayers}
               bandFromDeck={settings.bandFromDeck}
               stemsFollowDeck={settings.stemsFollowDeck}
+              stemsOneLane={!!settings.stemsOneLane}
               debrick={settings.waveformDebrick}
               glow={settings.glow}
               markerThickness={settings.markerThickness}

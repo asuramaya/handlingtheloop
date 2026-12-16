@@ -155,6 +155,7 @@ export interface Settings {
   bandLayers: boolean; // band colouring style: true = rekordbox-style LAYERED lobes (needs lane height), false = flat per-column tint
   bandFromDeck: boolean; // derive the three band colours as SHADES of the deck's own accent instead of three independent hues
   stemsFollowDeck: boolean; // stem LANES take shades of the deck's accent too, so a whole deck reads as one colour
+  stemsOneLane: boolean; // stems STACKED in one full-height waveform instead of four lanes (operator, 2026-12-11)
   waveformDebrick: boolean; // re-expand local contrast on brick-walled (limited) masters so the waveform shows contour
   markerThickness: number; // px width of the cue/loop/hot-cue + phrase marker bars on the waveform (1–12)
   playheadWidth: number; // px width of the waveform playhead (1–8)
@@ -367,6 +368,7 @@ export const DEFAULT_SETTINGS: Settings = {
   freqVividness: 1, // as-picked saturation by default
   bandLayers: true, // layered lobes where there's room; auto-falls back to the flat tint on a short lane
   bandFromDeck: false, // opt-in: the picked Lows/Mids/Highs stay authoritative until you ask for deck shades
+  stemsOneLane: false, // opt-in: four lanes stay the default
   stemsFollowDeck: false, // opt-in: the four picked stem colours stay authoritative until you ask for deck shades
   waveformDebrick: false, // OFF by default: raw amplitude shows true contour. On normal-dynamics
   // content the de-brick remap normalises every section to a uniform height band, which reads AS a

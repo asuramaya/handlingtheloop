@@ -12,7 +12,7 @@ export const SECTION_KEYS: Record<SectionKey, (keyof Settings)[]> = {
   interface: [
     "accentA", "accentB", "bgColor", "textColor", "borderColor", "selectorColor", "loopColor", "markerColor", "shiftColor", "slipMoveColor",
     "stripColor", "stemDrumsColor", "stemBassColor", "stemVocalsColor", "stemOtherColor", "freqLowColor", "freqMidColor",
-    "freqHighColor", "glow", "freqColors", "freqVividness", "bandLayers", "bandFromDeck", "stemsFollowDeck", "waveformDebrick",
+    "freqHighColor", "glow", "freqColors", "freqVividness", "bandLayers", "bandFromDeck", "stemsFollowDeck", "stemsOneLane", "waveformDebrick",
     "markerThickness", "playheadWidth", "gridWeight", "markerOutline", "overviewMarkerScale", "lanesMeet", "uiContrast", "inheritRoomColor", "deckArtAccent",
     "libraryDock", "settingsDock", "peopleDock", "sessionDock", "panelOrder", "panelDim",
   ],

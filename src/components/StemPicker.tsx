@@ -52,7 +52,7 @@ export function maskToStems(mask: number): StemName[] {
 
 const LONG_PRESS_MS = 460; // the same dwell ValueCell uses for its own touch context menu
 
-export function StemPicker({ mask, onCommit }: { mask: number; onCommit: (mask: number) => void }) {
+export function StemPicker({ mask, onCommit, full }: { mask: number; onCommit: (mask: number) => void; /** The whole word in each cell (DRUM, BASS…) where there is room, not its letter. */ full?: boolean }) {
   // What the cells show WHILE a sweep is in progress. The paint has to be visible as it happens —
   // cells that stay dark until you let go read as a control that ignored you — but it must not
   // reach the engine yet, so it is local state, not a stream of commits.
@@ -141,7 +141,7 @@ export function StemPicker({ mask, onCommit }: { mask: number; onCommit: (mask: 
               onCommit(s.bit); // solo
             }}
           >
-            {s.label[0]}
+            {full ? s.label : s.label[0]}
           </button>
       ))}
     </div>

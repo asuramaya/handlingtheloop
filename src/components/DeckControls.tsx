@@ -5,7 +5,7 @@ import { HOT_CUE_BANK, cueBankBase, PAD_MODE_SHIFT, PAD_MODE_RESERVED } from "@h
 import { deckPadBase, GLOBAL_COUNT, type SamplerApi, type SamplerPad } from "./useSampler";
 import { setKitBank, useKitBank } from "@htl/state/kitBank";
 import { padsForDeck, fxPadArg, fxPadPress, fxPadRelease, fxPadIsOn } from "./fxPads";
-import { StemPicker, stemsToMask, maskToStems } from "./StemPicker";
+import { stemsToMask, maskToStems } from "./StemPicker";
 import { stemRowState } from "./stemRowState";
 import { Menu } from "./ContextMenu";
 import { SampleEditor } from "./SampleEditor";
@@ -335,7 +335,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
   };
   // Touch long-press on a sample pad opens its config menu — the right-click equivalent, which was
   // desktop-only (so inaccessible on touch). Shared by SMP + GLBL; tap still triggers immediately.
-  const smpLong = useLongPress<SamplerPad>((pad, x, y) => { if (locked) return; if (pad.kind !== "empty") setSmpMenu({ i: pad.index, x, y }); });
+  const smpLong = useLongPress<SamplerPad>((pad, x, y) => { if (locked) return; if (pad.kind !== "empty") (pad.route === "master" ? setSmpMenu : setSmpEdit)({ i: pad.index, x, y }); });
   // Press a GLOBAL pad: empty → file picker; filled → trigger (SHIFT = clear). Same grammar as SMP.
   const glbDown = (pad: SamplerPad) => {
     if (locked) return; // watch-only: see the lock note above changePadMode
@@ -682,7 +682,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               onPointerUp={() => smpUp(pad)}
               onPointerLeave={() => smpUp(pad)}
               {...smpLong.bind(pad)}
-              onContextMenu={(e) => { e.preventDefault(); if (pad.kind !== "empty") setSmpMenu({ i: pad.index, x: e.clientX, y: e.clientY }); }}
+              onContextMenu={(e) => { e.preventDefault(); if (pad.kind !== "empty") setSmpEdit({ i: pad.index, x: e.clientX, y: e.clientY }); }}
             >
               {shift && pad.kind !== "empty" ? <span className="pad-clr">CLR</span> : pad.kind === "empty" ? (pad.hasTrack ? "+" : "—") : pad.name || i + 1}
               {!shift && pad.stems && <span className="pad-stem" aria-hidden="true">{pad.stems.map((s) => s[0].toUpperCase()).join("")}</span>}
@@ -862,7 +862,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             </div>
           </Menu>
         )}
-        {smpEdit && sampler && <SampleEditPop at={smpEdit} sampler={sampler} locked={!!locked} onClose={() => setSmpEdit(null)} />}
+        {smpEdit && sampler && <SampleEditPop at={smpEdit} owner={{ id, hasStems: !!deck.hasStems }} sampler={sampler} locked={!!locked} onClose={() => setSmpEdit(null)} refresh={refresh} />}
         {smpMenu && sampler && (
           <Menu
             // On a phone the pad's menu takes over this deck's controls, as the effect menus do
@@ -882,34 +882,11 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               // Glyphs, like every other menu in the app — these were sentences at the bottom of
               // their own second implementation. Re-slice only makes sense for a LOCAL region pad;
               // a global pad carries an uploaded file.
-              ...(sampler.pads[smpMenu.i].route !== "master"
-                ? [
-                    { glyph: "↻", title: "Re-slice this pad from the deck", onClick: () => { sampler.assignRegion(smpMenu.i); setSmpMenu(null); refresh(); } },
-                    // THE SAMPLE EDITOR (SampleEditor.tsx): start/end, transpose, fades, reverse, tempo.
-                    { glyph: "✎", title: "Edit sample", onClick: () => { setSmpEdit(smpMenu); setSmpMenu(null); } },
-                  ]
-                : []),
               { glyph: "✕", title: "Clear this pad", danger: true, onClick: () => { sampler.clearPad(smpMenu.i); setSmpMenu(null); refresh(); } },
             ]}
           >
-            {/* STEMS FIRST — it is the question that decides what this pad even IS (a slice of the
-                whole mix, or of the drums). The mode/level/pitch below shape how it plays.
-                Absent entirely with no stems on the deck: a sample cannot be a stem slice of a
-                track that has not been separated, so the question does not apply. */}
-            {deck.hasStems && sampler.pads[smpMenu.i].route !== "master" && (
-              <>
-                <div className="ctx-label">Stems</div>
-                {/* A filter, not a partition: empty means no filter at all — the full mix — which
-                    is what sweeping every cell OFF now says, and what the retired "A" used to. */}
-                <StemPicker
-                  mask={stemsToMask(sampler.pads[smpMenu.i].stems)}
-                  onCommit={(m) => {
-                    sampler.setStems(smpMenu.i, m === 0 ? undefined : maskToStems(m));
-                    refresh();
-                  }}
-                />
-              </>
-            )}
+            {/* A GLOBAL pad's menu (an uploaded clip). A deck pad opens its sample editor instead, which
+                holds everything this did (SampleEditPop). */}
             <div className="ctx-label">Mode</div>
             {/* One letter each, like the stem cells above: S(hot) G(ate) L(oop) B(ounce). The words
                 were the only thing in either menu still spelling itself out. */}
@@ -1251,35 +1228,45 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
 }
 
 
-/** A deck pad's SAMPLE EDITOR, floating over the board by the pad that opened it (sample.css). Closes
- *  on ✕, Escape, a press outside it, or when the pad empties. */
-function SampleEditPop({ at, sampler, locked, onClose }: { at: { i: number; x: number; y: number }; sampler: SamplerApi; locked: boolean; onClose: () => void }) {
+/** A deck pad's SAMPLE EDITOR — and its whole menu (operator, 2026-12-11: the pad menu "is probably moot
+ *  if we roll it all up into the sample editor, makes more sense"). A long-press or right-click on a filled
+ *  pad opens it: the waveform, stems, mode, the knobs, and in the foot re-slice and clear. The same page as
+ *  every other deck menu: it covers the deck on a phone, opens by the pad on a desk, sized to its content. */
+function SampleEditPop({ at, owner, sampler, locked, onClose, refresh }: { at: { i: number; x: number; y: number }; owner: { id: "A" | "B"; hasStems: boolean }; sampler: SamplerApi; locked: boolean; onClose: () => void; refresh: () => void }) {
   const state = sampler.sampleOf(at.i);
+  const pad = sampler.pads[at.i];
   useEffect(() => {
     const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    const down = (e: PointerEvent) => !(e.target as Element | null)?.closest?.(".smp-edit-pop") && onClose();
     window.addEventListener("keydown", key);
-    window.addEventListener("pointerdown", down);
-    return () => {
-      window.removeEventListener("keydown", key);
-      window.removeEventListener("pointerdown", down);
-    };
+    return () => window.removeEventListener("keydown", key);
   }, [onClose]);
-  if (!state) return null;
-  const W = Math.min(640, window.innerWidth * 0.96);
-  const H = 270;
-  const left = Math.max(8, Math.min(at.x - W / 2, window.innerWidth - W - 8));
-  const top = at.y + 12 + H <= window.innerHeight - 8 ? at.y + 12 : Math.max(8, at.y - H - 12);
+  if (!state || !pad) return null;
   return (
-    <div className="smp-edit-pop" style={{ left, top }}>
+    <Menu
+      cover={`.bank[data-deck="${owner.id}"]`}
+      drill
+      fit={440}
+      className="smp-menu samp-menu"
+      x={at.x}
+      y={at.y}
+      onClose={onClose}
+      acts={
+        locked
+          ? []
+          : [
+              { glyph: "↻", title: "Re-slice this pad from the deck", onClick: () => { sampler.assignRegion(at.i); onClose(); refresh(); } },
+              { glyph: "✕", title: "Clear this pad", danger: true, onClick: () => { sampler.clearPad(at.i); onClose(); refresh(); } },
+            ]
+      }
+    >
       <SampleEditor
         state={state}
         locked={locked}
         peaksOf={sampler.peaksOf}
         onPlay={() => sampler.trigger(at.i)}
-        onClose={onClose}
         onChange={(v, g) => !locked && sampler.editSample(at.i, v, g)}
+        stems={owner.hasStems ? { mask: stemsToMask(pad.stems), onCommit: (m) => { if (locked) return; sampler.setStems(at.i, m === 0 ? undefined : maskToStems(m)); refresh(); } } : undefined}
       />
-    </div>
+    </Menu>
   );
 }

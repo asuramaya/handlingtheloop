@@ -3024,9 +3024,10 @@ button.room-tog:hover {
   background: color-mix(in srgb, var(--accent) 20%, var(--panel));
   color: #fff;
 }
+/* In the deck's colour like its sibling styles (2026-12-11 colour pass): it was a fixed orange. */
 .sat-styles .sat-punish.active {
-  border-color: #ff6a3d;
-  background: color-mix(in srgb, #ff6a3d 24%, var(--panel));
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 24%, var(--panel));
   color: #fff;
 }
 /* MOD's MODE cycler — CHORUS/FLANGER/PHASER collapsed into ONE button (tap cycles) instead of

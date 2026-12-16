@@ -316,9 +316,13 @@
   .fx-preset-menu.samp-menu .samp-line[data-ctl="stems"] { grid-column: 1; grid-row: 3; }
   .fx-preset-menu.samp-menu .samp-line[data-ctl="mode"] { grid-column: 1; grid-row: 4; }
   .fx-preset-menu.samp-menu .samp-line[data-ctl="route"] { grid-column: 1; grid-row: 5; }
-  .fx-preset-menu.samp-menu .samp-row { grid-column: 1; grid-row: 6; }
-  .fx-preset-menu.samp-menu .samp-wave { grid-column: 2; grid-row: 2 / 5; min-height: 96px; }
-  .fx-preset-menu.samp-menu .samp-ctl { grid-column: 2; grid-row: 5 / 7; }
+  /* Right: the waveform beside the source and stems, the knobs beside the play mode, and Reverse / Sync
+     beside the route, so the left column (the tallest, with a deck's chains open) sets the height alone.
+     Measured on a phone on its side (844x390): it overflowed by 23px with the stems row in, the name bar
+     scrolled away. */
+  .fx-preset-menu.samp-menu .samp-wave { grid-column: 2; grid-row: 2 / 4; min-height: 96px; }
+  .fx-preset-menu.samp-menu .samp-ctl { grid-column: 2; grid-row: 4; }
+  .fx-preset-menu.samp-menu .samp-row { grid-column: 2; grid-row: 5; align-self: start; }
 }
 /* Covering a whole stage, the waveform stops at a useful height: the rows stay where the thumb is. */
 .fx-preset-menu.samp-menu .samp-wave {
@@ -328,4 +332,20 @@
   padding-inline: 2px;
   letter-spacing: 0.01em;
   white-space: nowrap;
+}
+/* The chosen deck's chains, under the route: as many as it has, wrapping four to a row, a long name
+   cut with its full name in the title. */
+.samp-route.samp-chains {
+  flex-wrap: wrap;
+  padding-top: 0;
+}
+.samp-route.samp-chains button {
+  flex: 1 0 calc(25% - 4px);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.samp-route.samp-chains button.gone {
+  text-decoration: line-through;
+  opacity: 0.6;
 }

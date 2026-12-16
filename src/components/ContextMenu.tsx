@@ -26,9 +26,13 @@ const coverRect = (sel: string | undefined) => {
  *  section at touch size). `cover` may name fallbacks, "a || b": the menu lays over the FIRST section its
  *  content fits in, else the LAST (the largest, which a wide page then lays out in columns). Never a scroll,
  *  and never smaller than touch size to make it fit. */
-const coverPick = (sel: string | undefined, natural: number) => {
+const coverPick = (sel: string | undefined, natural: number, width: number) => {
   const rects = (sel ?? "").split("||").map((x) => coverRect(x.trim())).filter((r): r is DOMRect => !!r);
-  return rects.find((r) => r.height >= natural) ?? rects[rects.length - 1] ?? null;
+  // `natural` was measured at the menu's CURRENT width, so it says nothing about a narrower rect: the same
+  // rows wrap, and a wide page lays out in columns. A phone on its side has the deck's section as tall as
+  // the stage: measured two columns wide on the stage, the page "fit" the half-width section, moved there,
+  // and overflowed in one column. Only a rect at least as wide is judged by it.
+  return rects.find((r) => r.height >= natural && r.width >= width - 1) ?? rects[rects.length - 1] ?? null;
 };
 
 // ONE MENU, for every surface that opens one at a cursor. The FX preset menu, the chain menu, the
@@ -142,7 +146,7 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
     if (sheeting) return setPos({ left: 0, top: 0, flipped: false });
     const body0 = el.querySelector<HTMLElement>(".fx-menu-body");
     const need = body0 ? el.offsetHeight - body0.clientHeight + body0.scrollHeight : el.getBoundingClientRect().height;
-    const sec = covering && phone ? coverPick(cover, need) : null;
+    const sec = covering && phone ? coverPick(cover, need, el.getBoundingClientRect().width) : null;
     if (sec) return setPos({ left: sec.left, top: sec.top, flipped: false, w: sec.width, h: sec.height });
     // On a desk a row's own menu (layer 3/4) is a page of the open box, not a second card at the cursor.
     if (covering && !phone && layer && drillBox) return setPos({ left: drillBox.left, top: drillBox.top, flipped: false, w: drillBox.w, h: drillBox.h });

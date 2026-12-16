@@ -312,14 +312,13 @@
   .fx-preset-menu.samp-menu .samp-bar {
     grid-column: 1 / -1;
   }
-  /* Sideways / wide: the waveform takes the left half at full height; the knobs, the switches and the
-     chip line (or the chip opened in its place) stack on the right. */
-  .fx-preset-menu.samp-menu .samp { grid-template-rows: auto auto auto auto minmax(0, 1fr); }
-  .fx-preset-menu.samp-menu .samp-wave { grid-column: 1; grid-row: 2 / 6; min-height: 96px; max-height: none; }
+  /* Sideways / wide: the waveform takes the left half at full height; the knobs and the chip line (or the
+     chip opened in its place) stack on the right. */
+  .fx-preset-menu.samp-menu .samp { grid-template-rows: auto auto auto minmax(0, 1fr); }
+  .fx-preset-menu.samp-menu .samp-wave { grid-column: 1; grid-row: 2 / 5; min-height: 96px; max-height: none; }
   .fx-preset-menu.samp-menu .samp-ctl { grid-column: 2; grid-row: 2; }
-  .fx-preset-menu.samp-menu .samp-row { grid-column: 2; grid-row: 3; }
   .fx-preset-menu.samp-menu .samp-chips,
-  .fx-preset-menu.samp-menu .samp-open { grid-column: 2; grid-row: 4; align-self: start; }
+  .fx-preset-menu.samp-menu .samp-open { grid-column: 2; grid-row: 3; align-self: start; }
 }
 /* Covering a whole stage, the waveform stops at a useful height: the rows stay where the thumb is. */
 .fx-preset-menu.samp-menu .samp-wave {
@@ -693,5 +692,104 @@
   }
   .fx-preset-menu.samp-menu .samp-bar .samp-hint {
     display: none;
+  }
+}
+
+/* ★ CALM (operator, 2026-12-15: "read up on design a little, its cluttered"). What the reading says, applied:
+   - group by space, not boxes, and never a box inside a box (NN/g, common region; Refactoring UI: "use
+     fewer borders"): the knobs lose their tile and keep only the number, its name and the dot;
+   - one primary action, the rest quieter (Refactoring UI, the action pyramid): ▶ is the one lit button,
+     the route reads as coloured words, ✕ (destructive) is a quiet grey that only reddens under the hand;
+   - fewer rows (Koala's "not fussy" editor): Reverse and Sync are two small words at the chip line's end;
+   - quiet until chosen: chips are words with ▾, no pills; stems off are faint rings, on are filled. */
+.fx-preset-menu.samp-menu .samp-cell .vcell {
+  background: transparent;
+}
+.fx-preset-menu.samp-menu .samp-cell .vcell-knob-track {
+  stroke: transparent; /* at rest only the dot and the lit arc: no tile outline */
+}
+.fx-preset-menu.samp-menu .samp-cell .vcell:hover .vcell-knob-track,
+.fx-preset-menu.samp-menu .samp-cell .vcell:focus .vcell-knob-track {
+  stroke: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.fx-preset-menu.samp-menu .samp-ctl {
+  gap: 2px;
+}
+.fx-preset-menu.samp-menu .samp-chip {
+  padding: 0 8px;
+  background: transparent;
+  color: color-mix(in srgb, var(--text) 88%, var(--muted));
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  text-transform: none;
+}
+.fx-preset-menu.samp-menu .samp-chip.rec-live {
+  color: var(--danger, #e5484d);
+}
+.fx-preset-menu.samp-menu .samp-chip-route {
+  color: var(--accent);
+}
+.fx-preset-menu.samp-menu .samp-bar .samp-chip-route {
+  background: transparent;
+  padding: 0 6px;
+}
+.fx-preset-menu.samp-menu .samp-bar .samp-clear,
+.fx-preset-menu.samp-menu .samp-bar .samp-back {
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .fx-preset-menu.samp-menu .samp-chip:hover:not(:disabled),
+  .fx-preset-menu.samp-menu .samp-flag:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+  }
+  .fx-preset-menu.samp-menu .samp-bar .samp-clear:hover {
+    color: var(--danger, #e5484d);
+  }
+}
+/* Stems: a faint ring and letter while off, the stem's own colour filled while on. */
+.fx-preset-menu.samp-menu .samp-dots .stem-cell,
+.fx-preset-menu.samp-menu .samp-line .samp-dots .stem-cell {
+  border-width: 1.5px;
+  border-color: color-mix(in srgb, var(--lane, var(--accent)) 38%, transparent);
+  color: color-mix(in srgb, var(--lane, var(--accent)) 55%, var(--muted));
+}
+.fx-preset-menu.samp-menu .samp-dots .stem-cell.on,
+.fx-preset-menu.samp-menu .samp-line .samp-dots .stem-cell.on {
+  border-color: var(--lane, var(--accent));
+  color: #111;
+}
+/* Reverse and Sync: words at the line's end, grey off, accent on. */
+.fx-preset-menu.samp-menu .samp-flags {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  margin-left: auto;
+}
+.fx-preset-menu.samp-menu .samp-flag {
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 15px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.fx-preset-menu.samp-menu .samp-flag.on {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.fx-preset-menu.samp-menu .samp-flag:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+@media (pointer: coarse) {
+  .fx-preset-menu.samp-menu .samp-flag {
+    height: 40px;
+    padding: 0 12px;
+    border-radius: 20px;
+    font-size: 13px;
   }
 }

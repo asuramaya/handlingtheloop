@@ -307,7 +307,6 @@ export function SampleEditor({
     const next = { ...s, [drag.edge]: Math.max(0, drag.t) };
     if (next.end - next.start <= 30) onChange({ source: next });
   };
-  const ms = (x: number) => `${Math.round(x * 1000)} ms`;
   const st = Math.trunc(state.pitch);
   const cents = Math.round((state.pitch - st) * 100);
   const db = state.gain > 0 ? 20 * Math.log10(state.gain) : -60;
@@ -322,7 +321,6 @@ export function SampleEditor({
           </button>
         )}
         <SampleName name={state.name} locked={locked} onRename={(name) => onChange({ name })} />
-        <span className="samp-len">{ms(end - start)}</span>
         <span className="samp-hint" />
         {/* Where it sounds, in the name row (operator, 2026-12-15: the chain selector "cuts out terribly maybe
             move to header lots of space"); its choices still open in the chip line below. */}
@@ -358,27 +356,11 @@ export function SampleEditor({
         <button className="samp-edge end" style={{ left: xOf(end) }} title={`END${rev ? " (reversed: heard first)" : ""} — drag`} onPointerDown={down("end")} data-edge="end" />
       </div>
       <div className="samp-ctl">
-        <Cell label="Transpose" value={st} min={-24} max={24} step={1} pivot={0} fmt={(v) => `${v > 0 ? "+" : ""}${v} st`} locked={locked} onChange={(v, g) => onChange({ pitch: v + cents / 100 }, g)} id="st" />
-        <Cell label="Detune" value={cents} min={-50} max={50} step={1} pivot={0} fmt={(v) => `${v > 0 ? "+" : ""}${v} ct`} locked={locked} onChange={(v, g) => onChange({ pitch: st + v / 100 }, g)} id="ct" />
+        <Cell label="Pitch" value={st} min={-24} max={24} step={1} pivot={0} fmt={(v) => `${v > 0 ? "+" : ""}${v} st`} locked={locked} onChange={(v, g) => onChange({ pitch: v + cents / 100 }, g)} id="st" />
+        <Cell label="Fine" value={cents} min={-50} max={50} step={1} pivot={0} fmt={(v) => `${v > 0 ? "+" : ""}${v} ct`} locked={locked} onChange={(v, g) => onChange({ pitch: st + v / 100 }, g)} id="ct" />
         <Cell label="Gain" value={Math.round(db * 2) / 2} min={-36} max={12} step={0.5} pivot={0} fmt={(v) => `${v > 0 ? "+" : ""}${v.toFixed(1)} dB`} locked={locked} onChange={(v, g) => onChange({ gain: 10 ** (v / 20) }, g)} id="db" />
         <Cell label="Fade in" value={Math.round((s.fadeIn ?? 0) * 1000)} min={0} max={Math.max(1, Math.min(2000, Math.round(len * 1000)))} step={1} fmt={(v) => `${v} ms`} locked={locked} onChange={(v, g) => shape({ fadeIn: v / 1000 }, g)} id="fi" />
         <Cell label="Fade out" value={Math.round((s.fadeOut ?? 0) * 1000)} min={0} max={Math.max(1, Math.min(4000, Math.round(len * 1000)))} step={1} fmt={(v) => `${v} ms`} locked={locked} onChange={(v, g) => shape({ fadeOut: v / 1000 }, g)} id="fo" />
-      </div>
-      <div className="samp-row">
-        <button className={`samp-tog ${s.rev ? "on" : ""}`} aria-pressed={!!s.rev} disabled={locked} onClick={() => shape({ rev: !s.rev })} data-ctl="rev">
-          Reverse
-        </button>
-        {state.free !== undefined && clipLen === undefined /* a clip has no tempo to follow */ && (
-          <span className="samp-seg" role="group" aria-label="Tempo">
-            <button className={!state.free ? "on" : ""} disabled={locked} onClick={() => onChange({ free: false })} title="Stretched to the song's tempo">
-              Sync
-            </button>
-            <button className={state.free ? "on" : ""} disabled={locked} onClick={() => onChange({ free: true })} title="At its own speed (only Transpose changes it)">
-              Free
-            </button>
-          </span>
-        )}
-
       </div>
       {/* ★ MORE SAMPLE, LESS GRID (operator, 2026-12-15: "get rid of this grid its not very attractive, more
           sample less grid"; the one-line layout chosen). Every choice is one CHIP showing only what is set:
@@ -458,6 +440,18 @@ export function SampleEditor({
               <span className="samp-more">▾</span>
             </button>
           )}
+          {/* Reverse and tempo: two quiet toggles at the line's end, lit when on (operator, 2026-12-15:
+              "its cluttered"; one row fewer, no boxes). */}
+          <span className="samp-flags">
+            <button className={`samp-flag ${s.rev ? "on" : ""}`} aria-pressed={!!s.rev} disabled={locked} onClick={() => shape({ rev: !s.rev })} title="Reverse: play it backwards" data-ctl="rev">
+              Rev
+            </button>
+            {state.free !== undefined && clipLen === undefined /* a clip has no tempo to follow */ && (
+              <button className={`samp-flag ${!state.free ? "on" : ""}`} aria-pressed={!state.free} disabled={locked} onClick={() => onChange({ free: !state.free })} title={state.free ? "Free: at its own speed (tap to follow the song's tempo)" : "Sync: stretched to the song's tempo (tap to play at its own speed)"} data-ctl="sync">
+                Sync
+              </button>
+            )}
+          </span>
         </div>
       )}
     </div>

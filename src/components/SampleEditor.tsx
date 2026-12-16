@@ -93,8 +93,11 @@ export function SampleEditor({
   // Where it sounds: the lit deck ("own" lights the pad's own), its chain, and the chains it can go into.
   const routeDeck = kitRouteDeck(state.route) ?? (state.route === "own" ? ownDeck ?? null : null);
   const routeChain = kitRouteChain(state.route);
-  const routeHave = routeDeck && chains ? chains[routeDeck] : [];
-  const routeChains = routeChain && !routeHave.includes(routeChain) ? [...routeHave, routeChain] : [...routeHave];
+  // Each deck's chains for the dropdown; the pad's own chain stays listed (struck) under its deck if it is gone.
+  const chainsUnder = (d: "A" | "B") => {
+    const have = chains?.[d] ?? [];
+    return routeDeck === d && routeChain && !have.includes(routeChain) ? [...have, routeChain] : [...have];
+  };
   const pickRoute = (r: KitRoute) => {
     setOpen(null);
     if (r !== state.route) onChange({ route: r });
@@ -325,7 +328,7 @@ export function SampleEditor({
         {/* Where it sounds, in the name row (operator, 2026-12-15: the chain selector "cuts out terribly maybe
             move to header lots of space"); its choices still open in the chip line below. */}
         {state.route !== undefined && (
-          <button className="samp-chip samp-chip-route" disabled={locked} title={`Where it sounds${s.fx && state.route !== "master" ? " (its deck's effects are already printed in: a deck's add on top)" : ""}`} onClick={() => setOpen("route")}>
+          <button className="samp-chip samp-chip-route" disabled={locked} title={`Where it sounds${s.fx && state.route !== "master" ? " (its deck's effects are already printed in: a deck's add on top)" : ""}`} aria-expanded={open === "route"} onClick={() => setOpen((o) => (o === "route" ? null : "route"))}>
             <span className="samp-chip-text">→ {state.route === "master" ? "Master" : routeChain ? `${routeDeck} · ${routeChain}` : `Deck ${routeDeck ?? ""}`}</span>
             <span className="samp-more">▾</span>
           </button>
@@ -345,7 +348,46 @@ export function SampleEditor({
             ✕
           </button>
         )}
+        {open === "route" && state.route !== undefined && (
+          <div className="samp-drop" role="menu" aria-label="Where it sounds" data-ctl="route">
+          {(["A", "B"] as const).map((d) => (
+            <div key={d} className="samp-drop-group">
+              <button role="menuitemradio" aria-checked={routeDeck === d && !routeChain} className={routeDeck === d && !routeChain ? "active" : ""} disabled={locked} title={`Through deck ${d}'s channel: its effects, EQ and fader`} onClick={() => pickRoute(d)}>
+                Deck {d}
+              </button>
+              {chainsUnder(d).map((n) => {
+                const gone = !(chains?.[d] ?? []).includes(n);
+                const on = routeDeck === d && routeChain === n;
+                return (
+                  <button
+                    key={n}
+                    role="menuitemradio"
+                    aria-checked={on}
+                    className={`samp-drop-chain ${on ? "active" : ""} ${gone ? "gone" : ""}`}
+                    disabled={locked}
+                    title={gone ? `${n}: deck ${d} has no chain by this name now, so it plays through the channel` : `Into ${n}, then deck ${d}'s master chain and fader`}
+                    onClick={() => pickRoute(`${d}:${n}`)}
+                  >
+                    {n}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+          <div className="samp-drop-group">
+            <button role="menuitemradio" aria-checked={state.route === "master"} className={state.route === "master" ? "active" : ""} disabled={locked} title="Straight to the room, past both decks (the master limiter still on it)" onClick={() => pickRoute("master")}>
+              Master
+            </button>
+          </div>
+        </div>
+        )}
       </div>
+      {/* ★ WHERE IT SOUNDS, A DROPDOWN FROM ITS CHIP (operator, 2026-12-16: "the deck/chain selector is a bit
+          disorienting, needs work so it lives on the top strip somehow"). It hangs from the chip it was opened
+          by, over the waveform, so nothing below moves; each deck with its chains under it, then Master. */}
+      {open === "route" && state.route !== undefined && (
+        <div className="samp-drop-shade" onPointerDown={() => setOpen(null)} />
+      )}
       <div className="samp-wave" ref={box} onPointerMove={move} onPointerUp={up} onPointerCancel={() => setDrag(null)}>
         <canvas ref={canvas} />
         {!peaks && !stacked && <span className="samp-wait">…</span>}
@@ -389,39 +431,7 @@ export function SampleEditor({
           </span>
         </div>
       )}
-      {open === "route" && state.route !== undefined && (
-        <div className="samp-line samp-open" data-ctl="route">
-          <button className="samp-shut" aria-label="Back" title="Back" onClick={() => setOpen(null)}>
-            ‹
-          </button>
-          <span className="smp-modes samp-route" role="group" aria-label="Where it sounds">
-            {(["A", "B"] as const).map((x) => (
-              <button key={x} className={routeDeck === x && !routeChain ? "active" : ""} disabled={locked} title={`Through deck ${x}'s channel: its effects, EQ and fader`} onClick={() => pickRoute(x)}>
-                Deck {x}
-              </button>
-            ))}
-            <button className={state.route === "master" ? "active" : ""} disabled={locked} title="Straight to the room, past both decks (the master limiter still on it)" onClick={() => pickRoute("master")}>
-              Master
-            </button>
-            {routeDeck &&
-              routeChains.map((n) => {
-                const gone = !(chains?.[routeDeck] ?? []).includes(n);
-                return (
-                  <button
-                    key={n}
-                    className={`${routeChain === n ? "active" : ""} ${gone ? "gone" : ""}`}
-                    disabled={locked}
-                    title={gone ? `${n}: deck ${routeDeck} has no chain by this name now, so it plays through the channel` : `Into ${n}, then deck ${routeDeck}'s master chain and fader`}
-                    onClick={() => pickRoute(`${routeDeck}:${n}`)}
-                  >
-                    {routeDeck} · {n}
-                  </button>
-                );
-              })}
-          </span>
-        </div>
-      )}
-      {open === null && (
+      {(open === null || open === "route") && (
         <div className="samp-line samp-chips" data-ctl="chips">
           {source && (
             <button className={`samp-chip ${recLabel ? "rec-live" : ""}`} disabled={locked && !recLabel} title="Where the sound comes from: this deck, the mic, the room, a file" onClick={() => setOpen("source")}>

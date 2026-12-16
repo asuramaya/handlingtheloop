@@ -793,3 +793,152 @@
     font-size: 13px;
   }
 }
+
+/* ★ NOTHING JIGGLES (operator, 2026-12-16: "the source/shot have a small bug that push it up from the bottom
+   in margin and jiggles the elements"). The chip line and a chip's choices in its place are ONE fixed
+   height, never wrapping, so opening a chip moves nothing above it (measured: 38 → 44 px on a desk, and a
+   phone's chip line wrapped to two lines, 94 → 52). */
+.fx-preset-menu.samp-menu .samp-chips,
+.fx-preset-menu.samp-menu .samp-open {
+  box-sizing: border-box;
+  flex-wrap: nowrap;
+  align-items: center;
+  height: 40px;
+  min-height: 40px;
+  padding: 4px 6px;
+  gap: 4px;
+  overflow: hidden;
+}
+.fx-preset-menu.samp-menu .samp-open > .smp-modes {
+  flex-wrap: nowrap;
+  padding: 0;
+  margin: 0;
+}
+.fx-preset-menu.samp-menu .samp-open .smp-modes button,
+.fx-preset-menu.samp-menu .samp-open > * button {
+  height: 30px;
+  min-height: 0;
+  margin: 0;
+}
+.fx-preset-menu.samp-menu .samp-shut {
+  margin: 0;
+}
+@media (pointer: coarse) {
+  .fx-preset-menu.samp-menu .samp-chips,
+  .fx-preset-menu.samp-menu .samp-open {
+    height: 50px;
+    min-height: 50px;
+    gap: 2px;
+    padding: 5px 4px;
+  }
+  .fx-preset-menu.samp-menu .samp-open .smp-modes button,
+  .fx-preset-menu.samp-menu .samp-open > * button {
+    height: 40px;
+  }
+  /* One line on a phone: tighter words, the dots a touch smaller. */
+  .fx-preset-menu.samp-menu .samp-chip {
+    padding: 0 7px;
+  }
+  .fx-preset-menu.samp-menu .samp-flag {
+    padding: 0 8px;
+  }
+  .fx-preset-menu.samp-menu .samp-dots .stem-pick {
+    gap: 3px;
+  }
+  .fx-preset-menu.samp-menu .samp-dots .stem-cell,
+  .fx-preset-menu.samp-menu .samp-line .samp-dots .stem-cell {
+    width: 28px;
+    height: 28px;
+  }
+}
+
+/* ★ WHERE IT SOUNDS: a dropdown hanging from its chip in the top strip (operator, 2026-12-16: "disorienting,
+   needs work so it lives on the top strip somehow"). Over the waveform, so nothing moves; each deck with its
+   chains indented under it, Master last; the lit one is where it sounds now. A tap outside closes it. */
+.fx-preset-menu.samp-menu .samp {
+  position: relative;
+}
+.fx-preset-menu.samp-menu .samp-bar {
+  position: relative;
+}
+.fx-preset-menu.samp-menu .samp-drop-shade {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+}
+.fx-preset-menu.samp-menu .samp-drop {
+  position: absolute;
+  top: calc(100% - 2px);
+  right: 40px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 170px;
+  max-width: min(260px, calc(100% - 12px));
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 55%), 0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent);
+}
+.fx-preset-menu.samp-menu .samp-drop-group {
+  display: flex;
+  flex-direction: column;
+}
+.fx-preset-menu.samp-menu .samp-drop-group + .samp-drop-group {
+  margin-top: 2px;
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--text) 7%, transparent);
+}
+.fx-preset-menu.samp-menu .samp-drop button {
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 650;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.fx-preset-menu.samp-menu .samp-drop .samp-drop-chain {
+  padding-left: 24px;
+  color: color-mix(in srgb, var(--text) 75%, var(--muted));
+  font-weight: 550;
+}
+.fx-preset-menu.samp-menu .samp-drop button.active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.fx-preset-menu.samp-menu .samp-drop button.gone {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+@media (hover: hover) {
+  .fx-preset-menu.samp-menu .samp-drop button:hover:not(:disabled):not(.active) {
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+  }
+}
+@media (pointer: coarse) {
+  .fx-preset-menu.samp-menu .samp-drop button {
+    height: 42px;
+    font-size: 14px;
+  }
+  .fx-preset-menu.samp-menu .samp-drop {
+    right: 48px;
+  }
+}
+/* A phone on its side: the dropdown's rows shorter, so the whole list stays inside the editor. */
+@media (pointer: coarse) and (max-height: 520px) {
+  .fx-preset-menu.samp-menu .samp-drop button {
+    height: 34px;
+  }
+  .fx-preset-menu.samp-menu .samp-drop {
+    padding: 4px;
+    gap: 0;
+  }
+}

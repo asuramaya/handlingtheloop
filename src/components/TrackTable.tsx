@@ -6,7 +6,7 @@ import { RowsStepper } from "./lib/RowsStepper";
 import { canonicalVideoId, trackKey, type TrackMeta } from "@htl/library";
 import { groupVersions } from "../htl/library/songIdentity";
 import { analysisState, cacheState } from "@htl/media";
-import { displayTrack, fmtTime } from "../util/format";
+import { actsInList, displayTrack, fmtTime } from "../util/format";
 import { CachePips, useCacheStatus } from "./CachePips";
 import { useAnalysisStatus } from "./useAnalysisStatus";
 import { TrackContextMenu } from "./lib/TrackContextMenu";
@@ -291,6 +291,8 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
   // artist substring) runs first; "index" keeps source order (reversed when descending),
   // any other key sorts a copy so the original list is untouched. Reorder (queue) keeps
   // source order — sorting a reorderable list would fight the drag, so it's index-only.
+  // Which side of an "X - Y" title is the act, read off the whole list (format.ts actsInList).
+  const acts = useMemo(() => actsInList(shownRows), [shownRows]);
   const view = useMemo(() => {
     const q = query.trim().toLowerCase();
     // No live filter in search mode (the field submits a query) nor in reorder mode (the
@@ -1010,7 +1012,7 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
                   <span className="tt-marks">
                     <CachePips videoId={t.videoId} />
                   </span>
-                  <Ticker>{displayTrack(t.title, t.artist).title}</Ticker>
+                  <Ticker>{displayTrack(t.title, t.artist, acts).title}</Ticker>
                   {(() => {
                     const alts = versionsOf(t);
                     if (!alts.length) return null;
@@ -1029,7 +1031,7 @@ export const TrackTable = forwardRef<TrackTableHandle, TrackTableProps>(function
                 </td>
                 <td className="col-artist" title={t.artist}>
                   <div className="tt-cell">
-                    <Ticker>{displayTrack(t.title, t.artist).artist}</Ticker>
+                    <Ticker>{displayTrack(t.title, t.artist, acts).artist}</Ticker>
                   </div>
                 </td>
                 <td className="col-bpm"><MetaChip kind="bpm">{t.bpm != null ? t.bpm.toFixed(1) : null}</MetaChip></td>

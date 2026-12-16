@@ -22,6 +22,14 @@ const coverRect = (sel: string | undefined) => {
   const r = el?.getBoundingClientRect();
   return r && r.width > 0 && r.height > 0 ? r : null;
 };
+/** ★ A COVER THAT GROWS (the sample editor, 2026-12-11: its source and routing rows no longer fit a deck's
+ *  section at touch size). `cover` may name fallbacks, "a || b": the menu lays over the FIRST section its
+ *  content fits in, else the LAST (the largest, which a wide page then lays out in columns). Never a scroll,
+ *  and never smaller than touch size to make it fit. */
+const coverPick = (sel: string | undefined, natural: number) => {
+  const rects = (sel ?? "").split("||").map((x) => coverRect(x.trim())).filter((r): r is DOMRect => !!r);
+  return rects.find((r) => r.height >= natural) ?? rects[rects.length - 1] ?? null;
+};
 
 // ONE MENU, for every surface that opens one at a cursor. The FX preset menu, the chain menu, the
 // add-a-device picker and the SAMPLER pad menu are the same widget with different contents: a head
@@ -132,7 +140,9 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
     const el = box.current;
     if (!el) return;
     if (sheeting) return setPos({ left: 0, top: 0, flipped: false });
-    const sec = covering && phone ? coverRect(cover) : null;
+    const body0 = el.querySelector<HTMLElement>(".fx-menu-body");
+    const need = body0 ? el.offsetHeight - body0.clientHeight + body0.scrollHeight : el.getBoundingClientRect().height;
+    const sec = covering && phone ? coverPick(cover, need) : null;
     if (sec) return setPos({ left: sec.left, top: sec.top, flipped: false, w: sec.width, h: sec.height });
     // On a desk a row's own menu (layer 3/4) is a page of the open box, not a second card at the cursor.
     if (covering && !phone && layer && drillBox) return setPos({ left: drillBox.left, top: drillBox.top, flipped: false, w: drillBox.w, h: drillBox.h });

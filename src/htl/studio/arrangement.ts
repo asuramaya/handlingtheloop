@@ -542,6 +542,13 @@ export interface BoardPad extends KitPad {
   layers?: KitPad[];
   /** How it plays (Sampler.ts): one-shot (absent), gate (while held), loop, bounce. */
   mode?: "gate" | "loop" | "bounce";
+  /** ★ WHERE IT SOUNDS (operator, 2026-12-11: "routing per sample to existing chains"): "own" = the channel
+   *  of the deck whose pad played it; "A" / "B" = that deck's channel (its FX rack, EQ, fader); "master" =
+   *  straight to the room. Absent = the default: its own deck's channel, or the master for a sound with a
+   *  deck's effects PRINTED in (through the deck that printed them it would get them twice). A choice made
+   *  is always kept, a printed one too. Sound only: the TIMING is still the grid of the deck whose pad was
+   *  pressed (ruling 3efa87e3). */
+  route?: "own" | "A" | "B" | "master";
 }
 
 const cleanKitPad = (e: unknown): KitPad | null => {
@@ -561,6 +568,20 @@ const cleanKitPad = (e: unknown): KitPad | null => {
   return kp;
 };
 
+/** Where layer `l` of kit pad `p` sounds when played by `caller` (the pressing deck's channel, or the
+ *  master): the pad's chosen route; without one, a printed sound on the master and any other on the caller's. */
+export function kitRoute(p: Pick<BoardPad, "route">, l: Pick<KitPad, "source">, caller?: "A" | "B" | "master"): "A" | "B" | "master" {
+  const own = caller ?? "master";
+  if (p.route === "own") return own;
+  if (p.route) return p.route;
+  return l.source.fx ? "master" : own;
+}
+
+/** The route a pad plays on as the editor shows it: its choice, else its default (kitRoute). */
+export function kitRouteShown(p: Pick<BoardPad, "route" | "source">): "own" | "A" | "B" | "master" {
+  return p.route ?? (p.source.fx ? "master" : "own");
+}
+
 export function normalizeBoardPad(v: unknown): BoardPad | null {
   const base = cleanKitPad(v);
   if (!base) return null;
@@ -568,6 +589,7 @@ export function normalizeBoardPad(v: unknown): BoardPad | null {
   const out: BoardPad = { ...base };
   if (typeof o.name === "string" && o.name.trim()) out.name = o.name.trim().slice(0, 40);
   if (o.mode === "gate" || o.mode === "loop" || o.mode === "bounce") out.mode = o.mode;
+  if (o.route === "own" || o.route === "A" || o.route === "B" || o.route === "master") out.route = o.route;
   const layers = Array.isArray(o.layers) ? o.layers.map(cleanKitPad).filter((x): x is KitPad => !!x).slice(0, KIT_MAX_LAYERS - 1) : [];
   if (layers.length) out.layers = layers;
   return out;

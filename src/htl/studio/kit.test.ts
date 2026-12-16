@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyAll, emptyDoc, fingerprint, KIT_PADS, kitOf, normalizeBoardPad, putKitPad, type Op } from "./arrangement";
+import { applyAll, emptyDoc, fingerprint, KIT_PADS, kitOf, kitRoute, kitRouteShown, normalizeBoardPad, putKitPad, type Op } from "./arrangement";
 import { decodeSongOps, encodeSongOps } from "./songWire";
 import { Studio } from "./studio";
 import { SourceAcquirer } from "./acquire";
@@ -71,5 +71,33 @@ describe("THE KIT — 8 banks × 16 pads, song data", () => {
     expect(got?.buffer).toBe(buf);
     expect(got?.duration).toBe(1);
     expect(await acq.regionPcm("clip:x", 0, 1, ["drums"])).toBeNull(); // no stems of its own
+  });
+
+  it("ROUTING per pad: its own chain, else the pressing deck's; a printed sound on the master", () => {
+    const fx = { chain: [{ kind: "eq", params: {} }] };
+    const printed = { source: { ...kick.source, fx } };
+    expect(kitRoute({}, kick, "A")).toBe("A"); // as pads always did
+    expect(kitRoute({}, printed, "A")).toBe("master"); // a printed sound defaults to the master
+    expect(kitRoute({ route: "B" }, kick, "A")).toBe("B");
+    expect(kitRoute({ route: "master" }, kick, "B")).toBe("master");
+    expect(kitRoute({ route: "B" }, printed, "A")).toBe("B"); // a choice is kept, printed or not
+    expect(kitRoute({ route: "own" }, printed, "A")).toBe("A");
+    expect(kitRouteShown({ ...printed })).toBe("master");
+    expect(kitRouteShown({ ...kick })).toBe("own");
+    expect(normalizeBoardPad({ ...kick, route: "B" })!.route).toBe("B");
+    expect(normalizeBoardPad({ ...kick, route: "C" })!.route).toBeUndefined();
+  });
+
+  it("two boards: a pad's route crosses the room, and going back to its own deck clears it everywhere", () => {
+    const wire: Op[][] = [];
+    const A = board("a", (ops) => wire.push(decodeSongOps(JSON.parse(JSON.stringify(encodeSongOps(ops))))));
+    const B = board("b");
+    A.loadPad(2, { ...kick, route: "B" });
+    for (const ops of wire.splice(0)) B.apply(ops);
+    expect(B.kit[2].route).toBe("B");
+    A.loadPad(2, { ...A.kit[2], route: undefined });
+    for (const ops of wire.splice(0)) B.apply(ops);
+    expect(B.kit[2].route).toBeUndefined();
+    expect(fingerprint(B.doc)).toBe(fingerprint(A.doc));
   });
 });

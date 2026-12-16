@@ -500,7 +500,10 @@
     inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent),
     inset 0 0 22px color-mix(in srgb, var(--accent) 12%, transparent);
 }
-.decks-row .bank:not(.focused) {
+/* Not while it holds an open menu (operator, 2026-12-15: a "visual glitch on tab"). The menus are drawn
+   inside their deck's section, so Tab (focus to the other deck) faded an open sample editor with it and
+   the board showed through. */
+.decks-row .bank:not(.focused):not(:has(.fx-preset-menu)) {
   opacity: 0.86; /* recede the unfocused deck a touch */
 }
 /* Single-deck (solo) mode — driven by EXPAND, not focus. The expand button in a
@@ -765,7 +768,8 @@
   .stage .decks-row:has(> .bank.focused):not(:has(> .bank.expanded)) > .bank.focused {
     flex: 1 1 100%;
   }
-  .stage .decks-row:has(> .bank.focused):not(:has(> .bank.expanded)) > .bank:not(.focused) {
+  /* …unless it holds an open menu: Tab (focus to the other deck) would take the open editor away with it. */
+  .stage .decks-row:has(> .bank.focused):not(:has(> .bank.expanded)) > .bank:not(.focused):not(:has(.fx-preset-menu)) {
     display: none;
   }
   /* The stem row's alignment spacer (a deck with no stems, beside one with stems) aligns against a

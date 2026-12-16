@@ -349,3 +349,89 @@
   text-decoration: line-through;
   opacity: 0.6;
 }
+
+/* ★ CALMER (operator, 2026-12-15: "work on interface so it does not look so overwhelming"). Every choice
+   used to be its own outlined box: about twenty of them. Now a ROW is one quiet track and only the chosen
+   option inside it is lit, so the eye finds what is set, not every option there is. Sizes and rows are
+   unchanged (touch sizes and the no-scroll fit hold). */
+.fx-preset-menu.samp-menu .samp-line > .smp-modes,
+.fx-preset-menu.samp-menu .samp-line > .stem-pick {
+  gap: 2px;
+  margin: 0 6px 6px;
+  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg, #000) 55%, var(--panel));
+}
+.fx-preset-menu.samp-menu .samp-line .smp-modes button,
+.fx-preset-menu.samp-menu .samp-line .stem-cell {
+  border-color: transparent;
+  background: transparent;
+  border-radius: 6px;
+}
+@media (hover: hover) {
+.fx-preset-menu.samp-menu .samp-line .smp-modes button:hover:not(:disabled) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+}
+.fx-preset-menu.samp-menu .samp-line .smp-modes button.active {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--accent) 30%, var(--panel));
+  color: var(--text);
+}
+/* A stem keeps its colour in its name; lit, its colour fills it. */
+@media (hover: hover) {
+.fx-preset-menu.samp-menu .samp-line .stem-cell:hover:not(:disabled) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--lane, var(--accent)) 10%, transparent);
+}
+}
+.fx-preset-menu.samp-menu .samp-line .stem-cell.on {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--lane, var(--accent)) 32%, var(--panel));
+}
+/* The switches under the knobs, the same: no outline until on. */
+.fx-preset-menu.samp-menu .samp-tog,
+.fx-preset-menu.samp-menu .samp-seg button {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--bg, #000) 55%, var(--panel));
+}
+.fx-preset-menu.samp-menu .samp-tog.on,
+.fx-preset-menu.samp-menu .samp-seg button.on {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--accent) 30%, var(--panel));
+}
+/* The name row carries the menu's own verbs now (no foot): ‹ leaves, ✕ clears the pad. */
+.samp-bar .samp-back {
+  font-size: 18px;
+  line-height: 1;
+}
+.samp-bar .samp-clear {
+  color: var(--danger, #e5484d);
+}
+.samp-bar .samp-clear:hover {
+  border-color: var(--danger, #e5484d);
+  color: var(--danger, #e5484d);
+}
+.fx-preset-menu.samp-menu .samp-bar {
+  flex-wrap: nowrap;
+}
+.fx-preset-menu.samp-menu .samp-bar .samp-hint {
+  flex: 1 1 auto;
+}
+.fx-preset-menu.samp-menu .samp-bar button {
+  border-color: transparent;
+}
+/* The lit deck's "more": its chains are a tap away. */
+.samp-route .samp-more {
+  margin-left: 4px;
+  font-size: 0.8em;
+  opacity: 0.7;
+}
+/* On a phone the editor covers the stage and is taller than its rows: the WAVEFORM takes the rest (no
+   blank band, now the foot is gone), which is also the bigger target for dragging its edges by finger. */
+@media (pointer: coarse) {
+  .fx-preset-menu.samp-menu .samp-wave {
+    max-height: none;
+  }
+}

@@ -44,6 +44,9 @@ export function SampleEditor({
   clipLen,
   source,
   chains,
+  ownDeck,
+  onBack,
+  onClear,
 }: {
   state: SampleState;
   locked: boolean;
@@ -64,7 +67,14 @@ export function SampleEditor({
   source?: React.ReactNode;
   /** Each deck's chains by name (its FX rack, the master chain left out): the route's second row. */
   chains?: { A: readonly string[]; B: readonly string[] };
+  /** The deck whose pad this is: what "own" (the default route) lights. */
+  ownDeck?: "A" | "B";
+  /** ‹ at the start of the name row: leave the editor (it sits in a menu with no foot). */
+  onBack?: () => void;
+  /** Clear the pad, at the end of the name row. */
+  onClear?: () => void;
 }) {
+  const [chainsOpen, setChainsOpen] = useState(false);
   const s = state.source;
   const len = s.end - s.start;
   // The window: the sample with a margin either side, so an edge can be dragged OUT. Re-centred when
@@ -284,6 +294,11 @@ export function SampleEditor({
   return (
     <div className="samp" onPointerDown={(e) => e.stopPropagation()} data-sample-editor>
       <div className="samp-bar">
+        {onBack && (
+          <button className="samp-back" onClick={onBack} aria-label="Back" title="Back">
+            ‹
+          </button>
+        )}
         <SampleName name={state.name} locked={locked} onRename={(name) => onChange({ name })} />
         <span className="samp-len">{ms(end - start)}</span>
         {onPlay && (
@@ -292,6 +307,11 @@ export function SampleEditor({
           </button>
         )}
         <span className="samp-hint" />
+        {onClear && (
+          <button className="samp-clear" onClick={onClear} aria-label="Clear this pad" title="Clear this pad">
+            ✕
+          </button>
+        )}
         {onClose && (
           <button className="samp-close" onClick={onClose} aria-label="Close the sample editor">
             ✕
@@ -357,57 +377,66 @@ export function SampleEditor({
 
       </div>
       {state.route !== undefined && (
-        // ★ WHERE IT SOUNDS (operator, 2026-12-11: "routing per sample to existing chains"): the channel of
-        // the deck whose pad plays it, a chosen deck's (its effects, EQ and fader), or straight to the room.
-        // A sound with a deck's effects printed in starts on the master (kitRoute); any choice is kept.
+        // ★ WHERE IT SOUNDS, ONE ROW (operator, 2026-12-15: "own deck is a bit redundant, when a/b/master are
+        // options ... can we make it 1 row instead of 2"). A deck's channel (its effects, EQ and fader), or the
+        // MASTER: straight to the room past both decks, the master limiter still on it. A pad's own deck is
+        // simply that deck lit ("own" stays the stored default). The lit deck names its chain; tapped again it
+        // offers that deck's chains in the same row (CHANNEL = the whole deck), and a pick puts the row back.
         <div className="samp-line" data-ctl="route">
-          <div className="smp-modes samp-route" role="group" aria-label="Where it sounds">
-            {(
-              [
-                ["own", "Own deck", "Through the channel of the deck whose pad plays it"],
-                ["A", "Deck A", "Through deck A's channel: its effects, EQ and fader"],
-                ["B", "Deck B", "Through deck B's channel: its effects, EQ and fader"],
-                ["master", "Master", "Straight to the room mix, past both decks"],
-              ] as const
-            ).map(([r, label, title]) => {
-              const twice = !!s.fx && r !== "master" ? " (its deck's effects are already printed in: they add on top)" : "";
-              const on = (kitRouteDeck(state.route) ?? state.route) === r;
-              return (
-                // A deck already chosen keeps its chain: the tap on it again is not a change.
-                <button key={r} className={on ? "active" : ""} disabled={locked} title={title + twice} onClick={() => !on && onChange({ route: r })}>
-                  {label}
-                </button>
-              );
-            })}
-          </div>
           {(() => {
-            // ★ INTO A CHAIN OF THAT DECK (operator, 2026-12-15: "route into chains inside the deck too"; two rows
-            // chosen): CHANNEL is the whole deck as before, then its chains by name. A chain the deck no longer
-            // has stays shown (struck) while it is the choice: the pad plays through the channel until it is back.
-            const d = kitRouteDeck(state.route);
-            if (!d || !chains) return null;
-            const have = chains[d];
+            const d = kitRouteDeck(state.route) ?? (state.route === "own" ? ownDeck ?? null : null);
             const cur = kitRouteChain(state.route);
-            const names = cur && !have.includes(cur) ? [...have, cur] : [...have];
+            const have = d && chains ? chains[d] : [];
+            const pick = (r: KitRoute) => {
+              setChainsOpen(false);
+              if (r !== state.route) onChange({ route: r });
+            };
+            if (chainsOpen && d) {
+              const names = cur && !have.includes(cur) ? [...have, cur] : [...have];
+              return (
+                <div className="smp-modes samp-route samp-chains" role="group" aria-label={`Which of deck ${d}'s chains`}>
+                  <button className={!cur ? "active" : ""} disabled={locked} title={`Deck ${d}'s whole channel`} onClick={() => pick(d)}>
+                    {d} · Channel
+                  </button>
+                  {names.map((n) => {
+                    const gone = !have.includes(n);
+                    return (
+                      <button
+                        key={n}
+                        className={`${cur === n ? "active" : ""} ${gone ? "gone" : ""}`}
+                        disabled={locked}
+                        title={gone ? `${n}: deck ${d} has no chain by this name now, so it plays through the channel` : `Into ${n}, then deck ${d}'s master chain and fader`}
+                        onClick={() => pick(`${d}:${n}`)}
+                      >
+                        {n}
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            }
             return (
-              <div className="smp-modes samp-route samp-chains" role="group" aria-label={`Which of deck ${d}'s chains`}>
-                <button className={!cur ? "active" : ""} disabled={locked} title={`Deck ${d}'s whole channel`} onClick={() => cur && onChange({ route: d })}>
-                  Channel
-                </button>
-                {names.map((n) => {
-                  const gone = !have.includes(n);
+              <div className="smp-modes samp-route" role="group" aria-label="Where it sounds">
+                {(["A", "B"] as const).map((x) => {
+                  const on = d === x;
+                  const more = on && (have.length > 0 || !!cur);
+                  const twice = s.fx ? " (its deck's effects are already printed in: they add on top)" : "";
                   return (
                     <button
-                      key={n}
-                      className={`${cur === n ? "active" : ""} ${gone ? "gone" : ""}`}
+                      key={x}
+                      className={on ? "active" : ""}
                       disabled={locked}
-                      title={gone ? `${n}: deck ${d} has no chain by this name now, so it plays through the channel` : `Into ${n}, then deck ${d}'s master chain and fader`}
-                      onClick={() => cur !== n && onChange({ route: `${d}:${n}` })}
+                      title={(on && more ? `Deck ${x}: tap for its chains` : `Through deck ${x}'s channel: its effects, EQ and fader`) + twice}
+                      onClick={() => (on ? more && setChainsOpen(true) : pick(x))}
                     >
-                      {n}
+                      {on && cur ? `${x} · ${cur}` : `Deck ${x}`}
+                      {more && <span className="samp-more">▾</span>}
                     </button>
                   );
                 })}
+                <button className={state.route === "master" ? "active" : ""} disabled={locked} title="Straight to the room, past both decks (the master limiter still on it)" onClick={() => pick("master")}>
+                  Master
+                </button>
               </div>
             );
           })()}

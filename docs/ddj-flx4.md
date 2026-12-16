@@ -69,7 +69,7 @@ paused. In GRID EDIT the jog nudges the grid instead.
 Every bank emits its own block of 8 notes on the pad status, and each block is tagged with its bank
 (`PAD_BANKS` / `padBanks()`). All blocks fire the generic `hotcue1..8`, but a press from a block of a
 different family first switches the deck's pad mode to that bank, so the bank you are physically in
-is what the pads do. A base block only names the family, so a live shifted peer (CUE2/FX2/ROLL/GLBL)
+is what the pads do. A base block only names the family, so a live shifted peer (CUE2/FX2/ROLL)
 survives a plain pad hit in the same family. (This replaces the 2026-06-23 rule "pads follow HTL's
 pad mode, not the hardware bank", which left the pads stuck on CUE after a bank change.)
 
@@ -82,7 +82,7 @@ pad mode, not the hardware bank", which left the pads stuck on CUE after a bank 
 | KEYBOARD (SHIFT+HOT CUE) | `0x40–47` | CUE2 — hot cues 9–16 | code |
 | PAD FX2 (SHIFT+PAD FX) | `0x50–57` | FX2 — deck moves | code |
 | BEAT LOOP (SHIFT+BEAT JUMP) | `0x60–67` | ROLL | code |
-| KEY SHIFT (SHIFT+SAMPLER) | `0x70–77` | GLBL — the global sampler pads | code |
+| KEY SHIFT (SHIFT+SAMPLER) | `0x70–77` | SMP — the same kit pads (GLBL was removed 2026-12-11; `Deck.setPadMode("global")` lands on SMP) | code |
 
 SHIFT + pad arrives on the next status (`0x98` / `0x9A`, same notes) and is bound with shift forced
 on (code). The shifted blocks were bound 2026-11-09 after "fx2 pads dont work"; if this unit
@@ -96,14 +96,14 @@ What a pad does per mode (the same `HANDLERS` the keyboard's 1–8 use):
 - **FX** — the focused chain's effect is on while held; SHIFT + press toggles its latch.
   **FX2** — FREEZE · SPIN · BRAKE · CUT on 1–4, the four stems on 5–8, same hold/latch gesture.
 - **SMP** — deck A plays kit pads 1–8 of the bank on show, deck B 9–16. Empty pad: grab the deck's
-  loop into it. Full pad: play. SHIFT + full pad: clear it. **GLBL** — the 8 global pads (no grab).
-  The sample editor (start/end, transpose, gain, fades, reverse, sync, mode) is on the on-screen SMP
-  pad's right-click ▸ Edit sample, not on the board (2026-12-05).
+  loop into it. Full pad: play. SHIFT + full pad: clear it.
+  The sample editor (source, start/end, pitch, gain, fades, reverse, sync, stems, mode, route) is the
+  on-screen SMP pad's right-click menu, not on the board.
 
 ### Bank buttons (deck note status)
 
 HOT CUE `0x1B`→CUE · PAD FX1 `0x1E`→FX · BEAT JUMP `0x20`→LOOP · SAMPLER `0x22`→SMP (HW).
-SHIFTed (HW, notes climb by 2): `0x69`→CUE2 · `0x6B`→FX2 · `0x6D`→ROLL · `0x6F`→GLBL.
+SHIFTed (HW, notes climb by 2): `0x69`→CUE2 · `0x6B`→FX2 · `0x6D`→ROLL · `0x6F`→SMP (was GLBL).
 
 ### Pad and bank lamps
 

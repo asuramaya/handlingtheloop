@@ -141,14 +141,18 @@ the waveform. *(On-device GPU separation is disabled on iOS — see
 [ROADMAP](./ROADMAP.md).)*
 
 **Sampler** — the `SMP` pads play a 128-pad **kit** (eight banks A–H of 16; deck
-A plays pads 1–8 of the bank, deck B pads 9–16). An empty pad grabs a slice of
-the loaded track (the active loop, else four beats from the playhead), stems
-included. Right-click a pad ▸ **Edit sample** opens the sample editor: drag
-start/end (outwards too), transpose, detune, gain, fades, reverse, tempo-synced or
-free, and mode (one-shot / gate / loop). Kit edits travel to everyone in a
-session. The SMP button's menu holds note repeat (1/4 … 1/32, triplets) and a
-per-deck loop recorder (REC / overdub / undo). `GLBL` (SMP + SHIFT) is 8 global
-one-shot pads holding files uploaded to your account.
+A plays pads 1–8 of the bank, deck B pads 9–16). Any pad can hold a slice of a
+track or a sound of your own: its source is **DECK** (grab the active loop, else
+four beats from the playhead, stems included), **MIC** or **MASTER** (record a
+take), or **IMPORT** (a file, or drop one on the pad). Right-click a pad to open
+its **sample editor**: drag start/end (outwards too) or move the whole slice,
+pitch, fine, gain, fades, reverse, tempo sync, the stems it plays, play mode
+(one-shot / gate / loop / bounce), and where it sounds — deck A, deck B, master,
+or into one of a deck's FX chains. Kit edits travel to everyone in a session, and
+the kit follows your account to every device you sign in on. The SMP button's
+menu holds note repeat (1/4 … 1/32, triplets) and a per-deck loop recorder
+(REC / overdub / undo). *(The separate `GLBL` bank is gone since 2026-12-11; its
+sounds moved to kit bank H.)*
 
 **Auto-mix** — the **queue** panel shows what AUTO is doing: Now/Next deck cards,
 a mix timeline with the transition window and bass-swap point, and suggestions that
@@ -240,7 +244,7 @@ between them, `1`–`8` fire them:
 | `CUE` | hot cues 1–8 | `CUE2` — hot cues 9–16 |
 | `FX` | the focused chain's devices: hold = throw, SHIFT+pad = latch | `FX2` — FREEZE · SPIN · BRAKE · CUT + four stem toggles |
 | `LOOP` | beat loops 1/16 … 8 | `ROLL` — momentary loop roll |
-| `SMP` | this deck's 8 pads of the kit bank | `GLBL` — your uploaded one-shots |
+| `SMP` | this deck's 8 pads of the kit bank | the same pads (SHIFT + pad clears one) |
 
 `Tab` moves deck focus; every binding above is remappable in Settings ▸ Controls,
 and the same actions are learnable to MIDI or a gamepad.

@@ -30,7 +30,8 @@ is going. Companion to the [README](./README.md).
   hand **grid fix** (half-beat shift, 5 ms nudge, move the bar's 1, reset).
 - **SHIFT modifier** (on-screen button + physical Shift key): remaps jog →
   loop-move, ⌗ → skip size, pads → clear, CUE → start, PLAY → channel reset, and
-  each pad mode to its peer (CUE2 / FX2 / ROLL / GLBL).
+  each pad mode to its peer (CUE2 / FX2 / ROLL; SMP has no peer since GLBL was
+  folded into the kit, 2026-12-11).
 - **Sections** (2026-12-07, `ANALYSIS_VERSION` 10): bar-level segmentation with
   names (Intro / Verse / Build / Chorus / Break / Bridge / Outro), shown on the
   overview rail and on hot-cue pads; the CUE menu puts section starts on the
@@ -65,8 +66,11 @@ is going. Companion to the [README](./README.md).
   deck swaps in seamlessly.
 - **Sampler**: the SMP pads play a 128-pad kit (8 banks × 16; deck A pads 1–8,
   deck B 9–16) with a **sample editor** per pad (start/end, transpose, detune,
-  gain, fades, reverse, sync/free, mode), note repeat and a per-deck loop
-  recorder; GLBL holds 8 uploaded one-shots. Kit edits are room-synced.
+  gain, fades, reverse, sync/free, mode, stems, route), note repeat and a
+  per-deck loop recorder. Any pad takes a track slice, a mic/master take or an
+  imported file, and plays through either deck, the master, or into a deck's FX
+  chain. Kit edits are room-synced and the kit follows the account (`/api/kit`).
+  GLBL was folded into kit bank H (2026-12-11).
 - **Lyrics**: words from LRCLIB (Worker lookup, D1-cached), timed against the
   vocal stem when there is one. YouTube captions removed 2026-11-19.
 - **Control surfaces**: USB-MIDI (DDJ-FLX4 + Donner Starrypad mapped, plus
@@ -151,6 +155,11 @@ document would change the wire and is undecided. See docs/daw-layer.md.
   at extreme pitch.
 - **Mobile density** — the full controller on a phone is tight by nature; banks
   can clip at the screen edge on the narrowest devices.
+- **Loading a track stutters the playing deck** *(measured 2026-12-16)* — the
+  load stalls the shared audio thread 14–31 ms (an 11 ms baseline): the old track
+  is re-sent to the worklet at load start, the new one is often sent twice, and the
+  old PCM is freed on the audio thread. Handed to the engine lane (thread
+  00a61245); probes in `.claude/probes/stutter-2026-12-16/`.
 
 ---
 

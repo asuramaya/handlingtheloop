@@ -111,7 +111,7 @@ string-addressed param bus) — which is the single seam that session-sync, the
 auto-mixer, MIDI and the preset banks all address. See
 **[fx-rack.md](./fx-rack.md)**.
 
-### Sections, pads and the kit (added 2026-12-07)
+### Sections, pads and the kit (added 2026-12-07, kit updated 2026-12-16)
 
 - **Sections.** Analysis cuts each track into sections (four views of every bar:
   harmony, timbre incl. the low end between the kicks, rhythm, loudness), letters
@@ -120,8 +120,10 @@ auto-mixer, MIDI and the preset banks all address. See
   empty cue pads; auto-mix leaves on the last Chorus. See
   **[analysis.md](./analysis.md)**, **[automix.md](./automix.md)**.
 - **The kit.** The decks' SMP pads are a shared 8×16 kit (deck A plays pads 1–8 of
-  the bank on show, deck B 9–16); a pad grabs a slice of any track, with its stems
-  and printed effects. Right-click ▸ Edit sample opens the sample editor. The kit
+  the bank on show, deck B 9–16). A pad holds a slice of any track (with its stems
+  and printed effects) or an owned clip — a mic or master take, or an imported file —
+  and plays through either deck, the master, or into one of a deck's FX chains.
+  Right-click a pad for its sample editor. The kit follows the account (`/api/kit`). The kit
   lives in the song document (`src/htl/studio`), which still rides the room wire
   even though the song arranger that first used it was retired on 2026-12-05. See
   **[daw-layer.md](./daw-layer.md)**.

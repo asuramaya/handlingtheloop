@@ -100,6 +100,22 @@ in a room the way a kit pad does. GET/POST `/api/library`, PATCH/DELETE
 > uses both. Nothing in the app calls `/api/library` since the arranger's sound shelf was
 > pruned; the route is kept for the kit's library.
 
+## The kit and its clips (`/api/kit`, `/api/samples`, 2026-12-16)
+
+**`/api/kit`** (`server/kit.ts`): the account's copy of the kit — the board's 8×16 pads as the song
+document's own stamped fields, ≤ 128 of them, ≤ 256 KB. `GET` returns `{ ops }`; `PUT { ops }` merges
+per pad by the document's rule (`mergeKitOps`, latest stamp wins) and returns the merged kit, so two
+devices that both changed pads keep each one's latest. A device signing in adopts it. Table
+`user_kit` (migration 0042, also created at runtime by `ensureUserKit`).
+
+**`/api/samples`** (`server/samples.ts`): the account's owned audio — clips a kit pad points at as
+`c:<id>`. ≤ 30 s and ≤ 12 MB each, ≤ 512 per account, bytes in R2, rows in `user_samples`.
+`POST ?clip=1&name&durationMs` (raw audio) adds one; `GET /api/samples/:id/audio` serves it to the
+owner or to a member of the room it is used in (`?jam` / `?join`); `DELETE` removes it. `PATCH
+/api/samples/:id` turns a retired GLBL slot's row (`g<n>`) into a clip (`c:<id>`): the one-time move
+of GLBL sounds onto kit bank H (2026-12-11). The `?pad=` upload form is the old GLBL path, kept for
+that move.
+
 ## Privacy surface
 
 The social features carry real obligations and they are implemented, not aspirational:

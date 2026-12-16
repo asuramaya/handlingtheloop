@@ -75,7 +75,7 @@ export class SourceAcquirer {
     const deck = this.d.deckFor(vid);
     if (deck) return this.d.deckRegion(deck, start, end, stems);
     if (stems && stems.length) return null; // needs the track's stems: only a deck has them (retried on load)
-    const buf = this.held.get(vid);
+    const buf = this.held.get(vid) ?? this.d.cached(vid); // a clip still in memory plays before its bake lands
     if (!buf || !(end > start) || start >= buf.duration) return null;
     return { buffer: buf, offset: start, duration: Math.min(end, buf.duration) - start, shared: true };
   }

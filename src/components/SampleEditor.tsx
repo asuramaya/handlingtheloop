@@ -37,6 +37,7 @@ export function SampleEditor({
   onPlay,
   onClose,
   stems,
+  clipLen,
 }: {
   state: SampleState;
   locked: boolean;
@@ -51,18 +52,21 @@ export function SampleEditor({
    *  if we roll it all up into the sample editor"). Absent when the deck has no stems: the question does
    *  not apply. A filter: empty = the full mix. */
   stems?: { mask: number; onCommit: (mask: number) => void };
+  /** A CLIP's whole length (seconds): the window is the clip, no margin, and nothing drags past its ends. */
+  clipLen?: number;
 }) {
   const s = state.source;
   const len = s.end - s.start;
   // The window: the sample with a margin either side, so an edge can be dragged OUT. Re-centred when
   // the slice changes (after a drag), never during one.
-  const [win, setWin] = useState(() => ({ a: Math.max(0, s.start - len * 0.5), b: s.end + len * 0.5 }));
+  const winFor = () => (clipLen !== undefined ? { a: 0, b: Math.max(clipLen, s.end) } : { a: Math.max(0, s.start - len * 0.5), b: s.end + len * 0.5 });
+  const [win, setWin] = useState(winFor);
   // A drag: one EDGE (t = where it is now), or the whole sample MOVED, grabbed in its middle (t = by how
   // many seconds, from the press at `from`).
   const [drag, setDrag] = useState<{ edge: "start" | "end" | "move"; t: number; from?: number } | null>(null);
   useEffect(() => {
-    if (!drag) setWin({ a: Math.max(0, s.start - len * 0.5), b: s.end + len * 0.5 });
-  }, [s.videoId, s.start, s.end]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!drag) setWin(winFor());
+  }, [s.videoId, s.start, s.end, clipLen]); // eslint-disable-line react-hooks/exhaustive-deps
   const winSrc: SourceRef = { videoId: s.videoId, start: win.a, end: win.b, ...(s.stems ? { stems: s.stems } : {}) };
   // ★ NEVER BLANK WHILE A NEW VIEW IS MADE (operator, 2026-12-11: "making changes makes the waveform briefly
   // disappear"). A changed slice re-centres the window and a picked stem changes the source: either is a
@@ -214,8 +218,9 @@ export function SampleEditor({
   const move = (e: React.PointerEvent) => {
     if (!drag) return;
     const t = tAt(e.clientX);
-    if (drag.edge === "move") return setDrag({ ...drag, t: Math.max(-s.start, t - (drag.from ?? t)) });
-    setDrag({ edge: drag.edge, t: drag.edge === "start" ? Math.min(t, s.end - MIN) : Math.max(t, s.start + MIN) });
+    const top = clipLen ?? Infinity; // a clip ends where it ends
+    if (drag.edge === "move") return setDrag({ ...drag, t: Math.min(top - s.end, Math.max(-s.start, t - (drag.from ?? t))) });
+    setDrag({ edge: drag.edge, t: drag.edge === "start" ? Math.min(t, s.end - MIN) : Math.min(top, Math.max(t, s.start + MIN)) });
   };
   const up = () => {
     if (!drag) return;

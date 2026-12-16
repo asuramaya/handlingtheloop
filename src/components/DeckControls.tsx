@@ -1,3 +1,4 @@
+import { isClip } from "@htl/studio/source";
 import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { useEmit, useRefresh } from "../App/spine";
 import type { Deck, FxKind, PadMode } from "@htl/audio";
@@ -1241,6 +1242,8 @@ function SampleEditPop({ at, owner, sampler, locked, onClose, refresh }: { at: {
     return () => window.removeEventListener("keydown", key);
   }, [onClose]);
   if (!state || !pad) return null;
+  // A CLIP (a recording / an imported file): no track around it and no stems of its own.
+  const clip = isClip(state.source.videoId);
   return (
     <Menu
       cover={`.bank[data-deck="${owner.id}"]`}
@@ -1265,7 +1268,8 @@ function SampleEditPop({ at, owner, sampler, locked, onClose, refresh }: { at: {
         peaksOf={sampler.peaksOf}
         onPlay={() => sampler.trigger(at.i)}
         onChange={(v, g) => !locked && sampler.editSample(at.i, v, g)}
-        stems={owner.hasStems ? { mask: stemsToMask(pad.stems), onCommit: (m) => { if (locked) return; sampler.setStems(at.i, m === 0 ? undefined : maskToStems(m)); refresh(); } } : undefined}
+        clipLen={clip ? sampler.clipLength(state.source.videoId) ?? state.source.end : undefined}
+        stems={owner.hasStems && !clip ? { mask: stemsToMask(pad.stems), onCommit: (m) => { if (locked) return; sampler.setStems(at.i, m === 0 ? undefined : maskToStems(m)); refresh(); } } : undefined}
       />
     </Menu>
   );

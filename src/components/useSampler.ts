@@ -15,13 +15,14 @@ import {
   listSamples,
   sampleAudioUrl,
   uploadSample,
+  uploadClip,
   type SampleDto,
 } from "@htl/media";
 import type { Me } from "@htl/account";
 import type { Division } from "@htl/clock/noteRepeat";
 import { chopPlan, deckGrab, fitTempo, type ShelfItem, shelfItem, stemsPhrase } from "../htl/studio/shelf";
 import { detectOnsets } from "../htl/studio/warp";
-import { normalizeSource, type SourceRef } from "@htl/studio/source";
+import { clipVid, normalizeSource, type SourceRef } from "@htl/studio/source";
 import type { SampleState } from "./SampleEditor";
 import { type BoardPad, KIT_NOTE0, type KitPad, padLayers } from "@htl/studio/arrangement";
 import { deckKitPad, useKitBank } from "@htl/state/kitBank";
@@ -514,6 +515,68 @@ export function useSampler(
   );
   const peaksOf = useCallback((src: SourceRef) => engine.samplePeaks(src), [engine]);
 
+  /**
+   * ★ OWNED AUDIO ON ANY PAD (operator, 2026-12-11: "record mic samples and import into any given pad").
+   * A recording or an imported file becomes a CLIP (studio/source.ts) on deck pad `i`'s kit pad: it plays
+   * at once from memory under a `clip:local-…` id, and, signed in, is uploaded to the account's clip
+   * library and the pad re-pointed at the stored id, so the room (who fetch it by id, as members) and
+   * the next session have it. Signed out it stays on this device for this session, as captures did.
+   * Free-running: a clip has no tempo of its own to follow. Returns false (and says why) when refused.
+   */
+  const assignClip = useCallback(
+    async (i: number, clip: { buffer: AudioBuffer; bytes: ArrayBuffer; type: string; name: string }): Promise<boolean> => {
+      const k = kitIdx(i);
+      const durMs = clip.buffer.duration * 1000;
+      if (!(clip.buffer.duration > 0)) return (setError("Nothing recorded."), false);
+      if (durMs > MAX_SAMPLE_MS + 50) return (setError(`“${clip.name}” is ${clip.buffer.duration.toFixed(1)}s: a sample can be ${MAX_SAMPLE_MS / 1000}s at most.`), false);
+      setError(null);
+      const name = clip.name.slice(0, 40) || "Sample";
+      const local = clipVid(`local-${crypto.randomUUID()}`);
+      engine.clipBuffers.set(local, clip.buffer);
+      engine.studio.loadPad(k, { source: { videoId: local, start: 0, end: clip.buffer.duration }, name });
+      if (!me?.user) {
+        setError("Sign in to keep it: this sample plays here for now, but isn't saved.");
+        return true;
+      }
+      if (clip.bytes.byteLength > MAX_SAMPLE_BYTES) {
+        setError(`“${name}” is ${(clip.bytes.byteLength / 1024 / 1024).toFixed(1)} MB, too big to save (it plays here for this session).`);
+        return true;
+      }
+      try {
+        const dto = await uploadClip(name, durMs, clip.bytes, clip.type || "audio/wav");
+        const stored = clipVid(dto.id);
+        engine.clipBuffers.set(stored, clip.buffer);
+        // Re-point the pad, keeping whatever was edited meanwhile, unless something else was loaded on it.
+        const now = engine.studio.kit[k];
+        if (now && now.source.videoId === local) engine.studio.loadPad(k, { ...now, source: { ...now.source, videoId: stored } });
+        engine.clipBuffers.delete(local);
+      } catch (e) {
+        setError(`Couldn't save “${name}”: ${(e as Error).message}. It plays here for this session.`);
+      }
+      return true;
+    },
+    [engine, kitIdx, me?.user],
+  );
+
+  /** A clip's whole length in seconds, once this device has it decoded (else undefined). */
+  const clipLength = useCallback((vid: string) => engine.clipBuffers.get(vid)?.duration, [engine]);
+
+  /** Import an audio FILE onto deck pad `i` (assignClip). */
+  const importClip = useCallback(
+    async (i: number, file: File): Promise<boolean> => {
+      if (file.size > MAX_SAMPLE_BYTES) return (setError(`“${file.name}” is too big (max ${Math.round(MAX_SAMPLE_BYTES / 1024 / 1024)} MB).`), false);
+      const bytes = await file.arrayBuffer();
+      let buffer: AudioBuffer;
+      try {
+        buffer = await decodeAudio(engine.ctx, bytes.slice(0)); // decode a COPY (decodeAudioData detaches it)
+      } catch {
+        return (setError(`Couldn't read “${file.name}” as audio.`), false);
+      }
+      return assignClip(i, { buffer, bytes, type: file.type, name: file.name.replace(/\.[^.]+$/, "") });
+    },
+    [engine, assignClip],
+  );
+
   /** Stop repeating pad i. True if it WAS repeating (so the caller tells the room). */
   const releaseRepeat = useCallback(
     (i: number): boolean => {
@@ -1003,7 +1066,7 @@ export function useSampler(
   );
   applyRemoteRef.current = applyRemote;
 
-  return { pads, error, clearError: () => setError(null), trigger, release, stop, holdRepeat, releaseRepeat, sampleOf, editSample, peaksOf, takes: engine.takes, applyRemote, snapshotPads, applyPadsSnapshot, assignRegion, assignFile, captureToGlobal, clearPad, setMode, setGain, setStems, setPitch };
+  return { pads, error, clearError: () => setError(null), trigger, release, stop, holdRepeat, releaseRepeat, sampleOf, editSample, peaksOf, takes: engine.takes, applyRemote, snapshotPads, applyPadsSnapshot, assignRegion, assignFile, assignClip, importClip, clipLength, captureToGlobal, clearPad, setMode, setGain, setStems, setPitch };
 }
 
 export type SamplerApi = ReturnType<typeof useSampler>;

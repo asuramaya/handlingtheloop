@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { applyAll, emptyDoc, fingerprint, KIT_PADS, kitOf, normalizeBoardPad, putKitPad, type Op } from "./arrangement";
 import { decodeSongOps, encodeSongOps } from "./songWire";
 import { Studio } from "./studio";
+import { SourceAcquirer } from "./acquire";
+import { clipIdOf, clipVid, isClip, isLocalClip } from "./source";
 
 let t = 1000;
 const board = (author = "a", onOps?: (ops: Op[]) => void) =>
@@ -45,4 +47,29 @@ describe("THE KIT — 8 banks × 16 pads, song data", () => {
     expect(s.sources.map((x) => x.start).sort()).toEqual([3, 5]);
   });
 
+
+  it("two boards: a CLIP on a pad (a recording / an import) crosses the room, and its re-point to the stored id lands", () => {
+    const wireB: Op[][] = [];
+    const A = board("a", (ops) => wireB.push(decodeSongOps(JSON.parse(JSON.stringify(encodeSongOps(ops))))));
+    const B = board("b");
+    const local = clipVid("local-123");
+    A.loadPad(9, { name: "vox", source: { videoId: local, start: 0, end: 2.5 } });
+    // Uploaded: A re-points the pad at the library id, keeping what was edited meanwhile.
+    A.loadPad(9, { ...A.kit[9], gain: 0.5, source: { ...A.kit[9].source, videoId: clipVid("abc") } });
+    for (const ops of wireB) B.apply(ops);
+    expect(fingerprint(B.doc)).toBe(fingerprint(A.doc));
+    expect(B.kit[9].source.videoId).toBe("clip:abc");
+    expect(B.kit[9].gain).toBe(0.5);
+    expect(isClip(B.kit[9].source.videoId) && !isLocalClip(B.kit[9].source.videoId)).toBe(true);
+    expect(clipIdOf(B.kit[9].source.videoId)).toBe("abc");
+  });
+
+  it("a clip in memory plays before it is acquired or baked (the acquirer reads it like a cached track)", async () => {
+    const buf = { duration: 2, length: 96000, numberOfChannels: 1, sampleRate: 48000 } as unknown as AudioBuffer;
+    const acq = new SourceAcquirer({ deckFor: () => null, deckRegion: async () => null, cached: (v) => (v === "clip:x" ? buf : null), decode: async () => buf });
+    const got = await acq.regionPcm("clip:x", 0.5, 1.5);
+    expect(got?.buffer).toBe(buf);
+    expect(got?.duration).toBe(1);
+    expect(await acq.regionPcm("clip:x", 0, 1, ["drums"])).toBeNull(); // no stems of its own
+  });
 });

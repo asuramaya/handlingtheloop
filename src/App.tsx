@@ -33,6 +33,8 @@ const FOLLOW_PAUSE_MS = 8000;
 import { jogMode } from "./components/jogMode";
 import { markerStyleOf } from "./components/markerStyle";
 import { fetchMeta, searchYouTube } from "@htl/media";
+import { fetchClip } from "@htl/media/samples";
+import { clipIdOf, isClip, isLocalClip } from "@htl/studio/source";
 import { LibraryPanel, type LibraryHandle } from "./components/LibraryPanel";
 import { autoLine } from "./components/automixStatus";
 import { pickLiveDeck } from "./App/liveDeck";
@@ -3406,6 +3408,13 @@ function AppBody() {
   engine.trackSource ??= {
     stored: async (vid) => (await getAudio(vid))?.bytes ?? null,
     download: async (vid) => {
+      // A kit pad's CLIP (a recording / an imported file) comes from the account clip store, not YouTube.
+      if (isClip(vid)) {
+        if (isLocalClip(vid)) return null; // only the device that made it has it, in memory
+        const got = await fetchClip(clipIdOf(vid));
+        if (got) void putAudio(vid, got.slice(0));
+        return got;
+      }
       const bytes = await fetchYouTubeAudio(vid);
       void putAudio(vid, bytes.slice(0));
       return bytes;

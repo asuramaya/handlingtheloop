@@ -8,6 +8,7 @@ import { RoomClient, deviceId, deviceName, joinCodeFromUrl, type RoomStatus } fr
 import type { Peer, Intent, TickDecks, DeckId, StageReq, StageGate, SongRequest, ChatMsg } from "./protocol";
 import { seatOf } from "./seatOf";
 import { mergeChatHistory, CHAT_LOG_MAX } from "./chatLog";
+import { setClipScope } from "../media/samples";
 export type { TickDecks } from "./protocol";
 
 export interface RoomCallbacks {
@@ -253,6 +254,7 @@ export function useRoom(cb: RoomCallbacks = {}, color?: string, nowPlaying?: Now
       color: colorRef.current,
     });
     clientRef.current = c;
+    setClipScope(jamming ? { jam: jamHandle } : !tuning && joinCode ? { join: joinCode } : null);
     c.on({
       status: setStatus,
       presence: setPeers,
@@ -351,6 +353,7 @@ export function useRoom(cb: RoomCallbacks = {}, color?: string, nowPlaying?: Now
     return () => {
       c.close();
       clientRef.current = null;
+      setClipScope(null);
       setPeers([]);
       setAnchorId(null);
       setStatus("offline");

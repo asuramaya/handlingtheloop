@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { SourceRef } from "@htl/studio/source";
 import { peakColumns } from "@htl/studio/peaks";
+import { kitRouteChain, kitRouteDeck, type KitRoute } from "@htl/studio/arrangement";
 import { ValueCell } from "./ValueCell";
 import { StemPicker, STEMS } from "./StemPicker";
 import { litFirst, paintStemStack, STACK_ORDER, type StemLayer } from "./stemStack";
@@ -27,8 +28,9 @@ export interface SampleState {
   free?: boolean;
   /** Kit pads: how a press plays it. Undefined = not offered. */
   mode?: "oneshot" | "gate" | "loop" | "bounce";
-  /** Kit pads: where it sounds ("own" = the pressing deck's channel). Undefined = not offered. */
-  route?: "own" | "A" | "B" | "master";
+  /** Kit pads: where it sounds ("own" = the pressing deck's channel; "A:<chain>" = into one of its chains).
+   *  Undefined = not offered. */
+  route?: KitRoute;
 }
 
 export function SampleEditor({
@@ -41,6 +43,7 @@ export function SampleEditor({
   stems,
   clipLen,
   source,
+  chains,
 }: {
   state: SampleState;
   locked: boolean;
@@ -59,6 +62,8 @@ export function SampleEditor({
   clipLen?: number;
   /** Where the sound comes from (PadSource): the first row, above the stems. */
   source?: React.ReactNode;
+  /** Each deck's chains by name (its FX rack, the master chain left out): the route's second row. */
+  chains?: { A: readonly string[]; B: readonly string[] };
 }) {
   const s = state.source;
   const len = s.end - s.start;
@@ -366,13 +371,46 @@ export function SampleEditor({
               ] as const
             ).map(([r, label, title]) => {
               const twice = !!s.fx && r !== "master" ? " (its deck's effects are already printed in: they add on top)" : "";
+              const on = (kitRouteDeck(state.route) ?? state.route) === r;
               return (
-                <button key={r} className={state.route === r ? "active" : ""} disabled={locked} title={title + twice} onClick={() => onChange({ route: r })}>
+                // A deck already chosen keeps its chain: the tap on it again is not a change.
+                <button key={r} className={on ? "active" : ""} disabled={locked} title={title + twice} onClick={() => !on && onChange({ route: r })}>
                   {label}
                 </button>
               );
             })}
           </div>
+          {(() => {
+            // ★ INTO A CHAIN OF THAT DECK (operator, 2026-12-15: "route into chains inside the deck too"; two rows
+            // chosen): CHANNEL is the whole deck as before, then its chains by name. A chain the deck no longer
+            // has stays shown (struck) while it is the choice: the pad plays through the channel until it is back.
+            const d = kitRouteDeck(state.route);
+            if (!d || !chains) return null;
+            const have = chains[d];
+            const cur = kitRouteChain(state.route);
+            const names = cur && !have.includes(cur) ? [...have, cur] : [...have];
+            return (
+              <div className="smp-modes samp-route samp-chains" role="group" aria-label={`Which of deck ${d}'s chains`}>
+                <button className={!cur ? "active" : ""} disabled={locked} title={`Deck ${d}'s whole channel`} onClick={() => cur && onChange({ route: d })}>
+                  Channel
+                </button>
+                {names.map((n) => {
+                  const gone = !have.includes(n);
+                  return (
+                    <button
+                      key={n}
+                      className={`${cur === n ? "active" : ""} ${gone ? "gone" : ""}`}
+                      disabled={locked}
+                      title={gone ? `${n}: deck ${d} has no chain by this name now, so it plays through the channel` : `Into ${n}, then deck ${d}'s master chain and fader`}
+                      onClick={() => cur !== n && onChange({ route: `${d}:${n}` })}
+                    >
+                      {n}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
         </div>
       )}
     </div>

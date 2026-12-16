@@ -389,7 +389,9 @@ export class AudioEngine {
     this.deckB.output.connect(this.xfadeB);
     // Sampler routes: region pads inject at each deck's channel INJECT node (→ the master chain →
     // fader → crossfader); global pads at master (pre-limiter, post-crossfade).
-    this.sampler = new Sampler(this.ctx, { A: this.deckA.rack.inject, master: this.master, B: this.deckB.rack.inject });
+    this.sampler = new Sampler(this.ctx, { A: this.deckA.rack.inject, master: this.master, B: this.deckB.rack.inject }, (d, chain) =>
+      this.deck(d).rack.chainInput(chain),
+    );
     this.pads = new PadPerformer({
       nowServerMs: () => this.ctx.currentTime * 1000,
       toCtxTime: (ms) => ms / 1000,

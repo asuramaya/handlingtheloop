@@ -999,7 +999,15 @@ export function useSampler(
   );
   applyRemoteRef.current = applyRemote;
 
-  return { pads, error, setError, clearError: () => setError(null), trigger, release, stop, holdRepeat, releaseRepeat, sampleOf, editSample, peaksOf, takes: engine.takes, applyRemote, snapshotPads, applyPadsSnapshot, assignRegion, assignClip, importClip, clipLength, migrateGlobals, clearPad, setMode, setGain, setStems, setPitch };
+  /** Each deck's chains by name, the master chain left out (the editor's route row). */
+  const chainsOf = useCallback(
+    () => ({
+      A: engine.deck("A").rack.chainList.filter((c) => !c.master).map((c) => c.name),
+      B: engine.deck("B").rack.chainList.filter((c) => !c.master).map((c) => c.name),
+    }),
+    [engine],
+  );
+  return { chainsOf, pads, error, setError, clearError: () => setError(null), trigger, release, stop, holdRepeat, releaseRepeat, sampleOf, editSample, peaksOf, takes: engine.takes, applyRemote, snapshotPads, applyPadsSnapshot, assignRegion, assignClip, importClip, clipLength, migrateGlobals, clearPad, setMode, setGain, setStems, setPitch };
 }
 
 export type SamplerApi = ReturnType<typeof useSampler>;

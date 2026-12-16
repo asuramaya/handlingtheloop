@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyAll, emptyDoc, fingerprint, KIT_PADS, kitFieldOps, kitOf, kitRoute, kitRouteShown, mergeKitOps, normalizeBoardPad, putKitPad, type Op } from "./arrangement";
+import { applyAll, emptyDoc, fingerprint, KIT_PADS, kitFieldOps, kitOf, kitRoute, kitRouteChain, kitRouteDeck, kitRouteShown, mergeKitOps, normalizeBoardPad, putKitPad, type Op } from "./arrangement";
 import { decodeSongOps, encodeSongOps } from "./songWire";
 import { Studio } from "./studio";
 import { SourceAcquirer } from "./acquire";
@@ -89,6 +89,16 @@ describe("THE KIT — 8 banks × 16 pads, song data", () => {
     expect(normalizeBoardPad({ ...kick, route: "C" })!.route).toBeUndefined();
   });
 
+  it("ROUTING into a chain of a deck: kept by name, resolved as given, junk refused", () => {
+    expect(kitRoute({ route: "A:CHAIN 1" }, kick, "B")).toBe("A:CHAIN 1");
+    expect(normalizeBoardPad({ ...kick, route: "B:VERB" })!.route).toBe("B:VERB");
+    expect(normalizeBoardPad({ ...kick, route: "B:A: odd" })!.route).toBe("B:A: odd"); // a name may hold a colon
+    for (const bad of ["A:", "C:VERB", "master:X", " A:X", `A:${"x".repeat(40)}`, 7]) expect(normalizeBoardPad({ ...kick, route: bad })!.route).toBeUndefined();
+    expect([kitRouteDeck("A:VERB"), kitRouteChain("A:VERB")]).toEqual(["A", "VERB"]);
+    expect([kitRouteDeck("B"), kitRouteChain("B")]).toEqual(["B", null]);
+    expect([kitRouteDeck("master"), kitRouteDeck("own"), kitRouteChain("own")]).toEqual([null, null, null]);
+  });
+
   it("two boards: a pad's route crosses the room, and going back to its own deck clears it everywhere", () => {
     const wire: Op[][] = [];
     const A = board("a", (ops) => wire.push(decodeSongOps(JSON.parse(JSON.stringify(encodeSongOps(ops))))));
@@ -99,6 +109,20 @@ describe("THE KIT — 8 banks × 16 pads, song data", () => {
     A.loadPad(2, { ...A.kit[2], route: undefined });
     for (const ops of wire.splice(0)) B.apply(ops);
     expect(B.kit[2].route).toBeUndefined();
+    expect(fingerprint(B.doc)).toBe(fingerprint(A.doc));
+  });
+
+  it("two boards: a pad routed INTO a chain crosses the room by the chain's name, and back to the channel", () => {
+    const wire: Op[][] = [];
+    const A = board("a", (ops) => wire.push(decodeSongOps(JSON.parse(JSON.stringify(encodeSongOps(ops))))));
+    const B = board("b");
+    A.loadPad(4, { ...kick, route: "A:CHAIN 1" });
+    for (const ops of wire.splice(0)) B.apply(ops);
+    expect(B.kit[4].route).toBe("A:CHAIN 1");
+    expect(kitRoute(B.kit[4], B.kit[4], "B")).toBe("A:CHAIN 1"); // the other board sends it to the same chain
+    A.loadPad(4, { ...A.kit[4], route: "A" });
+    for (const ops of wire.splice(0)) B.apply(ops);
+    expect(B.kit[4].route).toBe("A");
     expect(fingerprint(B.doc)).toBe(fingerprint(A.doc));
   });
 

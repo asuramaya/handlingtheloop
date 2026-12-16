@@ -1191,6 +1191,7 @@ function SampleEditPop({ at, owner, sampler, locked, onClose, refresh }: { at: {
         onPlay={() => sampler.trigger(at.i)}
         onChange={(v, g) => !locked && sampler.editSample(at.i, v, g)}
         source={source}
+        chains={sampler.chainsOf()}
         clipLen={clip ? sampler.clipLength(state.source.videoId) ?? state.source.end : undefined}
         stems={owner.hasStems && !clip ? { mask: stemsToMask(pad.stems), onCommit: (m) => { if (locked) return; sampler.setStems(at.i, m === 0 ? undefined : maskToStems(m)); refresh(); } } : undefined}
       />

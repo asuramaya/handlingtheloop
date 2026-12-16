@@ -91,3 +91,40 @@ describe("Sampler.play — `when` (studio-layer scheduling)", () => {
     expect(s.isPlaying(7)).toBe(true);
   });
 });
+
+describe("Sampler.play — into a chain of a deck", () => {
+  // A context whose gains remember what they were connected to.
+  function wired() {
+    const { ctx, sources } = fakeCtx();
+    const gains: { to: unknown[] }[] = [];
+    const c = ctx as unknown as { createGain: () => unknown };
+    c.createGain = () => {
+      const g = { to: [] as unknown[], gain: { value: 1, setTargetAtTime() {} }, connect(n: unknown) { g.to.push(n); return n; }, disconnect() {} };
+      gains.push(g);
+      return g;
+    };
+    return { ctx, sources, gains };
+  }
+  it("a chain route plays through that chain's door; its sidechain key is still its deck's", () => {
+    const { ctx, gains } = wired();
+    const doors: string[] = [];
+    const door = { door: "A:DRUMS" };
+    const r = routes();
+    const s = new Sampler(ctx, r, (d, chain) => (doors.push(`${d}:${chain}`), door as unknown as AudioNode));
+    s.play(1, { buffer: buf, route: "A:DRUMS", mode: "oneshot" });
+    expect(doors).toEqual(["A:DRUMS"]);
+    const voice = gains.at(-1)!;
+    expect(voice.to).toContain(door);
+    expect(voice.to).toContain(s.taps.A);
+    expect(voice.to).not.toContain(r.A);
+  });
+  it("without a door to ask (or a plain channel route), the deck's channel", () => {
+    const { ctx, gains } = wired();
+    const r = routes();
+    new Sampler(ctx, r).play(1, { buffer: buf, route: "B:VERB", mode: "oneshot" });
+    expect(gains.at(-1)!.to).toContain(r.B);
+    const s2 = new Sampler(ctx, r, () => { throw new Error("not asked"); });
+    s2.play(2, { buffer: buf, route: "A", mode: "oneshot" });
+    expect(gains.at(-1)!.to).toContain(r.A);
+  });
+});

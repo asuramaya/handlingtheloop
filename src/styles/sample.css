@@ -611,3 +611,87 @@
     flex-wrap: nowrap;
   }
 }
+/* ★ ROUTE IN THE NAME ROW, SWITCHES SMALLER (operator, 2026-12-15: "reverse is too big, chain selector cuts
+   out terribly maybe move to header lots of space"). In the name row the route chip has the free middle;
+   the length gives way first, then the name, never the route below a few letters. */
+.fx-preset-menu.samp-menu .samp-bar .samp-chip-route {
+  flex: 0 1 auto;
+  min-width: 6em;
+  max-width: 60%;
+  height: 28px;
+  margin-left: 0;
+  padding: 0 10px;
+  border-radius: 14px;
+}
+.fx-preset-menu.samp-menu .samp-bar .samp-hint {
+  flex: 1 1 0;
+  min-width: 4px;
+}
+.fx-preset-menu.samp-menu .samp-bar .samp-len {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.fx-preset-menu.samp-menu .samp-bar .samp-name {
+  flex: 0 1 auto;
+  min-width: 3ch;
+}
+/* Reverse and Sync / Free: pills as wide as their words, Reverse left, the tempo pair right. */
+.fx-preset-menu.samp-menu .samp-row {
+  justify-content: space-between;
+  padding: 2px 6px 6px;
+}
+.fx-preset-menu.samp-menu .samp-row > * {
+  flex: 0 0 auto;
+}
+.fx-preset-menu.samp-menu .samp-row .samp-tog,
+.fx-preset-menu.samp-menu .samp-row .samp-seg button {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 15px;
+}
+.fx-preset-menu.samp-menu .samp-row .samp-seg {
+  border-radius: 15px;
+  background: color-mix(in srgb, var(--bg, #000) 55%, var(--panel));
+}
+.fx-preset-menu.samp-menu .samp-row .samp-seg button {
+  margin-left: 0;
+  background: transparent;
+}
+.fx-preset-menu.samp-menu .samp-row .samp-seg button.on {
+  background: color-mix(in srgb, var(--accent) 30%, var(--panel));
+}
+@media (pointer: coarse) {
+  .fx-preset-menu.samp-menu .samp-bar .samp-chip-route {
+    height: 36px;
+    border-radius: 18px;
+  }
+  .fx-preset-menu.samp-menu .samp-row .samp-tog,
+  .fx-preset-menu.samp-menu .samp-row .samp-seg button {
+    height: 40px;
+    padding: 0 18px;
+    border-radius: 20px;
+  }
+  .fx-preset-menu.samp-menu .samp-row .samp-seg {
+    border-radius: 20px;
+  }
+}
+/* A narrow page (a phone upright): the route chip keeps its words; the length steps out (the waveform shows
+   it), the name shortens. */
+.fx-preset-menu.samp-menu .samp-bar .samp-chip-route {
+  flex-shrink: 0;
+}
+@container samp (max-width: 420px) {
+  .fx-preset-menu.samp-menu .samp-bar .samp-len {
+    display: none;
+  }
+  .fx-preset-menu.samp-menu .samp-bar .samp-name {
+    flex: 1 1 0;
+    min-width: 3ch;
+  }
+  .fx-preset-menu.samp-menu .samp-bar .samp-hint {
+    display: none;
+  }
+}

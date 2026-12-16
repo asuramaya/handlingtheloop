@@ -324,6 +324,14 @@ export function SampleEditor({
         <SampleName name={state.name} locked={locked} onRename={(name) => onChange({ name })} />
         <span className="samp-len">{ms(end - start)}</span>
         <span className="samp-hint" />
+        {/* Where it sounds, in the name row (operator, 2026-12-15: the chain selector "cuts out terribly maybe
+            move to header lots of space"); its choices still open in the chip line below. */}
+        {state.route !== undefined && (
+          <button className="samp-chip samp-chip-route" disabled={locked} title={`Where it sounds${s.fx && state.route !== "master" ? " (its deck's effects are already printed in: a deck's add on top)" : ""}`} onClick={() => setOpen("route")}>
+            <span className="samp-chip-text">→ {state.route === "master" ? "Master" : routeChain ? `${routeDeck} · ${routeChain}` : `Deck ${routeDeck ?? ""}`}</span>
+            <span className="samp-more">▾</span>
+          </button>
+        )}
         {onPlay && (
           <button className="samp-play" title="Play it" aria-label="Play it" onClick={onPlay}>
             ▶
@@ -447,12 +455,6 @@ export function SampleEditor({
           {state.mode !== undefined && (
             <button className="samp-chip" disabled={locked} title="How a press plays it" onClick={() => setOpen("mode")}>
               {MODES.find((x) => x.m === state.mode)?.word ?? "One-shot"}
-              <span className="samp-more">▾</span>
-            </button>
-          )}
-          {state.route !== undefined && (
-            <button className="samp-chip samp-chip-route" disabled={locked} title={`Where it sounds${s.fx && state.route !== "master" ? " (its deck's effects are already printed in: a deck's add on top)" : ""}`} onClick={() => setOpen("route")}>
-              <span className="samp-chip-text">→ {state.route === "master" ? "Master" : routeChain ? `${routeDeck} · ${routeChain}` : `Deck ${routeDeck ?? ""}`}</span>
               <span className="samp-more">▾</span>
             </button>
           )}

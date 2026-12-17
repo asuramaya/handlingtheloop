@@ -261,7 +261,15 @@ FxBody  = FxPreset | ChainPreset    {name, params} or {name, stems, kinds}
 FxBank  = { rows: FxRow[], gone: string[] }        `gone` = tombstones, by name
 ```
 
-Four rules, and they are the whole design:
+★ **No built-in presets since 2026-12-16** (operator: "keep the preset system but remove built in
+presets"). `FACTORY_PRESETS` and `FACTORY_CHAINS` are empty, so rules 1–4 below now only
+matter for a bank stored before then: its refs drop on load, its own rows and sections stay.
+A saved effect preset carries `stems` (the chain bits of the chain it was saved from; the
+master saves untagged), and `presetFitsStems` filters both menus by the chain's stems:
+untagged presets and the master show everything, otherwise they must share a stem. Rows are
+hidden at render, never removed, so every drag path still addresses the stored arrangement.
+
+Four rules, and they were the whole design while built-ins shipped:
 
 1. **References, not copies.** An untouched factory preset is stored as `{ref: name}`,
    so its params still live in code and can be improved in a later release without
@@ -288,9 +296,9 @@ direction writes the account's banks back down. That inbound hydrate must depend
 `settings.fxBanks` — the blob always arrives *after* mount — and is dirty-checked so
 the outbound leg's own state update cannot loop it.
 
-**The bank is a map of the device.** `fxBank.test.ts` holds every bank to four
-invariants, discovered by iterating `FACTORY_PRESETS` so a new device is covered the
-day it exists: sections of 2–4 with every preset inside one; one identical key set
+**The bank was a map of the device** (until the built-ins were removed, 2026-12-16;
+`fxBank.test.ts` now tests the arrangement on a seeded saved bank). It held every shipped bank to four
+invariants, discovered by iterating `FACTORY_PRESETS`: sections of 2–4 with every preset inside one; one identical key set
 across the bank (an omitted param INHERITS, so a partial preset is nondeterministic,
 not smaller); no key shipped at a single value; and no two presets identical under two
 names. Writing these found four devices' worth of controls that had shipped and been
@@ -352,7 +360,7 @@ mids than the track it replaced).
 > wildly out of line. They cannot say whether one sounds good, and the whole bank
 > is still un-ear-tested — see ROADMAP.
 
-## Preset-bank coverage (fxlab --coverage, 2026-09-22)
+## Preset-bank coverage (fxlab --coverage, 2026-09-22; historical: the factory banks were removed 2026-12-16)
 
 `node scripts/fxlab/fxlab.mjs --coverage` audits all nine factory banks: 134 presets, 130 params.
 It answers two questions a listening test cannot.

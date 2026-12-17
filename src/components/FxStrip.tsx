@@ -148,7 +148,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
   const closeMenu = () => { if (menuTimerRef.current) { clearTimeout(menuTimerRef.current); menuTimerRef.current = null; } setMenu(null); };
   useEffect(() => () => { if (menuTimerRef.current) clearTimeout(menuTimerRef.current); }, []);
   // Styled name prompt (replaces window.prompt) for saving / renaming a preset.
-  const [dialog, setDialog] = useState<{ mode: "save"; kind: FxKind; params: Record<string, number>; stems: number } | { mode: "rename"; kind: FxKind; name: string } | { mode: "chain"; at: string } | { mode: "chainPreset"; name: string } | { mode: "section"; kind: string; at: number; name: string } | { mode: "newSection"; kind: string } | { mode: "renameRow"; kind: FxKind; path: FxPath; name: string } | null>(null);
+  const [dialog, setDialog] = useState<{ mode: "save"; kind: FxKind; params: Record<string, number>; stems: number } | { mode: "rename"; kind: FxKind; name: string } | { mode: "chain"; at: string } | { mode: "renameChain"; at: string; name: string } | { mode: "chainPreset"; name: string } | { mode: "section"; kind: string; at: number; name: string } | { mode: "newSection"; kind: string } | { mode: "renameRow"; kind: FxKind; path: FxPath; name: string } | null>(null);
 
   // ---- CHAINS ---------------------------------------------------------------------------------
   // A chain is a set of STEMS plus the devices that process them, and the set is a PARTITION: a
@@ -1844,17 +1844,32 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
           x={chainMenu.x}
           y={chainMenu.y}
           wide
+          className="fx-chain-menu"
           onClose={() => { setChainMenu(null); setChainFly(null); setChainRowMenu(null); dropPeek(true); }}
+          // ★ THE CHAIN'S NAME IS THE HEAD, and tapping it renames the chain (operator, 2026-12-16: "i still
+          // cant rename an existing chain without making a preset"). The master is the channel: no rename.
+          head={
+            deck.fxChain(chainMenu.id)?.master ? (
+              deck.fxChain(chainMenu.id)?.name
+            ) : (
+              <button className="fx-chain-rename" disabled={locked} title="Rename this chain" onClick={() => { if (locked) return; setDialog({ mode: "renameChain", at: chainMenu.id, name: deck.fxChain(chainMenu.id)?.name ?? "" }); }}>
+                {deck.fxChain(chainMenu.id)?.name}
+                <span className="fx-chain-rename-pen" aria-hidden="true">✎</span>
+              </button>
+            )
+          }
+          // ★ THE FOOT SAYS ITS VERBS (operator chose "Name header + worded foot", 2026-12-16): four glyphs
+          // (⇄ ＋ ▭ ✕) were four guesses.
           acts={[
-            // The whole chain, to the other deck — name, stems, devices, params, order.
-            { glyph: "⇄", title: `Copy ${(deck.fxChain(chainMenu.id)?.name ?? "this chain")} to deck ${otherId}`, onClick: () => { copyChainToOther(chainMenu.id); setChainMenu(null); } },
-            { glyph: "＋", title: "Save this chain as a preset", onClick: () => { setDialog({ mode: "chain", at: chainMenu.id }); setChainMenu(null); } },
+            { glyph: "＋", word: "Save", title: "Save this chain as a preset", onClick: () => { setDialog({ mode: "chain", at: chainMenu.id }); setChainMenu(null); } },
             // The same act every effect bank has. A bank you can rename and remove sections in but
             // not ADD one to is a bank that can only ever shrink.
-            { glyph: "▭", title: "Add a section to your saved chains", onClick: () => setDialog({ mode: "newSection", kind: CHAIN_KIND }) },
+            { glyph: "▭", word: "Section", title: "Add a section to your saved chains", onClick: () => setDialog({ mode: "newSection", kind: CHAIN_KIND }) },
+            // The whole chain, to the other deck — name, stems, devices, params, order.
+            { glyph: "⇄", word: `To ${otherId}`, title: `Copy ${(deck.fxChain(chainMenu.id)?.name ?? "this chain")} to deck ${otherId}`, onClick: () => { copyChainToOther(chainMenu.id); setChainMenu(null); } },
             ...(!!deck.fxChain(chainMenu.id)?.master
               ? [] // the master is the channel; it cannot leave
-              : [{ glyph: "✕", title: `Delete ${(deck.fxChain(chainMenu.id)?.name ?? "")}`, danger: true, onClick: () => { removeChain(chainMenu.id); setChainMenu(null); } }]),
+              : [{ glyph: "✕", word: "Delete", title: `Delete ${(deck.fxChain(chainMenu.id)?.name ?? "")}`, danger: true, onClick: () => { removeChain(chainMenu.id); setChainMenu(null); } }]),
           ]}
         >
           {/* ★ THE STEMS, at the top of the menu that opens on the chip they belong to. Same
@@ -1892,20 +1907,33 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
                   {isGroup(r) ? (r.items.length > 0 && !r.items.some(fitsChain) ? null : (
                     <div
                       data-fly-row={`chain:${i}`}
-                      className={`fx-preset-row fx-section-row ${chainFly?.at === i ? "hot" : ""} ${chainTopDrag.onto === String(i) || (chainSectionDrag.onto === String(i) && chainFly?.at !== i) ? "drop" : ""} ${chainTopDrag.from === i ? "reorder-source" : ""}`}
-                      onMouseEnter={(e) => { if (DRILL_MENUS || chainRowMenu || chainTopDrag.from != null || chainSectionDrag.from != null) return; const el = e.currentTarget; aimEnter(el, () => { dropPeek(true); setChainFly({ at: i, name: r.name, ...flyFrom(el) }); }); }}
+                      className={`fx-preset-row fx-section-row ${chainTopDrag.onto === String(i) || (chainSectionDrag.onto === String(i) && chainFly?.at !== i) ? "drop" : ""} ${chainTopDrag.from === i ? "reorder-source" : ""}`}
                       {...chainTopDrag.bind(i)}
                       {...chainTopDrag.foreign(String(i))}
                       {...longRow.bind({ kind: CHAIN_KIND, path: [i] as FxPath, group: true, name: r.name, factory: false })}
                       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); dropPeek(true); openRowMenu(CHAIN_KIND, e.clientX, e.clientY, [i] as FxPath, true, r.name, false); }}
                     >
-                      <button className="fx-palette-item fx-section-name" role="menuitem" title={`${r.name} — ${r.items.length} chain${r.items.length === 1 ? "" : "s"}`} onClick={(e) => { if (chainDragged.current) return; setChainFly({ at: i, name: r.name, ...flyFrom(e.currentTarget.parentElement as HTMLElement) }); }}>
+                      <button className="fx-palette-item fx-section-name" role="menuitem" title={`${r.name} — ${r.items.length} chain${r.items.length === 1 ? "" : "s"}`} onClick={(e) => { if (chainDragged.current) return; dropPeek(true); setChainFly(chainFly?.at === i ? null : { at: i, name: r.name, ...flyFrom(e.currentTarget.parentElement as HTMLElement) }); }} aria-expanded={chainFly?.at === i}>
                         <i className="fx-section-n">{r.items.filter(fitsChain).length}</i>
                         <span className="fx-section-label">{r.name}</span>
+                        <span className="fx-section-fold" aria-hidden="true">{chainFly?.at === i ? "▾" : "▸"}</span>
                       </button>
                     </div>
                   )) : (
                     chainRow(r, [i] as FxPath, i, chainTopDrag)
+                  )}
+                  {/* ★ AN OPEN SECTION FOLDS OUT IN PLACE, under its heading, not in a window beside the
+                      menu. Its own [data-row], so the top list's drag never counts these rows. */}
+                  {isGroup(r) && chainFly?.at === i && r.items.some(fitsChain) && (
+                    <div className="fx-section-open" {...chainSectionDrag.row} onPointerDownCapture={() => { chainDragged.current = false; }}>
+                      {r.items.map((l, j) => (
+                        <Fragment key={`ci:${j}`}>
+                          <DropLine show={chainSectionDrag.at === j} />
+                          {chainRow(l, [i, j] as FxPath, j, chainSectionDrag)}
+                        </Fragment>
+                      ))}
+                      <DropLine show={chainSectionDrag.at === r.items.length} />
+                    </div>
                   )}
                 </Fragment>
               ))}
@@ -2058,31 +2086,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
           used to live here showed one chain's CONTENTS on hover; that manifest is in the row menu
           now (below). Three windows was already the ceiling, and a hover that could mean either
           "show me this section" or "show me this chain's devices" is not a gesture, it is a guess. */}
-      {chainMenu && chainFly && (() => {
-        const g = chainRows[chainFly.at];
-        if (!g || !isGroup(g)) return null;
-        return (
-          <MenuFly drill cover={coverSel}
-            anchor={chainFly.anchor}
-            head={g.name}
-            inert={chainTopDrag.from != null || chainSectionDrag.from != null}
-            onEnter={() => setChainFly(chainFly)}
-            onLeave={() => { if (!chainRowMenu && !rowMenu && chainSectionDrag.from == null && chainTopDrag.from == null) { setChainFly(null); dropPeek(); } }}
-          >
-            {g.items.length === 0 ? null : (
-              <div {...chainSectionDrag.row} onPointerDownCapture={() => { chainDragged.current = false; }}>
-                {g.items.map((l, i) => (
-                  <Fragment key={`ci:${i}`}>
-                    <DropLine show={chainSectionDrag.at === i} />
-                    {chainRow(l, [chainFly.at, i] as FxPath, i, chainSectionDrag)}
-                  </Fragment>
-                ))}
-                <DropLine show={chainSectionDrag.at === g.items.length} />
-              </div>
-            )}
-          </MenuFly>
-        );
-      })()}
+      {/* A chain section used to open in a window beside the menu; it folds out in place now (above). */}
 
       {/* ★ THE THIRD WINDOW — what is IN this chain, hanging off the row you are pointing at. The
           stems are shown always, unlike the picker on the chip: this is a description, not a
@@ -2239,11 +2243,22 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
 
       {dialog && (
         <PromptModal
-          title={dialog.mode === "newSection" ? "New section" : dialog.mode === "section" ? "Rename section" : dialog.mode === "renameRow" ? "Rename preset" : dialog.mode === "chainPreset" ? "Rename saved chain" : dialog.mode === "chain" ? "Save chain" : dialog.mode === "save" ? `Save ${KIND_LABEL[dialog.kind] ?? dialog.kind.toUpperCase()} preset` : "Rename preset"}
-          initial={dialog.mode === "rename" || dialog.mode === "chainPreset" || dialog.mode === "section" || dialog.mode === "renameRow" ? dialog.name : dialog.mode === "chain" ? deck.fxChain(dialog.at)?.name ?? "" : ""}
-          placeholder={dialog.mode === "chain" || dialog.mode === "chainPreset" ? "Chain name" : dialog.mode === "section" || dialog.mode === "newSection" ? "Section name" : "Preset name"}
-          submitLabel={dialog.mode === "rename" || dialog.mode === "chainPreset" || dialog.mode === "section" || dialog.mode === "renameRow" ? "Rename" : dialog.mode === "newSection" ? "Add" : "Save"}
+          title={dialog.mode === "renameChain" ? "Rename chain" : dialog.mode === "newSection" ? "New section" : dialog.mode === "section" ? "Rename section" : dialog.mode === "renameRow" ? "Rename preset" : dialog.mode === "chainPreset" ? "Rename saved chain" : dialog.mode === "chain" ? "Save chain" : dialog.mode === "save" ? `Save ${KIND_LABEL[dialog.kind] ?? dialog.kind.toUpperCase()} preset` : "Rename preset"}
+          initial={dialog.mode === "rename" || dialog.mode === "renameChain" || dialog.mode === "chainPreset" || dialog.mode === "section" || dialog.mode === "renameRow" ? dialog.name : dialog.mode === "chain" ? deck.fxChain(dialog.at)?.name ?? "" : ""}
+          placeholder={dialog.mode === "chain" || dialog.mode === "renameChain" || dialog.mode === "chainPreset" ? "Chain name" : dialog.mode === "section" || dialog.mode === "newSection" ? "Section name" : "Preset name"}
+          submitLabel={dialog.mode === "rename" || dialog.mode === "renameChain" || dialog.mode === "chainPreset" || dialog.mode === "section" || dialog.mode === "renameRow" ? "Rename" : dialog.mode === "newSection" ? "Add" : "Save"}
           onSubmit={(v) => {
+            // A chain's NAME alone, no preset made. It is rack state, so it crosses to the room like any
+            // other rack change.
+            if (dialog.mode === "renameChain") {
+              const name = v.trim().toUpperCase();
+              if (!locked && name && deck.fxChain(dialog.at)) {
+                deck.setFxChainName(dialog.at, name);
+                broadcastRack();
+                refresh();
+              }
+              return;
+            }
             if (dialog.mode === "chainPreset") {
               renameChainPreset(dialog.name, v);
               setChainTick((t) => t + 1);
@@ -2254,6 +2269,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
               if (c) {
                 saveChainPreset(v, c.stems, c.devices.map((d) => d.kind));
                 deck.setFxChainName(c.id, v.trim().toUpperCase() || c.name);
+                broadcastRack(); // the rename is rack state: without this the room kept the old name
                 setChainTick((t) => t + 1);
                 refresh();
               }

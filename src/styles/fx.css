@@ -4351,3 +4351,60 @@ body:not(.no-glow) .fx-mix-fill::after {
     margin-bottom: 2px;
   }
 }
+
+/* ★ THE CHAIN MENU: its name is the head and renames it; the foot says its verbs; a section folds out
+   in place (operator, 2026-12-16: "layout still needs a bit of redeisgn and i still cant rename an
+   existing chain without making a preset"; "Name header + worded foot" chosen). */
+.fx-menu-foot > .fx-menu-acts > .fx-act.fx-act-word {
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  padding: 0 4px;
+}
+.fx-chain-menu .fx-preset-head {
+  padding: 2px 4px 6px;
+}
+.fx-chain-rename {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fx-chain-rename-pen {
+  color: var(--muted);
+  font-size: 13px;
+}
+@media (hover: hover) {
+  .fx-chain-rename:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  .fx-chain-rename:hover:not(:disabled) .fx-chain-rename-pen {
+    color: var(--accent);
+  }
+}
+.fx-chain-rename:disabled {
+  cursor: default;
+}
+.fx-section-fold {
+  margin-left: auto;
+  padding-left: 8px;
+  color: var(--muted);
+  font-size: 0.85em;
+}
+.fx-section-open {
+  padding-left: 18px;
+}

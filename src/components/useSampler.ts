@@ -1002,8 +1002,8 @@ export function useSampler(
   /** Each deck's chains by name, the master chain left out (the editor's route row). */
   const chainsOf = useCallback(
     () => ({
-      A: engine.deck("A").rack.chainList.filter((c) => !c.master).map((c) => c.name),
-      B: engine.deck("B").rack.chainList.filter((c) => !c.master).map((c) => c.name),
+      A: engine.deck("A").rack.chainList.filter((c) => !c.master).map((c) => ({ name: c.name, stems: c.stems })),
+      B: engine.deck("B").rack.chainList.filter((c) => !c.master).map((c) => ({ name: c.name, stems: c.stems })),
     }),
     [engine],
   );

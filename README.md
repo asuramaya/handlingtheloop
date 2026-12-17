@@ -118,13 +118,12 @@ its own chain too. The `FX` pads are the devices of the focused chain (pad *i* =
 device *i*, hold = throw, SHIFT = latch); `FX2` is a bank of deck moves (FREEZE,
 SPIN, BRAKE, CUT) plus four stem toggles.
 
-**Preset banks** — every device ships a bank you can actually curate: name your
-own **sections**, drag presets between them, edit or delete a factory preset and
-**revert** it later. Deleting a shipped preset writes a tombstone rather than a
-hole, so a preset added in a later release still reaches a bank you organised a
-year ago. The shipped arrangement is 145 presets in 55 sections across the ten
-banks (chains included, on the same engine; counted 2026-12-07). Restore is in
-Settings ▸ Audio, deliberately far from the deck.
+**Preset banks** — no presets ship; every device and chain has a bank of the ones
+you save, with your own **sections** and drag order, synced to your account. A
+preset remembers the stems of the chain it was saved from, and a chain's menu
+shows only the presets for its stems: a vocals chain lists vocal presets
+(untagged ones, and the master's, show everywhere). Built-in banks were removed
+2026-12-16.
 
 **Stays put** — full session (tracks, mixer, cues, loops, play state, the FX rack
 and your stem chains) **restores on refresh** via an IndexedDB audio cache.

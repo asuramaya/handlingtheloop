@@ -50,6 +50,8 @@ const coverPick = (sel: string | undefined, natural: number, width: number) => {
 // "✕ Remove from VOCAL AIR" spelled out was wider than the menu it sat in.
 export interface MenuAct {
   glyph: string;
+  /** Shown in place of the glyph: a foot that says its verbs (the chain menu; operator, 2026-12-16). */
+  word?: string;
   title: string;
   danger?: boolean;
   onClick: () => void;
@@ -236,8 +238,8 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
           {!covering && acts && acts.length > 0 && (
             <span className="fx-menu-acts">
               {acts.map((a) => (
-                <button key={a.glyph + a.title} className={`fx-act ${a.danger ? "danger" : ""}`} title={a.title} aria-label={a.title} role="menuitem" onClick={a.onClick}>
-                  {a.glyph}
+                <button key={a.glyph + a.title} className={`fx-act ${a.danger ? "danger" : ""} ${a.word ? "fx-act-word" : ""}`} title={a.title} aria-label={a.title} role="menuitem" onClick={a.onClick}>
+                  {a.word ?? a.glyph}
                 </button>
               ))}
             </span>
@@ -260,8 +262,8 @@ export function Menu({ x, y, head, acts, onClose, wide, innerRef, layer, chin, c
                 {acts && acts.length > 0 && (
                   <span className="fx-menu-acts">
                     {acts.map((a) => (
-                      <button key={a.glyph + a.title} className={`fx-act ${a.danger ? "danger" : ""}`} title={a.title} aria-label={a.title} role="menuitem" onClick={a.onClick}>
-                        {a.glyph}
+                      <button key={a.glyph + a.title} className={`fx-act ${a.danger ? "danger" : ""} ${a.word ? "fx-act-word" : ""}`} title={a.title} aria-label={a.title} role="menuitem" onClick={a.onClick}>
+                        {a.word ?? a.glyph}
                       </button>
                     ))}
                   </span>

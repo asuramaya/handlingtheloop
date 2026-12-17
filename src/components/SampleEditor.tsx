@@ -33,6 +33,17 @@ export interface SampleState {
   route?: KitRoute;
 }
 
+/** A deck's chain as the route menu sees it: its name and the stems it takes (chain bits; 0 = none). */
+export interface RouteChain {
+  name: string;
+  stems: number;
+}
+
+/** Can a pad playing `padMask` (StemPicker bits; 0 = the whole mix) go into a chain taking `chainStems`?
+ *  A chain that takes no stems is a send and takes anything; a whole-mix pad holds every stem; otherwise
+ *  they must share one. */
+export const chainTakesPad = (chainStems: number, padMask: number): boolean => chainStems === 0 || padMask === 0 || (chainStems & padMask) !== 0;
+
 const MODES = [
   { m: "oneshot", word: "One-shot", label: "Plays to its end" },
   { m: "gate", word: "Gate", label: "Plays while held" },
@@ -72,8 +83,9 @@ export function SampleEditor({
   clipLen?: number;
   /** Where the sound comes from (PadSource), given the callback that reports a recording's live label. */
   source?: (onRec: (label: string | null) => void) => React.ReactNode;
-  /** Each deck's chains by name (its FX rack, the master chain left out): the route's second row. */
-  chains?: { A: readonly string[]; B: readonly string[] };
+  /** Each deck's chains (its FX rack, the master chain left out) with the stems each takes (chain bits,
+   *  0 = none): the route's second row, filtered to the chains this pad's stems match. */
+  chains?: { A: readonly RouteChain[]; B: readonly RouteChain[] };
   /** The deck whose pad this is: what "own" (the default route) lights. */
   ownDeck?: "A" | "B";
   /** ‹ at the start of the name row: leave the editor (it sits in a menu with no foot). */
@@ -93,10 +105,21 @@ export function SampleEditor({
   // Where it sounds: the lit deck ("own" lights the pad's own), its chain, and the chains it can go into.
   const routeDeck = kitRouteDeck(state.route) ?? (state.route === "own" ? ownDeck ?? null : null);
   const routeChain = kitRouteChain(state.route);
-  // Each deck's chains for the dropdown; the pad's own chain stays listed (struck) under its deck if it is gone.
+  // ★ ONLY THE CHAINS THIS PAD'S STEMS MATCH (operator, 2026-12-16: a drum sample into a vocal-only chain
+  // "is a bit confusing" whether or not it plays; "Only matching chains" chosen). A chain lists what it takes
+  // from its deck's track; a pad playing other stems has no business in it, so it is not offered.
+  const padMask = stems?.mask ?? 0;
+  const names = (d: "A" | "B", mask: number) => (chains?.[d] ?? []).filter((c) => chainTakesPad(c.stems, mask)).map((c) => c.name);
+  // The pad's own chain stays listed (struck) under its deck if it is gone.
   const chainsUnder = (d: "A" | "B") => {
-    const have = chains?.[d] ?? [];
-    return routeDeck === d && routeChain && !have.includes(routeChain) ? [...have, routeChain] : [...have];
+    const have = names(d, padMask);
+    return routeDeck === d && routeChain && !have.includes(routeChain) ? [...have, routeChain] : have;
+  };
+  // A stem pick that leaves the pad in a chain it no longer matches takes it back to that deck's channel.
+  const commitStems = (m: number) => {
+    if (locked || !stems) return;
+    stems.onCommit(m);
+    if (routeDeck && routeChain && (chains?.[routeDeck] ?? []).some((c) => c.name === routeChain) && !names(routeDeck, m).includes(routeChain)) onChange({ route: routeDeck });
   };
   const pickRoute = (r: KitRoute) => {
     setOpen(null);
@@ -356,7 +379,7 @@ export function SampleEditor({
                 Deck {d}
               </button>
               {chainsUnder(d).map((n) => {
-                const gone = !(chains?.[d] ?? []).includes(n);
+                const gone = !(chains?.[d] ?? []).some((c) => c.name === n);
                 const on = routeDeck === d && routeChain === n;
                 return (
                   <button
@@ -433,22 +456,27 @@ export function SampleEditor({
       )}
       {(open === null || open === "route") && (
         <div className="samp-line samp-chips" data-ctl="chips">
+          {/* ★ THREE SECTIONS, EVENLY SPACED (operator, 2026-12-16: the shot selector "next to input selector",
+              the stems "next to rev/sync, spaced equally in sections"): where it comes from and how a press
+              plays it | which stems | Rev, Sync. */}
+          <span className="samp-chipset">
           {source && (
             <button className={`samp-chip ${recLabel ? "rec-live" : ""}`} disabled={locked && !recLabel} title="Where the sound comes from: this deck, the mic, the room, a file" onClick={() => setOpen("source")}>
               {recLabel ?? (clipLen !== undefined ? "Clip" : "Deck")}
               <span className="samp-more">▾</span>
             </button>
           )}
-          {stems && (
-            <span className="samp-dots">
-              <StemPicker mask={stems.mask} onCommit={(m) => !locked && stems.onCommit(m)} />
-            </span>
-          )}
           {state.mode !== undefined && (
             <button className="samp-chip" disabled={locked} title="How a press plays it" onClick={() => setOpen("mode")}>
               {MODES.find((x) => x.m === state.mode)?.word ?? "One-shot"}
               <span className="samp-more">▾</span>
             </button>
+          )}
+          </span>
+          {stems && (
+            <span className="samp-dots">
+              <StemPicker mask={stems.mask} onCommit={commitStems} />
+            </span>
           )}
           {/* Reverse and tempo: two quiet toggles at the line's end, lit when on (operator, 2026-12-15:
               "its cluttered"; one row fewer, no boxes). */}

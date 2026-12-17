@@ -764,7 +764,15 @@
   display: inline-flex;
   flex: 0 0 auto;
   gap: 2px;
-  margin-left: auto;
+}
+/* Three sections spaced evenly: [source mode] | stems | [Rev Sync]. */
+.fx-preset-menu.samp-menu .samp-chips {
+  justify-content: space-between;
+}
+.fx-preset-menu.samp-menu .samp-chipset {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 6px;
 }
 .fx-preset-menu.samp-menu .samp-flag {
   height: 30px;

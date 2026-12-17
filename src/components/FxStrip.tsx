@@ -3,7 +3,7 @@ import { useLandscapePhone, usePhone } from "../htl/state/usePhone";
 import { useEmit, useRefresh } from "../App/spine";
 import type { Deck, FxKind } from "@htl/audio";
 import { MIC_CHAIN, chainWaitingForStems } from "@htl/audio";
-import { saveFxPreset, renameFxPreset, factoryFxPresets, loadFxPresets, loadFxBank } from "@htl/audio";
+import { saveFxPreset, renameFxPreset, factoryFxPresets, loadFxPresets, loadFxBank, presetFitsStems } from "@htl/audio";
 import { saveChainPreset, renameChainPreset, factoryChainPresets, type ChainPreset } from "@htl/audio";
 import { EqCurve } from "./EqCurve";
 import { DelayPanel } from "./DelayPanel";
@@ -148,7 +148,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
   const closeMenu = () => { if (menuTimerRef.current) { clearTimeout(menuTimerRef.current); menuTimerRef.current = null; } setMenu(null); };
   useEffect(() => () => { if (menuTimerRef.current) clearTimeout(menuTimerRef.current); }, []);
   // Styled name prompt (replaces window.prompt) for saving / renaming a preset.
-  const [dialog, setDialog] = useState<{ mode: "save"; kind: FxKind; params: Record<string, number> } | { mode: "rename"; kind: FxKind; name: string } | { mode: "chain"; at: string } | { mode: "chainPreset"; name: string } | { mode: "section"; kind: string; at: number; name: string } | { mode: "newSection"; kind: string } | { mode: "renameRow"; kind: FxKind; path: FxPath; name: string } | null>(null);
+  const [dialog, setDialog] = useState<{ mode: "save"; kind: FxKind; params: Record<string, number>; stems: number } | { mode: "rename"; kind: FxKind; name: string } | { mode: "chain"; at: string } | { mode: "chainPreset"; name: string } | { mode: "section"; kind: string; at: number; name: string } | { mode: "newSection"; kind: string } | { mode: "renameRow"; kind: FxKind; path: FxPath; name: string } | null>(null);
 
   // ---- CHAINS ---------------------------------------------------------------------------------
   // A chain is a set of STEMS plus the devices that process them, and the set is a PARTITION: a
@@ -1122,7 +1122,14 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
   });
 
   const activePresetName = menuDev ? presetNameRef.current[menuDev.kind] ?? "" : "";
-  const hiddenCount = useMemo(() => (menuDev ? loadFxBank(menuDev.kind).gone.length : 0), [menuDev, presetTick]);
+  // ★ THE CHAIN'S STEMS FILTER ITS PRESETS (operator, 2026-12-16: "if the chain is V then only V presets
+  // show"). The effect menu asks of the chain HOLDING the device, the chain menu of the chain itself; the
+  // master (and a chain taking no stems) filters nothing. Rows are hidden at render, never removed, so every
+  // drag and file-into-section keeps addressing the real arrangement.
+  const menuStems = (menuDev && chains.find((c) => c.devices.includes(menuDev) && !c.master)?.stems) || 0;
+  const chainMenuStems = (chainMenu && !deck.fxChain(chainMenu.id)?.master && deck.fxChain(chainMenu.id)?.stems) || 0;
+  const fitsMenu = (l: FxLeaf) => { const p = menuDev ? presetOf(menuDev.kind, l) : null; return !!p && presetFitsStems(p.stems, menuStems); };
+  const fitsChain = (l: FxLeaf) => { const p = chainOf(l); return !!p && presetFitsStems(p.stems, chainMenuStems); };
 
   // Keep the active preset scrolled into view as the list is cycled (a hardware browse can walk past
   // the visible window). Scrolls ONLY the menu container — no page jump.
@@ -1232,7 +1239,8 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
     const d = deck.fxDeviceAt(slot);
     if (!d) return;
     setMenu(null);
-    setDialog({ mode: "save", kind: d.kind, params: d.snapshotParams() });
+    // Tagged with the stems of the chain it is saved from, so it shows on chains like it (the master: untagged).
+    setDialog({ mode: "save", kind: d.kind, params: d.snapshotParams(), stems: chains.find((c) => c.devices.includes(d) && !c.master)?.stems ?? 0 });
   };
   /** Apply a preset AND remember it by NAME. The cursor used to be the factory bank's INDEX, which
    *  stopped meaning anything the moment the list became reorderable, groupable and deletable —
@@ -1340,7 +1348,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
   const presetRow = (l: FxLeaf, path: FxPath, i: number, drag: ReturnType<typeof useReorderDrag>) => {
     if (!menu || !menuDev) return null;
     const p = presetOf(menuDev.kind, l);
-    if (!p) return null;
+    if (!p || !presetFitsStems(p.stems, menuStems)) return null;
     const factory = isRef(l);
     return (
       <div
@@ -1367,7 +1375,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
   // pixel from was the worst destructive affordance left in the strip.
   const chainRow = (l: FxLeaf, path: FxPath, i: number, drag: ReturnType<typeof useReorderDrag>) => {
     const p = chainOf(l);
-    if (!p) return null;
+    if (!p || !presetFitsStems(p.stems, chainMenuStems)) return null;
     const factory = isRef(l);
     return (
       <div
@@ -1729,7 +1737,6 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
                   dropped weeks ago just looks like the app mislaid it. Deliberately not actionable
                   from the deck — the restore is three deliberate steps away, in Settings, where it
                   cannot be hit mid-set. */}
-              {hiddenCount > 0 && <div className="fx-preset-note">{hiddenCount} hidden — Settings ▸ Audio</div>}
             </>
           }
           // ★ IDENTICAL EVERYWHERE — the master's devices get exactly the menu a stem chain's do.
@@ -1784,7 +1791,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
               <Fragment key={`r:${i}`}>
                 <DropLine show={presetDrag.at === i || (sectionDrag.onto === "top" && sectionDrag.intoAt === i)} />
                 {
-              isGroup(r) ? (
+              isGroup(r) ? (r.items.length > 0 && !r.items.some(fitsMenu) ? null : (
                 <div
                   key={`s:${i}:${r.name}`}
                   data-fly-row={`fx:${i}`}
@@ -1810,11 +1817,11 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
                       a count that re-indents each heading by its own number of digits reads as a
                       ragged list. */}
                   <button className={`fx-palette-item fx-section-name ${bc("p", i)}`} role="menuitem" title={`${r.name} — ${r.items.length} preset${r.items.length === 1 ? "" : "s"} · right-click for more`} onClick={(e) => { if (presetDragged.current) return; setPresetFly({ at: i, name: r.name, ...flyFrom(e.currentTarget.parentElement as HTMLElement) }); }}>
-                    <i className="fx-section-n">{r.items.length}</i>
+                    <i className="fx-section-n">{r.items.filter(fitsMenu).length}</i>
                     <span className="fx-section-label">{r.name}</span>
                   </button>
                 </div>
-                ) : (
+                )) : (
                   presetRow(r, [i] as FxPath, i, presetDrag)
                 )}
               </Fragment>
@@ -1882,7 +1889,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
               {chainRows.map((r, i) => (
                 <Fragment key={`cr:${i}`}>
                   <DropLine show={chainTopDrag.at === i || (chainSectionDrag.onto === "top" && chainSectionDrag.intoAt === i)} />
-                  {isGroup(r) ? (
+                  {isGroup(r) ? (r.items.length > 0 && !r.items.some(fitsChain) ? null : (
                     <div
                       data-fly-row={`chain:${i}`}
                       className={`fx-preset-row fx-section-row ${chainFly?.at === i ? "hot" : ""} ${chainTopDrag.onto === String(i) || (chainSectionDrag.onto === String(i) && chainFly?.at !== i) ? "drop" : ""} ${chainTopDrag.from === i ? "reorder-source" : ""}`}
@@ -1893,11 +1900,11 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
                       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); dropPeek(true); openRowMenu(CHAIN_KIND, e.clientX, e.clientY, [i] as FxPath, true, r.name, false); }}
                     >
                       <button className="fx-palette-item fx-section-name" role="menuitem" title={`${r.name} — ${r.items.length} chain${r.items.length === 1 ? "" : "s"}`} onClick={(e) => { if (chainDragged.current) return; setChainFly({ at: i, name: r.name, ...flyFrom(e.currentTarget.parentElement as HTMLElement) }); }}>
-                        <i className="fx-section-n">{r.items.length}</i>
+                        <i className="fx-section-n">{r.items.filter(fitsChain).length}</i>
                         <span className="fx-section-label">{r.name}</span>
                       </button>
                     </div>
-                  ) : (
+                  )) : (
                     chainRow(r, [i] as FxPath, i, chainTopDrag)
                   )}
                 </Fragment>
@@ -2270,7 +2277,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
               bumpBank(dialog.kind);
               return;
             }
-            if (dialog.mode === "save") saveFxPreset(dialog.kind, v, dialog.params);
+            if (dialog.mode === "save") saveFxPreset(dialog.kind, v, dialog.params, dialog.stems);
             else renameFxPreset(dialog.kind, dialog.name, v);
             setPresetTick((t) => t + 1);
           }}

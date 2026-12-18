@@ -206,8 +206,8 @@ Epics section below. **Done so far (2026-06-18, main, shipped):** surface restru
       real time with MediaRecorder (Opus/WebM, AAC/M4A on Safari, 256 kbps, 5 s chunks, ~115 MB/h),
       paused with the set, downloaded locally when the set ends; ✕ abandons it; seeking is locked
       while recording (`src/htl/replay/setExport.ts`, `useReplay.exportSet`). A recipe has no
-      offline render: this is the same playback a listener hears; load waits are held out of the file. *WebM from
-      MediaRecorder carries no duration header: it plays, but some players can't seek it.*
+      offline render: this is the same playback a listener hears; load waits are held out of the file. MediaRecorder's WebM has no
+      duration; `patchWebmDuration` writes one into its Info header so players show the length and seek.
 - [x] **G1d — surfaces.** DONE (`4f288ec`). Discover "Sets" facet + public /@handle "Sets"
       section, both tap-to-replay (G1c). `discoverSets` host-identity join; `GET /api/sets/discover`
       + `GET /api/u/:handle/sets`; reusable `SetList` card; one `playRecordedSet` in App. **The Sets

@@ -1290,6 +1290,17 @@ span.profile-handle:hover {
   color: var(--accent);
   flex: 1;
 }
+.replay-tag.exporting {
+  color: #e05a6e;
+}
+.replay-track.locked {
+  cursor: default;
+}
+.rec-error {
+  margin: 4px 6px;
+  font-size: 12px;
+  color: #e7b65a;
+}
 .replay-stale {
   font-size: 11px;
   color: #e7b65a;
@@ -1383,7 +1394,8 @@ span.profile-handle:hover {
   top: auto;
   bottom: -15px;
 }
-.rec-trim {
+.rec-trim,
+.rec-export {
   padding: 4px 9px;
   border-radius: 6px;
   border: 1px solid var(--line);
@@ -1392,7 +1404,8 @@ span.profile-handle:hover {
   font-size: 11px;
   cursor: pointer;
 }
-.rec-trim:hover {
+.rec-trim:hover,
+.rec-export:hover {
   border-color: var(--accent);
   color: var(--accent);
 }

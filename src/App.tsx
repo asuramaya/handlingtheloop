@@ -3069,7 +3069,7 @@ function AppBody() {
 
   // G1c recorded-set replay lives in ./App/useReplay (replayDispatch + useSetReplay + the play/
   // edit-trim launchers). Returns drive the follow/lock gates + ReplayBar + Profile/Discover.
-  const { replay, playRecordedSet, editTrim, trimEdit, setTrimEdit } = useReplay({
+  const { replay, playRecordedSet, editTrim, trimEdit, setTrimEdit, exportSet, exporting, exportError } = useReplay({
     applyRoomSnapshot,
     onRoomIntent,
     onRoomTick,
@@ -5677,6 +5677,8 @@ function AppBody() {
           }}
           onPlaySet={playRecordedSet}
           onTrimSet={editTrim}
+          onExportSet={exportSet}
+          exportError={exportError}
           live={room.roomPublic}
           listeners={room.listenerCount}
           onGoToSession={toggleSocial}
@@ -5705,6 +5707,7 @@ function AppBody() {
       )}
       <ReplayBar
         replay={replay}
+        exporting={exporting && replay.setId === exporting.id ? exporting.phase : null}
         trim={
           trimEdit && replay.setId === trimEdit.id
             ? {

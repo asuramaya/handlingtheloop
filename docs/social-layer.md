@@ -186,6 +186,25 @@ Epics section below. **Done so far (2026-06-18, main, shipped):** surface restru
       ▶ Play on each set in Profile "Your sets" (gated off while in a live session). D5 mismatch
       warns; dead source id = graceful gap (load self-heals). *Decks play own clock at 1x, ticks
       correct drift — the broadcast-listener contract.*
+      **2026-12-17 repair** (operator: the three public June sets "do not play back… skipping time
+      crashes the set"; reproduced end to end on local copies with production audio). Fixed: a
+      `/set/` link on a fresh device opened onto the Library, over the decks; the first-run seed
+      loaded two random tracks mid-replay; legacy ticks carry no `vid`, so a seek onto a new track
+      drove the old song while the new one loaded and an empty deck in the set kept playing the
+      listener's own track (`replayLog.stampTickTracks` rebuilds the stamp from the recipe); a seek
+      fired an older set's loop in/out at a paused playhead → zero-length loop, frozen deck
+      (`seekRebuild` follows each deck's playhead; it also keeps only the last value of each
+      fader/fx param, 811 → ~300 ms seek); FX visualisers threw when a replay swapped the device in
+      their slot (`liveDevice`). The clock also runs while the tab is hidden (250 ms timer).
+      *Known gaps:* no eject, so a deck the set has empty still SHOWS (silent) whatever it held;
+      scratches between ticks are approximate after a seek (D6).
+- [x] **G1e — audio export (owner).** ⤓ on each row of Profile "Your sets" (the API only returns the
+      caller's own sets). Replays the set (its trim if set) and records the post-limiter master in
+      real time with MediaRecorder (Opus/WebM, AAC/M4A on Safari, 256 kbps, 5 s chunks, ~115 MB/h),
+      paused with the set, downloaded locally when the set ends; ✕ abandons it; seeking is locked
+      while recording (`src/htl/replay/setExport.ts`, `useReplay.exportSet`). A recipe has no
+      offline render: this is the same playback a listener hears, including load waits. *WebM from
+      MediaRecorder carries no duration header: it plays, but some players can't seek it.*
 - [x] **G1d — surfaces.** DONE (`4f288ec`). Discover "Sets" facet + public /@handle "Sets"
       section, both tap-to-replay (G1c). `discoverSets` host-identity join; `GET /api/sets/discover`
       + `GET /api/u/:handle/sets`; reusable `SetList` card; one `playRecordedSet` in App. **The Sets

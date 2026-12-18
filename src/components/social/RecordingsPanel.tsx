@@ -14,12 +14,18 @@ export function RecordingsPanel({
   defaultOpen = false,
   onPlay,
   onTrim,
+  onExport,
+  exportError,
 }: {
   setsRev?: number;
   heading?: string;
   defaultOpen?: boolean;
   onPlay?: (id: string, range?: { start: number; end: number }) => void; // G1c: replay (curated range)
   onTrim?: (s: SetCard) => void; // trim the performance in/out before publishing
+  /** Record the set to an audio file: it replays and the file downloads at the end. Only ever shown
+   *  here, on the owner's own list (the API only returns the caller's own sets). */
+  onExport?: (s: { id: string; name: string; range?: { start: number; end: number } }) => void;
+  exportError?: string | null;
 }) {
   const [sets, setSets] = useState<SetCard[] | null>(null);
   const [open, setOpen] = useState(defaultOpen);
@@ -64,6 +70,7 @@ export function RecordingsPanel({
         {drafts > 0 && <span className="recordings-badge">{drafts} draft{drafts > 1 ? "s" : ""}</span>}
         <span className="recordings-caret">{open ? "▾" : "▸"}</span>
       </button>
+      {open && exportError && <p className="rec-error">{exportError}</p>}
       {open && (
         <ul className="recordings-list">
           {sets.map((s) => (
@@ -112,6 +119,11 @@ export function RecordingsPanel({
                 {onPlay && (
                   <button className="rec-play" onClick={() => onPlay(s.id, trimRange(s))}>
                     ▶
+                  </button>
+                )}
+                {onExport && (
+                  <button className="rec-export" aria-label="Export audio" title="Export audio" onClick={() => onExport({ id: s.id, name: s.title || defaultLabel(s), range: trimRange(s) })}>
+                    ⤓
                   </button>
                 )}
                 {onTrim && (

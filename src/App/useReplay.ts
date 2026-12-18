@@ -6,9 +6,10 @@
 // via useSpine, the 3 session handlers + setters arrive via `deps`. Returns: `replay` (drives the
 // follow/lock gates + ReplayBar), playRecordedSet/editTrim (Profile/Discover handlers), and
 // trimEdit/setTrimEdit (the owner's set-trim controls). See htl-refactor-monoliths.
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { useSetReplay } from "@htl/replay";
+import { type SetRecording, downloadBlob, exportFileName, recordStream } from "../htl/replay/setExport";
 import type { ClientMsg, Intent, TickDecks } from "@htl/room";
 import type { AutoMixMirror } from "@htl";
 import { useSpine } from "./spine";
@@ -35,6 +36,12 @@ export interface ReplayApi {
   editTrim: (s: { id: string; trimStart?: number | null; trimEnd?: number | null; duration: number }) => void;
   trimEdit: { id: string; start: number; end: number } | null;
   setTrimEdit: Dispatch<SetStateAction<{ id: string; start: number; end: number } | null>>;
+  /** The owner records their set to an audio file (replays it, taps the master, downloads at the end). */
+  exportSet: (s: { id: string; name: string; range?: { start: number; end: number } }) => void;
+  /** The set being exported, null when none. "saving" = the set ended, the file is being written. */
+  exporting: { id: string; name: string; phase: "recording" | "saving" } | null;
+  /** Why the last export could not run (no recorder in this browser), null otherwise. */
+  exportError: string | null;
 }
 
 export function useReplay(deps: ReplayDeps): ReplayApi {
@@ -65,12 +72,14 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
     },
     [applyRoomSnapshot, onRoomIntent, onRoomTick],
   );
+  const onEndRef = useRef<() => void>(() => {});
   const replay = useSetReplay({
     dispatch: replayDispatch,
     pauseAudio: () => {
       engine.deck("A").pause();
       engine.deck("B").pause();
     },
+    onEnd: () => onEndRef.current(),
   });
   // Replay a recorded set on the decks (from Profile / Discover / a public profile). Tune out
   // of a live broadcast-listen first (only real conflict), prime audio, then close the docks so
@@ -105,5 +114,62 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
     [engine, replay],
   );
 
-  return { replay, playRecordedSet, editTrim, trimEdit, setTrimEdit };
+  // ── The owner's audio export ─────────────────────────────────────────────────────
+  // Replay the set and record the master as it plays (see replay/setExport). The recorder starts
+  // with the set's clock, holds while the set is paused (no silence in the file), and the file is
+  // downloaded when the set reaches its end. Stopping the replay throws the take away.
+  const [exporting, setExporting] = useState<ReplayApi["exporting"]>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const take = useRef<{ rec: SetRecording; release: () => void } | null>(null);
+  const exportSet = useCallback(
+    (s: { id: string; name: string; range?: { start: number; end: number } }) => {
+      setExportError(null);
+      playRecordedSet(s.id, s.range);
+      setExporting({ id: s.id, name: s.name, phase: "recording" });
+    },
+    [playRecordedSet],
+  );
+  const dropTake = () => {
+    take.current?.rec.cancel();
+    take.current?.release();
+    take.current = null;
+  };
+  // Start with the clock, hold with the pause, and abandon if the replay is stopped or replaced.
+  useEffect(() => {
+    if (!exporting || exporting.phase !== "recording") return;
+    if (!replay.active || replay.setId !== exporting.id) {
+      dropTake();
+      setExporting(null);
+      return;
+    }
+    if (replay.playing && !take.current) {
+      const tap = engine.streamMaster();
+      const rec = recordStream(tap.stream);
+      if (!rec) {
+        tap.release();
+        setExporting(null);
+        setExportError("This browser can't record audio.");
+        return;
+      }
+      take.current = { rec, release: tap.release };
+    } else if (take.current) {
+      if (replay.playing) take.current.rec.resume();
+      else take.current.rec.pause();
+    }
+  }, [exporting, replay.active, replay.setId, replay.playing, engine]);
+  onEndRef.current = () => {
+    const t = take.current;
+    if (!t || !exporting) return;
+    take.current = null;
+    const name = exporting.name;
+    setExporting({ ...exporting, phase: "saving" });
+    void t.rec.finish().then((blob) => {
+      t.release();
+      if (blob) downloadBlob(blob, exportFileName(name, t.rec.ext));
+      setExporting(null);
+    });
+  };
+  useEffect(() => () => dropTake(), []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  return { replay, playRecordedSet, editTrim, trimEdit, setTrimEdit, exportSet, exporting, exportError };
 }

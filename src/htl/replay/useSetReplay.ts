@@ -26,6 +26,8 @@ export interface RecordedLog {
 export interface ReplayControl {
   dispatch: (m: ClientMsg) => void;
   pauseAudio: () => void;
+  /** The set reached its end (or the clip's out-point) and stopped on its own. */
+  onEnd?: () => void;
 }
 
 export interface ReplayState {
@@ -64,13 +66,17 @@ export function useSetReplay(control: ReplayControl): ReplayState {
   const clipEndRef = useRef(Infinity); // G3: a clip stops the replay at this offset
   const loadSeq = useRef(0); // bumped per play()/stop() so a stale log fetch can't start the wrong set
 
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const stopClock = () => {
     if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
     rafRef.current = null;
+    if (timerRef.current != null) clearInterval(timerRef.current);
+    timerRef.current = null;
   };
 
-  // The rAF heartbeat: fire every entry whose timestamp has arrived, advance the playhead.
-  const loop = useCallback(() => {
+  // One beat of the clock: fire every entry whose timestamp has arrived, advance the playhead.
+  // False once the set has ended (the clock is stopped by then).
+  const pump = useCallback((): boolean => {
     const elapsed = performance.now() - baseRef.current;
     const log = logRef.current;
     while (idxRef.current < log.length && log[idxRef.current].t <= elapsed) {
@@ -94,16 +100,28 @@ export function useSetReplay(control: ReplayControl): ReplayState {
       posRef.current = stopAt;
       setPosition(stopAt);
       setPlaying(false); // reached the end / clip-out (stays "active" so the bar shows it)
-      return;
+      ctl.current.onEnd?.();
+      return false;
     }
-    rafRef.current = requestAnimationFrame(loop);
+    return true;
   }, []);
+
+  // rAF while the page is visible (frame-precise). ★ A HIDDEN TAB GETS NO FRAMES, so the set used to
+  // freeze the moment you switched tabs, with its audio running on; an owner exporting an hour-long
+  // set has to be able to look away. A 250 ms timer carries the clock while hidden; the two are
+  // idempotent (both read the wall clock), so overlapping is harmless.
+  const loop = useCallback(() => {
+    if (pump()) rafRef.current = requestAnimationFrame(loop);
+  }, [pump]);
 
   const startClock = useCallback(() => {
     baseRef.current = performance.now() - posRef.current;
     stopClock();
     rafRef.current = requestAnimationFrame(loop);
-  }, [loop]);
+    timerRef.current = setInterval(() => {
+      if (document.hidden) pump();
+    }, 250);
+  }, [loop, pump]);
 
   // The most recent tick at/just-before a position — re-firing it re-asserts the decks'
   // play/pause + playhead (used to resume audio after a pause without a full rebuild).

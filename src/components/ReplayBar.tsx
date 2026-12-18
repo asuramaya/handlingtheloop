@@ -15,7 +15,9 @@ export interface TrimEdit {
 // G1c — the recorded-set replay transport: play/pause, a seekable progress bar, stop. TRIM mode
 // (owner only) adds [Set start]/[Set end] (to the playhead) + Save, and shades the kept range —
 // the curated [in,out] is what everyone then replays.
-export function ReplayBar({ replay, trim }: { replay: ReplayState; trim?: TrimEdit | null }) {
+// EXPORT mode (owner only, see App/useReplay): the replay is being recorded to a file. A seek would
+// cut the file, so the track takes no seeks; pause holds the recording, ✕ abandons it.
+export function ReplayBar({ replay, trim, exporting = null }: { replay: ReplayState; trim?: TrimEdit | null; exporting?: "recording" | "saving" | null }) {
   const [tin, setTin] = useState(0);
   const [tout, setTout] = useState(0);
   useEffect(() => {
@@ -28,6 +30,7 @@ export function ReplayBar({ replay, trim }: { replay: ReplayState; trim?: TrimEd
   const pct = replay.duration > 0 ? (replay.position / replay.duration) * 100 : 0;
 
   const onScrub = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (exporting) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const f = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     replay.seek(f * replay.duration);
@@ -38,7 +41,9 @@ export function ReplayBar({ replay, trim }: { replay: ReplayState; trim?: TrimEd
   return (
     <div className="replay-bar">
       <div className="replay-row">
-        <span className="replay-tag">{trim ? "✂ Trim your set" : "▶ Replaying a set"}</span>
+        <span className={`replay-tag ${exporting ? "exporting" : ""}`}>
+          {exporting === "saving" ? "Saving the file…" : replay.buffering ? "Loading the next track…" : exporting ? "● Recording to file" : trim ? "✂ Trim your set" : "▶ Replaying a set"}
+        </span>
         {replay.engineStale && (
           <span className="replay-stale">
             ⚠ different version
@@ -54,7 +59,7 @@ export function ReplayBar({ replay, trim }: { replay: ReplayState; trim?: TrimEd
             </button>
           </>
         ) : (
-          <button className="replay-stop" onClick={replay.stop} aria-label="Discard recording">
+          <button className="replay-stop" onClick={replay.stop} aria-label={exporting ? "Cancel export" : "Stop replay"}>
             ✕
           </button>
         )}
@@ -64,7 +69,7 @@ export function ReplayBar({ replay, trim }: { replay: ReplayState; trim?: TrimEd
           {replay.loading ? "…" : replay.playing ? "❚❚" : "▶"}
         </button>
         <span className="replay-time">{fmtTime(Math.round(replay.position / 1000))}</span>
-        <div className={`replay-track ${trim ? "trimming" : ""}`} onClick={onScrub} role="slider" aria-label="Seek" aria-valuenow={Math.round(pct)}>
+        <div className={`replay-track ${trim ? "trimming" : ""} ${exporting ? "locked" : ""}`} onClick={onScrub} role="slider" aria-label="Seek" aria-valuenow={Math.round(pct)}>
           {trim && (
             <>
               <div className="replay-trim-shade" style={{ left: `${(tin / dur) * 100}%`, width: `${((tout - tin) / dur) * 100}%` }} />

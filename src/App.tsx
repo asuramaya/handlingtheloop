@@ -3069,7 +3069,7 @@ function AppBody() {
 
   // G1c recorded-set replay lives in ./App/useReplay (replayDispatch + useSetReplay + the play/
   // edit-trim launchers). Returns drive the follow/lock gates + ReplayBar + Profile/Discover.
-  const { replay, playRecordedSet, editTrim, trimEdit, setTrimEdit } = useReplay({
+  const { replay, playRecordedSet, editTrim, trimEdit, setTrimEdit, exportSet, exporting, exportError } = useReplay({
     applyRoomSnapshot,
     onRoomIntent,
     onRoomTick,
@@ -3077,8 +3077,12 @@ function AppBody() {
     setProfileOpen,
     setDiscoverOpen,
     setPublicHandle,
+    setLibOpen,
+    loadedId: (d) => latest.current.loaded[d] || null,
     playSetRef,
   });
+  const replayOnRef = useRef(false); // read by the first-run seed, which runs before any replay renders
+  replayOnRef.current = replay.active;
 
   // The session stem-view concern (inbound host-streamed 4-lane envelopes + the outbound host
   // streamers + the on-join publish) lives in ./App/useStemViewSync. Returns feed useRoom
@@ -4815,7 +4819,15 @@ function AppBody() {
     // had the room's track already been playing, the seed's setBuffer would have stopped it, the
     // resync swapped it back and the tick restarted it — a play, a stop and a jump on join. A
     // device that arrived to visit (invite, listen link) is about to be given the host's board.
-    const visiting = () => roomRef.current?.attachment.to === "rig" || !!roomRef.current?.enabled || new URLSearchParams(location.search).has("join");
+    // A set replay (a shared /set/ link, or ▶ on a set) is the same story: the set loads its own
+    // tracks, and a seed landing mid-replay put two random songs under the set's transport (seen
+    // 2026-12-17 opening a /set/ link on a fresh device: the replay "played" tracks it never had).
+    const visiting = () =>
+      roomRef.current?.attachment.to === "rig" ||
+      !!roomRef.current?.enabled ||
+      new URLSearchParams(location.search).has("join") ||
+      launchingSetRef.current ||
+      replayOnRef.current;
     if (visiting()) return;
     fetchCommunity(120)
       .then(async (tracks) => {
@@ -5666,6 +5678,8 @@ function AppBody() {
           }}
           onPlaySet={playRecordedSet}
           onTrimSet={editTrim}
+          onExportSet={exportSet}
+          exportError={exportError}
           live={room.roomPublic}
           listeners={room.listenerCount}
           onGoToSession={toggleSocial}
@@ -5694,6 +5708,7 @@ function AppBody() {
       )}
       <ReplayBar
         replay={replay}
+        exporting={exporting && replay.setId === exporting.id ? exporting.phase : null}
         trim={
           trimEdit && replay.setId === trimEdit.id
             ? {

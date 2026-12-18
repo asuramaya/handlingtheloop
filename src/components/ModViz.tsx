@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { liveDevice } from "./liveDevice";
 import { watchBox } from "./canvasBox";
 import { MOD_MODES, MOD_WAVES, BARBER_RAMPS, modLfoShape, barberRampShape, type Deck, type ModFx } from "@htl/audio";
 import { drawCurvePanel, fitCanvas } from "./curveInset";
@@ -88,7 +89,7 @@ export function ModViz({ deck, slot, accent, set }: ModVizProps) {
       // loop (a chain edit, a preset load, a hot reload) leaves the old object still
       // answering getParam() with whatever it held when it was replaced — so the picture
       // simply freezes, with no error anywhere to explain it. Costs one map lookup a frame.
-      const dev = (deck.fxDeviceAt(slot) as ModFx | undefined) ?? dev0;
+      const dev = liveDevice(deck, slot, dev0);
       // ★ Tempo is PUSHED by the deck from the engine's sync tick (Deck.pushTempoGrid, cd162078).
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const w = box.w;

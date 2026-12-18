@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { liveDevice } from "./liveDevice";
 import { watchBox } from "./canvasBox";
 import { NOISE_DIRS, NOISE_TYPES, type Deck, type NoiseFx } from "@htl/audio";
 import { drawReadout, READOUT_H } from "./Readout";
@@ -58,7 +59,7 @@ export function NoiseViz({ deck, slot, accent, set }: NoiseVizProps) {
       // loop (a chain edit, a preset load, a hot reload) leaves the old object still
       // answering getParam() with whatever it held when it was replaced — so the picture
       // simply freezes, with no error anywhere to explain it. Costs one map lookup a frame.
-      const dev = (deck.fxDeviceAt(slot) as NoiseFx | undefined) ?? dev0;
+      const dev = liveDevice(deck, slot, dev0);
       // ★ Tempo, bar grid AND key are PUSHED by the deck from the engine's sync tick
       // (Deck.pushTempoGrid, cd162078): a SNAPped build lands on the bar, and the TONAL layer
       // follows the key, with this panel closed. This loop only reads.

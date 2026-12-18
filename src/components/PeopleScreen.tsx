@@ -66,6 +66,8 @@ export function PeopleScreen({
   onJam,
   onPlaySet,
   onTrimSet,
+  onExportSet,
+  exportError,
   live,
   listeners,
   onGoToSession,
@@ -88,6 +90,8 @@ export function PeopleScreen({
   onJam: (handle: string) => void;
   onPlaySet?: (id: string, range?: { start: number; end: number }) => void;
   onTrimSet?: (s: { id: string; trimStart?: number | null; trimEnd?: number | null; duration: number }) => void;
+  onExportSet?: (s: { id: string; name: string; range?: { start: number; end: number } }) => void;
+  exportError?: string | null;
   live?: boolean;
   listeners?: number;
   onGoToSession?: () => void;
@@ -313,7 +317,7 @@ export function PeopleScreen({
         {/* ═════════════ BODY — the only scroller ═════════════ */}
         <div className="settings-body session-body people-body" ref={bodyRef}>
           {onMe ? (
-            <ProfileScreen embedded onOpenPerson={push} songActions={songActions} onClose={onClose} live={live} listeners={listeners} onGoToSession={onGoToSession} onPlaySet={onPlaySet} onTrimSet={onTrimSet} />
+            <ProfileScreen embedded onOpenPerson={push} songActions={songActions} onClose={onClose} live={live} listeners={listeners} onGoToSession={onGoToSession} onPlaySet={onPlaySet} onTrimSet={onTrimSet} onExportSet={onExportSet} exportError={exportError} />
           ) : person ? (
             <PublicProfileScreen key={person} embedded onOpenPerson={push} songActions={songActions} handle={person} onClose={pop} onListen={onListen} onJam={onJam} onPlaySet={onPlaySet} />
           ) : (

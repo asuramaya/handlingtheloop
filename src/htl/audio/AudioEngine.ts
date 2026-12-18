@@ -1274,6 +1274,24 @@ export class AudioEngine {
     return typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
   }
 
+  /** A live stream of the as-heard mix (post-limiter, the same node every capture taps), for a
+   *  long recording that must not sit in memory as PCM: a set's owner exporting its replay to a
+   *  file (replay/setExport.ts). `release` disconnects the tap. */
+  streamMaster(): { stream: MediaStream; release: () => void } {
+    const dest = this.ctx.createMediaStreamDestination();
+    this.masterOut.connect(dest);
+    return {
+      stream: dest.stream,
+      release: () => {
+        try {
+          this.masterOut.disconnect(dest);
+        } catch {
+          /* already gone */
+        }
+      },
+    };
+  }
+
   // ── Capture (any node → AudioBuffer for a sampler pad) ───────────────────────────────────
   /** Arm + start recording a source: "deckA" | "deckB" | "mic" | "master". Auto-stops at maxSec. */
   startCapture(source: "deckA" | "deckB" | "mic" | "master", maxSec = 30): boolean {

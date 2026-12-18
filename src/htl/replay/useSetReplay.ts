@@ -8,6 +8,7 @@
 // audio at 1x and the ticks correct drift — exactly the live-listener contract.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type ClientMsg, ENGINE_VERSION } from "@htl/room";
+import { type DeckTracks, seekRebuild, stampTickTracks, trackChange, tracksAt } from "./replayLog";
 
 export interface RecordedEntry {
   t: number; // ms from set start
@@ -25,6 +26,13 @@ export interface RecordedLog {
 export interface ReplayControl {
   dispatch: (m: ClientMsg) => void;
   pauseAudio: () => void;
+  /** The set reached its end (or the clip's out-point) and stopped on its own. */
+  onEnd?: () => void;
+  /** Of the tracks the set has on its decks right now, the ones this device cannot play yet
+   *  (still downloading / decoding). Absent = never wait. */
+  missing?: (want: DeckTracks) => string[];
+  /** Freeze / unfreeze ALL audio while the set waits for a track (see HOLD below). */
+  hold?: (on: boolean) => void;
 }
 
 export interface ReplayState {
@@ -35,6 +43,7 @@ export interface ReplayState {
   position: number; // ms
   duration: number; // ms
   engineStale: boolean; // recipe's engineVersion ≠ ours → the rebuild may differ (D5)
+  buffering: boolean; // the set is waiting for a track to load (the clock and the audio are held)
   play: (setId: string, clip?: { start: number; end: number }) => void; // load + start (clip = play just [start,end])
   toggle: () => void; // play/pause
   seek: (ms: number) => void;
@@ -42,6 +51,9 @@ export interface ReplayState {
 }
 
 const POS_THROTTLE_MS = 200; // how often the progress UI updates (the clock itself is rAF-precise)
+// How long the set waits for one track before playing on without it (a dead source, a failed
+// download): the old "graceful gap", only later.
+const HOLD_MAX_MS = 20_000;
 
 export function useSetReplay(control: ReplayControl): ReplayState {
   const [setId, setSetId] = useState<string | null>(null);
@@ -50,6 +62,7 @@ export function useSetReplay(control: ReplayControl): ReplayState {
   const [position, setPosition] = useState(0);
   const [duration, setDuration] = useState(0);
   const [engineStale, setEngineStale] = useState(false);
+  const [buffering, setBuffering] = useState(false);
 
   const ctl = useRef(control);
   ctl.current = control;
@@ -63,17 +76,57 @@ export function useSetReplay(control: ReplayControl): ReplayState {
   const clipEndRef = useRef(Infinity); // G3: a clip stops the replay at this offset
   const loadSeq = useRef(0); // bumped per play()/stop() so a stale log fetch can't start the wrong set
 
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // ★ HOLD. The host had each track loaded before they played it; this device downloads it when the
+  // recipe says so, and the clock used to run on regardless: the opening seconds of the set, and the
+  // head of every track loaded mid-set, played as silence or were skipped by the next tick. Now the
+  // clock stops while a track the set has on a deck is not playable here, the audio is frozen with
+  // it (the context is suspended, so both decks, tails and pads stop on the same sample and resume
+  // from it), and the set carries on from that moment. An export records none of the wait.
+  const wantRef = useRef<DeckTracks>({ A: null, B: null }); // the tracks the set has on its decks now
+  const holdRef = useRef<{ since: number; last: number } | null>(null);
+  const gaveUpRef = useRef<Set<string>>(new Set()); // tracks we stopped waiting for
+  const missingNow = (): string[] => {
+    const m = ctl.current.missing;
+    if (!m) return [];
+    const w = wantRef.current;
+    const g = gaveUpRef.current;
+    return m({ A: w.A && !g.has(w.A) ? w.A : null, B: w.B && !g.has(w.B) ? w.B : null });
+  };
+  const releaseHold = () => {
+    if (!holdRef.current) return;
+    holdRef.current = null;
+    ctl.current.hold?.(false);
+    setBuffering(false);
+  };
   const stopClock = () => {
     if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
     rafRef.current = null;
+    if (timerRef.current != null) clearInterval(timerRef.current);
+    timerRef.current = null;
   };
 
-  // The rAF heartbeat: fire every entry whose timestamp has arrived, advance the playhead.
-  const loop = useCallback(() => {
+  // One beat of the clock: fire every entry whose timestamp has arrived, advance the playhead.
+  // False once the set has ended (the clock is stopped by then).
+  const pump = useCallback((): boolean => {
+    const h = holdRef.current;
+    if (h) {
+      const t = performance.now();
+      baseRef.current += t - h.last; // the held time never happened, as far as the set is concerned
+      h.last = t;
+      const missing = missingNow();
+      if (missing.length && t - h.since < HOLD_MAX_MS) {
+        ctl.current.hold?.(true); // idempotent: re-freezes if something woke the context meanwhile
+        return true;
+      }
+      for (const v of missing) gaveUpRef.current.add(v); // waited long enough: play on without it
+      releaseHold();
+    }
     const elapsed = performance.now() - baseRef.current;
     const log = logRef.current;
     while (idxRef.current < log.length && log[idxRef.current].t <= elapsed) {
       try {
+        trackChange(wantRef.current, log[idxRef.current].m);
         ctl.current.dispatch(log[idxRef.current].m);
       } catch {
         /* a single bad entry never kills the set */
@@ -93,16 +146,34 @@ export function useSetReplay(control: ReplayControl): ReplayState {
       posRef.current = stopAt;
       setPosition(stopAt);
       setPlaying(false); // reached the end / clip-out (stays "active" so the bar shows it)
-      return;
+      ctl.current.onEnd?.();
+      return false;
     }
-    rafRef.current = requestAnimationFrame(loop);
-  }, []);
+    if (missingNow().length) {
+      const t = performance.now();
+      holdRef.current = { since: t, last: t };
+      ctl.current.hold?.(true);
+      setBuffering(true);
+    }
+    return true;
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // rAF while the page is visible (frame-precise). ★ A HIDDEN TAB GETS NO FRAMES, so the set used to
+  // freeze the moment you switched tabs, with its audio running on; an owner exporting an hour-long
+  // set has to be able to look away. A 250 ms timer carries the clock while hidden; the two are
+  // idempotent (both read the wall clock), so overlapping is harmless.
+  const loop = useCallback(() => {
+    if (pump()) rafRef.current = requestAnimationFrame(loop);
+  }, [pump]);
 
   const startClock = useCallback(() => {
     baseRef.current = performance.now() - posRef.current;
     stopClock();
     rafRef.current = requestAnimationFrame(loop);
-  }, [loop]);
+    timerRef.current = setInterval(() => {
+      if (document.hidden) pump();
+    }, 250);
+  }, [loop, pump]);
 
   // The most recent tick at/just-before a position — re-firing it re-asserts the decks'
   // play/pause + playhead (used to resume audio after a pause without a full rebuild).
@@ -121,6 +192,7 @@ export function useSetReplay(control: ReplayControl): ReplayState {
   // playhead + transport. Skipping intermediate ticks avoids a storm of corrective seeks.
   const rebuildAt = (target: number) => {
     const log = logRef.current;
+    releaseHold();
     ctl.current.pauseAudio();
     let lastState = -1;
     let end = 0;
@@ -129,12 +201,12 @@ export function useSetReplay(control: ReplayControl): ReplayState {
     }
     if (lastState >= 0) ctl.current.dispatch(log[lastState].m);
     let lastTick = -1;
-    for (let j = lastState + 1; j < end; j++) {
-      const k = log[j].m.t;
-      if (k === "tick") lastTick = j;
-      else if (k !== "state") ctl.current.dispatch(log[j].m); // intents + automix in order
-    }
+    for (let j = lastState + 1; j < end; j++) if (log[j].m.t === "tick") lastTick = j;
+    // Intents + automix in order; faders keep only their last value, and an older set's loop and
+    // hot-cue presses land where the playhead was (see seekRebuild).
+    for (const m of seekRebuild(log.slice(Math.max(0, lastState), end))) ctl.current.dispatch(m);
     if (lastTick >= 0) ctl.current.dispatch(log[lastTick].m);
+    wantRef.current = tracksAt(log, end);
     idxRef.current = end;
     posRef.current = target;
     setPosition(target);
@@ -153,6 +225,9 @@ export function useSetReplay(control: ReplayControl): ReplayState {
       idxRef.current = 0;
       logRef.current = [];
       clipEndRef.current = Infinity;
+      releaseHold();
+      wantRef.current = { A: null, B: null };
+      gaveUpRef.current = new Set();
       fetch(`/api/sets/${encodeURIComponent(id)}?log=1`, { credentials: "same-origin" })
         .then((r) => (r.ok ? (r.json() as Promise<RecordedLog>) : null))
         .then((data) => {
@@ -162,7 +237,7 @@ export function useSetReplay(control: ReplayControl): ReplayState {
             setSetId(null);
             return;
           }
-          logRef.current = data.log ?? [];
+          logRef.current = stampTickTracks(data.log ?? []); // legacy ticks name no track (see replayLog)
           durRef.current = Math.max(0, data.duration || (logRef.current.at(-1)?.t ?? 0));
           setDuration(durRef.current);
           setEngineStale(data.engineVersion !== ENGINE_VERSION);
@@ -187,6 +262,7 @@ export function useSetReplay(control: ReplayControl): ReplayState {
     if (!setId) return;
     if (playing) {
       stopClock();
+      releaseHold();
       ctl.current.pauseAudio();
       setPlaying(false);
     } else {
@@ -215,6 +291,7 @@ export function useSetReplay(control: ReplayControl): ReplayState {
   const stop = useCallback(() => {
     loadSeq.current++; // discard any in-flight log fetch
     stopClock();
+    releaseHold();
     ctl.current.pauseAudio();
     setSetId(null);
     setPlaying(false);
@@ -225,7 +302,13 @@ export function useSetReplay(control: ReplayControl): ReplayState {
   }, []);
 
   // Clean up the rAF on unmount.
-  useEffect(() => () => stopClock(), []);
+  useEffect(
+    () => () => {
+      stopClock();
+      releaseHold(); // never leave the app's audio frozen
+    },
+    [], // eslint-disable-line react-hooks/exhaustive-deps
+  );
 
-  return { setId, active: setId !== null, loading, playing, position, duration, engineStale, play, toggle, seek, stop };
+  return { setId, active: setId !== null, loading, playing, position, duration, engineStale, buffering, play, toggle, seek, stop };
 }

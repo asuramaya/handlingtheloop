@@ -27,6 +27,8 @@ export interface ReplayDeps {
   setPublicHandle: Dispatch<SetStateAction<string | null>>;
   /** The library opens on a first visit; a replay closes it so the decks it drives are visible. */
   setLibOpen: (open: boolean) => void;
+  /** The track a deck has DECODED (App's loaded map), for the replay's wait-for-load hold. */
+  loadedId: (deck: "A" | "B") => string | null;
   playSetRef: MutableRefObject<(id: string) => void>;
 }
 
@@ -55,6 +57,7 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
     setDiscoverOpen,
     setPublicHandle,
     setLibOpen,
+    loadedId,
     playSetRef,
   } = deps;
 
@@ -80,6 +83,17 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
       engine.deck("B").pause();
     },
     onEnd: () => onEndRef.current(),
+    // A track is playable here once this deck has decoded THAT track (not merely started loading it).
+    missing: (want) =>
+      (["A", "B"] as const).flatMap((d) => {
+        const v = want[d];
+        return v && !(loadedId(d) === v && engine.deck(d).hasLocalPcm) ? [v] : [];
+      }),
+    hold: (on) => {
+      if (on) {
+        if (engine.ctx.state === "running") void engine.ctx.suspend();
+      } else engine.resumeOutput();
+    },
   });
   // Replay a recorded set on the decks (from Profile / Discover / a public profile). Tune out
   // of a live broadcast-listen first (only real conflict), prime audio, then close the docks so
@@ -142,7 +156,8 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
       setExporting(null);
       return;
     }
-    if (replay.playing && !take.current) {
+    const sounding = replay.playing && !replay.buffering; // a wait for a track leaves nothing in the file
+    if (sounding && !take.current) {
       const tap = engine.streamMaster();
       const rec = recordStream(tap.stream);
       if (!rec) {
@@ -153,10 +168,10 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
       }
       take.current = { rec, release: tap.release };
     } else if (take.current) {
-      if (replay.playing) take.current.rec.resume();
+      if (sounding) take.current.rec.resume();
       else take.current.rec.pause();
     }
-  }, [exporting, replay.active, replay.setId, replay.playing, engine]);
+  }, [exporting, replay.active, replay.setId, replay.playing, replay.buffering, engine]);
   onEndRef.current = () => {
     const t = take.current;
     if (!t || !exporting) return;

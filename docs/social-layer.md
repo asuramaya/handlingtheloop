@@ -196,14 +196,17 @@ Epics section below. **Done so far (2026-06-18, main, shipped):** surface restru
       (`seekRebuild` follows each deck's playhead; it also keeps only the last value of each
       fader/fx param, 811 → ~300 ms seek); FX visualisers threw when a replay swapped the device in
       their slot (`liveDevice`). The clock also runs while the tab is hidden (250 ms timer).
-      *Known gaps:* no eject, so a deck the set has empty still SHOWS (silent) whatever it held;
+      **Hold for loads:** the clock (and, via a suspended AudioContext, all audio) waits while a
+      track the set has on a deck is not decoded here, then carries on from that moment; 20 s per
+      track, then it plays on without it. The opening, every seek and every mid-set load used to
+      lose the track's first seconds. *Known gaps:* no eject, so a deck the set has empty still SHOWS (silent) whatever it held;
       scratches between ticks are approximate after a seek (D6).
 - [x] **G1e — audio export (owner).** ⤓ on each row of Profile "Your sets" (the API only returns the
       caller's own sets). Replays the set (its trim if set) and records the post-limiter master in
       real time with MediaRecorder (Opus/WebM, AAC/M4A on Safari, 256 kbps, 5 s chunks, ~115 MB/h),
       paused with the set, downloaded locally when the set ends; ✕ abandons it; seeking is locked
       while recording (`src/htl/replay/setExport.ts`, `useReplay.exportSet`). A recipe has no
-      offline render: this is the same playback a listener hears, including load waits. *WebM from
+      offline render: this is the same playback a listener hears; load waits are held out of the file. *WebM from
       MediaRecorder carries no duration header: it plays, but some players can't seek it.*
 - [x] **G1d — surfaces.** DONE (`4f288ec`). Discover "Sets" facet + public /@handle "Sets"
       section, both tap-to-replay (G1c). `discoverSets` host-identity join; `GET /api/sets/discover`

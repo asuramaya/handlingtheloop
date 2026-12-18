@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ClientMsg } from "@htl/room";
-import { collapseForSeek, seekRebuild, stampTickTracks } from "./replayLog";
+import { collapseForSeek, seekRebuild, stampTickTracks, trackChange, tracksAt } from "./replayLog";
 
 const state = (A: string | null, B: string | null) =>
   ({ t: "state", snapshot: { decks: { A: { videoId: A }, B: { videoId: B } } } }) as unknown as ClientMsg;
@@ -101,5 +101,25 @@ describe("seekRebuild — an older set's loop presses land where the playhead wa
   it("leaves a loop intent that carries its result alone (no extra seek)", () => {
     const modern = { t: "intent", intent: { kind: "loop", deck: "A", action: "in", state: { loop: null, inPoint: 12 }, position: 12 } } as unknown as ClientMsg;
     expect(seekRebuild([{ t: 0, m: tk(10, true) }, { t: 100, m: modern }])).toEqual([modern]);
+  });
+});
+
+describe("tracksAt — the tracks a set has on its decks at a point (what a replay waits for)", () => {
+  const log = [
+    { t: 0, m: state("aaaaaaaaaaa", null) },
+    { t: 1, m: load("B", "bbbbbbbbbbb") },
+    { t: 2, m: state("ccccccccccc", "bbbbbbbbbbb") },
+    { t: 3, m: load("A", "ddddddddddd") },
+  ];
+  it("follows snapshots and loads, up to (not including) the end index", () => {
+    expect(tracksAt(log, 0)).toEqual({ A: null, B: null });
+    expect(tracksAt(log, 1)).toEqual({ A: "aaaaaaaaaaa", B: null });
+    expect(tracksAt(log, 2)).toEqual({ A: "aaaaaaaaaaa", B: "bbbbbbbbbbb" });
+    expect(tracksAt(log, 4)).toEqual({ A: "ddddddddddd", B: "bbbbbbbbbbb" });
+  });
+  it("is what trackChange reaches entry by entry", () => {
+    const v = { A: null, B: null } as { A: string | null; B: string | null };
+    for (const e of log) trackChange(v, e.m);
+    expect(v).toEqual(tracksAt(log, log.length));
   });
 });

@@ -42,7 +42,7 @@ export function ReplayBar({ replay, trim, exporting = null }: { replay: ReplaySt
     <div className="replay-bar">
       <div className="replay-row">
         <span className={`replay-tag ${exporting ? "exporting" : ""}`}>
-          {exporting === "saving" ? "Saving the file…" : exporting ? "● Recording to file" : trim ? "✂ Trim your set" : "▶ Replaying a set"}
+          {exporting === "saving" ? "Saving the file…" : replay.buffering ? "Loading the next track…" : exporting ? "● Recording to file" : trim ? "✂ Trim your set" : "▶ Replaying a set"}
         </span>
         {replay.engineStale && (
           <span className="replay-stale">

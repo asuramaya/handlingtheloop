@@ -3078,6 +3078,7 @@ function AppBody() {
     setDiscoverOpen,
     setPublicHandle,
     setLibOpen,
+    loadedId: (d) => latest.current.loaded[d] || null,
     playSetRef,
   });
   const replayOnRef = useRef(false); // read by the first-run seed, which runs before any replay renders

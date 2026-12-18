@@ -3,6 +3,25 @@ import type { ClientMsg } from "@htl/room";
 import type { RecordedEntry } from "./useSetReplay";
 
 type DeckKey = "A" | "B";
+/** The track each deck holds, by video id (null = empty). */
+export type DeckTracks = Record<DeckKey, string | null>;
+
+/** Fold one recipe message into the tracks the decks hold: a snapshot re-bases both, a load intent
+ *  changes one. Mutates and returns `vid`. */
+export function trackChange(vid: DeckTracks, m: ClientMsg): DeckTracks {
+  if (m.t === "state") {
+    const decks = (m.snapshot as { decks?: Partial<Record<DeckKey, { videoId?: string | null }>> } | null)?.decks;
+    if (decks) for (const k of ["A", "B"] as DeckKey[]) if (decks[k]) vid[k] = decks[k]!.videoId || null;
+  } else if (m.t === "intent" && m.intent.kind === "load") vid[m.intent.deck] = m.intent.videoId || null;
+  return vid;
+}
+
+/** The tracks the decks hold once the first `end` entries have played. */
+export function tracksAt(log: RecordedEntry[], end: number): DeckTracks {
+  const vid: DeckTracks = { A: null, B: null };
+  for (let i = 0; i < end && i < log.length; i++) trackChange(vid, log[i].m);
+  return vid;
+}
 
 /** ★ STAMP THE TRACK ON EVERY TICK. A tick names the track it is driving (`vid`), and the follower
  *  uses that to refuse a deck holding the wrong one: it stays quiet while the right track loads,
@@ -14,19 +33,13 @@ type DeckKey = "A" | "B";
  *  its snapshots and load intents, so the stamp is rebuilt from it. A tick that has its own stamp
  *  keeps it. Returns a new log; the input is not mutated. */
 export function stampTickTracks(log: RecordedEntry[]): RecordedEntry[] {
-  const vid: Record<DeckKey, string | null> = { A: null, B: null };
+  const vid: DeckTracks = { A: null, B: null };
   return log.map((e) => {
     const m = e.m;
-    if (m.t === "state") {
-      const decks = (m.snapshot as { decks?: Partial<Record<DeckKey, { videoId?: string | null }>> } | null)?.decks;
-      if (decks) for (const k of ["A", "B"] as DeckKey[]) if (decks[k]) vid[k] = decks[k]!.videoId || null;
+    if (m.t !== "tick") {
+      trackChange(vid, m);
       return e;
     }
-    if (m.t === "intent" && m.intent.kind === "load") {
-      vid[m.intent.deck] = m.intent.videoId || null;
-      return e;
-    }
-    if (m.t !== "tick") return e;
     let changed = false;
     const decks = { ...m.decks };
     for (const k of ["A", "B"] as DeckKey[]) {

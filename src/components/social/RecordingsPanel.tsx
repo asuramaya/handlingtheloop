@@ -96,7 +96,8 @@ export function RecordingsPanel({
                       setTitle(s.title ?? "");
                     }}
                   >
-                    {s.title || defaultLabel(s)}
+                    <span className="rec-name-text">{s.title || defaultLabel(s)}</span>
+                    <span className="rec-name-edit" aria-hidden="true">✎</span>
                   </button>
                 )}
                 <span className="rec-meta">

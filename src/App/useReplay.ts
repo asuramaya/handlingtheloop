@@ -24,6 +24,8 @@ export interface ReplayDeps {
   // rather than a raw setState. Only ever called with a literal here.
   setDiscoverOpen: (v: boolean) => void;
   setPublicHandle: Dispatch<SetStateAction<string | null>>;
+  /** The library opens on a first visit; a replay closes it so the decks it drives are visible. */
+  setLibOpen: (open: boolean) => void;
   playSetRef: MutableRefObject<(id: string) => void>;
 }
 
@@ -45,6 +47,7 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
     setProfileOpen,
     setDiscoverOpen,
     setPublicHandle,
+    setLibOpen,
     playSetRef,
   } = deps;
 
@@ -82,6 +85,7 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
       setProfileOpen(false);
       setDiscoverOpen(false);
       setPublicHandle(null);
+      setLibOpen(false); // a shared /set/ link on a first visit opened onto the library, over the decks
     },
     [engine, replay],
   );
@@ -96,6 +100,7 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
       setTrimEdit({ id: s.id, start: s.trimStart ?? 0, end: s.trimEnd ?? s.duration });
       setProfileOpen(false);
       setPublicHandle(null);
+      setLibOpen(false);
     },
     [engine, replay],
   );

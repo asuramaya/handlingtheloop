@@ -8,6 +8,7 @@
 // audio at 1x and the ticks correct drift — exactly the live-listener contract.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type ClientMsg, ENGINE_VERSION } from "@htl/room";
+import { seekRebuild, stampTickTracks } from "./replayLog";
 
 export interface RecordedEntry {
   t: number; // ms from set start
@@ -129,11 +130,10 @@ export function useSetReplay(control: ReplayControl): ReplayState {
     }
     if (lastState >= 0) ctl.current.dispatch(log[lastState].m);
     let lastTick = -1;
-    for (let j = lastState + 1; j < end; j++) {
-      const k = log[j].m.t;
-      if (k === "tick") lastTick = j;
-      else if (k !== "state") ctl.current.dispatch(log[j].m); // intents + automix in order
-    }
+    for (let j = lastState + 1; j < end; j++) if (log[j].m.t === "tick") lastTick = j;
+    // Intents + automix in order; faders keep only their last value, and an older set's loop and
+    // hot-cue presses land where the playhead was (see seekRebuild).
+    for (const m of seekRebuild(log.slice(Math.max(0, lastState), end))) ctl.current.dispatch(m);
     if (lastTick >= 0) ctl.current.dispatch(log[lastTick].m);
     idxRef.current = end;
     posRef.current = target;
@@ -162,7 +162,7 @@ export function useSetReplay(control: ReplayControl): ReplayState {
             setSetId(null);
             return;
           }
-          logRef.current = data.log ?? [];
+          logRef.current = stampTickTracks(data.log ?? []); // legacy ticks name no track (see replayLog)
           durRef.current = Math.max(0, data.duration || (logRef.current.at(-1)?.t ?? 0));
           setDuration(durRef.current);
           setEngineStale(data.engineVersion !== ENGINE_VERSION);

@@ -1148,21 +1148,6 @@ span.profile-handle:hover {
 .set-row:hover {
   background: color-mix(in srgb, var(--accent) 5%, transparent);
 }
-.set-share-btn {
-  flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--muted);
-  font-size: 13px;
-  cursor: pointer;
-}
-.set-share-btn:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-}
 .profile-share-btn {
   margin-left: 6px;
   padding: 0 5px;
@@ -1516,6 +1501,7 @@ span.profile-handle:hover {
 }
 .rec-item {
   display: flex;
+  flex-wrap: wrap; /* a narrow card puts the actions on their own row rather than clipping the name */
   align-items: center;
   gap: 9px;
   padding: 6px;
@@ -1546,13 +1532,16 @@ span.profile-handle:hover {
   font-size: 15px;
 }
 .rec-main {
-  flex: 1;
+  flex: 1 1 150px;
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 1px;
 }
 .rec-name {
+  display: flex;
+  align-items: baseline;
+  max-width: 100%;
   background: transparent;
   border: none;
   color: var(--text);
@@ -1567,6 +1556,16 @@ span.profile-handle:hover {
 }
 .rec-name:hover {
   color: var(--accent);
+}
+.rec-name-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rec-name-edit {
+  flex: none;
+  margin-left: 6px;
+  color: var(--muted);
+  font-weight: 400;
 }
 .rec-rename {
   background: var(--panel-2);
@@ -1595,6 +1594,7 @@ span.profile-handle:hover {
   align-items: center;
   gap: 5px;
   flex: none;
+  margin-left: auto;
 }
 .rec-play {
   padding: 4px 9px;

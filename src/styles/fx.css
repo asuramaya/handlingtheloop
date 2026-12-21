@@ -4408,3 +4408,17 @@ body:not(.no-glow) .fx-mix-fill::after {
 .fx-section-open {
   padding-left: 18px;
 }
+/* ★ WORDS NEED THE ROW. The effect menu's foot also carries its chin (Default) and the back arrow, and
+   four worded verbs beside them crushed into "SaSectioToBRemov" at the desk's 240 px (2026-12-20). When
+   a foot has both, the verbs take a row of their own above back + Default. The chain menu has no chin,
+   so it keeps its single row. */
+.fx-menu-foot:has(> .fx-menu-chin):has(.fx-act-word) {
+  flex-wrap: wrap;
+}
+.fx-menu-foot:has(> .fx-menu-chin):has(.fx-act-word) > .fx-menu-acts {
+  flex: 1 1 100%;
+  order: -1;
+}
+.fx-menu-foot:has(> .fx-menu-chin):has(.fx-act-word) > .fx-menu-chin {
+  flex: 1 1 0;
+}

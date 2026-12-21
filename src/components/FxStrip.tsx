@@ -1750,14 +1750,18 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
             // exist on touch — so a phone needed buttons to rewire the graph at all. The drag is
             // pointer-based now and works with a finger, so the buttons are gone: one gesture for
             // one act, on every surface. (The hardware SHIFT+BEAT knob still calls moveSelBy.)
-            { glyph: "⇄", title: `Copy ${KIND_LABEL[menuDev.kind] ?? menuDev.kind.toUpperCase()} to deck ${otherId}`, onClick: () => { copyDeviceToOther(menu.slot); setMenu(null); } },
-            { glyph: "＋", title: "Save the current settings as a preset", onClick: () => saveCurrent(menu.slot) },
+            // ★ THE FOOT SAYS ITS VERBS, as the chain menu's does (operator chose the worded foot there,
+            // 2026-12-16; item 5 of 2026-12-20 asks the same of this menu). Same order: Save · Section ·
+            // To B · Remove. "Remove", not "Delete": the effect leaves its chain, it is not destroyed.
+            { glyph: "＋", word: "Save", title: "Save the current settings as a preset", onClick: () => saveCurrent(menu.slot) },
             // ▭ — a SECTION. Nothing hardcoded: the factory bank stays one flat read-only list,
             // and how your OWN saved presets are grouped is yours to decide. It lands at the
             // bottom; drag it where you want it, then drag presets onto it.
-            { glyph: "▭", title: "Add a section to your saved presets", onClick: () => setDialog({ mode: "newSection", kind: menuDev.kind }) },
+            { glyph: "▭", word: "Section", title: "Add a section to your saved presets", onClick: () => setDialog({ mode: "newSection", kind: menuDev.kind }) },
+            { glyph: "⇄", word: `To ${otherId}`, title: `Copy ${KIND_LABEL[menuDev.kind] ?? menuDev.kind.toUpperCase()} to deck ${otherId}`, onClick: () => { copyDeviceToOther(menu.slot); setMenu(null); } },
             {
               glyph: "✕",
+              word: "Remove",
               // Named after the chain that actually HOLDS it, which is not always the selected one.
               title: `Remove ${KIND_LABEL[menuDev.kind] ?? menuDev.kind.toUpperCase()} from ${chains.find((c) => c.devices.includes(menuDev))?.name ?? "the rack"}`,
               danger: true,
@@ -1795,7 +1799,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
                 <div
                   key={`s:${i}:${r.name}`}
                   data-fly-row={`fx:${i}`}
-                  className={`fx-preset-row fx-section-row ${presetFly?.at === i ? "hot" : ""} ${presetDrag.onto === String(i) || (sectionDrag.onto === String(i) && presetFly?.at !== i) ? "drop" : ""} ${presetDrag.from === i ? "reorder-source" : ""}`}
+                  className={`fx-preset-row fx-section-row ${presetDrag.onto === String(i) || (sectionDrag.onto === String(i) && presetFly?.at !== i) ? "drop" : ""} ${presetDrag.from === i ? "reorder-source" : ""}`}
                   // Not while a menu is open above (its backdrop would be the thing "entering"),
                   // and NOT MID-DRAG: dragging a preset onto a heading made that heading open its
                   // flyout over the very drop target you were aiming at. The `.drop` outline is
@@ -1803,7 +1807,6 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
                   // …and not while EITHER drag runs: a heading that re-targets the open flyout
                   // mid-drag would also re-target the source group a flyout drop reads from, so
                   // the row would be taken out of whichever section you last passed over.
-                  onMouseEnter={(e) => { if (DRILL_MENUS) return; const el = e.currentTarget; aimEnter(el, () => { if (!rowMenu && presetDrag.from == null && sectionDrag.from == null) setPresetFly({ at: i, name: r.name, ...flyFrom(el) }); }); }}
                   {...presetDrag.bind(i)}
                   {...presetDrag.foreign(String(i))}
                   {...longRow.bind({ kind: menuDev.kind, path: [i] as FxPath, group: true, name: r.name, factory: false })}
@@ -1816,13 +1819,28 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
                   {/* The COUNT LEADS, at a fixed width so every name starts on the same column —
                       a count that re-indents each heading by its own number of digits reads as a
                       ragged list. */}
-                  <button className={`fx-palette-item fx-section-name ${bc("p", i)}`} role="menuitem" title={`${r.name} — ${r.items.length} preset${r.items.length === 1 ? "" : "s"} · right-click for more`} onClick={(e) => { if (presetDragged.current) return; setPresetFly({ at: i, name: r.name, ...flyFrom(e.currentTarget.parentElement as HTMLElement) }); }}>
+                  <button className={`fx-palette-item fx-section-name ${bc("p", i)}`} role="menuitem" title={`${r.name} — ${r.items.length} preset${r.items.length === 1 ? "" : "s"} · right-click for more`} onClick={(e) => { if (presetDragged.current) return; setPresetFly(presetFly?.at === i ? null : { at: i, name: r.name, ...flyFrom(e.currentTarget.parentElement as HTMLElement) }); }} aria-expanded={presetFly?.at === i}>
                     <i className="fx-section-n">{r.items.filter(fitsMenu).length}</i>
                     <span className="fx-section-label">{r.name}</span>
+                    <span className="fx-section-fold" aria-hidden="true">{presetFly?.at === i ? "▾" : "▸"}</span>
                   </button>
                 </div>
                 )) : (
                   presetRow(r, [i] as FxPath, i, presetDrag)
+                )}
+                {/* ★ AN OPEN SECTION FOLDS OUT IN PLACE, under its heading, as the chain menu's does. Its
+                    own [data-row], so the top list's drag never counts these rows; a drag inside it
+                    still reads presetFly.at as its source section. */}
+                {isGroup(r) && presetFly?.at === i && r.items.some(fitsMenu) && (
+                  <div className="fx-section-open" {...sectionDrag.row} onPointerDownCapture={() => { presetDragged.current = false; }}>
+                    {r.items.map((l, j) => (
+                      <Fragment key={`i:${j}`}>
+                        <DropLine show={sectionDrag.at === j} />
+                        {presetRow(l, [i, j] as FxPath, j, sectionDrag)}
+                      </Fragment>
+                    ))}
+                    <DropLine show={sectionDrag.at === r.items.length} />
+                  </div>
                 )}
               </Fragment>
             ))}
@@ -1947,52 +1965,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
           which is a destructive act behind a one-word label — "Vocal Air" tells you nothing about
           what it is or what it costs. So the same flyout that shows an effect's presets shows a
           chain's CONTENTS: which stems it claims, and the devices it brings, in signal order. */}
-      {/* ★ THE SECTION'S CONTENTS — the second window, same widget and the opening menu's own
-          MEASURED width, so the pair is one object at two sizes. This is what keeps the first
-          window short: a section's presets are rows you do not see until you ask for them, which
-          is also why they need no collapsed-state persisted anywhere. Closed by moving off it. */}
-      {/* ★ THE SECTION'S CONTENTS — the second window, at the opening menu's own MEASURED width and
-          hanging off the MENU's edge rather than the row's, so the two never overlap. Its rows are
-          bare names too; delete, rename, revert and move-out are all on the right-click. */}
-      {menu && menuDev && presetFly && (() => {
-        const g = menuRows[presetFly.at];
-        if (!g || !isGroup(g)) return null;
-        return (
-          <MenuFly drill cover={coverSel}
-            anchor={presetFly.anchor}
-            head={g.name}
-            inert={presetDrag.from != null || sectionDrag.from != null}
-            onEnter={() => setPresetFly(presetFly)}
-            // ★ NOT WHILE A MENU IS OPEN ABOVE IT. The row menu's backdrop is `position: fixed;
-            // inset: 0`, so the instant it mounts the pointer is over the backdrop and no longer
-            // over this window — which fires mouseleave and closes the very window the menu was
-            // opened FROM. A hover-dismissed panel cannot dismiss itself on a hover it never lost.
-            // ★ NOR WHILE A DRAG IS RUNNING. Dragging a row OUT of this window is the whole point
-            // of accepting the first window's targets — and the moment the pointer crosses the
-            // edge, mouseleave fires and this window unmounts, taking `presetFly` with it. The drop
-            // then has no source group to move FROM and silently does nothing, which is exactly
-            // what "dragging out of a group doesn't work" looked like.
-            onLeave={() => {
-              if (!rowMenu && sectionDrag.from == null && presetDrag.from == null) {
-                setPresetFly(null);
-                popBoard();
-              }
-            }}
-          >
-            {g.items.length === 0 ? null : (
-              <div {...sectionDrag.row} onPointerDownCapture={() => { presetDragged.current = false; }}>
-                {g.items.map((l, i) => (
-                  <Fragment key={`i:${i}`}>
-                    <DropLine show={sectionDrag.at === i} />
-                    {presetRow(l, [presetFly.at, i] as FxPath, i, sectionDrag)}
-                  </Fragment>
-                ))}
-                <DropLine show={sectionDrag.at === g.items.length} />
-              </div>
-            )}
-          </MenuFly>
-        );
-      })()}
+      {/* An effect section used to open in a window beside the menu; it folds out in place now (above). */}
 
       {/* ★ THE ROW MENU — everything that used to be a glyph on a row. It is the third window, and
           it needs its own layer: the preset menu sits at z-index 41 and its flyout at 43, so a menu

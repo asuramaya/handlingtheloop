@@ -79,7 +79,13 @@ export class Sampler {
     else this.stop(pad, true);
     if (this.ctx.state === "suspended") void this.ctx.resume();
     const src = this.ctx.createBufferSource();
-    src.buffer = o.buffer;
+    const start = Math.max(0, Math.min(o.offset ?? 0, o.buffer.duration));
+    const len = o.duration && o.duration > 0 ? o.duration : undefined;
+    // ★ ONE BUFFER, SET ONCE. Bounce used to set the plain buffer here and then its ping-pong copy below,
+    // and a source's buffer cannot be set twice: every Bounce press threw after stopping the pad's last
+    // voice, so the pad went silent the moment Bounce was picked (the editor's "controls mute the pad",
+    // operator 2026-12-11; caught 2026-12-20 measuring the output across every editor control).
+    src.buffer = o.mode === "bounce" ? Sampler.bounceBuffer(this.ctx, o.buffer, start, len ?? o.buffer.duration - start) : o.buffer;
     if (o.rate && o.rate > 0) src.playbackRate.value = o.rate; // tempo-sync (region voices ride the deck rate)
     const g = this.ctx.createGain();
     g.gain.value = o.gain ?? 1;
@@ -89,12 +95,9 @@ export class Sampler {
     const base = (ch ? o.route[0] : o.route) as SampleRoute;
     src.connect(g).connect((ch && this.chainIn?.(base as "A" | "B", ch)) || this.routes[base] || this.routes.master);
     g.connect(this.taps[base] ?? this.taps.master);
-    const start = Math.max(0, Math.min(o.offset ?? 0, o.buffer.duration));
-    const len = o.duration && o.duration > 0 ? o.duration : undefined;
     if (o.mode === "bounce") {
       // Ping-pong: loop a [forward ++ reversed] copy of the window so it plays out then back,
       // seamlessly (the mirror makes both folds click-free — the turn samples match).
-      src.buffer = Sampler.bounceBuffer(this.ctx, o.buffer, start, len ?? o.buffer.duration - start);
       src.loop = true;
       src.loopStart = 0;
       src.loopEnd = src.buffer.duration;

@@ -128,3 +128,42 @@ describe("Sampler.play — into a chain of a deck", () => {
     expect(gains.at(-1)!.to).toContain(r.A);
   });
 });
+
+describe("Sampler.play — a source's buffer is set once (Web Audio throws on a second set)", () => {
+  // The fake above lets `buffer` be written any number of times; a real AudioBufferSourceNode does not.
+  // Bounce wrote the plain buffer and then its ping-pong copy, so every Bounce press threw after
+  // choking the pad's last voice: the pad went silent the moment Bounce was picked in the editor.
+  function strictCtx() {
+    const made = fakeCtx();
+    const base = made.ctx.createBufferSource.bind(made.ctx);
+    (made.ctx as unknown as { createBufferSource: () => unknown }).createBufferSource = () => {
+      const src = base() as unknown as Record<string, unknown>;
+      let held: unknown = null;
+      Object.defineProperty(src, "buffer", {
+        get: () => held,
+        set: (b: unknown) => {
+          if (held && b) throw new Error("Cannot set buffer to non-null after it has already been set to a non-null buffer");
+          held = b;
+        },
+      });
+      return src;
+    };
+    return made;
+  }
+  for (const mode of ["oneshot", "gate", "loop", "bounce"] as const) {
+    it(`${mode}: plays without throwing`, () => {
+      const { ctx, sources } = strictCtx();
+      const s = new Sampler(ctx, routes());
+      expect(() => s.play(2, { buffer: buf, route: "A", mode, offset: 0.25, duration: 0.5 })).not.toThrow();
+      expect(sources[0].started).not.toBeNull();
+    });
+  }
+  it("bounce plays the ping-pong copy (forward + back), looped over its whole length", () => {
+    const { ctx, sources } = strictCtx();
+    new Sampler(ctx, routes()).play(2, { buffer: buf, route: "A", mode: "bounce", offset: 0, duration: 0.5 });
+    const b = sources[0].buffer as AudioBuffer;
+    expect(b).not.toBe(buf);
+    expect(sources[0].loop).toBe(true);
+    expect(sources[0].loopEnd).toBeCloseTo(b.duration);
+  });
+});

@@ -16,7 +16,7 @@ export { CompFx, COMP_MODES, COMP_SC_SOURCES, makeMasterLimiter, type CompMode }
 export { REVERB_WORKLET_SRC } from "./reverbWorklet";
 export { CRUSH_WORKLET_SRC } from "./crushWorklet";
 export { MOD_DELAY_WORKLET_SRC } from "./modDelayWorklet";
-export { loadFxPresets, saveFxPreset, renameFxPreset, deleteFxPreset, factoryFxPresets, FACTORY_PRESETS, type FxPreset } from "./fxPresets";
+export { presetFitsStems, loadFxPresets, saveFxPreset, renameFxPreset, deleteFxPreset, factoryFxPresets, FACTORY_PRESETS, type FxPreset } from "./fxPresets";
 export { loadFxRows, saveFxRows, loadFxBank, saveFxBank, resolveFxRows, presetOf, entryOf, foldRows, reorderTop, reorderInGroup, fileIntoGroup, moveOutOfGroup, moveBetweenGroups, addFxSection, renameFxSection, deleteFxSection, materialiseFxRow, revertFxRow, deleteFxRow, restoreFxFactory, resetFxArrangement, fxBankStats, factoryFxRows, onFxBankChange, hydrateFxBanks, isGroup, isSep, isRef, leafName, rowName, NEW_SECTION, type FxRow, type FxSep, type FxRef, type FxLeaf, type FxGroup, type FxPath, type FxBank, type FxEntry } from "./fxPresets";
 export { loadChainPresets, saveChainPreset, deleteChainPreset, renameChainPreset, factoryChainPresets, chainRows as bankChainRows, chainOf, CHAIN_KIND, type ChainPreset } from "./fxPresets";
 export { decodeAudio } from "./decode";

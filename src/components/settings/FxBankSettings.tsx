@@ -1,9 +1,10 @@
 import { useState, useSyncExternalStore } from "react";
-import { fxBankStats, restoreFxFactory, resetFxArrangement } from "@htl/audio";
+import { fxBankStats, resetFxArrangement } from "@htl/audio";
 import { onSettingsSync, settingsSyncState } from "../../htl/state/settingsSync";
 import { InfoDot } from "./InfoDot";
 
-// Settings ▸ Audio ▸ Effect presets — the RESTORE side of the preset banks.
+// Settings ▸ Audio ▸ Effect presets — what you have saved, whether it syncs, and the arrangement reset.
+// (No built-in presets ship since 2026-12-16, so there is no factory bank to restore.)
 //
 // ★ WHY IT LIVES HERE AND NOT IN THE MENU. Deleting one preset mid-set is a small annoyance and
 // stays where the preset is, as a ✕ on its row. RESTORE is the dangerous one: it puts back every
@@ -36,7 +37,7 @@ export function FxBankSettings() {
   const rows = KINDS.map((k) => ({ ...k, s: fxBankStats(k.kind) }));
   // Only banks you have actually touched are worth a row — nine untouched effects is a wall of
   // "0 · 0 · 0" that says nothing and buries the ones that matter.
-  const touched = rows.filter((r) => r.s.hidden || r.s.edited || r.s.sections || r.s.own);
+  const touched = rows.filter((r) => r.s.sections || r.s.own);
   void tick;
 
   // ★ SAY WHETHER THE BANKS ARE ACTUALLY SAFE. They ride the account settings blob, which has a
@@ -51,7 +52,7 @@ export function FxBankSettings() {
       <div className="settings-section-head">
         <span className="settings-label">Effect presets</span>
         <InfoDot
-          text="The undo side of the preset banks. You group, reorder, edit and delete presets by right-clicking an effect tab on the board; this is where you put any of that back. Restore returns the deleted factory presets and undoes your edits to them. Reset goes further and also drops your sections and ordering. Neither one touches a preset you saved yourself — deleting those stays one at a time, in the menu, where you can see what you are deleting."
+          text="Presets you saved, by bank. You save, group, reorder and delete them by right-clicking an effect tab or a chain on the board. Reset drops a bank's sections and ordering; it never deletes a preset."
           label="Effect presets"
         />
         {sync.signedIn === false || sync.error || sync.lastPushAt ? (
@@ -65,7 +66,7 @@ export function FxBankSettings() {
         ) : null}
       </div>
       {touched.length === 0 ? (
-        <p className="settings-note">Every bank is as it ships, so there is nothing to undo.</p>
+        <p className="settings-note">Nothing saved yet.</p>
       ) : (
         /* ★ ONE ROW PER TOUCHED BANK, in the shared grammar. It was a four-column bespoke row
            carrying a name, a stats string and TWO full-width word buttons — the widest row in
@@ -77,18 +78,9 @@ export function FxBankSettings() {
             <span className="settings-label">{r.label}</span>
             <span className="settings-control">
               <span className="settings-value">
-                {[r.s.own && `${r.s.own} yours`, r.s.sections && `${r.s.sections} sec`, r.s.edited && `${r.s.edited} edited`, r.s.hidden && `${r.s.hidden} hidden`].filter(Boolean).join(" · ")}
+                {[r.s.own && `${r.s.own} saved`, r.s.sections && `${r.s.sections} sec`].filter(Boolean).join(" · ")}
               </span>
               <span className="seg-group">
-                <button
-                  className="hw-btn small"
-                  onClick={() => {
-                    restoreFxFactory(r.kind);
-                    setTick((t) => t + 1);
-                  }}
-                >
-                  Restore
-                </button>
                 <button
                   className={`hw-btn small danger ${confirm === r.kind ? "armed" : ""}`}
                   onClick={() => {
@@ -99,7 +91,7 @@ export function FxBankSettings() {
                   }}
                   onBlur={() => setConfirm((c) => (c === r.kind ? null : c))}
                 >
-                  {confirm === r.kind ? "Sure?" : "Reset all"}
+                  {confirm === r.kind ? "Sure?" : "Reset order"}
                 </button>
               </span>
             </span>

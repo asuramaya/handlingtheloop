@@ -115,7 +115,10 @@ import { decodeAudio } from "./decode";
 import { Eq3, EQ_HP, EQ_LP } from "./Eq3";
 import { FxRack, MixFloorGuard, MIX_SILENT, type FxDevice, type FxKind, type FxSlot, type FxChain, type FxAddr } from "./Fx";
 import type { FxChainSlot } from "../room/protocol";
-import { factoryFxPresets, type FxPreset } from "./fxPresets";
+import type { FxPreset } from "./fxPresets";
+
+/** The EQ pad's throw until an EQ preset is applied: the classic bass kill. */
+const EQ_THROW_DEFAULT: FxPreset = { name: "Bass Kill", params: { low: -40, mid: 0, high: 0, lowFreq: 90, midFreq: 1000, highFreq: 3200, midQ: 0.9, hpFreq: 20, hpQ: 0.3, lpFreq: 20000, lpQ: 0.3, lowShape: 1, midShape: 0, highShape: 2, lowQ: 1, highQ: 1, out: 0 } };
 import { CompFx } from "./CompFx";
 import { DelayFx } from "./DelayFx";
 import { ReverbFx } from "./ReverbFx";
@@ -2723,9 +2726,10 @@ export class Deck {
   armEqPreset(p: FxPreset | null) {
     this._armedEq = p;
   }
-  /** What the pad would throw right now — the armed preset, else the first factory one. */
+  /** What the pad would throw right now — the armed preset, else a bass kill (the pad's own default:
+   *  there are no built-in presets to borrow one from since 2026-12-16). */
   get armedEqPreset(): FxPreset | null {
-    return this._armedEq ?? factoryFxPresets("eq")[0] ?? null;
+    return this._armedEq ?? EQ_THROW_DEFAULT;
   }
   eqThrow(on: boolean): void {
     if (on) {

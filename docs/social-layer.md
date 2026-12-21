@@ -199,7 +199,7 @@ Epics section below. **Done so far (2026-06-18, main, shipped):** surface restru
       **Hold for loads:** the clock (and, via a suspended AudioContext, all audio) waits while a
       track the set has on a deck is not decoded here, then carries on from that moment; 20 s per
       track, then it plays on without it. The opening, every seek and every mid-set load used to
-      lose the track's first seconds. *Known gaps:* no eject, so a deck the set has empty still SHOWS (silent) whatever it held;
+      lose the track’s first seconds. *Known gaps:* no eject, so a deck the set has empty still SHOWS (silent) whatever it held (engine ask: docs/engine-asks-sets.md);
       scratches between ticks are approximate after a seek (D6).
 - [x] **G1e — audio export (owner).** ⤓ on each row of Profile "Your sets" (the API only returns the
       caller's own sets). Replays the set (its trim if set) and records the post-limiter master in

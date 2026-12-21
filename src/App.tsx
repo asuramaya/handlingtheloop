@@ -2697,6 +2697,31 @@ function AppBody() {
     [engine, library, setStatusFor, refresh, deriveStems],
   );
 
+  // ★ EJECT: the deck goes back to empty (Deck.eject), and so does everything here that says what is on
+  // it. A load still in flight is made stale first, so it cannot land on the emptied deck afterwards.
+  // Called by the follow path once the anchor's (or a replayed set's) deck is empty
+  // (sessionFollow.decideEmptyEject). The deck's rack, EQ and fader stay: they are the deck's, not the track's.
+  const ejectDeck = useCallback(
+    (id: DeckId) => {
+      loadSeq.current[id] += 1;
+      loadingVid.current[id] = "";
+      pendingRoomLoad.current[id] = null;
+      roomLoadTarget.current[id] = null;
+      reconciledTarget.current[id] = null;
+      deriveGuard.current[id] = "";
+      setGridEditing(engine.deck(id), false);
+      engine.deck(id).eject();
+      latest.current.loaded = { ...latest.current.loaded, [id]: null }; // the follow loop reads this before the next render
+      setLoaded((l) => ({ ...l, [id]: null }));
+      setMeta((m) => ({ ...m, [id]: EMPTY_META }));
+      setStatusFor(id, null);
+      dispatchRestore({ type: "superseded", deck: id });
+      event("deck.eject", { deck: id });
+      refresh();
+    },
+    [engine, setStatusFor, refresh],
+  );
+
   const onLoadFile = useCallback(
     async (id: DeckId, file: File) => {
       engine.resume();
@@ -3032,6 +3057,7 @@ function AppBody() {
   const samplerApplyRef = useRef<((intent: Extract<Intent, { kind: "sample" }>) => void) | null>(null);
   const remoteIntentRef = useRef<((i: Intent) => void) | null>(null); // the listener's follow (below)
   const { runRoomLoad, applyRoomSnapshot, onRoomIntent, onRoomTick } = useSessionSync({
+    ejectDeck,
     remoteIntentRef,
     setStatusFor,
     nameDeckFromSnapshot,

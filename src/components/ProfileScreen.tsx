@@ -109,7 +109,9 @@ export function ProfileScreen({
         onOpenPerson={onOpenPerson}
         rel="you"
         songActions={songActions}
-        sets={user.handle ? { node: <RecordingsPanel heading="Your sets" defaultOpen onPlay={onPlaySet} onTrim={onTrimSet} onExport={onExportSet} exportError={exportError} /> } : undefined}
+        // Your own sets need no @handle: /api/me/sets is keyed on the account, and a set recorded
+        // before claiming one is still yours to play, name, trim, export or delete.
+        sets={{ node: <RecordingsPanel heading="Your sets" defaultOpen onPlay={onPlaySet} onTrim={onTrimSet} onExport={onExportSet} exportError={exportError} /> }}
         emptyTopMsg="No plays yet."
         shareTitle="Handling The Loop"
         shareText={live ? "🔴 I'm live on Handling The Loop, come listen" : "Catch my sets on Handling The Loop"}

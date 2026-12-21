@@ -1409,6 +1409,22 @@ span.profile-handle:hover {
   border-color: var(--accent);
   color: var(--accent);
 }
+.replay-link {
+  height: 24px;
+  padding: 0 10px;
+  margin-left: auto;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.replay-link:hover {
+  color: var(--text);
+}
 .replay-stop {
   width: 24px;
   height: 24px;

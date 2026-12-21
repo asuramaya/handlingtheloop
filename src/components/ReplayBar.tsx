@@ -18,6 +18,30 @@ export interface TrimEdit {
 // EXPORT mode (owner only, see App/useReplay): the replay is being recorded to a file. A seek would
 // cut the file, so the track takes no seeks; pause holds the recording, ✕ abandons it.
 export function ReplayBar({ replay, trim, exporting = null }: { replay: ReplayState; trim?: TrimEdit | null; exporting?: "recording" | "saving" | null }) {
+  const shareable = usePublished(replay.setId);
+  const [copied, setCopied] = useState(false);
+  const copyLink = () => {
+    if (!replay.setId) return;
+    const url = `${location.origin}/set/${replay.setId}`;
+    const done = () => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    };
+    // No async clipboard (an http page, an old WebView): the selection copy still works in a tap.
+    const fallback = () => {
+      const ta = document.createElement("textarea");
+      ta.value = url;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      if (ok) done();
+    };
+    if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(url).then(done, fallback);
+    else fallback();
+  };
   const [tin, setTin] = useState(0);
   const [tout, setTout] = useState(0);
   useEffect(() => {
@@ -48,6 +72,11 @@ export function ReplayBar({ replay, trim, exporting = null }: { replay: ReplaySt
           <span className="replay-stale">
             ⚠ different version
           </span>
+        )}
+        {shareable && !trim && !exporting && (
+          <button className="replay-link" onClick={copyLink}>
+            {copied ? "Copied" : "Copy link"}
+          </button>
         )}
         {trim ? (
           <>
@@ -94,4 +123,25 @@ export function ReplayBar({ replay, trim, exporting = null }: { replay: ReplaySt
       )}
     </div>
   );
+}
+
+// The link to a set (/set/:id) only opens for others once it's published: drafts are owner-private
+// (server/accounts.ts), so the bar offers it only for a published set.
+function usePublished(setId: string | null): boolean {
+  const [published, setPublished] = useState(false);
+  useEffect(() => {
+    setPublished(false);
+    if (!setId) return;
+    let live = true;
+    fetch(`/api/sets/${encodeURIComponent(setId)}`, { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: { set?: { status?: string } } | null) => {
+        if (live) setPublished(j?.set?.status === "published");
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [setId]);
+  return published;
 }

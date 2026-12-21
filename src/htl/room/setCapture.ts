@@ -90,6 +90,34 @@ export class SetCapture {
     if (!this.cover) this.cover = track.videoId; // first track = the card thumbnail
   }
 
+  /** The recording so far, for a checkpoint that outlives this tab (see captureRecovery). Null when
+   *  not capturing. The log is copied, so the caller can store it while capture goes on. */
+  checkpoint(): CapturedSet | null {
+    if (!this.active) return null;
+    return {
+      engineVersion: ENGINE_VERSION,
+      duration: this.clock() - this.t0,
+      log: this.log.slice(),
+      tracklist: this.marks.slice(),
+      coverVideo: this.cover,
+    };
+  }
+
+  /** Put an earlier part of THIS broadcast in front of what has been captured since: the host's tab
+   *  reloaded mid-set, the room stayed live, and the capture restarted empty. Everything captured
+   *  since the restart moves `earlier.duration + gapMs` later, so the set reads as one timeline with
+   *  the time the host was away kept as real time. No-op when not capturing. */
+  adopt(earlier: CapturedSet, gapMs: number): void {
+    if (!this.active) return;
+    const shift = earlier.duration + Math.max(0, gapMs);
+    const room = MAX_ENTRIES - earlier.log.length;
+    this.log = earlier.log.concat(this.log.slice(0, Math.max(0, room)).map((e) => ({ t: e.t + shift, m: e.m })));
+    this.marks = earlier.tracklist.concat(this.marks.map((k) => ({ ...k, at: k.at + shift })));
+    this.lastTick = this.lastTick + shift;
+    this.t0 -= shift;
+    this.cover = earlier.coverVideo ?? this.cover;
+  }
+
   /** Stop + return the captured recipe, or null if nothing worth keeping. Idempotent —
    *  a second call (close() racing goPublic(false)) returns null. */
   stop(): CapturedSet | null {

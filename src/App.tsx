@@ -609,6 +609,10 @@ function AppBody() {
     launchingSetRef.current = true;
     history.replaceState(null, "", "/");
     playSetRef.current(m[1]);
+    // The flag only bridges the gap until the replay is running (it then speaks for itself through
+    // replayActiveRef); a link to a set that won't open must not leave the room ignored for good.
+    const t = window.setTimeout(() => (launchingSetRef.current = false), 15_000);
+    return () => clearTimeout(t);
   }, []);
   useEffect(() => {
     // Opening the public profile closes the own-account docks…
@@ -3069,7 +3073,7 @@ function AppBody() {
 
   // G1c recorded-set replay lives in ./App/useReplay (replayDispatch + useSetReplay + the play/
   // edit-trim launchers). Returns drive the follow/lock gates + ReplayBar + Profile/Discover.
-  const { replay, playRecordedSet, editTrim, trimEdit, setTrimEdit } = useReplay({
+  const { replay, playRecordedSet, editTrim, trimEdit, setTrimEdit, exportSet, exporting, exportError } = useReplay({
     applyRoomSnapshot,
     onRoomIntent,
     onRoomTick,
@@ -3077,8 +3081,12 @@ function AppBody() {
     setProfileOpen,
     setDiscoverOpen,
     setPublicHandle,
+    setLibOpen,
+    loadedId: (d) => latest.current.loaded[d] || null,
     playSetRef,
   });
+  const replayOnRef = useRef(false); // read by the first-run seed, which runs before any replay renders
+  replayOnRef.current = replay.active;
 
   // The session stem-view concern (inbound host-streamed 4-lane envelopes + the outbound host
   // streamers + the on-join publish) lives in ./App/useStemViewSync. Returns feed useRoom
@@ -3139,15 +3147,29 @@ function AppBody() {
     return m.videoId ? { title: m.name || "", artist: m.artist || "", videoId: m.videoId } : null;
   }, [meta, crossfade]);
 
+  // ★ A REPLAY OWNS THE DECKS. It plays through the same apply path as a live room, with rev
+  // ordering off (its log has no revs), so the account's own room socket, still connected behind it,
+  // could land its stored board on top: a replay opened after a live set swapped to that set's last
+  // two tracks 1.4 s in (2026-12-20). While a replay runs or a /set/ link is starting one, the
+  // socket's board traffic is not applied; the replay drives through useReplay directly.
+  const replayOwnsDecks = () => replayActiveRef.current || launchingSetRef.current;
   const room = useRoom(
     {
-      onState: applyRoomSnapshot,
+      onState: (s) => {
+        if (!replayOwnsDecks()) applyRoomSnapshot(s);
+      },
       // The room asks a device what is on its board the moment it takes the anchor slot; answer with
       // the CURRENT one rather than whatever was last published (a fresh page has published nothing).
       snapshotNow: () => stampSnapshot(buildSnapshot()),
-      onIntent: (i, _from, at) => onRoomIntent(i, at),
-      onAutomix: (s) => setRemoteAutomix(s as AutoMixMirror | null),
-      onTick: onRoomTick,
+      onIntent: (i, _from, at) => {
+        if (!replayOwnsDecks()) onRoomIntent(i, at);
+      },
+      onAutomix: (s) => {
+        if (!replayOwnsDecks()) setRemoteAutomix(s as AutoMixMirror | null);
+      },
+      onTick: (t) => {
+        if (!replayOwnsDecks()) onRoomTick(t);
+      },
       onStemView: onRoomStemView,
       onLyrics: onRoomLyrics,
       onSettings: onRoomSettings,
@@ -3500,6 +3522,7 @@ function AppBody() {
   // Re-stomping a controller's live edits is prevented by the per-videoId reconcile dedupe.
   snapFollowRef.current = (room.enabled && !room.isAnchor) || replay.active;
   replayActiveRef.current = replay.active; // a replay's snapshots are exempt from rev ordering
+  if (replay.active) launchingSetRef.current = false; // the replay owns the decks from here
   // The usage meter's view of this render (read by its 1 s tick below, never a dependency).
   usageRef.current = {
     loaded,
@@ -4815,7 +4838,15 @@ function AppBody() {
     // had the room's track already been playing, the seed's setBuffer would have stopped it, the
     // resync swapped it back and the tick restarted it — a play, a stop and a jump on join. A
     // device that arrived to visit (invite, listen link) is about to be given the host's board.
-    const visiting = () => roomRef.current?.attachment.to === "rig" || !!roomRef.current?.enabled || new URLSearchParams(location.search).has("join");
+    // A set replay (a shared /set/ link, or ▶ on a set) is the same story: the set loads its own
+    // tracks, and a seed landing mid-replay put two random songs under the set's transport (seen
+    // 2026-12-17 opening a /set/ link on a fresh device: the replay "played" tracks it never had).
+    const visiting = () =>
+      roomRef.current?.attachment.to === "rig" ||
+      !!roomRef.current?.enabled ||
+      new URLSearchParams(location.search).has("join") ||
+      launchingSetRef.current ||
+      replayOnRef.current;
     if (visiting()) return;
     fetchCommunity(120)
       .then(async (tracks) => {
@@ -5666,6 +5697,8 @@ function AppBody() {
           }}
           onPlaySet={playRecordedSet}
           onTrimSet={editTrim}
+          onExportSet={exportSet}
+          exportError={exportError}
           live={room.roomPublic}
           listeners={room.listenerCount}
           onGoToSession={toggleSocial}
@@ -5694,6 +5727,7 @@ function AppBody() {
       )}
       <ReplayBar
         replay={replay}
+        exporting={exporting && replay.setId === exporting.id ? exporting.phase : null}
         trim={
           trimEdit && replay.setId === trimEdit.id
             ? {

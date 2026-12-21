@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { liveDevice } from "./liveDevice";
 import { watchBox } from "./canvasBox";
 import type { Deck } from "@htl/audio";
 import { SaturatorFx, SAT_STYLES } from "@htl/audio";
@@ -74,7 +75,7 @@ export function SatViz({ deck, slot, accent, set, sel, onSelect }: SatVizProps) 
       // loop (a chain edit, a preset load, a hot reload) leaves the old object still
       // answering getParam() with whatever it held when it was replaced — so the picture
       // simply freezes, with no error anywhere to explain it. Costs one map lookup a frame.
-      const dev = (deck.fxDeviceAt(slot) as SaturatorFx | undefined) ?? dev0;
+      const dev = liveDevice(deck, slot, dev0);
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const w = box.w;
       const h = box.h;

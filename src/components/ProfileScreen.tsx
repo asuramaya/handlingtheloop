@@ -40,6 +40,8 @@ export function ProfileScreen({
   onGoToSession,
   onPlaySet,
   onTrimSet,
+  onExportSet,
+  exportError,
   onOpenPerson,
   songActions,
   embedded = false,
@@ -52,6 +54,8 @@ export function ProfileScreen({
   onGoToSession?: () => void; // tapping the live badge opens the Session dock
   onPlaySet?: (id: string, range?: { start: number; end: number }) => void; // G1c: replay (curated range)
   onTrimSet?: (s: { id: string; trimStart?: number | null; trimEnd?: number | null; duration: number }) => void; // trim in/out
+  onExportSet?: (s: { id: string; name: string; range?: { start: number; end: number } }) => void; // record the set to an audio file (owner only)
+  exportError?: string | null;
   embedded?: boolean; // rendered inside the People dock — skip our own dock chrome
 }) {
   const [me, setMe] = useState<Me | null>(meMemo);
@@ -105,7 +109,9 @@ export function ProfileScreen({
         onOpenPerson={onOpenPerson}
         rel="you"
         songActions={songActions}
-        sets={user.handle ? { node: <RecordingsPanel heading="Your sets" defaultOpen onPlay={onPlaySet} onTrim={onTrimSet} /> } : undefined}
+        // Your own sets need no @handle: /api/me/sets is keyed on the account, and a set recorded
+        // before claiming one is still yours to play, name, trim, export or delete.
+        sets={{ node: <RecordingsPanel heading="Your sets" defaultOpen onPlay={onPlaySet} onTrim={onTrimSet} onExport={onExportSet} exportError={exportError} /> }}
         emptyTopMsg="No plays yet."
         shareTitle="Handling The Loop"
         shareText={live ? "🔴 I'm live on Handling The Loop, come listen" : "Catch my sets on Handling The Loop"}

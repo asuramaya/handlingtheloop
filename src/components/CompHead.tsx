@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { liveDevice } from "./liveDevice";
 import { COMP_MODES, type Deck, type CompFx } from "@htl/audio";
 import { drawReadout, READOUT_H } from "./Readout";
 import { drawFreqRibbon, hitFreqRibbon, dragHp, dragLp, dragBand, fmtHz, type RibbonHot, type RibbonRange } from "./FreqRibbon";
@@ -115,7 +116,7 @@ export function CompHead({ deck, slot, accent, set, hot, setHot, id, micReady = 
     const draw = () => {
       // Re-fetched every frame, never closed over — the one thing DelayViz does that its siblings
       // don't, and the reason its picture never freezes on a hot-swapped device.
-      const dev = (deck.fxDeviceAt(slot) as CompFx | undefined) ?? dev0;
+      const dev = liveDevice(deck, slot, dev0);
 
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const w = cw;

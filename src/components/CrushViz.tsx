@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { liveDevice } from "./liveDevice";
 import { watchBox } from "./canvasBox";
 import { CRUSH_MODES, type Deck, type CrushFx } from "@htl/audio";
 import { drawReadout, READOUT_H } from "./Readout";
@@ -60,7 +61,7 @@ export function CrushViz({ deck, slot, accent, set }: CrushVizProps) {
       // loop (a chain edit, a preset load, a hot reload) leaves the old object still
       // answering getParam() with whatever it held when it was replaced — so the picture
       // simply freezes, with no error anywhere to explain it. Costs one map lookup a frame.
-      const dev = (deck.fxDeviceAt(slot) as CrushFx | undefined) ?? dev0;
+      const dev = liveDevice(deck, slot, dev0);
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const w = box.w;
       const h = box.h;

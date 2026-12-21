@@ -4,6 +4,7 @@
 // channels used by the App-level sync wiring.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchMe, announceRoom, closeRoom, saveSet, type AccountUser } from "../account";
+import { CHECKPOINT_EVERY_MS, RECOVERY_GRACE_MS, type CaptureCheckpoint, captureStore, checkpointSet, decideRecovery } from "./captureRecovery";
 import { RoomClient, deviceId, deviceName, joinCodeFromUrl, type RoomStatus } from "./client";
 import type { Peer, Intent, TickDecks, DeckId, StageReq, StageGate, SongRequest, ChatMsg } from "./protocol";
 import { seatOf } from "./seatOf";
@@ -200,6 +201,11 @@ export function useRoom(cb: RoomCallbacks = {}, color?: string, nowPlaying?: Now
   // its OWN room). Read through a ref so the heartbeat effect needn't depend on `host`
   // (which is derived below) and re-fire on every presence tick.
   const hostRef = useRef(false);
+  const userIdRef = useRef<string | null>(null);
+  // Set-capture recovery (captureRecovery.ts): checkpoints only start once the earlier one has been
+  // looked at, or the first checkpoint would overwrite the half a reload cut off.
+  const recoveredRef = useRef(false);
+  const uploadingRef = useRef(false);
   // Current track (for the directory card), read through a ref so the heartbeat doesn't
   // re-fire on every render — a dedicated effect re-announces when the videoId changes.
   const nowPlayingRef = useRef(nowPlaying);
@@ -279,10 +285,17 @@ export function useRoom(cb: RoomCallbacks = {}, color?: string, nowPlaying?: Now
       // G1a: a broadcast ended → persist the captured recipe as a private draft
       // (capture-by-default; the host curates it later via the lifecycle card, G1b). Bump
       // setsRev once it lands so the recordings panel pulls the fresh draft in.
-      setCaptured: (set) =>
+      // The finished set is also checkpointed as ENDED first, so a save that fails (offline, the tab
+      // closing on End) is retried on the next load instead of lost (captureRecovery).
+      setCaptured: (set) => {
+        const owner = userIdRef.current;
+        const kept = owner ? captureStore.save({ ...set, owner, savedAt: Date.now(), ended: true }) : Promise.resolve();
         void saveSet(set).then((r) => {
-          if (r) setSetsRev((v) => v + 1);
-        }),
+          if (!r) return;
+          setSetsRev((v) => v + 1);
+          void kept.then(() => captureStore.clear());
+        });
+      },
       // A step-up didn't go through (declined / deck taken / closed) — clear the optimistic
       // pending deck. The human reason rides a separate `error` the server sends alongside.
       stageSelf: () => setMyStageDeck(null),
@@ -496,18 +509,77 @@ export function useRoom(cb: RoomCallbacks = {}, color?: string, nowPlaying?: Now
   const setDevice = useCallback((to: string, s: { control?: boolean; listen?: boolean; leave?: boolean }) => clientRef.current?.setDevice(to, s), []);
   const muteDevice = useCallback((to: string, on: boolean) => clientRef.current?.muteDevice(to, on), []);
   const banDevice = useCallback((to: string) => clientRef.current?.banDevice(to), []);
+  userIdRef.current = userId;
+  // A recording whose broadcast is over (End pressed but the save failed, or the host never came
+  // back to it) is saved as a draft, once, to the account that made it.
+  const uploadOrphan = (cp: CaptureCheckpoint) => {
+    if (uploadingRef.current) return;
+    uploadingRef.current = true;
+    void saveSet(checkpointSet(cp))
+      .then((r) => {
+        if (!r) return;
+        setSetsRev((v) => v + 1);
+        return captureStore.clear();
+      })
+      .finally(() => {
+        uploadingRef.current = false;
+      });
+  };
+  // On load: settle a leftover recording that no live broadcast is going to continue. A finished
+  // or old one at once; a recent one only after the socket has had RECOVERY_GRACE_MS to say this
+  // device is live again (then the live effect above continues it instead).
+  useEffect(() => {
+    if (!meLoaded || !userId) return;
+    const look = (graceOver: boolean) =>
+      void captureStore.load().then((cp) => {
+        const live = !!clientRef.current?.capturing;
+        if (decideRecovery({ cp, me: userIdRef.current, now: Date.now(), liveHost: live, graceOver }) === "upload" && cp && !live) uploadOrphan(cp);
+      });
+    look(false);
+    const t = setTimeout(() => look(true), RECOVERY_GRACE_MS);
+    return () => clearTimeout(t);
+  }, [meLoaded, userId]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // While public, heartbeat the directory (~30s) so `last_seen` stays fresh and the
   // listener count tracks; the room ages out of "live now" if this stops (host vanished).
   useEffect(() => {
     if (!roomPublic || !hostRef.current) return; // ONLY the host announces — never a listener/guest
     void announce();
     // G1a: the host IS the live broadcaster → make sure the recipe capture is running. Fires
-    // on the go-live edge AND on a reconnect into an already-public room (mid-set reload), so a
-    // refresh no longer silently loses the recording. Idempotent; the OFF edge finalizes it.
-    clientRef.current?.ensureCapturing();
+    // on the go-live edge AND on a reconnect into an already-public room (mid-set reload).
+    // Idempotent; the OFF edge finalizes it.
+    const client = clientRef.current;
+    client?.ensureCapturing();
+    // ★ A RELOAD USED TO START THE SET OVER. The capture lives in memory, so after a mid-set reload
+    // only the second half was saved (captureRecovery.ts). Continue the checkpointed first half if
+    // this is the same broadcast; save it on its own if it isn't. Then checkpoint as we go.
+    if (!recoveredRef.current) {
+      void captureStore.load().then((cp) => {
+        // Pressed Go live on this page → a new broadcast: an earlier recording is its own set.
+        const continuing = !clientRef.current?.wentLiveHere;
+        const d = decideRecovery({ cp, me: userIdRef.current, now: Date.now(), liveHost: continuing, graceOver: true });
+        if (d === "resume" && cp) clientRef.current?.adoptCapture(checkpointSet(cp), Date.now() - cp.savedAt);
+        else if (d === "upload" && cp) uploadOrphan(cp);
+        recoveredRef.current = true;
+      });
+    }
+    const checkpoint = () => {
+      const owner = userIdRef.current;
+      const c = clientRef.current;
+      if (!recoveredRef.current || !owner || !c?.capturing) return;
+      const cp = c.captureCheckpoint();
+      if (cp) void captureStore.save({ ...cp, owner, savedAt: Date.now(), ended: false });
+    };
+    const cpTimer = setInterval(checkpoint, CHECKPOINT_EVERY_MS);
+    window.addEventListener("pagehide", checkpoint);
     const t = setInterval(() => void announce(), 30_000);
-    return () => clearInterval(t);
-  }, [roomPublic, announce]);
+    return () => {
+      clearInterval(t);
+      clearInterval(cpTimer);
+      window.removeEventListener("pagehide", checkpoint);
+      recoveredRef.current = false; // a later go-live looks again (the ended set will have cleared it)
+    };
+  }, [roomPublic, announce]); // eslint-disable-line react-hooks/exhaustive-deps
   // Re-announce immediately when the now-playing track changes (so "Live now" cards keep up
   // between heartbeats). Keyed on the videoId so an unchanged object ref never re-fires.
   useEffect(() => {

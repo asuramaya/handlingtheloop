@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import { liveDevice } from "./liveDevice";
 import { watchBox } from "./canvasBox";
 import { COMP_MODES, CompFx, type Deck } from "@htl/audio";
 
@@ -430,7 +431,7 @@ export function CompViz({ deck, slot, accent, set, setHot, left, children }: Com
     const box = watchBox(canvas);
     let raf = 0;
     const draw = () => {
-      const dev = (deck.fxDeviceAt(slot) as CompFx | undefined) ?? dev0;
+      const dev = liveDevice(deck, slot, dev0);
 
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const w = box.w;

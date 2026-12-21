@@ -51,6 +51,8 @@ export interface ChainPlan {
     /** Whether the stem claim changed — worth not re-writing when it did not, since setFxChainStems
      *  re-partitions ownership across chains. */
     stemsChanged: boolean;
+    /** The chain was renamed on the sender: same place, same stems, same devices, a new name. */
+    rename?: string;
   }>;
 }
 
@@ -68,13 +70,32 @@ export function chainPlan(current: readonly LiveChain[], snapshot: readonly FxCh
   const unclaimed = current.map((c, i) => ({ c, i, taken: false }));
   const plan: ChainPlan = { remove: [], add: [], keep: [] };
 
-  for (const s of snapshot) {
+  // ★ A RENAME IS NOT A NEW CHAIN. Matching by name alone read a renamed chain (PR #29's chain-menu
+  // rename) as "VOX is gone, LEAD VOX is new": the far side tore VOX down, cutting its reverb and delay
+  // tails, and appended LEAD VOX at the END, so the two boards showed the chains in different orders
+  // (two-board run, 2026-12-20). Names match first; a snapshot chain still unmatched then takes the
+  // unclaimed live chain in the SAME PLACE if its stems and devices are identical, and keeps it renamed.
+  const byName = snapshot.map((s) => {
     const hit = unclaimed.find((e) => !e.taken && e.c.name === s.name);
+    if (hit) hit.taken = true;
+    return hit;
+  });
+  const sameKinds = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((k, i) => k === b[i]);
+  snapshot.forEach((s, i) => {
+    if (byName[i]) return;
+    const e = unclaimed[i];
+    if (e && !e.taken && (e.c.stems ?? 0) === (s.stems ?? 0) && sameKinds(e.c.devices, s.devices.map((d) => d.kind))) {
+      e.taken = true;
+      byName[i] = e;
+    }
+  });
+
+  snapshot.forEach((s, i) => {
+    const hit = byName[i];
     if (!hit) {
       plan.add.push(s);
-      continue;
+      return;
     }
-    hit.taken = true;
     const wantKinds = s.devices.map((d) => d.kind).filter((k) => !known || known.has(k));
     const haveKinds = hit.c.devices.filter((k) => !known || known.has(k));
     const have = new Set(haveKinds);
@@ -86,8 +107,9 @@ export function chainPlan(current: readonly LiveChain[], snapshot: readonly FxCh
       removeDevices: haveKinds.filter((k) => !want.has(k)),
       order: wantKinds,
       stemsChanged: (hit.c.stems ?? 0) !== (s.stems ?? 0),
+      ...(hit.c.name !== s.name ? { rename: s.name } : {}),
     });
-  }
+  });
 
   for (const e of unclaimed) if (!e.taken) plan.remove.push(e.c.id);
   return plan;
@@ -97,5 +119,5 @@ export function chainPlan(current: readonly LiveChain[], snapshot: readonly FxCh
  *  membership and stem claim. The caller can then take the cheap params-in-place path. */
 export function planIsStructural(plan: ChainPlan): boolean {
   if (plan.add.length || plan.remove.length) return true;
-  return plan.keep.some((k) => k.addDevices.length > 0 || k.removeDevices.length > 0 || k.stemsChanged);
+  return plan.keep.some((k) => k.addDevices.length > 0 || k.removeDevices.length > 0 || k.stemsChanged || k.rename != null);
 }

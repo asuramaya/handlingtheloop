@@ -98,3 +98,30 @@ describe("planIsStructural", () => {
     expect(planIsStructural(chainPlan([live("c1", "v", ["delay"], 1)], [snap("v", ["delay"], 2)]))).toBe(true);
   });
 });
+
+describe("chainPlan — a renamed chain (the chain menu's rename, PR #29)", () => {
+  // Found on two real boards, 2026-12-20: the host renamed VOX to LEAD VOX; the guest tore VOX down
+  // (its live reverb with it) and appended LEAD VOX after DRUMS, so the boards disagreed on the order.
+  it("keeps the chain, renamed, in its place: nothing removed, nothing built", () => {
+    const current = [live("c1", "VOX", ["reverb"], 4), live("c2", "DRUMS", ["gate"], 1)];
+    const p = chainPlan(current, [snap("LEAD VOX", ["reverb"], 4), snap("DRUMS", ["gate"], 1)]);
+    expect(p.remove).toEqual([]);
+    expect(p.add).toEqual([]);
+    expect(p.keep.find((k) => k.id === "c1")).toMatchObject({ rename: "LEAD VOX", addDevices: [], removeDevices: [], stemsChanged: false });
+    expect(p.keep.find((k) => k.id === "c2")!.rename).toBeUndefined();
+    expect(planIsStructural(p)).toBe(true); // the cheap params-only path must not swallow the rename
+  });
+
+  it("a name match always wins over a place match", () => {
+    // DRUMS moved to the front and kept its name; nothing here is a rename.
+    const current = [live("c1", "VOX", ["reverb"], 4), live("c2", "DRUMS", ["reverb"], 4)];
+    const p = chainPlan(current, [snap("DRUMS", ["reverb"], 4), snap("VOX", ["reverb"], 4)]);
+    expect(p.keep.map((k) => [k.id, k.rename])).toEqual([["c2", undefined], ["c1", undefined]]);
+  });
+
+  it("a new name on a chain that ALSO changed is still read as remove + add", () => {
+    const p = chainPlan([live("c1", "VOX", ["reverb"], 4)], [snap("LEAD VOX", ["reverb", "delay"], 4)]);
+    expect(p.remove).toEqual(["c1"]);
+    expect(p.add.map((c) => c.name)).toEqual(["LEAD VOX"]);
+  });
+});

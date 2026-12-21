@@ -3373,6 +3373,7 @@ export class Deck {
       // Stems first: setFxChainStems re-partitions ownership across chains, so a device added to a
       // chain whose claim is about to change should land after the claim settles. Only written when
       // it actually changed — re-writing an unchanged claim churns the partition for nothing.
+      if (k.rename != null) this.setFxChainName(k.id, k.rename); // renamed in place: its audio stays (chainPlan)
       if (k.stemsChanged) this.setFxChainStems(k.id, k.snapshot.stems ?? 0);
       for (const kind of k.removeDevices) this.removeFxFrom({ chain: k.id, kind: kind as FxKind });
       for (const kind of k.addDevices) this.addFxTo(k.id, kind as FxKind);

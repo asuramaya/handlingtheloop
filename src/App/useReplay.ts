@@ -89,11 +89,7 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
         const v = want[d];
         return v && !(loadedId(d) === v && engine.deck(d).hasLocalPcm) ? [v] : [];
       }),
-    hold: (on) => {
-      if (on) {
-        if (engine.ctx.state === "running") void engine.ctx.suspend();
-      } else engine.resumeOutput();
-    },
+    hold: (on) => engine.holdOutput(on),
   });
   // Replay a recorded set on the decks (from Profile / Discover / a public profile). Tune out
   // of a live broadcast-listen first (only real conflict), prime audio, then close the docks so

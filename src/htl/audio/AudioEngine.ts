@@ -975,7 +975,29 @@ export class AudioEngine {
 
   /** Browsers start the context suspended until a user gesture. */
   resume() {
+    if (this.outputHeld) return;
     if (this.ctx.state === "suspended") void this.ctx.resume();
+  }
+
+  // ★ A DELIBERATE FREEZE. A set replay waiting for a track to load suspends the context so both
+  // decks, effect tails and pads stop on the same sample and resume from it (replay/useSetReplay
+  // HOLD). The app's output watchdog resumes ANY context that leaves "running" while a deck plays
+  // (the iOS call / Siri / route-change self-heal), which undid the freeze within milliseconds and
+  // let the old track play on through it (seen 2026-12-20: 300 ctx-state flips in the ring). While
+  // held, resume() and resumeOutput() stand down; a gesture's own resume (jog, pad) still works.
+  private outputHeld = false;
+  get held(): boolean {
+    return this.outputHeld;
+  }
+  holdOutput(on: boolean): void {
+    if (this.outputHeld === on) {
+      if (on && this.ctx.state === "running") void this.ctx.suspend(); // something woke it: freeze again
+      return;
+    }
+    this.outputHeld = on;
+    if (on) {
+      if (this.ctx.state === "running") void this.ctx.suspend();
+    } else this.resumeOutput();
   }
 
   /** True once the output is actually flowing. iOS `resume()` is async and can ignore
@@ -1988,6 +2010,7 @@ export class AudioEngine {
    *  AND re-play the keep-alive element (iOS pauses it on an interruption). Call on
    *  return-to-foreground and on audio-route changes so the sound doesn't stay dead. */
   resumeOutput(): void {
+    if (this.outputHeld) return; // a replay is holding for a track (holdOutput)
     // Any non-running state, not just "suspended": iOS Safari parks the context in a
     // non-standard "interrupted" state on a phone call / Siri / another app grabbing the
     // audio session, and resume() is the documented recovery from it.

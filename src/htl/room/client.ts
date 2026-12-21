@@ -431,6 +431,7 @@ export class RoomClient {
    *  The broadcast IS the recording-in-flight — going live starts the capture, ending it
    *  finalizes the set (capture-by-default; G1a). */
   goPublic(on: boolean): void {
+    this.wentLiveHere = on; // a broadcast THIS page started is a new set, never a reload's continuation
     this.send({ t: "public", on });
     if (on) this.ensureCapturing();
     else this.finalizeCapture();
@@ -440,6 +441,19 @@ export class RoomClient {
    *  reload), without wiping an in-progress capture. */
   ensureCapturing(): void {
     if (!this.capture.capturing) this.capture.start();
+  }
+  /** HOST: the recording so far (null when not capturing), for a checkpoint (captureRecovery). */
+  captureCheckpoint(): CapturedSet | null {
+    return this.capture.checkpoint();
+  }
+  /** True when this page pressed Go live (vs. reconnecting into a room that was already live). */
+  wentLiveHere = false;
+  get capturing(): boolean {
+    return this.capture.capturing;
+  }
+  /** HOST: continue an earlier part of this broadcast that a reload cut off (captureRecovery). */
+  adoptCapture(earlier: CapturedSet, gapMs: number): void {
+    this.capture.adopt(earlier, gapMs);
   }
   /** HOST: tag the captured set's tracklist when the now-playing track changes (G1a). */
   markTrack(track: { videoId: string; title?: string; artist?: string }): void {

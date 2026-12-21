@@ -609,6 +609,10 @@ function AppBody() {
     launchingSetRef.current = true;
     history.replaceState(null, "", "/");
     playSetRef.current(m[1]);
+    // The flag only bridges the gap until the replay is running (it then speaks for itself through
+    // replayActiveRef); a link to a set that won't open must not leave the room ignored for good.
+    const t = window.setTimeout(() => (launchingSetRef.current = false), 15_000);
+    return () => clearTimeout(t);
   }, []);
   useEffect(() => {
     // Opening the public profile closes the own-account docks…
@@ -3143,15 +3147,29 @@ function AppBody() {
     return m.videoId ? { title: m.name || "", artist: m.artist || "", videoId: m.videoId } : null;
   }, [meta, crossfade]);
 
+  // ★ A REPLAY OWNS THE DECKS. It plays through the same apply path as a live room, with rev
+  // ordering off (its log has no revs), so the account's own room socket, still connected behind it,
+  // could land its stored board on top: a replay opened after a live set swapped to that set's last
+  // two tracks 1.4 s in (2026-12-20). While a replay runs or a /set/ link is starting one, the
+  // socket's board traffic is not applied; the replay drives through useReplay directly.
+  const replayOwnsDecks = () => replayActiveRef.current || launchingSetRef.current;
   const room = useRoom(
     {
-      onState: applyRoomSnapshot,
+      onState: (s) => {
+        if (!replayOwnsDecks()) applyRoomSnapshot(s);
+      },
       // The room asks a device what is on its board the moment it takes the anchor slot; answer with
       // the CURRENT one rather than whatever was last published (a fresh page has published nothing).
       snapshotNow: () => stampSnapshot(buildSnapshot()),
-      onIntent: (i, _from, at) => onRoomIntent(i, at),
-      onAutomix: (s) => setRemoteAutomix(s as AutoMixMirror | null),
-      onTick: onRoomTick,
+      onIntent: (i, _from, at) => {
+        if (!replayOwnsDecks()) onRoomIntent(i, at);
+      },
+      onAutomix: (s) => {
+        if (!replayOwnsDecks()) setRemoteAutomix(s as AutoMixMirror | null);
+      },
+      onTick: (t) => {
+        if (!replayOwnsDecks()) onRoomTick(t);
+      },
       onStemView: onRoomStemView,
       onLyrics: onRoomLyrics,
       onSettings: onRoomSettings,
@@ -3504,6 +3522,7 @@ function AppBody() {
   // Re-stomping a controller's live edits is prevented by the per-videoId reconcile dedupe.
   snapFollowRef.current = (room.enabled && !room.isAnchor) || replay.active;
   replayActiveRef.current = replay.active; // a replay's snapshots are exempt from rev ordering
+  if (replay.active) launchingSetRef.current = false; // the replay owns the decks from here
   // The usage meter's view of this render (read by its 1 s tick below, never a dependency).
   usageRef.current = {
     loaded,

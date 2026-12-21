@@ -208,6 +208,19 @@ Epics section below. **Done so far (2026-06-18, main, shipped):** surface restru
       while recording (`src/htl/replay/setExport.ts`, `useReplay.exportSet`). A recipe has no
       offline render: this is the same playback a listener hears; load waits are held out of the file. MediaRecorder's WebM has no
       duration; `patchWebmDuration` writes one into its Info header so players show the length and seek.
+- [x] **G1f — a set survives the host's tab (2026-12-20).** The capture was memory-only: a reload
+      mid-set saved only what came after it, and a closed tab saved nothing. Now the recording so far
+      is checkpointed to IndexedDB every 5 s and on pagehide (`src/htl/room/captureRecovery.ts`). On
+      reconnect into the same live broadcast within 10 min, the checkpoint goes in front of the new
+      capture (`SetCapture.adopt`; the time away counts as real time). Otherwise it is saved as a
+      draft: when End's own save failed, when the host comes back after 10 min, or when the page is
+      up 20 s without being live. A checkpoint is only saved to the account that made it. Checked in
+      Chromium: reload 13 s in → one 31 s set with the earlier loop presses; tab closed and reopened →
+      one 37 s set; End with the save blocked → saved on the next load. *Gap:* a host who never opens
+      the app again leaves the set on that device only.
+      Also: a replay now ignores the account's own room socket while it runs (that socket's stored
+      board used to land on top of the replay), and the load hold uses `engine.holdOutput`, which the
+      output watchdog respects (it used to resume the context within milliseconds of the hold).
 - [x] **G1d — surfaces.** DONE (`4f288ec`). Discover "Sets" facet + public /@handle "Sets"
       section, both tap-to-replay (G1c). `discoverSets` host-identity join; `GET /api/sets/discover`
       + `GET /api/u/:handle/sets`; reusable `SetList` card; one `playRecordedSet` in App. **The Sets

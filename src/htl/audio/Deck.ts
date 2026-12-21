@@ -979,6 +979,53 @@ export class Deck {
     for (const name of STEM_NAMES) this.rampStem(name); // reset engine stem gains to all-on
   }
 
+  /** ★ EJECT: back to an empty deck, as if nothing had ever been loaded. A set replay (and a follower)
+   *  meets a deck the recording or the anchor had EMPTY; all it could do was pause, so the deck went on
+   *  showing, and holding, whatever was on it before: often the viewer's own track (operator's list,
+   *  2026-12-20, item 1). It undoes exactly what setBuffer and the stem loads set up, and tells the
+   *  stretch engine to drop its PCM (the worklet's `clear`, which until now nothing sent). What belongs
+   *  to the DECK rather than the track stays: the FX rack and chains, EQ, fader, trim, tempo range,
+   *  key-lock. Idempotent. */
+  eject(): void {
+    this.stopSource();
+    this._playing = false;
+    this.startOffset = 0;
+    this._syncTrim = 0;
+    this.cancelQuantized();
+    this.loops.reset();
+    this.jog.reset();
+    if (this.bendRaf) {
+      if (typeof cancelAnimationFrame !== "undefined") cancelAnimationFrame(this.bendRaf);
+      this.bendRaf = 0;
+    }
+    this._bend = 0;
+    this._bendAcc = 0;
+    this._ringVel = 0;
+    this.stems = null;
+    this.lastAppliedStemId = undefined;
+    this.stemsLoaded = false;
+    this.syncStemTaps();
+    this.stemsNeural = false;
+    this.stemsVideoId = null;
+    this.remoteStems = false;
+    this.engineStems = false;
+    this.stemPyramids = null;
+    this.stemMuted = { vocals: false, drums: false, bass: false, other: false };
+    this.stemGain = { vocals: 1, drums: 1, bass: 1, other: 1 };
+    for (const name of STEM_NAMES) this.rampStem(name);
+    this.buffer = null;
+    this._duration = 0;
+    this._loaded = false;
+    this.beatgrid = null;
+    this.key = null;
+    this._pitchSemis = 0;
+    this.updatePitch();
+    this._loudness = null;
+    if (this._stemBytes) pcmResident(this._meterId, 0); // nothing of this deck's is resident now
+    this._stemBytes = 0;
+    this.stretchNode?.port.postMessage({ type: "clear" });
+  }
+
   /** Release the decoded float32 mix buffer (~92 MB) — called on MOBILE once this deck's stems
    *  are packed into the worklet, since the worklet stems are the audio source from then on and
    *  the float32 mix is dead weight (the dominant steady-state cost of following a 2-deck session

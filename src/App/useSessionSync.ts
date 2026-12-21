@@ -23,6 +23,7 @@ import {
   decideSnapshotDeck,
   decideStemConverge,
   decideTickResync,
+  decideEmptyEject,
   followTrimFor,
   foldIntoLoop,
   holdsForeignTrack,
@@ -93,6 +94,9 @@ export interface SessionSyncDeps {
    *  its hunks; an optional dep is the cheap way not to need the same file at the same moment. */
   stemAckRef?: MutableRefObject<(id: DeckId, state: StemAckState, reason?: string, pct?: number) => void>;
   autoMixerControlRef: MutableRefObject<(action: "toggle" | "skip" | "mixnow" | "hold") => void>;
+  /** Empty a deck (Deck.eject + App's bookkeeping): what a follower does once the anchor's deck has
+   *  been empty long enough (sessionFollow.decideEmptyEject). Optional: without it a follower only pauses. */
+  ejectDeck?: (id: DeckId) => void;
   mixQueueRef: MutableRefObject<MixQueue | null>;
   autoIsRemoteRef: MutableRefObject<boolean>;
   samplerApplyRef: MutableRefObject<((intent: Extract<Intent, { kind: "sample" }>) => void) | null>;
@@ -153,6 +157,7 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
     localTouch,
     ownLoad,
     replayActiveRef,
+    ejectDeck,
     samplerPadsRef,
     remoteIntentRef,
   } = deps;
@@ -503,6 +508,8 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
 
   // The videoId the anchor last stamped on each deck's tick (null: none yet / an older anchor).
   const tickVid = useRef<Record<DeckId, string | null>>({ A: null, B: null });
+  // When each deck's anchor tick started reading EMPTY (null = it isn't), for decideEmptyEject.
+  const emptySince = useRef<Record<DeckId, number | null>>({ A: null, B: null });
   // Loop / cue / hot-cue results held for a track still loading (pendingDeckState.ts).
   const pendingDeckState = useRef(new PendingDeckState());
   // ...and applied once that track is on the deck, after the post-decode snapshot reconcile above
@@ -635,7 +642,16 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
         });
         if (resync === "drive") resyncTries.current[id] = 0; // landed on the anchor's track → backoff resets
         else followErr.current[id] = null; // not driving → the next drive starts its smoothing over
+        if (resync !== "empty") emptySince.current[id] = null;
         if (resync === "empty") {
+          // …and once it has been empty long enough (at once in a replay), ours is emptied too.
+          const since = (emptySince.current[id] ??= now);
+          if (ejectDeck && decideEmptyEject({ loadedId: latest.current.loaded[id], emptyForMs: now - since, replay: !!replayActiveRef?.current })) {
+            event("room.follow", { deck: id, kind: "eject-empty", loadedVid: latest.current.loaded[id] || null, emptyForMs: Math.round(now - since) });
+            ejectDeck(id);
+            flipped = true;
+            return;
+          }
           // The anchor's deck is EMPTY: nothing of ours should sound on it, and nothing drives it.
           if (deck.playing) {
             event("room.follow", { deck: id, kind: "silence-empty", loadedVid: latest.current.loaded[id] || null });

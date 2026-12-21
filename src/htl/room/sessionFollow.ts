@@ -471,3 +471,18 @@ export function sameActiveLoop(tickLoop: LoopSpan | null | undefined, local: { s
   if (!tickLoop || !local?.active) return false;
   return Math.abs(local.start - tickLoop.s) <= LOOP_HEAL_EPS && Math.abs(local.end - tickLoop.e) <= LOOP_HEAL_EPS;
 }
+
+/** How long the anchor's deck must read EMPTY (tick vid null) before a live follower ejects its own. */
+export const EMPTY_EJECT_MS = 8000;
+
+/** ★ WHEN TO EJECT A DECK THE ANCHOR HAS EMPTY. `decideTickResync` says "empty" and the follower pauses.
+ *  Pausing left the deck showing (and holding) its old track, often the viewer's own, under a board whose
+ *  deck is empty (operator's list, 2026-12-20, item 1). Ejecting mirrors the board. A REPLAY ejects at once:
+ *  its log says exactly when a deck was empty. A LIVE follower waits until the deck has been empty for
+ *  EMPTY_EJECT_MS, because an anchor that reloads ticks `vid: null` for the seconds its own boot restore
+ *  takes, and ejecting then would throw away every guest's decoded track and stems for a blink.
+ *  Nothing loaded → nothing to eject. */
+export function decideEmptyEject(p: { loadedId: string | null | undefined; emptyForMs: number; replay: boolean }): boolean {
+  if (!p.loadedId) return false;
+  return p.replay || p.emptyForMs >= EMPTY_EJECT_MS;
+}

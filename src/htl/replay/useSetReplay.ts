@@ -8,7 +8,7 @@
 // audio at 1x and the ticks correct drift — exactly the live-listener contract.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type ClientMsg, ENGINE_VERSION } from "@htl/room";
-import { type DeckTracks, seekRebuild, stampTickTracks, trackChange, tracksAt } from "./replayLog";
+import { type DeckTracks, seekRebuild, stampTickTracks, dropEmptyBlinks, trackChange, tracksAt } from "./replayLog";
 
 export interface RecordedEntry {
   t: number; // ms from set start
@@ -245,7 +245,7 @@ export function useSetReplay(control: ReplayControl): ReplayState {
             setSetId(null);
             return;
           }
-          logRef.current = stampTickTracks(data.log ?? []); // legacy ticks name no track (see replayLog)
+          logRef.current = dropEmptyBlinks(stampTickTracks(data.log ?? [])); // legacy ticks name no track (see replayLog)
           durRef.current = Math.max(0, data.duration || (logRef.current.at(-1)?.t ?? 0));
           setDuration(durRef.current);
           setEngineStale(data.engineVersion !== ENGINE_VERSION);

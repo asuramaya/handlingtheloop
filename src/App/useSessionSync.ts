@@ -364,6 +364,10 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
       (["A", "B"] as DeckId[]).forEach((id) => {
         const d = snap.decks[id];
         if (!d) return;
+        if (rebuild && !d.videoId && (latest.current.loaded[id] || loadingVid.current[id])) {
+          ejectDeck?.(id); // the set has this deck empty here: whatever we put on it goes
+          return;
+        }
         // ★ OUR OWN SHARED TRACK IS NOT A DIVERGENCE. Until the anchor lands the track this device
         // shared, its board still names the old one; reading that as "load the old track" reverted
         // our own pick (see decideOwnLoad). Hold this deck until the anchor catches up.
@@ -409,7 +413,7 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
       homeAdoptAt.current = performance.now(); // P2: a real board was adopted (cancels a pending preVisit restore)
       refresh();
     },
-    [engine, runRoomLoad, reconcileDeckState, refresh],
+    [engine, runRoomLoad, reconcileDeckState, refresh, ejectDeck],
   );
 
   // Once a remote-driven track finishes DECODING (loaded[id] catches up to the target),

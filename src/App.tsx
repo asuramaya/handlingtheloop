@@ -170,6 +170,7 @@ import { whenIdle } from "./util/idle";
 import { useStemPipeline, stemSrcLabel, STEM_KEYS } from "./App/useStemPipeline";
 // The APPLYING side of deck state, and the only place it lives — it declares its own narrowed
 // SnapshotDeck rather than taking a Deck, so an originating gesture cannot be written against it.
+import { createPortal } from "react-dom";
 import { ConfirmModal } from "./components/Dialog";
 import { deckSnapshot, applyDeckStems, applyDeckRack, applyDeckControls } from "./App/deckApply";
 import { useSessionSync } from "./App/useSessionSync";
@@ -5950,7 +5951,9 @@ function AppBody() {
 
       </div>
 
-      {askLeave && (
+      {askLeave && createPortal(
+        // Asked from a set list inside a panel: above every panel, or its buttons can't be reached.
+        <div className="over-panels">
         <ConfirmModal
           title={room.host && room.attachment.to === "home" ? (room.roomPublic ? "End your broadcast?" : "Leave your session?") : "Leave this session?"}
           message="The set opens on your own board."
@@ -5959,6 +5962,8 @@ function AppBody() {
           onConfirm={leaveForSet}
           onClose={() => setAskLeave(null)}
         />
+        </div>,
+        document.body,
       )}
       {kickedNotice && (
         <div className="kicked-toast" onClick={() => setKickedNotice(null)} role="status">

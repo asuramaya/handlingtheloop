@@ -26,6 +26,10 @@
    interactive for a drag that never leaves the panel (Collection → a Playlist inside Library
    itself). The drag itself is unaffected either way: HTML5 drag/drop and the touch-drag bus
    both track the gesture independent of whether its source element is visible. */
+/* A question asked from inside a panel (App: leaving a session to open a set) sits above every panel. */
+.over-panels > .modal-backdrop {
+  z-index: 5500;
+}
 .modal-backdrop.drag-passthrough {
   opacity: 0;
   pointer-events: none;

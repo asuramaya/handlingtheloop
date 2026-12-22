@@ -37,7 +37,8 @@ export interface BakeKv {
 /** What baking needs from the engine — injected, so this is testable without audio. */
 export interface BakeDeps {
   /** Make `videoId` loaded somewhere it can be extracted from; resolve false if it cannot be. */
-  acquire(videoId: string): Promise<boolean>;
+  /** `mix` false = every region wanted from it is a stem subset: the full mix need not be decoded. */
+  acquire(videoId: string, mix?: boolean): Promise<boolean>;
   /** The region's PCM (Deck.regionPcm's contract), or null if this device cannot produce it. */
   regionPcm(videoId: string, start: number, end: number, stems?: readonly string[]): Promise<RegionPcmLike | null>;
   /** Release the source once every region that needed it is baked (frees the deck/cache slot). */
@@ -144,6 +145,7 @@ export class Baker {
     for (const src of sources) {
       const key = await this.keyOf(src);
       if (this.ready.has(key) || this.state.get(key) === "baking") continue;
+      this.state.set(key, "baking"); // claimed before the first wait, so two warms never bake one sound twice
       const stored = await this.kv.get(key).catch(() => null);
       const dec = stored ? decode(stored) : null;
       if (dec) {
@@ -153,12 +155,11 @@ export class Baker {
       const n = normalizeSource(src);
       if (!byTrack.has(n.videoId)) byTrack.set(n.videoId, []);
       byTrack.get(n.videoId)!.push({ src: n, key });
-      this.state.set(key, "baking");
     }
     for (const [videoId, items] of byTrack) {
       let acquired = false;
       try {
-        acquired = await this.deps.acquire(videoId);
+        acquired = await this.deps.acquire(videoId, items.some((x) => !x.src.stems?.length));
         for (const { src, key } of items) {
           if (!acquired) {
             this.state.set(key, "unavailable");
@@ -172,8 +173,16 @@ export class Baker {
           let { channels, sampleRate } = copyRegion(pcm); // ★ never keep a shared slice
           // The sample's SHAPE (reverse, fades — the sample editor), then its effects (whose tails ring past it).
           if (src.rev || src.fadeIn || src.fadeOut) shapeChannels(channels, sampleRate, src);
-          // The sound as it was heard: its effects printed in (a failed print falls back to the raw audio).
-          if (src.fx && this.deps.print) ({ channels, sampleRate } = await this.deps.print(channels, sampleRate, src.fx).catch(() => ({ channels, sampleRate })));
+          // The sound as it was heard: its effects printed in. ★ A failed print is NOT the raw audio: that is
+          // another sound, and it would be stored under this one's key for good. Unavailable; tried again.
+          if (src.fx && this.deps.print) {
+            const printed = await this.deps.print(channels, sampleRate, src.fx).catch(() => null);
+            if (!printed) {
+              this.state.set(key, "unavailable");
+              continue;
+            }
+            ({ channels, sampleRate } = printed);
+          }
           // Ready the moment it is made; the store write follows on its own (operator, 2026-12-16: "loading
           // the sample has a significant delay on first load" — it waited on IndexedDB before it could be
           // drawn or played). A lost write only means baking again next session.
@@ -181,6 +190,8 @@ export class Baker {
           void this.kv.put(key, encode(channels, sampleRate)).catch(() => {});
         }
       } finally {
+        // A throw anywhere above must not leave the rest marked "baking": warm() would skip them for good.
+        for (const { key } of items) if (this.state.get(key) === "baking") this.state.set(key, "unavailable");
         if (acquired) this.deps.release(videoId);
       }
     }

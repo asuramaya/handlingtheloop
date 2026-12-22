@@ -1,4 +1,5 @@
 // Pure helpers over a recorded set's log (see useSetReplay). No engine, no React: tested directly.
+import { EMPTY_EJECT_MS } from "../room/sessionFollow";
 import type { ClientMsg } from "@htl/room";
 import type { RecordedEntry } from "./useSetReplay";
 
@@ -50,6 +51,39 @@ export function stampTickTracks(log: RecordedEntry[]): RecordedEntry[] {
       }
     }
     return changed ? { ...e, m: { ...m, decks } as ClientMsg } : e;
+  });
+}
+
+/** ★ A DECK THAT BLINKS EMPTY WAS RELOADING, NOT EMPTIED. A host's page reload (or a slow load) ticks
+ *  `vid: null` until its own track is back. Live, a follower rides that out (EMPTY_EJECT_MS); a replay
+ *  ejects at once, so one such tick threw the track off the deck and the set then stood waiting for it
+ *  ("Loading the next track…", seen 2026-12-22). A replay can look ahead: an empty run shorter than that
+ *  grace, between two ticks that hold a track, says nothing about the deck and is left out of its ticks.
+ *  Returns a new log; the input is not mutated. */
+export function dropEmptyBlinks(log: RecordedEntry[], graceMs = EMPTY_EJECT_MS): RecordedEntry[] {
+  const drop = new Map<number, Set<DeckKey>>();
+  for (const k of ["A", "B"] as DeckKey[]) {
+    let held = false; // the deck has held a track by now
+    let run: number[] = [];
+    log.forEach((e, i) => {
+      const d = e.m.t === "tick" ? e.m.decks[k] : undefined;
+      if (!d) return;
+      if (d.vid === null) {
+        if (held) run.push(i);
+        return;
+      }
+      if (run.length && e.t - log[run[0]].t < graceMs) for (const j of run) (drop.get(j) ?? drop.set(j, new Set()).get(j)!).add(k);
+      run = [];
+      held = true;
+    });
+  }
+  if (!drop.size) return log;
+  return log.map((e, i) => {
+    const ks = drop.get(i);
+    if (!ks || e.m.t !== "tick") return e;
+    const decks = { ...e.m.decks };
+    for (const k of ks) delete decks[k];
+    return { ...e, m: { ...e.m, decks } as ClientMsg };
   });
 }
 

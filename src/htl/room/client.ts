@@ -829,6 +829,7 @@ export class RoomClient {
         this.h.role?.(msg.anchorId);
         break;
       case "intent":
+        this.capture.recordGuest(msg.intent, msg.from);
         this.h.intent?.(msg.intent, msg.from, msg.seq, msg.at);
         break;
       case "tick":

@@ -24,7 +24,7 @@ const cache = new Map<string, CachedTrack>();
 // cap the buffers hard WITHOUT the bpm/key columns going blank again.
 const meta = new Map<string, { bpm: number | null; key: string | null }>();
 
-function isMobile(): boolean {
+export function isPhone(): boolean {
   if (typeof navigator === "undefined") return false;
   const ua = navigator.userAgent;
   return /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(ua));
@@ -33,7 +33,7 @@ function isMobile(): boolean {
 // still holds its OWN reference (audio never drops), and re-loading an evicted track just
 // re-decodes from the IndexedDB audio bytes. The two decks' CURRENT tracks are the most
 // recently set, so they're never the eviction target. Small on phones, generous on desktop.
-const MAX_ENTRIES = isMobile() ? 2 : 16;
+const MAX_ENTRIES = isPhone() ? 2 : 16;
 
 export function getCachedTrack(videoId: string): CachedTrack | undefined {
   // Plain read — deliberately does NOT reorder for LRU. getCachedTrack is also called per

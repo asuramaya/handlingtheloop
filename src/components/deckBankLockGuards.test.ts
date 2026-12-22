@@ -49,8 +49,12 @@ describe("the deck bank refuses a watch-only touch at its handlers", () => {
     });
   }
 
-  it("the sampler's long-press menu never opens while locked", () => {
-    expect(SRC).toMatch(/smpLong = useLongPress<SamplerPad>\([\s\S]{0,160}?if \(locked\) return/);
+  // On someone else's board a filled pad's menu opens watch-only, to KEEP the pad in your own (it writes
+  // nothing to the board): the editor is given `locked`, and Move, Clear and Play are withheld by it.
+  it("the sampler's long-press menu opens while locked only to keep a pad, and then edits nothing", () => {
+    expect(SRC).toMatch(/smpLong = useLongPress<SamplerPad>\([\s\S]{0,80}?if \(locked && !\(pad\.kind !== "empty" && sampler\?\.ownPads\(\)\)\) return/);
+    for (const act of ["onPlay", "onMove", "onClear"]) expect(SRC).toMatch(new RegExp(`${act}=\\{locked \\? undefined`));
+    expect(SRC).toMatch(/onChange=\{\(v, g\) => !locked && sampler\.editSample/);
   });
 
   it("the class is still there, but it is the AFFORDANCE now, not the guard", () => {

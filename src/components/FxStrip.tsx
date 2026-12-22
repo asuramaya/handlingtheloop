@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { useLandscapePhone, usePhone } from "../htl/state/usePhone";
 import { useEmit, useRefresh } from "../App/spine";
 import type { Deck, FxKind } from "@htl/audio";
@@ -29,6 +29,7 @@ const REMOVE_ARM_MS = 2000;
 
 import { MixFader } from "./MixFader";
 import { useLongPress } from "./useLongPress";
+import { RestoreContext, RestoreRow } from "./restoreContext";
 import { DropLine, insertionToIndex, useReorderDrag } from "./useReorderDrag";
 import { useHoverDismiss } from "./useHoverDismiss";
 import { fxBypassIntent, fxParamIntent, fxRackIntent } from "@htl/room/fxWire";
@@ -170,6 +171,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
   // The CHAIN menu — right-click a chain chip. Right-click used to delete the chain outright,
   // which is a destructive act on a single unconfirmable gesture; it lives in here now, under a
   // label, alongside the thing you actually reach for often (recall a chain you have built).
+  const restore = useContext(RestoreContext);
   const [chainMenu, setChainMenu] = useState<{ x: number; y: number; id: string } | null>(null);
   const openChainMenu = (id: string, x: number, y: number) => {
     cancelMenuTimer();
@@ -1890,6 +1892,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
               : [{ glyph: "✕", word: "Delete", title: `Delete ${(deck.fxChain(chainMenu.id)?.name ?? "")}`, danger: true, onClick: () => { removeChain(chainMenu.id); setChainMenu(null); } }]),
           ]}
         >
+          <RestoreRow go={restore?.chain(id, deck.fxChain(chainMenu.id)?.master ? null : deck.fxChain(chainMenu.id)?.name ?? "")} what="this chain" onDone={() => setChainMenu(null)} />
           {/* ★ THE STEMS, at the top of the menu that opens on the chip they belong to. Same
               control the sampler's pad menu uses to pick which parts of a grab to keep — one
               question, one widget, one set of colours. A stem has exactly one owner, so taking one

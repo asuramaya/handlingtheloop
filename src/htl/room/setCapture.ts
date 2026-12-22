@@ -9,8 +9,10 @@
 // and 20 Hz `tick`s are a live drift anchor a recording doesn't need (its clock is local) —
 // so ticks are downsampled to ~1/sec position anchors. Host-side capture is the v1 choice:
 // the recipe is cheap and it dodges the DjRoom write-quota ceiling. Co-DJ intents that flow
-// through the server but not this device aren't captured (solo host = full capture; G5).
-import type { ClientMsg } from "./protocol";
+// through the server but not this device aren't captured (solo host = full capture; G5), EXCEPT a guest's
+// pad presses (recordGuest): everyone plays the host's pads, and a press leaves nothing in a snapshot.
+import type { ClientMsg, Intent } from "./protocol";
+import { REPEAT_ACTION } from "../studio/takeWire";
 import { ENGINE_VERSION } from "./protocol";
 
 export interface CaptureEntry {
@@ -47,6 +49,7 @@ export class SetCapture {
   private marks: TrackMark[] = [];
   private lastTick = -Infinity;
   private cover: string | null = null;
+  private guests = new Map<string, number>(); // room peer → its number in the log (never the peer id)
 
   // The clock is injectable so tests drive it deterministically; live it's the monotonic
   // performance clock (immune to wall-clock jumps mid-set).
@@ -67,6 +70,16 @@ export class SetCapture {
     this.marks = [];
     this.lastTick = -Infinity;
     this.cover = null;
+    this.guests.clear();
+  }
+
+  /** A guest's intent, as it reaches the host: kept only when it is a pad press or a held repeat. */
+  recordGuest(intent: Intent, from: string): void {
+    if (!this.active) return;
+    if (intent.kind !== "sample" && !(intent.kind === "board" && intent.id === REPEAT_ACTION)) return;
+    const by = this.guests.get(from) ?? this.guests.size + 1;
+    this.guests.set(from, by);
+    this.record({ t: "intent", intent, by });
   }
 
   /** The tee: every outbound client message passes here. Cheap no-op when not capturing. */

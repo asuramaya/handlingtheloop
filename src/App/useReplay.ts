@@ -9,14 +9,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { useSetReplay } from "@htl/replay";
+import { setClipSet } from "@htl/media/samples";
 import { type SetRecording, downloadBlob, exportFileName, recordStream } from "../htl/replay/setExport";
 import type { ClientMsg, Intent, TickDecks } from "@htl/room";
 import type { AutoMixMirror } from "@htl";
 import { useSpine } from "./spine";
 
 export interface ReplayDeps {
-  applyRoomSnapshot: (snapshot: unknown) => void;
-  onRoomIntent: (intent: Intent) => void;
+  applyRoomSnapshot: (snapshot: unknown, opts?: { rebuild?: boolean }) => void;
+  onRoomIntent: (intent: Intent, at?: number, from?: string) => void;
   onRoomTick: (decks: TickDecks) => void;
   setRemoteAutomix: Dispatch<SetStateAction<AutoMixMirror | null>>;
   setProfileOpen: Dispatch<SetStateAction<boolean>>;
@@ -29,6 +30,8 @@ export interface ReplayDeps {
   setLibOpen: (open: boolean) => void;
   /** The track a deck has DECODED (App's loaded map), for the replay's wait-for-load hold. */
   loadedId: (deck: "A" | "B") => string | null;
+  /** The set's track the viewer put their own over on this deck (undefined = none): not waited for. */
+  ownTrackOver?: (deck: "A" | "B") => string | null | undefined;
   playSetRef: MutableRefObject<(id: string) => void>;
   /** Called synchronously before a set starts, so the board is set aside before any of the set
    *  lands (docs/session-state.md: a replay is a visit). */
@@ -70,9 +73,9 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
   // run their own clock once a transport intent starts them). The follow gates below are
   // forced open while replay.active so the handlers don't no-op outside a session.
   const replayDispatch = useCallback(
-    (m: ClientMsg) => {
-      if (m.t === "state") applyRoomSnapshot(m.snapshot);
-      else if (m.t === "intent") onRoomIntent(m.intent);
+    (m: ClientMsg, rebuild?: boolean) => {
+      if (m.t === "state") applyRoomSnapshot(m.snapshot, { rebuild });
+      else if (m.t === "intent") onRoomIntent(m.intent, undefined, `set:${m.by ?? 0}`);
       else if (m.t === "tick") onRoomTick(m.decks);
       else if (m.t === "automix") setRemoteAutomix(m.state as AutoMixMirror | null);
     },
@@ -90,10 +93,17 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
     missing: (want) =>
       (["A", "B"] as const).flatMap((d) => {
         const v = want[d];
+        if (v && deps.ownTrackOver?.(d) === v) return []; // the viewer is playing their own track here
         return v && !(loadedId(d) === v && engine.deck(d).hasLocalPcm) ? [v] : [];
       }),
     hold: (on) => engine.holdOutput(on),
   });
+  // …until that set closes. Not on mount: a /set/ link has already named its set by then.
+  useEffect(() => {
+    if (!replay.setId) return;
+    setClipSet(replay.setId); // again: opening a set over another runs the first one's cleanup after its own start
+    return () => setClipSet(null);
+  }, [replay.setId]);
   // Replay a recorded set on the decks (from Profile / Discover / a public profile). Tune out
   // of a live broadcast-listen first (only real conflict), prime audio, then close the docks so
   // the board is visible — the replay bar drives from there.
@@ -104,6 +114,7 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
       engine.unlock();
       setTrimEdit(null);
       deps.onStart?.();
+      setClipSet(id); // its pads may hold uploaded clips: they are fetched as this set's
       replay.play(id, range);
       setProfileOpen(false);
       setDiscoverOpen(false);
@@ -120,6 +131,7 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
       if (roomRef.current?.listeningTo) roomRef.current.tuneOut();
       engine.unlock();
       deps.onStart?.();
+      setClipSet(s.id);
       replay.play(s.id); // full, so they can scrub the whole tape
       setTrimEdit({ id: s.id, start: s.trimStart ?? 0, end: s.trimEnd ?? s.duration });
       setProfileOpen(false);

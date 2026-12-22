@@ -16,7 +16,7 @@ import type { FxStripCtl } from "./components/FxStrip";
 import { crossfadeGainsDb } from "./components/Crossfader";
 import { useLandscapePhone } from "./htl/state/usePhone";
 import { BoardBar } from "./components/BoardBar";
-import { useSampler, deckPadBase } from "./components/useSampler";
+import { useSampler, deckPadBase, type OwnPads } from "./components/useSampler";
 import { fxPadArg, fxPadIsOn, fxPadPress, fxPadRelease, padsForDeck } from "./components/fxPads";
 import { quantizedHotCue, quantizedTogglePlay, transportNow } from "./components/quantizedTransport";
 import { cueDown, cueUp } from "./components/cueButton";
@@ -63,6 +63,8 @@ import { type FriendPresence, type Me, fetchFriendsOnline, fetchMe, logPlay, tri
 import { useRoom, type Intent, type DeckTick, type QueuedTrack, type NowPlaying } from "@htl/room";
 import { deviceId } from "@htl/room/client";
 import type { PadsSnapshot } from "@htl/state/session";
+import { anyDiff, boardDiff, chainChanged, cueSlotsChanged, cuesChanged, EQ_FIELDS, loadRestorePoint, masterChanged, pointStep, rackChains, rackChanged, type RestorePoint, same, saveRestorePoint, withChain } from "@htl/state/restorePoint";
+import { RestoreContext, type RestoreApi } from "./components/restoreContext";
 import { boardFingerprint, decideRepublish, nextRev, touchField, type OwnLoad, type TouchMap } from "@htl/room/snapshotRepair";
 import { ReplayBar } from "./components/ReplayBar";
 import { isVirtualPort, useMidi, type DeckFeedback } from "@htl/midi";
@@ -131,6 +133,7 @@ import {
   setStemCacheLog,
   putAudio,
   loadStems,
+  loadOneStem,
   setSeparationAuthority,
   getStemModel,
   modelSupport,
@@ -167,9 +170,11 @@ import { loadOutputOffsetMs, onOutputOffsetChange } from "@htl/audio/outputOffse
 import { beginGridDrag, deckGridEdit, describeGridEdit, dragGrid, editDeckGrid, endGridDrag, GRID_NUDGE_MS, gridDragging, gridEditIdle, isEdited, isGridEditing, loadDeckGridEdit, noteGridEdit, oneHereEdit, resetDeckGrid, setGridEditing, touchGridEditing, undoDeckGrid, type GridAction, type GridEdit } from "@htl/audio/gridShift";
 import { resolveLyrics, getLyricsDiag, formatLyricsDiag, type LyricsSource, type LyricsLine } from "@htl/lyrics";
 import { whenIdle } from "./util/idle";
-import { useStemPipeline, stemSrcLabel, STEM_KEYS } from "./App/useStemPipeline";
+import { useStemPipeline, stemSrcLabel, STEM_KEYS, PROMOTE_ORDER } from "./App/useStemPipeline";
 // The APPLYING side of deck state, and the only place it lives — it declares its own narrowed
 // SnapshotDeck rather than taking a Deck, so an originating gesture cannot be written against it.
+import { createPortal } from "react-dom";
+import { ConfirmModal } from "./components/Dialog";
 import { deckSnapshot, applyDeckStems, applyDeckRack, applyDeckControls } from "./App/deckApply";
 import { useSessionSync } from "./App/useSessionSync";
 import { useJoinHealth } from "./App/useJoinHealth";
@@ -200,6 +205,9 @@ import { isApplyingRemote } from "@htl/room/remoteApply";
 import type { LoopEdit } from "@htl/audio/LoopEngine";
 import { syncStateIntents, keyStateIntents, FollowTempoGate, SYNC_ECHO_TEMPO_EPS, shouldAnnounceAutoRole } from "@htl/room/syncRoles";
 import { registerBoardAction } from "@htl/board/boardActions";
+import { presserOf } from "@htl/room/pressers";
+import { padsOfSong, songWithPad } from "@htl/studio/ownPads";
+import { placePad } from "@htl/state/padPick";
 import { REPEAT_ACTION, TAKE_ACTION, decodeRepeat, decodeTakeOp, encodeTakeOp } from "@htl/studio/takeWire";
 import { SONG_ACTION, decodeSongOps, encodeSongOps } from "@htl/studio/songWire";
 
@@ -412,6 +420,8 @@ function AppBody() {
   // sent on deck A (board-wide). Received ops merge by stamp; nothing is re-emitted.
   useEffect(() => {
     engine.onStudioOps = (ops) => emitRef.current({ kind: "board", deck: "A", id: SONG_ACTION, arg: encodeSongOps(ops) });
+    // A deck emptied by the host's whole-board restore: no snapshot says "empty this deck" to a live room.
+    registerBoardAction("eject", (deck) => ejectDeckRef.current(deck === engine.deckA ? "A" : "B"));
     registerBoardAction(SONG_ACTION, (deck, _phase, arg) => {
       if (deck !== engine.deckA) return;
       const ops = decodeSongOps(arg);
@@ -427,16 +437,17 @@ function AppBody() {
       const op = decodeTakeOp(arg);
       if (op) engine.takes[deck === engine.deckA ? "A" : "B"].apply(op);
     });
-    registerBoardAction(REPEAT_ACTION, (deck, phase, arg) => {
+    registerBoardAction(REPEAT_ACTION, (deck, phase, arg, from) => {
+      const who = presserOf(from);
       const id = deck === engine.deckA ? "A" : "B";
       if (phase === "up") {
-        if (typeof arg === "number") engine.pads.release(arg);
+        if (typeof arg === "number") engine.pads.release(arg, who);
         return;
       }
       const r = decodeRepeat(arg);
       if (!r) return;
       engine.pushPadClocks(); // this board's deck clock as of the press, not up to a sync tick old
-      engine.pads.hold(r.pad, id, r.division, r.swing, { record: false });
+      engine.pads.hold(r.pad, id, r.division, r.swing, { record: false, who });
     });
     return () => {
       engine.onTakeOp = null;
@@ -609,6 +620,7 @@ function AppBody() {
   // The board a REPLAY set aside, put back when it closes. `fromStore` = the boot restore stood down
   // for a /set/ link, so this device's own board was never loaded: take it from storage instead.
   const preReplayRef = useRef<{ snap: SessionSnapshot | null } | null>(null);
+  const ownPadsRef = useRef<OwnPads | null>(null); // your own pads while you are on someone else's board (set below)
   const bootSkippedRef = useRef(false);
   const onReplayStartRef = useRef<() => void>(() => {}); // set once onReplayStart exists (below useReplay)
   // G4: a shared /set/:id link launches STRAIGHT into the replay (replay.play fetches the log) —
@@ -991,6 +1003,7 @@ function AppBody() {
   // Imperative handles into each deck's FxStrip so the FLX BEAT FX section can drive its
   // selection / reorder (BEAT ◀▶). The section targets the focused deck.
   const fxCtlA = useRef<FxStripCtl | null>(null);
+  const ejectDeckRef = useRef<(id: DeckId) => void>(() => {});
   const fxCtlB = useRef<FxStripCtl | null>(null);
   const fxCtlFor = (d: DeckId) => (d === "A" ? fxCtlA : fxCtlB).current;
   // FLX4 SMART FADER lamp (0x96/0x01) — app-driven, diffed.
@@ -1141,6 +1154,7 @@ function AppBody() {
   // the instant I leave home to visit another rig (in-memory → can't outlive this app load).
   const homeAdoptAt = useRef(0);
   const preVisitRef = useRef<SessionSnapshot | null>(null);
+  const goingHomeRef = useRef<{ snap: SessionSnapshot | null } | null>(null); // our board, while the decks wait out the return grace
   const restoreTokenRef = useRef(0); // bumped each rig→home so a stale grace timer can't fire
   const restorePendingRef = useRef(false); // true during the return-home grace → don't persist the lingering visited board
   // Graceful follower sync: when we last did a follow-driven seek (so the steady-state drift
@@ -1642,6 +1656,7 @@ function AppBody() {
     const smpPad = (idx: number, shift: boolean) => {
       const sp = samplerRef.current;
       const pad = sp?.pads[idx];
+      if (sp && pad && pad.route !== "master" && placePad(sp.kitIdx(idx), sp.movePad)) return; // a pad being moved lands here
       if (!sp || !pad) return samplerCtl.current?.trigger(idx);
       if (pad.kind === "empty") {
         if (!shift && pad.route !== "master" && pad.hasTrack) sp.assignRegion(idx);
@@ -2229,7 +2244,10 @@ function AppBody() {
     stemJobs,
     snapFollowRef,
     lastSnapshotRef,
-    onDeriveSettled: (id) => settleRestoreStems(id),
+    onDeriveSettled: (id) => {
+      settleRestoreStems(id);
+      engine.warmStudio(); // a pad cut from this track's stems can be finished now
+    },
   });
   stemPipeRef.current = { running: deriveRunning, note: stemNote };
 
@@ -2733,6 +2751,11 @@ function AppBody() {
     [engine, setStatusFor, refresh],
   );
 
+  ejectDeckRef.current = (id) => {
+    ownLoad.current[id] = null; // the track may be one this device just shared
+    ejectDeck(id);
+  };
+
   const onLoadFile = useCallback(
     async (id: DeckId, file: File) => {
       engine.resume();
@@ -2979,6 +3002,9 @@ function AppBody() {
     setCrossfade(snap.crossfade);
     engine.setCrossfade(snap.crossfade);
     setZoom(snap.zoom);
+    // The fader range is a setting a visit borrows (the host's while visiting). A tab closed mid-visit
+    // left theirs in the settings; the board saved at home has ours.
+    if (snap.tempoRange != null) setSettings((s) => (s.tempoRange === snap.tempoRange ? s : { ...s, tempoRange: snap.tempoRange! }));
     // ★ THE SONG COMES BACK TOO. The board saved it (buildSnapshot → song) but only a ROOM follower
     // ever applied it, so a reload emptied your song (found making a beat in Chrome, 2026-12-01: three
     // tracks, F5, nothing). Not for a visitor (an invite / a room): they are about to be given the
@@ -3068,7 +3094,7 @@ function AppBody() {
   const autoMixerControlRef = useRef<(action: "toggle" | "skip" | "mixnow" | "hold") => void>(() => {});
   const mixQueueRef = useRef<MixQueue | null>(null);
   const autoIsRemoteRef = useRef(false);
-  const samplerApplyRef = useRef<((intent: Extract<Intent, { kind: "sample" }>) => void) | null>(null);
+  const samplerApplyRef = useRef<((intent: Extract<Intent, { kind: "sample" }>, from?: string) => void) | null>(null);
   const remoteIntentRef = useRef<((i: Intent) => void) | null>(null); // the listener's follow (below)
   const { runRoomLoad, applyRoomSnapshot, onRoomIntent, onRoomTick } = useSessionSync({
     ejectDeck,
@@ -3123,6 +3149,7 @@ function AppBody() {
     setPublicHandle,
     setLibOpen,
     loadedId: (d) => latest.current.loaded[d] || null,
+    ownTrackOver: (d) => ownLoad.current[d]?.over,
     playSetRef,
     onStart: () => onReplayStartRef.current(),
   });
@@ -3200,9 +3227,10 @@ function AppBody() {
       },
       // The room asks a device what is on its board the moment it takes the anchor slot; answer with
       // the CURRENT one rather than whatever was last published (a fresh page has published nothing).
-      snapshotNow: () => stampSnapshot(buildSnapshot()),
-      onIntent: (i, _from, at) => {
-        if (!replayOwnsDecks()) onRoomIntent(i, at);
+      // During a replay that is the set's board, never ours to publish: answer with the one set aside.
+      snapshotNow: () => stampSnapshot(preReplayRef.current?.snap ?? buildSnapshot()),
+      onIntent: (i, from, at) => {
+        if (!replayOwnsDecks()) onRoomIntent(i, at, from);
       },
       onAutomix: (s) => {
         if (!replayOwnsDecks()) setRemoteAutomix(s as AutoMixMirror | null);
@@ -3449,6 +3477,15 @@ function AppBody() {
 
   // Re-broadcast a deck's whole control state after a computed multi-param action
   // (SYNC / KEY-reset / gain-match) the buttons apply locally in one shot.
+  // The EQ and filter, whole. FILTER FIRST (EQ_FIELDS): it drives the EQ's cut handles on the other side.
+  const emitDeckEq = useCallback(
+    (id: DeckId) => {
+      const d = engine.deck(id);
+      for (const f of EQ_FIELDS) emit({ kind: "control", deck: id, param: f, value: f === "filter" ? d.filterValue : d[f] });
+      emit({ kind: "toggle", deck: id, param: "eqBypass", value: d.eqBypassed });
+    },
+    [engine, emit],
+  );
   const emitDeckControls = useCallback(
     (id: DeckId) => {
       if (!room.controlling) return;
@@ -3456,29 +3493,10 @@ function AppBody() {
       emit({ kind: "control", deck: id, param: "tempo", value: d.tempo });
       emit({ kind: "control", deck: id, param: "trim", value: d.trim });
       emit({ kind: "control", deck: id, param: "level", value: d.level });
-      emit({ kind: "control", deck: id, param: "eqLow", value: d.eqLow });
-      emit({ kind: "control", deck: id, param: "eqMid", value: d.eqMid });
-      emit({ kind: "control", deck: id, param: "eqHigh", value: d.eqHigh });
-      emit({ kind: "control", deck: id, param: "eqLowFreq", value: d.eqLowFreq });
-      emit({ kind: "control", deck: id, param: "eqMidFreq", value: d.eqMidFreq });
-      emit({ kind: "control", deck: id, param: "eqHighFreq", value: d.eqHighFreq });
-      emit({ kind: "control", deck: id, param: "eqMidQ", value: d.eqMidQ });
-      emit({ kind: "control", deck: id, param: "eqLowQ", value: d.eqLowQ });
-      emit({ kind: "control", deck: id, param: "eqHighQ", value: d.eqHighQ });
-      emit({ kind: "control", deck: id, param: "eqLowShape", value: d.eqLowShape });
-      emit({ kind: "control", deck: id, param: "eqMidShape", value: d.eqMidShape });
-      emit({ kind: "control", deck: id, param: "eqHighShape", value: d.eqHighShape });
-      emit({ kind: "control", deck: id, param: "eqHpFreq", value: d.eqHpFreq });
-      emit({ kind: "control", deck: id, param: "eqHpQ", value: d.eqHpQ });
-      emit({ kind: "control", deck: id, param: "eqLpFreq", value: d.eqLpFreq });
-      emit({ kind: "control", deck: id, param: "eqLpQ", value: d.eqLpQ });
-      emit({ kind: "control", deck: id, param: "eqMix", value: d.eqMix });
-      emit({ kind: "control", deck: id, param: "eqOut", value: d.eqOut });
-      emit({ kind: "toggle", deck: id, param: "eqBypass", value: d.eqBypassed });
-      emit({ kind: "control", deck: id, param: "filter", value: d.filterValue });
+      emitDeckEq(id);
       emit({ kind: "control", deck: id, param: "pitch", value: d.pitch });
     },
-    [engine, emit, room.controlling],
+    [engine, emit, emitDeckEq, room.controlling],
   );
   emitRef.current = emit;
   // The song's time base is the ROOM clock (server ms), so every board computes the same position.
@@ -3490,6 +3508,15 @@ function AppBody() {
   // A song block's track when no deck holds it (studio/acquire.ts): the saved copy, else a download,
   // saved for next time exactly as a deck load saves it.
   engine.trackSource ??= {
+    // One finished stem of a track no deck holds (a pad cut from its drums): saved here, else the shared set.
+    stem: async (vid, name) => {
+      if (isClip(vid)) return null;
+      for (const mid of PROMOTE_ORDER) {
+        const got = await loadOneStem(engine.ctx, vid, mid, name);
+        if (got) return got;
+      }
+      return null;
+    },
     stored: async (vid) => (await getAudio(vid))?.bytes ?? null,
     download: async (vid) => {
       // A kit pad's CLIP (a recording / an imported file) comes from the account clip store, not YouTube.
@@ -3583,22 +3610,24 @@ function AppBody() {
       source: "youtube",
     },
   };
-  // Locked out of driving (a watch-only listener, OR replay is driving the decks) → block the
-  // keys + show the overlay. During replay the user must not fight the recipe.
-  lockedRef.current = (room.enabled && !room.controlling) || replay.active;
+  // Locked out of driving → block the keys + show the overlay. A replay does NOT lock the board
+  // (operator, 2026-12-21): play along with it; the set's next move or a seek may override a change,
+  // and closing it discards everything. Recording a set to a file does: a touch would be in the file.
+  const exportLock = replay.active && !!exporting;
+  lockedRef.current = (room.enabled && !room.controlling) || exportLock;
   // Per-deck drive permission (E3/E4 seat model). SOLO (no session) always drives — the seat
   // rules only bind once you're IN a room: a full controller/host (myDeck null) drives both
   // decks; a stepped-up listener drives ONLY their one deck; a pure follower/listener drives
   // neither. A LOCKED deck blocks control (jog/seek/bend + the whole button bank) but never the
-  // purely visual zoom + expand — a listener can still inspect either waveform. Replay locks
-  // both decks (it's driving them). (Without the !enabled bypass, EVERY local control surface —
+  // purely visual zoom + expand — a listener can still inspect either waveform. Recording a
+  // set to a file locks both. (Without the !enabled bypass, EVERY local control surface —
   // keyboard, MIDI, gamepad — goes dead off-session, since `controlling` is false with no rig.)
   // The rule itself lives in App/drivePermission.ts — pure, so it is TESTED rather than read. It
   // was three inline arrows here, consulted through a ref by three key handlers and by the whole
   // control surface, with nothing able to reach it from a test.
   const seat = { enabled: room.enabled, controlling: room.controlling, myDeck: room.myDeck };
   const canDriveDeck = (id: DeckId) => canDriveDeckFor(seat, id);
-  const deckLocked = (id: DeckId) => !canDriveDeckFor(seat, id, replay.active);
+  const deckLocked = (id: DeckId) => !canDriveDeckFor(seat, id, exportLock);
 
   // ★ A LISTENER FOLLOWS THE HOST'S ATTENTION (operator, 2026-11-16: "in listener mode follow the
   // attention of the host so it automatically shows when a deck is focused or the effects are being
@@ -3671,8 +3700,8 @@ function AppBody() {
     if (followLive) followPausedUntil.current = performance.now() + FOLLOW_PAUSE_MS;
   };
   // A whole-board move (the crossfader) needs FULL control — locked for a stage DJ, any follower,
-  // and during replay.
-  const boardLocked = !canDriveBoardFor(seat, replay.active);
+  // and while a set is being recorded to a file.
+  const boardLocked = !canDriveBoardFor(seat, exportLock);
   canDriveDeckRef.current = canDriveDeck;
   boardLockedRef.current = boardLocked;
   // Defer decode while we're a pure muted passenger — enabled but rendering no audio and
@@ -3760,7 +3789,10 @@ function AppBody() {
   useEffect(() => void (knobPickup.current = {}), [focused]);
   // The sampler is lifted to App now (shared by the global strip AND each deck's SAMPLER
   // pad-mode): 12 global pads + 8 region pads per deck.
-  const sampler = useSampler(engine, loaded, me, emit);
+  const sampler = useSampler(engine, loaded, me, emit, ownPadsRef);
+  // Someone left the room holding a pad: let it go. And a board that changes hands goes quiet.
+  const peerIds = room.peers.map((p) => p.id).join();
+  useEffect(() => sampler.peersHere(new Set(peerIds ? peerIds.split(",") : [])), [peerIds, sampler.peersHere]);
   // The Song panel's shelf names a deck's material by its track (not "Deck A").
   // The shelf's stem chips: the deck's own stem toggle, intents and all (the keyboard's path).
   useEffect(() => {
@@ -3906,7 +3938,7 @@ function AppBody() {
               } else if (d.padMode === "sampler" || d.padMode === "global") {
                 const k = d.padMode === "sampler" ? deckPadBase(id) + i : i;
                 lit.push((pads?.[k]?.kind ?? "empty") !== "empty");
-                blink.push(engine.sampler.isPlaying(k));
+                blink.push(!!pads?.[k]?.playing);
               } else if (fx) {
                 const pad = fx[i];
                 lit.push(!!pad && (d.padMode === "fx" || (loaded && d.playing)));
@@ -4009,7 +4041,13 @@ function AppBody() {
         // the anchor lands this track its ticks and board still name the old one, which the resync
         // read as a divergence and "repaired" by reloading the OLD track over our pick. A follower
         // holds its own pick for up to 30 s (decideOwnLoad). The anchor itself has nothing to hold.
-        ownLoad.current[id] = room.enabled && !room.isAnchor ? { vid: track.videoId, at: performance.now() } : null;
+        // Over a REPLAY it is ours until the set changes this deck (OwnLoad.over).
+        const over = ownLoad.current[id]?.over;
+        ownLoad.current[id] = replayOnRef.current
+          ? { vid: track.videoId, at: performance.now(), over: over !== undefined ? over : latest.current.loaded[id] || null }
+          : room.enabled && !room.isAnchor
+            ? { vid: track.videoId, at: performance.now() }
+            : null;
         emit({ kind: "load", deck: id, videoId: track.videoId, name: track.title, artist: track.artist });
       }
       void loadTrackToDeck(id, track);
@@ -4259,13 +4297,13 @@ function AppBody() {
 
   // Tick the state machine on a steady cadence while AUTO is on (host/solo only).
   useEffect(() => {
-    if (!autoStatus.enabled || autoIsRemote) return;
+    if (!autoStatus.enabled || autoIsRemote || replay.active) return; // a set drives its own decks
     // Never `void` the promise: a throw in a tick used to vanish, and AUTO stalled with no trace.
     const iv = setInterval(() => {
       mixerRef.current?.tick().catch((err) => console.error("[htl] AUTO tick failed", err));
     }, 150);
     return () => clearInterval(iv);
-  }, [autoStatus.enabled, autoIsRemote]);
+  }, [autoStatus.enabled, autoIsRemote, replay.active]);
 
   // Mobile stem mode reconcile. The desired state for every loaded deck = the global toggle
   // (Settings ▸ Stems) OR AUTO running (a stem transition needs both decks' stems; the OOM
@@ -4326,7 +4364,7 @@ function AppBody() {
   // 2e77ffb fixed in the crossfade mutator.
   const autoControl = useCallback(
     (action: "toggle" | "skip" | "mixnow" | "hold") => {
-      if (!canArmAutoMix(room)) return; // not this person's rig — refuse at the control
+      if (!canArmAutoMix(room) || replayOnRef.current) return; // not this person's rig — refuse at the control
       if (autoIsRemote) {
         room.sendIntent({ kind: "automix", action }); // a host's OWN second device, driving its rig
         return;
@@ -4510,6 +4548,7 @@ function AppBody() {
     lastChangeAt: null,
   });
   const publishBoard = useCallback(() => {
+    if (replayOnRef.current || preReplayRef.current) return; // a set's board is not ours to publish
     const snap = buildSnapshot();
     const ps = pubState.current;
     ps.fp = boardFingerprint(snap as unknown as { decks: Record<string, unknown> } & Record<string, unknown>);
@@ -4640,6 +4679,10 @@ function AppBody() {
         skip: x.skipBeats, // grid size (beats)
         adjusting: x.adjusting,
         grid: x.quantizing,
+        eq: [x.eqLow, x.eqMid, x.eqHigh], // what a seek or a restore must bring back
+        level: x.level,
+        rack: { master: x.fxSnapshot(), chains: x.fxChainSnapshot() },
+        fx: deckSnapshot(x, latest.current.meta[id], null).fxChains?.map((c) => c.name) ?? [],
       });
       return {
         wall: performance.timeOrigin + performance.now(),
@@ -4647,6 +4690,7 @@ function AppBody() {
         rttMs: room.clockRtt(),
         anchor: room.isAnchor,
         status: room.status,
+        crossfade: latest.current.crossfade,
         focused,
         A: d(engine.deckA, "A"),
         B: d(engine.deckB, "B"),
@@ -4655,6 +4699,8 @@ function AppBody() {
         attach: room.attachment.to,
         visiting: visitingNow(),
         kit: Object.fromEntries(Object.entries(kitOf(engine.studio.doc)).map(([i, p]) => [i, p.name ?? `${p.source.videoId}@${p.source.start}`])),
+        sounding: [...engine.sampler.soundingKit()].sort((x, y) => x - y), // kit pads lit here, whoever pressed them
+        padsReady: Object.keys(engine.studio.kit).map(Number).filter((i) => engine.kitPadReady(i)),
         // B's beat against A's, in beats, folded for a half/double-time pair (what SYNC's lock reads)
         phaseErr: (() => {
           const a = engine.deckA, b = engine.deckB;
@@ -4711,6 +4757,7 @@ function AppBody() {
     // allowance on the $5 plan). Heartbeat stays ~1 Hz (every 4 ticks). Tunable: raise to 400–500 ms
     // for even more headroom if sessions run many hours/day.
     const iv = setInterval(() => {
+      if (replayOnRef.current || preReplayRef.current) return; // the decks are a set's, not this room's
       tickN.current++;
       room.sendTick({ A: buildTick(engine.deckA, "A"), B: buildTick(engine.deckB, "B") });
     }, 250);
@@ -4825,14 +4872,35 @@ function AppBody() {
   // included) and the take loops are REPLACED, not merged, and a deck the board had empty is ejected,
   // so nothing of the visited board is left behind. null = nothing was saved (a first visit on a fresh
   // device): an empty board.
+  const silencePads = sampler.silence;
   const restoreSong = useCallback(
     (snap: SessionSnapshot | null) => {
+      silencePads(); // no loop of the last board sounds over this one
       engine.studio.replaceSnapshot(snap?.song ?? null);
       engine.takes.A.applySnapshot(snap?.takes?.A ?? null);
       engine.takes.B.applySnapshot(snap?.takes?.B ?? null);
     },
-    [engine],
+    [engine, silencePads],
   );
+  // ★ YOUR OWN PADS ON A VISIT (docs/session-state.md): set aside, readable, and writable one pad at a time
+  // (Keep). The write goes to the set-aside board, to this device's saved copy (a visit may end with the tab)
+  // and to the account; the board on show is not touched.
+  const parkedBoard = () => preVisitRef.current ?? preReplayRef.current?.snap ?? loadSession();
+  ownPadsRef.current = visitingNow()
+    ? {
+        kit: () => padsOfSong(parkedBoard()?.song),
+        write: (i, pad) => {
+          const snap = parkedBoard();
+          const { song, ops } = songWithPad(snap?.song, i, pad, Date.now(), "keep");
+          // A device with nothing saved yet still gets a board to put the pad on: an empty one.
+          const next = { ...(snap ?? { decks: {}, crossfade: 0, zoom: { A: 8, B: 8 } }), song } as SessionSnapshot;
+          if (preReplayRef.current) preReplayRef.current = { snap: next };
+          else if (roomRef.current?.attachment.to === "rig") preVisitRef.current = next;
+          saveSession(next);
+          if (signedInRef.current) void putKit(accountKitOps(ops));
+        },
+      }
+    : null;
   const restoreBoard = useCallback(
     (snap: SessionSnapshot | null) => {
       event("board.restore", { A: snap?.decks.A.videoId ?? null, B: snap?.decks.B.videoId ?? null });
@@ -4848,6 +4916,8 @@ function AppBody() {
         const d = snap?.decks[id];
         if (!d?.videoId) {
           if (latest.current.loaded[id]) ejectDeck(id);
+          // An empty deck still has a channel: our faders and chains, not the visited board's.
+          if (d) applyDeckRack(engine.deck(id), d);
           return;
         }
         const track: TrackMeta = { videoId: d.videoId, title: d.name, artist: d.artist, duration: d.duration, thumbnail: null, views: null, bpm: d.bpm };
@@ -4857,6 +4927,151 @@ function AppBody() {
     },
     [engine, loadTrackToDeck, refresh, restoreSong, ejectDeck],
   );
+
+  // ★ THE HOST'S RESTORE POINT (htl/state/restorePoint.ts; docs/session-state.md). Taken off the ROSTER, not
+  // the Decks button: a listener brought up on stage, or a grant made on my other device, count the same.
+  const pointRef = useRef<RestorePoint | null | undefined>(undefined);
+  const hostingHere = room.host && !room.isGuest && room.attachment.to === "home" && room.status === "online";
+  useEffect(() => {
+    if (!hostingHere || visitingNow() || restorePendingRef.current) return;
+    const cur = loadRestorePoint() ?? pointRef.current ?? null; // storage first: another tab may have taken it
+    const step = pointStep(room.peers, room.enabled || room.wantsJoined(), !!cur?.live);
+    pointRef.current = step === "take" ? { at: Date.now(), snap: buildSnapshot(), live: true } : step === "end" && cur ? { ...cur, live: false } : cur;
+    if (!step || !pointRef.current) return;
+    saveRestorePoint(pointRef.current);
+    event("board.point", { step });
+  }, [hostingHere, room.peers, room.enabled, room.wantsJoined, buildSnapshot]);
+
+  const [askRestore, setAskRestore] = useState(false);
+  // ★ A RESTORE IS AN EDIT, NOT A REWIND: applied here, then sent as the same intents a hand would send,
+  // so the room gets it and a recorded set has it.
+  const restoreApi = useMemo<RestoreApi>(() => {
+    const point = () => {
+      const r = roomRef.current;
+      if (visitingNow() || r?.isGuest || (r?.enabled && !r.controlling)) return null; // host only, and with the decks in hand
+      return (pointRef.current ??= loadRestorePoint())?.snap ?? null;
+    };
+    const now = (id: DeckId) => deckSnapshot(engine.deck(id), latest.current.meta[id], latest.current.loaded[id]);
+    const sendRack = (id: DeckId) => {
+      emitDeckEq(id);
+      emit(fxRackIntent(engine.deck(id), id));
+    };
+    const rack = (id: DeckId, was: DeckSnapshot) => {
+      applyDeckRack(engine.deck(id), was);
+      sendRack(id);
+    };
+    const cues = (id: DeckId, was: DeckSnapshot) => {
+      const deck = engine.deck(id);
+      for (const { slot, cue, loop } of cueSlotsChanged(was, now(id))) {
+        deck.applyHotCue(slot, cue, loop);
+        emit(cue == null && !loop ? { kind: "hotcue", deck: id, slot, action: "clear" } : { kind: "hotcue", deck: id, slot, action: "press", cue, loop: loop ? { ...loop, active: false } : null });
+      }
+      if (deck.cuePoint !== was.cuePoint) {
+        deck.cuePoint = was.cuePoint;
+        emit({ kind: "cue", deck: id, position: was.cuePoint });
+      }
+    };
+    const controls = (id: DeckId, was: DeckSnapshot) => {
+      const deck = engine.deck(id);
+      deck.setTempo(was.tempo);
+      deck.setTrim(was.trim);
+      deck.setLevel(was.level);
+      deck.setPitch(was.pitchSemis ?? 0);
+      deck.setKeylock(was.keylock);
+      deck.setQuantize(was.quantize);
+      deck.skipBeats = was.skipBeats ?? 4;
+      emit({ kind: "control", deck: id, param: "tempo", value: deck.tempo });
+      emit({ kind: "control", deck: id, param: "trim", value: deck.trim });
+      emit({ kind: "control", deck: id, param: "level", value: deck.level });
+      emit({ kind: "control", deck: id, param: "pitch", value: deck.pitch });
+      emit({ kind: "toggle", deck: id, param: "keylock", value: deck.keylock });
+      emit({ kind: "toggle", deck: id, param: "quantize", value: deck.quantizing });
+      emit({ kind: "skip", deck: id, beats: deck.skipBeats });
+      for (const n of STEM_KEYS) {
+        if (was.stemGains?.[n] != null) deck.setStemGain(n, was.stemGains[n]);
+        if (was.stemMutes) deck.setStemMute(n, !!was.stemMutes[n]);
+        emit({ kind: "stemGain", deck: id, stem: n, value: deck.stemLevel(n) });
+        emit({ kind: "stem", deck: id, stem: n, on: deck.stemActive(n) });
+      }
+    };
+    return {
+      pads(ks) {
+        const snap = point();
+        if (!snap) return null;
+        const was = padsOfSong(snap.song);
+        const kit = engine.studio.kit;
+        const todo = ks.filter((k) => !same(was[k], kit[k]));
+        return todo.length ? () => { engine.studio.batch(() => todo.forEach((k) => engine.studio.loadPad(k, was[k] ?? null))); refresh(); } : null;
+      },
+      chain(id, name) {
+        const was = point()?.decks[id];
+        if (!was) return null;
+        if (name === null) {
+          if (!masterChanged(was, now(id))) return null;
+          return () => { rack(id, { ...was, fxChains: undefined }); refresh(); };
+        }
+        if (!chainChanged(was, now(id), name)) return null;
+        return () => {
+          const next = withChain(was.fxChains ?? [], engine.deck(id).fxChainSnapshot(), name);
+          if (!next) return;
+          engine.deck(id).applyFxChainSnapshot(next);
+          sendRack(id);
+          refresh();
+        };
+      },
+      rack(id) {
+        const was = point()?.decks[id];
+        return was && rackChanged(was, now(id)) ? () => { rack(id, { ...was, fxChains: rackChains(was.fxChains, engine.deck(id).fxChainSnapshot()) }); refresh(); } : null;
+      },
+      cues(id) {
+        const was = point()?.decks[id];
+        return was && cuesChanged(was, now(id)) ? () => { cues(id, was); refresh(); } : null;
+      },
+      board() {
+        const was = point();
+        if (!was) return null;
+        const diff = () => boardDiff(was, buildSnapshot(), { A: engine.deckA.playing, B: engine.deckB.playing });
+        if (!anyDiff(diff())) return null;
+        return () => setAskRestore(true);
+      },
+      boardNow() {
+        const was = point();
+        if (!was) return;
+        const d = boardDiff(was, buildSnapshot(), { A: engine.deckA.playing, B: engine.deckB.playing });
+        event("board.restore-point", { song: d.song, A: d.A.track, B: d.B.track });
+        if (d.song) engine.studio.putBack(was.song);
+        if (d.crossfade) {
+          setCrossfade(was.crossfade);
+          engine.setCrossfade(was.crossfade);
+          emit({ kind: "crossfade", value: was.crossfade });
+        }
+        for (const id of ["A", "B"] as DeckId[]) {
+          if (!decks.drive(id)) continue;
+          const w = was.decks[id];
+          const rest = () => {
+            if (d[id].controls || d[id].track) controls(id, w);
+            if (d[id].rack || d[id].track) rack(id, { ...w, fxChains: rackChains(w.fxChains, engine.deck(id).fxChainSnapshot()) });
+            cues(id, w); // compares for itself, and only on the same track
+            refresh();
+          };
+          if (d[id].track && w.videoId) {
+            const vid = w.videoId;
+            roomLoadTarget.current[id] = vid; // our own load: the echo of it is not a reason to load again
+            if (roomRef.current?.enabled && !roomRef.current.isAnchor) ownLoad.current[id] = { vid, at: performance.now() };
+            emit({ kind: "load", deck: id, videoId: vid, name: w.name, artist: w.artist });
+            // Loaded stopped, whatever it was doing then; its faders and cues are sent once it is here.
+            void loadTrackToDeck(id, { videoId: vid, title: w.name, artist: w.artist, duration: w.duration, thumbnail: null, views: null, bpm: w.bpm }, { ...w, playing: false }).then((o) => { if (o.landed) rest(); });
+          } else {
+            if (d[id].track) {
+              ejectDeckRef.current(id);
+              emit({ kind: "board", deck: id, id: "eject" });
+            }
+            rest();
+          }
+        }
+      },
+    };
+  }, [engine, emit, emitDeckEq, buildSnapshot, loadTrackToDeck, ejectDeck, refresh]);
 
   // P2: snapshot/restore my board across a VISIT to another rig. preVisit is captured the
   // instant I leave home, BEFORE the visited board overwrites my engine (network latency
@@ -4872,7 +5087,11 @@ function AppBody() {
     prevAttachRef.current = cur;
     if (prev === cur) return;
     if (prev === "home" && cur === "rig") {
-      preVisitRef.current = buildSnapshot();
+      // From inside a replay the board on the decks is the set's: ours is the one already set aside.
+      const parked = preReplayRef.current;
+      preReplayRef.current = null;
+      if (parked) replay.stop();
+      preVisitRef.current = parked ? parked.snap : buildSnapshot();
       restoreSong(null); // the room's song arrives whole; ours must not be merged into it
     } else if (prev === "rig" && cur === "home") {
       const armedAt = performance.now();
@@ -4884,16 +5103,18 @@ function AppBody() {
       // Our own song back AT ONCE, before a snapshot from another of our devices can merge into the
       // room's. The decks wait for the grace below (that device may have moved them on).
       restoreSong(snap);
+      goingHomeRef.current = { snap };
       restorePendingRef.current = true; // suspend persistence: the decks still mirror the visited board until restore
       window.setTimeout(() => {
         if (restoreTokenRef.current !== token) return; // a newer transition owns the flag now → it clears it
         restorePendingRef.current = false;
+        goingHomeRef.current = null;
         if (roomRef.current?.attachment.to !== "home") return; // re-visited within the grace → don't clobber the live rig
         if (homeAdoptAt.current > armedAt) return; // the rig's live state already restored me
         if (snap) restoreBoard(snap);
       }, 2000);
     }
-  }, [room.attachment.to, buildSnapshot, restoreBoard, restoreSong]);
+  }, [room.attachment.to, buildSnapshot, restoreBoard, restoreSong, replay.stop]);
 
   // ★ A REPLAY IS A VISIT TOO. Opening a set sets this board aside (onReplayStart, synchronously,
   // before the set's first snapshot can land) and empties the song; closing it puts the board back
@@ -4901,10 +5122,24 @@ function AppBody() {
   // to be saved as your own.
   const onReplayStart = useCallback(() => {
     if (preReplayRef.current || roomRef.current?.attachment.to === "rig") return; // already set aside
+    if (mixerRef.current?.isEnabled()) mixerRef.current.disable(); // AUTO would fight the set; it hands back its trims first
     // A /set/ link opens before (and instead of) the boot restore, so this device's own board was
     // never loaded and lives only in storage, which nothing writes during a visit.
     const fromStore = bootSkippedRef.current || !didRestore.current || launchingSetRef.current;
-    preReplayRef.current = { snap: fromStore ? loadSession() : buildSnapshot() };
+    // Straight from a room: the decks still hold the room's, ours is on its way back. Take that one,
+    // and call off the pending return, which would land on top of the set.
+    const home = goingHomeRef.current;
+    if (home) {
+      goingHomeRef.current = null;
+      restoreTokenRef.current++;
+      restorePendingRef.current = false;
+    }
+    preReplayRef.current = home ?? { snap: fromStore ? loadSession() : buildSnapshot() };
+    // Nothing of what was here before counts against the set's boards.
+    lastSnapshotRef.current = null;
+    reconciledTarget.current = { A: null, B: null };
+    roomLoadTarget.current = { A: null, B: null };
+    ownLoad.current = { A: null, B: null };
     bootSkippedRef.current = false;
     restoreSong(null);
     event("board.park", { why: "replay", fromStore, A: preReplayRef.current.snap?.decks.A.videoId ?? null, B: preReplayRef.current.snap?.decks.B.videoId ?? null });
@@ -4915,10 +5150,48 @@ function AppBody() {
     const was = replayWasOn.current;
     replayWasOn.current = replay.active;
     if (!was || replay.active) return;
+    lastSnapshotRef.current = null; // a set's board must not order a room's
+    reconciledTarget.current = { A: null, B: null };
+    roomLoadTarget.current = { A: null, B: null };
+    ownLoad.current = { A: null, B: null };
     const parked = preReplayRef.current;
     preReplayRef.current = null;
     if (parked && roomRef.current?.attachment.to !== "rig") restoreBoard(parked.snap);
   }, [replay.active, restoreBoard]);
+
+  // ★ A SET IS WATCHED FROM HOME (operator, 2026-12-21). Opened from inside a live room, it asks to
+  // leave first; the set starts once we are out. `setAfterLeave` = the confirmed set, waiting for that.
+  const [askLeave, setAskLeave] = useState<{ go: () => void } | null>(null);
+  const [setAfterLeave, setSetAfterLeave] = useState<{ go: () => void } | null>(null);
+  const inLiveRoom = room.enabled || room.attachment.to === "rig";
+  const openSet = (go: () => void) => (inLiveRoom ? setAskLeave({ go }) : go());
+  const leaveForSet = () => {
+    const go = askLeave?.go;
+    if (!go) return;
+    engine.unlock(); // the tap that confirms is the gesture the audio needs
+    if (room.listeningTo) room.tuneOut();
+    else if (room.jammingWith) room.leaveJam();
+    else {
+      if (room.host && room.roomPublic) room.goPublic(false);
+      room.leave();
+    }
+    setSetAfterLeave({ go });
+  };
+  // Declared after the going-home effect above, so by now our board is on its way back (goingHomeRef).
+  useEffect(() => {
+    if (!setAfterLeave || inLiveRoom) return;
+    setSetAfterLeave(null);
+    setAfterLeave.go();
+  }, [setAfterLeave, inLiveRoom]);
+  // Joining your own session while a set plays closes the set. If the join was not by hand (a link
+  // opened on a device that is still in its session), ask, as opening it from the session would have.
+  const joinedByHandAt = useRef(-Infinity);
+  useEffect(() => {
+    if (!room.enabled || !replay.active || !replay.setId) return;
+    const id = replay.setId;
+    replay.stop();
+    if (performance.now() - joinedByHandAt.current > 10_000) setAskLeave({ go: () => playSetRef.current(id) });
+  }, [room.enabled]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Anonymous first run: nothing saved + empty collection → drop 2 random
   // community tracks onto the decks so a new user lands on something playable.
@@ -5376,6 +5649,7 @@ function AppBody() {
   );
 
   return (
+    <RestoreContext.Provider value={restoreApi}>
     <div className="app">
       {/* Top chin: panel launchers, reserving their own row at the top so they never
           overlap the board. No more ⇄ swap button — each floating dock (Library/
@@ -5392,7 +5666,7 @@ function AppBody() {
           const st = autoIsRemote && remoteAutomix ? remoteAutomix.status : autoStatus;
           const nx = (autoIsRemote && remoteAutomix ? remoteAutomix.upcoming : mixQueue.upcoming)[0];
           const l = autoLine(st, nx ? displayTrack(nx.title, nx.artist).title || nx.videoId : null);
-          const canAuto = canArmAutoMix(room);
+          const canAuto = canArmAutoMix(room) && !replay.active;
           return (
             <button
               className={`chin-btn chin-auto ${st.enabled ? "on" : ""}`}
@@ -5709,7 +5983,7 @@ function AppBody() {
           mirror: autoIsRemote ? remoteAutomix : null,
           edit: queueEdit,
           canEdit: queueCanEdit,
-          canAuto: canArmAutoMix(room), // host only — cb9000d2, decision 34075fae
+          canAuto: canArmAutoMix(room) && !replay.active, // host only — cb9000d2, decision 34075fae
           onToggle: toggleAuto,
           onToggleQueue: () => setMixqOpen((v) => !v),
           onMixNow: autoMixNow,
@@ -5764,7 +6038,10 @@ function AppBody() {
         <SocialScreen
           room={room}
           onClose={() => setSocialOpen(false)}
-          onActivate={() => engine.unlock()}
+          onActivate={() => {
+            joinedByHandAt.current = performance.now();
+            engine.unlock();
+          }}
           onQueueRequest={queueRequest}
           dockMode={placements.session}
           panelOrder={settings.panelOrder}
@@ -5792,9 +6069,9 @@ function AppBody() {
             room.jam(h);
             setProfileOpen(false);
           }}
-          onPlaySet={playRecordedSet}
-          onTrimSet={editTrim}
-          onExportSet={exportSet}
+          onPlaySet={(id, range) => openSet(() => playRecordedSet(id, range))}
+          onTrimSet={(s) => openSet(() => editTrim(s))}
+          onExportSet={(s) => openSet(() => exportSet(s))}
           exportError={exportError}
           live={room.roomPublic}
           listeners={room.listenerCount}
@@ -5811,6 +6088,7 @@ function AppBody() {
           onGoLive={() => {
             engine.unlock(); // a user gesture: prime audio, as Session's own Start does
             if (!room.joined) {
+              joinedByHandAt.current = performance.now();
               room.join();
               room.setControl(true);
               room.setListening(true);
@@ -5859,12 +6137,39 @@ function AppBody() {
             room.jam(h);
             closePublic();
           }}
-          onPlaySet={playRecordedSet}
+          onPlaySet={(id) => openSet(() => playRecordedSet(id))}
         />
       )}
 
       </div>
 
+      {askRestore && createPortal(
+        <div className="over-panels">
+        <ConfirmModal
+          title="Restore the whole board?"
+          message="It goes back to how it was before this session, for everyone. Anything playing keeps playing."
+          confirmLabel="Restore"
+          danger={false}
+          onConfirm={() => restoreApi.boardNow()}
+          onClose={() => setAskRestore(false)}
+        />
+        </div>,
+        document.body,
+      )}
+      {askLeave && createPortal(
+        // Asked from a set list inside a panel: above every panel, or its buttons can't be reached.
+        <div className="over-panels">
+        <ConfirmModal
+          title={room.host && room.attachment.to === "home" ? (room.roomPublic ? "End your broadcast?" : "Leave your session?") : "Leave this session?"}
+          message="The set opens on your own board."
+          confirmLabel={room.host && room.attachment.to === "home" && room.roomPublic ? "End and open" : "Leave and open"}
+          danger={false}
+          onConfirm={leaveForSet}
+          onClose={() => setAskLeave(null)}
+        />
+        </div>,
+        document.body,
+      )}
       {kickedNotice && (
         <div className="kicked-toast" onClick={() => setKickedNotice(null)} role="status">
           {kickedNotice}
@@ -5875,5 +6180,6 @@ function AppBody() {
       <RestoreNotices notices={restoreNoticeList} onAction={onRestoreAction} onDismiss={(id) => dispatchRestore({ type: "dismiss", deck: id })} />
       <PerfRecChip />
     </div>
+    </RestoreContext.Provider>
   );
 }

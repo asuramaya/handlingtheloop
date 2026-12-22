@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import type { AudioEngine, DeckId, SampleMode, StemName } from "@htl";
 import { STEM_NAMES } from "@htl";
 import type { Intent } from "@htl/room";
+import { presserGone, presserOf } from "@htl/room/pressers";
 import {
   decodeAudio,
   SAMPLER_GLOBAL_COUNT,
   SAMPLER_REGION_COUNT,
   samplerRouteOf,
+  PRESSER_ME,
 } from "@htl/audio";
 import {
   MAX_SAMPLE_BYTES,
@@ -23,7 +25,8 @@ import type { Me } from "@htl/account";
 import type { Division } from "@htl/clock/noteRepeat";
 import { chopPlan, deckGrab, fitTempo, type ShelfItem, shelfItem, stemsPhrase } from "../htl/studio/shelf";
 import { detectOnsets } from "../htl/studio/warp";
-import { clipVid, normalizeSource, type SourceRef } from "@htl/studio/source";
+import { putAudio } from "@htl/persistence";
+import { clipIdOf, clipVid, isClip, isLocalClip, normalizeSource, type SourceRef } from "@htl/studio/source";
 import { planGlobalMove } from "@htl/studio/globalMove";
 import type { SampleState } from "./SampleEditor";
 import { type BoardPad, KIT_NOTE0, type KitPad, kitRouteShown, padLayers, padKeeps } from "@htl/studio/arrangement";
@@ -58,6 +61,8 @@ const globalSlot = (i: number): number => i; // 0..GLOBAL_COUNT-1
 /** First pad index of a deck's 8-pad region bank (so the deck's SAMPLER pad-mode slices it). */
 export const deckPadBase = (deckId: DeckId): number =>
   deckId === "A" ? GLOBAL_COUNT : GLOBAL_COUNT + DECK_REGION_COUNT; // 8 | 16
+/** The deck pad a KIT pad plays on, whatever bank is on show: its deck (pads 1–8 A, 9–16 B) and slot. */
+export const deckPadOfKit = (k: number): number => deckPadBase(k % 16 < 8 ? "A" : "B") + (k % 8);
 
 interface RegionDesc {
   start: number;
@@ -128,6 +133,12 @@ const emptyRegionArr = (): (RegionDesc | null)[] => Array(DECK_REGION_COUNT).fil
 const emptyGlobals = (meta: GlobalMeta): GlobalPad[] =>
   GLOBAL_PADS.map((g) => ({ name: "", mode: meta[g]?.mode ?? "oneshot", gain: meta[g]?.gain ?? 1, pitch: meta[g]?.pitch ?? 0, ready: false }));
 
+/** Your own pads while you are on someone else's board (App owns where they are set aside). */
+export interface OwnPads {
+  kit: () => Record<number, BoardPad>;
+  write: (i: number, pad: BoardPad | null) => void;
+}
+
 type SampleIntent = Extract<Intent, { kind: "sample" }>;
 
 /** The pad board as the session snapshot carries it: the region pads of the tracks on the decks (by
@@ -171,6 +182,7 @@ export function useSampler(
   loaded: { A: string | null; B: string | null },
   me: Me | null,
   emit?: (intent: SampleIntent) => void, // session: broadcast a local pad fire to the room (no-op solo)
+  ownRef?: { readonly current: OwnPads | null },
 ) {
   const [regions, setRegions] = useState<RegionStore>(() => loadJson<RegionStore>(REGION_KEY, {}));
   const globalMeta = useRef<GlobalMeta>(loadJson<GlobalMeta>(GLOBAL_META_KEY, {}));
@@ -199,17 +211,19 @@ export function useSampler(
   const kit = useMemo(() => engine.studio.kit, [engine, kitVer]);
   /** The kit pad deck pad `i` (8–23) plays now. */
   const kitIdx = useCallback((i: number) => deckKitPad(regionDeck(i), regionSlot(i), bank), [bank]);
-  /** Sound deck pad `i`'s kit pad on its own voice, through its deck's channel, at its deck's tempo. */
+  /** Sound kit pad `k` for presser `who`, on its deck pad's voice, through its deck's channel, at its
+   *  deck's tempo. By KIT pad, never by slot: each board shows the bank it likes. */
   const playKit = useCallback(
-    (i: number, when?: number) => {
+    (k: number, when?: number, who = PRESSER_ME) => {
+      const i = deckPadOfKit(k);
       const id = regionDeck(i);
       const d = engine.deck(id);
       const bpm = d.beatgrid?.bpm ? d.beatgrid.bpm * d.rate : undefined;
       // WHERE it sounds is the pad's (engine kitRoute: its chosen chain, else the master for a PRINTED
       // sound and this deck's channel for a raw one). This deck is the "own deck" it falls back to.
-      return engine.playKitPad(kitIdx(i), when ?? 0, { voice: i, route: id, bpm });
+      return engine.playKitPad(k, when ?? 0, { voice: i, route: id, bpm, who });
     },
-    [engine, kitIdx],
+    [engine],
   );
   /** Write deck pad `i`'s kit pad (null empties it). */
   const writeKit = useCallback((i: number, f: (p: BoardPad) => BoardPad | null) => {
@@ -240,11 +254,15 @@ export function useSampler(
   // by the old videoId). Stop that deck's region voices so a held loop/gate doesn't keep looping the
   // previous track's slice over the new one. Global pads (master-routed, account-stored) are untouched.
   useEffect(() => {
-    for (let i = deckPadBase("A"); i < deckPadBase("A") + DECK_REGION_COUNT; i++) engine.sampler.stop(i);
+    for (let i = deckPadBase("A"); i < deckPadBase("A") + DECK_REGION_COUNT; i++) engine.sampler.stopPad(i);
   }, [engine, loaded.A]);
   useEffect(() => {
-    for (let i = deckPadBase("B"); i < deckPadBase("B") + DECK_REGION_COUNT; i++) engine.sampler.stop(i);
+    for (let i = deckPadBase("B"); i < deckPadBase("B") + DECK_REGION_COUNT; i++) engine.sampler.stopPad(i);
   }, [engine, loaded.B]);
+  // A pad emptied while it sounds stops, on every board (the clear crosses as a song edit).
+  useEffect(() => {
+    for (const k of engine.sampler.soundingKit()) if (!kit[k]) engine.sampler.stopKit(k);
+  }, [engine, kit]);
   // Extracted region slices are keyed by videoId, but a new track on either deck retires the old
   // ones — drop the whole cache (a handful of short buffers; re-extracted lazily on next play).
   useEffect(() => {
@@ -347,7 +365,8 @@ export function useSampler(
       } else {
         // The KIT pad this deck pad plays (any track's sound, not only this deck's).
         const vid = regionDeck(i) === "A" ? loaded.A : loaded.B;
-        const p = kit[deckKitPad(regionDeck(i), regionSlot(i), bank)];
+        const k = deckKitPad(regionDeck(i), regionSlot(i), bank);
+        const p = kit[k];
         out.push({
           index: i,
           route,
@@ -358,8 +377,8 @@ export function useSampler(
           pitch: p?.pitch ?? 0,
           start: p?.source.start,
           end: p?.source.end,
-          playing,
-          ready: !!p,
+          playing: engine.sampler.kitPlaying(k), // whoever pressed it, and only this pad of this bank
+          ready: !!p && engine.kitPadReady(k),
           hasTrack: !!vid,
           stems: p?.source.stems as StemName[] | undefined,
         });
@@ -436,8 +455,9 @@ export function useSampler(
         const id = regionDeck(i);
         const k = kitIdx(i);
         if (!engine.studio.kit[k]) return;
-        playKit(i); // the kit pad: its layers, on this pad's voice, through this deck, at its tempo
-        engine.takes[id].strike(i); // a recording take on this deck keeps the hit (quantized; it already sounded)
+        held.current.set(i, k); // what the release lets go of, even if the bank changes under the finger
+        playKit(k); // the kit pad: its layers, on this pad's voice, through this deck, at its tempo
+        engine.takes[id].strike(KIT_NOTE0 + k); // a recording take on this deck keeps the hit (quantized; it already sounded)
         // Carry WHICH kit pad — every board has the kit (song data) and sounds its own copy of it.
         emit?.({ kind: "sample", pad: i, route, action: "trigger", kit: k });
       }
@@ -445,9 +465,19 @@ export function useSampler(
     [engine, globals, mirror, emit, kitIdx, playKit],
   );
 
+  /** Kit pads this board is pressing, by deck pad. */
+  const held = useRef(new Map<number, number>());
   const release = useCallback(
     (i: number) => {
       const pad = pads[i];
+      if (routeOf(i) !== "master") {
+        const k = held.current.get(i);
+        held.current.delete(i);
+        if (k === undefined || engine.studio.kit[k]?.mode !== "gate") return;
+        engine.sampler.stopKit(k, PRESSER_ME);
+        emit?.({ kind: "sample", pad: i, route: routeOf(i), action: "release", kit: k });
+        return;
+      }
       if (pad?.mode === "gate") {
         engine.sampler.release(i);
         emit?.({ kind: "sample", pad: i, route: routeOf(i), action: "release" });
@@ -456,6 +486,7 @@ export function useSampler(
     [engine, pads, emit],
   );
 
+  const repeating = useRef(new Map<number, number>());
   // ── NOTE REPEAT (held pads, on their OWN deck's grid — ruling 3efa87e3) ──────────────────────────
   // The engine owns the timing (engine.pads, fed by its sync tick); this hook owns what a pad SOUNDS
   // like, so it binds the voice. Only deck-REGION pads repeat: a region belongs to a deck and that
@@ -464,9 +495,12 @@ export function useSampler(
   // as control intents, with each board running its own performer off its own copy of the deck clock
   // (§6 — the document is control data), not one trigger per hit arriving a network-trip late.
   useEffect(() => {
-    const voice = (i: number, when: number): (() => void) | void => {
-      if (routeOf(i) === "master" || !kit[kitIdx(i)]) return;
-      return playKit(i, when > 0 ? when : undefined);
+    // A pad number here is KIT_NOTE0 + the kit pad (a take, a repeat). 8–23 is a deck pad from before that
+    // (an old take or an old recorded set): the bank on show, as it always was.
+    const voice = (i: number, when: number, who: number): (() => void) | void => {
+      if (i < KIT_NOTE0 && routeOf(i) === "master") return;
+      const k = i >= KIT_NOTE0 ? i - KIT_NOTE0 : kitIdx(i);
+      if (kit[k]) return playKit(k, when > 0 ? when : undefined, who);
     };
     engine.padVoice = voice;
     return () => {
@@ -474,16 +508,19 @@ export function useSampler(
     };
   }, [engine, kit, kitIdx, playKit]);
 
-  /** Start note repeat on a held region pad. False if the pad cannot repeat (global, or empty). */
+  /** Start note repeat on a held region pad: the pad number to send the room (KIT_NOTE0 + kit pad), or
+   *  null if the pad cannot repeat (global, or empty). */
   const holdRepeat = useCallback(
-    (i: number, division: Division, swing = 50): boolean => {
-      if (routeOf(i) === "master") return false;
+    (i: number, division: Division, swing = 50): number | null => {
+      if (routeOf(i) === "master") return null;
       const id = regionDeck(i);
-      if (!kit[kitIdx(i)]) return false;
+      const k = kitIdx(i);
+      if (!kit[k]) return null;
       engine.resume();
       engine.pushPadClocks(); // the deck's clock as of THIS press, not up to one sync tick old
-      engine.pads.hold(i, id, division, swing);
-      return true;
+      engine.pads.hold(KIT_NOTE0 + k, id, division, swing);
+      repeating.current.set(i, KIT_NOTE0 + k);
+      return KIT_NOTE0 + k;
     },
     [engine, kit, kitIdx],
   );
@@ -614,12 +651,14 @@ export function useSampler(
     [engine, assignClip],
   );
 
-  /** Stop repeating pad i. True if it WAS repeating (so the caller tells the room). */
+  /** Stop repeating pad i. The number it was repeating as (so the caller tells the room), else null. */
   const releaseRepeat = useCallback(
-    (i: number): boolean => {
-      const was = engine.pads.isHeld(i);
-      engine.pads.release(i);
-      return was;
+    (i: number): number | null => {
+      const n = repeating.current.get(i);
+      if (n === undefined) return null;
+      repeating.current.delete(i);
+      engine.pads.release(n);
+      return n;
     },
     [engine],
   );
@@ -630,8 +669,8 @@ export function useSampler(
   // (its slice of the track, the track's tempo, the pad's pitch and level).
   useEffect(() => {
     engine.padSource = (i) => {
-      if (routeOf(i) === "master" || i >= KIT_NOTE0) return null; // global pads are uploaded clips, not track slices (not yet recordable)
-      const p = kit[kitIdx(i)];
+      if (i < KIT_NOTE0 && routeOf(i) === "master") return null; // global pads are uploaded clips, not track slices (not yet recordable)
+      const p = kit[i >= KIT_NOTE0 ? i - KIT_NOTE0 : kitIdx(i)];
       return p ? padLayers(p)[0] : null; // a recorded clip owns the kit pad's sound as it is NOW
     };
   }, [engine, kit, kitIdx]);
@@ -721,13 +760,7 @@ export function useSampler(
   useEffect(() => {
     const follow = (id: DeckId) => {
       const d = engine.deck(id);
-      const base = deckPadBase(id);
-      const bpm = d.beatgrid?.bpm ? d.beatgrid.bpm * d.rate : 0;
-      for (let s = 0; s < DECK_REGION_COUNT; s++) {
-        const pad = base + s;
-        const p = kit[deckKitPad(id, s, bank)];
-        if (p?.srcBpm && bpm && engine.sampler.isPlaying(pad)) engine.sampler.setRate(pad, (bpm / p.srcBpm) * pitchRate(p.pitch));
-      }
+      if (d.beatgrid?.bpm) engine.sampler.followDeck(id, d.beatgrid.bpm * d.rate); // every bank, every presser
     };
     const a = () => follow("A");
     const b = () => follow("B");
@@ -737,7 +770,7 @@ export function useSampler(
       if (engine.deck("A").onRateChange === a) engine.deck("A").onRateChange = undefined;
       if (engine.deck("B").onRateChange === b) engine.deck("B").onRateChange = undefined;
     };
-  }, [engine, kit, bank]);
+  }, [engine]);
 
   // Capture a region from the deck: its active loop if set, else one bar from the playhead.
   const assignRegion = useCallback(
@@ -789,8 +822,8 @@ export function useSampler(
 
   const clearPad = useCallback(
     (i: number) => {
-      engine.sampler.stop(i);
       if (routeOf(i) === "master") {
+        engine.sampler.stop(i);
         const gi = globalSlot(i);
         const g = globals[gi];
         fileBuffers.current[gi] = null;
@@ -872,10 +905,18 @@ export function useSampler(
 
   const stop = useCallback(
     (i: number) => {
-      engine.sampler.stop(i);
-      emit?.({ kind: "sample", pad: i, route: routeOf(i), action: "stop" });
+      if (routeOf(i) === "master") {
+        engine.sampler.stop(i);
+        emit?.({ kind: "sample", pad: i, route: routeOf(i), action: "stop" });
+        return;
+      }
+      // ★ A LOOP IS ONE SWITCH, whoever turned it on: a tap on a lit loop pad stops it for the room. (Held
+      // per person it could not be: a guest who left with a loop running would leave it on for good.)
+      const k = kitIdx(i);
+      engine.sampler.stopKit(k);
+      emit?.({ kind: "sample", pad: i, route: routeOf(i), action: "stop", kit: k });
     },
-    [engine, emit],
+    [engine, emit, kitIdx],
   ); // stop a voice (loop toggle)
 
   // Apply a remote pad fire (a co-DJ's `sample` intent). Reconstructs locally — NEVER
@@ -939,13 +980,14 @@ export function useSampler(
   );
 
   const applyRemote = useCallback(
-    (intent: SampleIntent) => {
+    (intent: SampleIntent, from?: string) => {
       const { pad, route, action } = intent;
       if (intent.kit !== undefined) {
+        const who = presserOf(from); // their own voices: they never cut ours off, nor we theirs
+        if (action === "stop") return engine.sampler.stopKit(intent.kit);
+        if (action === "release") return engine.sampler.stopKit(intent.kit, who);
         if (action !== "trigger") return;
-        const d = route === "master" ? null : engine.deck(route);
-        const bpm = d?.beatgrid?.bpm ? d.beatgrid.bpm * d.rate : undefined;
-        return void engine.playKitPad(intent.kit, 0, route === "master" ? {} : { voice: pad, route, bpm });
+        return void (route === "master" ? engine.playKitPad(intent.kit, 0, { who }) : playKit(intent.kit, undefined, who));
       }
       // A deck pad's grab/clear/mode/gain/pitch/stems is a KIT edit now: it crosses as song ops. (An
       // older peer still sends these; re-running them here would write the kit twice.)
@@ -995,9 +1037,92 @@ export function useSampler(
         playRegion(pad, route, rg, rg.rate ?? 1);
       }
     },
-    [engine, assignRegion, clearPad, setMode, setGain, setStems, setPitch, playRegion],
+    [engine, assignRegion, clearPad, setMode, setGain, setStems, setPitch, playRegion, playKit],
   );
   applyRemoteRef.current = applyRemote;
+
+  /** The room is now `ids`: a pad someone was holding when they left is let go (no release will come). */
+  const peersHere = useCallback((ids: ReadonlySet<string>) => engine.pads.releaseWho((who) => presserGone(who, ids)), [engine]);
+  /** The board changed hands (a visit began or ended): nothing of the last one keeps sounding. */
+  const silence = useCallback(() => {
+    held.current.clear();
+    repeating.current.clear();
+    engine.pads.releaseWho(() => true);
+    engine.sampler.stopAll();
+  }, [engine]);
+
+  /**
+   * ★ MOVE A PAD (operator, 2026-12-21): kit pad `from` goes to `to`, and what was there comes back the
+   * other way. One undo, one edit the room gets. Both are stopped first, everywhere: a pad still sounding
+   * would light the slot it no longer sits in.
+   */
+  const movePad = useCallback(
+    (from: number, to: number) => {
+      const p = engine.studio.kit[from];
+      if (!p || from === to) return;
+      const other = engine.studio.kit[to] ?? null;
+      for (const k of [from, to]) {
+        if (!engine.sampler.kitPlaying(k)) continue;
+        engine.sampler.stopKit(k);
+        const i = deckPadOfKit(k);
+        emit?.({ kind: "sample", pad: i, route: routeOf(i), action: "stop", kit: k });
+      }
+      engine.studio.batch(() => {
+        engine.studio.loadPad(to, p);
+        engine.studio.loadPad(from, other);
+      });
+    },
+    [engine, emit],
+  );
+
+  /** Your own pads, while this board is someone else's; null at home. */
+  const ownPads = useCallback(() => ownRef?.current ?? null, [ownRef]);
+  /**
+   * ★ KEEP A PAD (operator, 2026-12-21): the sound of kit pad `k` onto pad `to` of your own pads. At once,
+   * then, if it is someone's recorded or imported CLIP, a copy goes into your clip library and the pad is
+   * pointed at it: theirs can only be fetched while you are in their room or watching their set.
+   */
+  const keepPad = useCallback(
+    async (k: number, to: number): Promise<void> => {
+      const own = ownRef?.current;
+      const p = engine.studio.kit[k];
+      if (!own || !p) return;
+      const clips = [...new Set(padLayers(p).map((l) => l.source.videoId).filter(isClip))];
+      if (clips.some(isLocalClip)) return setError("That sample isn't saved anywhere yet, so it can't be kept.");
+      own.write(to, p);
+      if (!clips.length) return;
+      const repoint = new Map<string, string>();
+      const mine = me?.user ? new Set((await listSamples().catch(() => [])).map((s) => s.id)) : new Set<string>();
+      for (const vid of clips) {
+        const id = clipIdOf(vid);
+        if (mine.has(id)) continue;
+        const bytes = await fetchClip(id);
+        if (!bytes) return setError("Couldn't copy that sample: it will stop playing once you leave.");
+        void putAudio(vid, bytes.slice(0)); // on this device either way
+        if (!me?.user) continue; // signed out there is no library: this device's copy is the copy
+        const ms = Math.min(MAX_SAMPLE_MS, (engine.clipBuffers.get(vid)?.duration ?? Math.max(...padLayers(p).filter((l) => l.source.videoId === vid).map((l) => l.source.end))) * 1000);
+        try {
+          repoint.set(vid, clipVid((await uploadClip(p.name ?? "Sample", ms, bytes, "audio/wav")).id));
+        } catch (e) {
+          return setError(`Couldn't save a copy of that sample: ${(e as Error).message}.`);
+        }
+      }
+      if (!repoint.size) return;
+      const fix = <T extends KitPad>(l: T): T => ({ ...l, source: { ...l.source, videoId: repoint.get(l.source.videoId) ?? l.source.videoId } });
+      const moved = (q: BoardPad): BoardPad => ({ ...fix(q), ...(q.layers ? { layers: q.layers.map(fix) } : {}) });
+      // Wherever that pad is by now: still set aside, or back on the board if the visit ended meanwhile.
+      const still = (q: BoardPad | undefined): q is BoardPad => !!q && padLayers(q).some((l) => repoint.has(l.source.videoId));
+      const now = ownRef?.current;
+      if (now) {
+        const q = now.kit()[to];
+        if (still(q)) now.write(to, moved(q));
+      } else {
+        const q = engine.studio.kit[to];
+        if (still(q)) engine.studio.loadPad(to, moved(q));
+      }
+    },
+    [engine, me?.user, ownRef],
+  );
 
   /** Each deck's chains by name, the master chain left out (the editor's route row). */
   const chainsOf = useCallback(
@@ -1007,7 +1132,7 @@ export function useSampler(
     }),
     [engine],
   );
-  return { chainsOf, pads, error, setError, clearError: () => setError(null), trigger, release, stop, holdRepeat, releaseRepeat, sampleOf, editSample, peaksOf, takes: engine.takes, applyRemote, snapshotPads, applyPadsSnapshot, assignRegion, assignClip, importClip, clipLength, migrateGlobals, clearPad, setMode, setGain, setStems, setPitch };
+  return { ownPads, keepPad, chainsOf, kitIdx, movePad, peersHere, silence, pads, error, setError, clearError: () => setError(null), trigger, release, stop, holdRepeat, releaseRepeat, sampleOf, editSample, peaksOf, takes: engine.takes, applyRemote, snapshotPads, applyPadsSnapshot, assignRegion, assignClip, importClip, clipLength, migrateGlobals, clearPad, setMode, setGain, setStems, setPitch };
 }
 
 export type SamplerApi = ReturnType<typeof useSampler>;

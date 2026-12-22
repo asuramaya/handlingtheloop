@@ -289,7 +289,8 @@ export function ReverbViz({ size, decay, brightness, predelay, width, lowCut, hi
       // ★ THE REAL SIDECHAIN, not a canned oscillation — see htl-webaudio-footguns (AudioParam
       // .value can't see modulation delivered via .connect()). ReverbFx.duckGain is tapped live.
       const dev = deck?.fxDeviceAt(slot ?? -1) as ReverbFx | undefined;
-      const duckPulse = dev ? clamp01(dev.duckGain) : 1;
+      // For a frame after a co-DJ changes the chains, this slot can hold some other effect: no duck to read.
+      const duckPulse = clamp01(dev?.duckGain ?? 1);
       const coreRpx = Math.max(3, Rfrac * aY * 0.14) * (1 + dr * 1.1) * duckPulse;
       const fogRfrac = Rfrac * reachBase * duckPulse;
       const fogRpx = fogRfrac * aY;

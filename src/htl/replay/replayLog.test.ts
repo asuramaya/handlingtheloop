@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ClientMsg } from "@htl/room";
-import { collapseForSeek, seekRebuild, stampTickTracks, trackChange, tracksAt } from "./replayLog";
+import { collapseForSeek, dropEmptyBlinks, seekRebuild, stampTickTracks, trackChange, tracksAt } from "./replayLog";
 
 const state = (A: string | null, B: string | null) =>
   ({ t: "state", snapshot: { decks: { A: { videoId: A }, B: { videoId: B } } } }) as unknown as ClientMsg;
@@ -49,6 +49,19 @@ describe("stampTickTracks — legacy ticks get the track each deck holds", () =>
     expect(out[1].m).toBe(own);
     expect(vids(out[1].m)).toEqual(["zzzzzzzzzzz", null]);
     expect(vids(input[2].m)).toEqual([undefined, undefined]);
+  });
+});
+
+describe("dropEmptyBlinks — a host's reload is not an eject", () => {
+  const at = (t: number, A: string | null) => ({ t, m: tick({ A, B: null }) });
+  const as = (log: ReturnType<typeof at>[]) => dropEmptyBlinks(log).map((e) => (e.m as { decks: { A?: { vid?: string | null } } }).decks.A?.vid);
+  it("a short empty run between two held ticks is left out", () => {
+    expect(as([at(0, "a"), at(1000, null), at(2000, null), at(3000, "a")])).toEqual(["a", undefined, undefined, "a"]);
+  });
+  it("a long one, one that never ends, and an empty start are real", () => {
+    expect(as([at(0, "a"), at(1000, null), at(9000, "a")])).toEqual(["a", null, "a"]);
+    expect(as([at(0, "a"), at(1000, null)])).toEqual(["a", null]);
+    expect(as([at(0, null), at(1000, "a")])).toEqual([null, "a"]);
   });
 });
 

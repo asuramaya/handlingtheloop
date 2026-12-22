@@ -369,7 +369,9 @@ export type ClientMsg =
   | { t: "ban"; to: string } // HOST: ban a device — evict + block re-entry for the session (L1)
   // `at` = the sender's room-clock ms when it performed the gesture (ClockSync), so a receiver can
   // carry a landed position across the transit time (applyIntent.carried). Optional: older senders.
-  | { t: "intent"; intent: Intent; at?: number }
+  // `by` is only ever in a RECORDED set (SetCapture): which of the room's guests pressed it, numbered
+  // from 1 in the order they first did. Absent = the host.
+  | { t: "intent"; intent: Intent; at?: number; by?: number }
   | { t: "tick"; decks: TickDecks }
   | { t: "ping"; c: number } // clock sync: our send time (ms); the server answers `pong` at once
   | { t: "state"; snapshot: unknown }

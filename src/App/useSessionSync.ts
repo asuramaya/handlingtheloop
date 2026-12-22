@@ -13,7 +13,7 @@ import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { applyBoardAction } from "@htl/board/boardActions";
 import { isMobileDevice, type Deck, type TrackMeta, type DeckSnapshot, type SessionSnapshot, type MixQueue } from "@htl";
 import type { PadsSnapshot } from "@htl/state/session";
-import { decideOwnLoad, drainAudible, fieldHeld, queueAudible, snapshotOrder, type OwnLoad, type PendingAudible, type SnapField, type TouchMap } from "@htl/room/snapshotRepair";
+import { decideOwnLoad, deckStateMoved, drainAudible, fieldHeld, queueAudible, snapshotOrder, type OwnLoad, type PendingAudible, type SnapField, type TouchMap } from "@htl/room/snapshotRepair";
 import type { DeckId } from "@htl/audio";
 import type { Intent, TickDecks } from "@htl/room";
 import {
@@ -99,7 +99,7 @@ export interface SessionSyncDeps {
   ejectDeck?: (id: DeckId) => void;
   mixQueueRef: MutableRefObject<MixQueue | null>;
   autoIsRemoteRef: MutableRefObject<boolean>;
-  samplerApplyRef: MutableRefObject<((intent: Extract<Intent, { kind: "sample" }>) => void) | null>;
+  samplerApplyRef: MutableRefObject<((intent: Extract<Intent, { kind: "sample" }>, from?: string) => void) | null>;
   // ★ The snapshot-repair bridges (operator, 2026-11-11: session sync audit). OPTIONAL so this hook
   // still builds against an App that has not wired them; without them the repair runs with no
   // touch grace, no own-load exemption and no pad sync.
@@ -116,7 +116,8 @@ export interface SessionSyncDeps {
 export interface SessionSync {
   runRoomLoad: (id: DeckId, videoId: string, track: TrackMeta, restore?: DeckSnapshot) => void;
   applyRoomSnapshot: (snapshot: unknown) => void;
-  onRoomIntent: (intent: Intent, at?: number) => void;
+  /** `from` = the sender (a room peer, or a presser of a recorded set): their pads are their own voices. */
+  onRoomIntent: (intent: Intent, at?: number, from?: string) => void;
   onRoomTick: (decks: TickDecks) => void;
 }
 
@@ -167,7 +168,7 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
     const now = performance.now();
     const touch = localTouch?.current[id] ?? {};
     const own = ownLoad?.current[id] ?? null;
-    return (f: SnapField) => fieldHeld({ touchedAt: touch[f], now, own, snapVid });
+    return (f: SnapField) => fieldHeld({ touchedAt: touch[f], now, own, snapVid, replay: !!replayActiveRef?.current });
   };
 
   // A received snapshot mirrors the master's set: (re)load decks whose track
@@ -287,7 +288,7 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
   );
 
   const applyRoomSnapshot = useCallback(
-    (snapshot: unknown) => {
+    (snapshot: unknown, opts?: { rebuild?: boolean }) => {
       // ★ WHY THIS IS RECORDED. "A listener does not adopt the host's board" (thread d4a56d30) cost a
       // night of guessing between three explanations — the room never held a board, the room held a
       // stale one, or the client was handed a good one and ignored it. The server now says which
@@ -311,7 +312,20 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
       // out of order on purpose and is exempt. (lastSnapshotRef is cleared on leave, which also
       // forgets the ordering — a new session starts fresh.)
       const prevStamp = lastSnapshotRef.current ? lastApplied.current : null;
-      const order = replayActiveRef?.current ? "unversioned" : snapshotOrder(snap, prevStamp);
+      const replaying = !!replayActiveRef?.current;
+      // ★ A SEEK (or a set's first board) REBUILDS: this board replaces everything, whatever was touched
+      // or loaded over it. Without this a seek inside one track left the deck's later EQ, cues and
+      // chains in place, because an unversioned snapshot reconciles a track only once.
+      const rebuild = replaying && !!opts?.rebuild;
+      const prevSnap = replaying && !rebuild ? lastSnapshotRef.current : null;
+      if (rebuild) {
+        if (localTouch) localTouch.current = { A: {}, B: {}, board: {} };
+        if (ownLoad) ownLoad.current = { A: null, B: null };
+      }
+      // In a replay a recorded piece is applied when the SET changed it since its last board, so a
+      // heartbeat that repeats the same value never takes back what the viewer is playing with.
+      const moved = (k: "song" | "takes" | "crossfade" | "tempoRange") => !prevSnap || JSON.stringify(prevSnap[k]) !== JSON.stringify(snap[k]);
+      const order = replaying ? "unversioned" : snapshotOrder(snap, prevStamp);
       if (order === "stale") {
         event("room.snapshot", { applied: false, why: "stale", rev: snap.rev ?? null, lastRev: prevStamp?.rev ?? null });
         return;
@@ -322,12 +336,12 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
       if (order !== "same") {
         const bt = localTouch?.current.board ?? {};
         const now = performance.now();
-        const heldB = (f: SnapField) => fieldHeld({ touchedAt: bt[f], now, own: null, snapVid: null });
-        if (!heldB("crossfade")) {
+        const heldB = (f: SnapField) => fieldHeld({ touchedAt: bt[f], now, own: null, snapVid: null, replay: replaying });
+        if (!heldB("crossfade") && moved("crossfade")) {
           setCrossfade(snap.crossfade);
           engine.setCrossfade(snap.crossfade);
         }
-        if (snap.tempoRange != null && !heldB("tempoRange")) setSettings((s) => (s.tempoRange === snap.tempoRange ? s : { ...s, tempoRange: snap.tempoRange! }));
+        if (snap.tempoRange != null && !heldB("tempoRange") && moved("tempoRange")) setSettings((s) => (s.tempoRange === snap.tempoRange ? s : { ...s, tempoRange: snap.tempoRange! }));
         // ★ The SYNC/KEY roles, taken for REAL (was display-only, which inverted this device's next
         // press; operator, 2026-11-11: session sync audit). Tempo/pitch land held (reconcileDeck).
         if (snap.syncSlave !== undefined) engine.applySyncRole(snap.syncSlave);
@@ -337,13 +351,13 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
         // The take loops (a joiner hears the loop already playing). Held while we just touched one,
         // like the pads, so our own op in flight is not reverted by an older board.
         // The song merges by stamp (LWW): always safe to apply, nothing newer can be lost to it.
-        // ★ IN A REPLAY the recorded board IS the board (docs/session-state.md): each recorded snapshot
+        // ★ IN A REPLAY the recorded board IS the board (docs/session-state.md): a recorded snapshot
         // REPLACES the song, so a seek back to an earlier snapshot can't keep a later one's changes
         // (a merge keeps the newest stamp). The board was set aside when the set opened.
-        if (snap.song && replayActiveRef?.current) {
-          if (JSON.stringify(engine.studio.snapshot()) !== JSON.stringify(snap.song)) engine.studio.replaceSnapshot(snap.song);
+        if (snap.song && replaying) {
+          if (moved("song") && JSON.stringify(engine.studio.snapshot()) !== JSON.stringify(snap.song)) engine.studio.replaceSnapshot(snap.song);
         } else if (snap.song) engine.studio.applySnapshot(snap.song);
-        if (snap.takes && (replayActiveRef?.current || !heldB("takes"))) {
+        if (snap.takes && !heldB("takes") && moved("takes")) {
           engine.takes.A.applySnapshot(snap.takes.A ?? null);
           engine.takes.B.applySnapshot(snap.takes.B ?? null);
         }
@@ -351,6 +365,10 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
       (["A", "B"] as DeckId[]).forEach((id) => {
         const d = snap.decks[id];
         if (!d) return;
+        if (rebuild && !d.videoId && (latest.current.loaded[id] || loadingVid.current[id])) {
+          ejectDeck?.(id); // the set has this deck empty here: whatever we put on it goes
+          return;
+        }
         // ★ OUR OWN SHARED TRACK IS NOT A DIVERGENCE. Until the anchor lands the track this device
         // shared, its board still names the old one; reading that as "load the old track" reverted
         // our own pick (see decideOwnLoad). Hold this deck until the anchor catches up.
@@ -365,7 +383,7 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
           roomLoadTarget: roomLoadTarget.current[id],
           loadingVid: loadingVid.current[id],
           reconciledTarget: reconciledTarget.current[id],
-          repair: order === "newer",
+          repair: order === "newer" || rebuild || (!!prevSnap && deckStateMoved(prevSnap.decks[id], d)),
         });
         event("room.snapshot", { deck: id, action, snapVid: d.videoId ?? null, loadedVid: latest.current.loaded[id] || null, rev: snap.rev ?? null });
         if (action === "load" && d.videoId) {
@@ -396,7 +414,7 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
       homeAdoptAt.current = performance.now(); // P2: a real board was adopted (cancels a pending preVisit restore)
       refresh();
     },
-    [engine, runRoomLoad, reconcileDeckState, refresh],
+    [engine, runRoomLoad, reconcileDeckState, refresh, ejectDeck],
   );
 
   // Once a remote-driven track finishes DECODING (loaded[id] catches up to the target),
@@ -463,7 +481,7 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
   // so a test can drive it: while it sat inline here, "does this gesture reach the other device
   // intact?" was a question the suite could not ask. This is the wiring, that is the behaviour.
   const applyIntent = useCallback(
-    (intent: Intent, opts?: ApplyOpts) => {
+    (intent: Intent, opts?: ApplyOpts, from?: string) => {
       applyIntentTo(intent, engine as unknown as IntentEngine, {
         automix: (action) => autoMixerControlRef.current(action),
         board: (deckId, id, phase, arg) => {
@@ -472,14 +490,14 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
             if (typeof arg === "string") pressLight(deckId, arg, phase !== "up");
             return;
           }
-          applyBoardAction(engine.deck(deckId), id, phase, arg);
+          applyBoardAction(engine.deck(deckId), id, phase, arg, from);
         },
         // The authority rule and the four actions live in htl/room/queueIntent.ts — pure, so the
         // "a mirroring remote must NOT apply" decision is testable instead of readable.
         queue: (q) => {
           applyQueueIntent(q, mixQueueRef.current as unknown as QueueTarget | null, { mirroring: autoIsRemoteRef.current });
         },
-        sample: (s) => samplerApplyRef.current?.(s),
+        sample: (s) => samplerApplyRef.current?.(s, from),
         crossfade: (v) => setCrossfade(v),
         tempoRange: (v) => setSettings((st) => (st.tempoRange === v ? st : { ...st, tempoRange: v })),
         load: (deckId, videoId, name, artist) => {
@@ -531,7 +549,7 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
   }, [loaded, applyIntent, refresh]);
   // Inbound control intent from a co-DJ → apply locally + repaint. Never re-emit.
   const onRoomIntent = useCallback(
-    (intent: Intent, at?: number) => {
+    (intent: Intent, at?: number, from?: string) => {
       if (!followRef.current) return; // not following → ignore the controller's intents
       // A remote asked the audio host to make stems for a deck — handled specially (the
       // host separates + streams the view back); it's not a local control to apply.
@@ -584,7 +602,7 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
       const lateS = at != null && sNow != null ? (sNow - at) / 1000 : 0;
       remoteIntentRef?.current?.(intent);
       // A follower lands exactly where the sender did (ApplyOpts.exact); the anchor aligns a guest's press.
-      applyIntent(intent, { late: lateS > 0 && lateS < 1.5 ? lateS : 0, exact: snapFollowRef.current });
+      applyIntent(intent, { late: lateS > 0 && lateS < 1.5 ? lateS : 0, exact: snapFollowRef.current }, from);
       refresh();
     },
     [applyIntent, refresh, remoteIntentRef],

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Sampler } from "./Sampler";
+import { Sampler, voiceOf } from "./Sampler";
 
 // A fake AudioContext that records what each source was told. Enough of the Web Audio surface for
 // Sampler — no audio, so the assertions are about scheduling decisions, not sound.
@@ -165,5 +165,45 @@ describe("Sampler.play — a source's buffer is set once (Web Audio throws on a 
     expect(b).not.toBe(buf);
     expect(sources[0].loop).toBe(true);
     expect(sources[0].loopEnd).toBeCloseTo(b.duration);
+  });
+});
+
+describe("voices belong to whoever pressed (docs/session-state.md)", () => {
+  const press = (s: Sampler, pad: number, who: number, kit: number) => s.play(voiceOf(pad, who), { buffer: buf, route: "A", mode: "loop", kit, rate: 1, follow: { deck: "A", srcBpm: 120, semis: 0 } });
+  it("two people on one pad do not cut each other off; one person's retrigger still does", () => {
+    const { ctx, sources } = fakeCtx();
+    const s = new Sampler(ctx, routes());
+    press(s, 8, 0, 3);
+    press(s, 8, 2, 3);
+    expect(sources[0].stoppedAt).toBeNull();
+    press(s, 8, 2, 3);
+    expect(sources[1].stoppedAt).toBe(0);
+    expect(sources[0].stoppedAt).toBeNull();
+  });
+  it("the pad stays lit while anyone's voice sounds; a release is one person's, a stop is everyone's", () => {
+    const { ctx } = fakeCtx();
+    const s = new Sampler(ctx, routes());
+    press(s, 8, 0, 3);
+    press(s, 8, 2, 3);
+    s.stopKit(3, 2);
+    expect(s.kitPlaying(3)).toBe(true);
+    press(s, 8, 2, 3);
+    s.stopKit(3);
+    expect(s.kitPlaying(3)).toBe(false);
+  });
+  it("it lights the pad that was pressed, not the same slot of another bank", () => {
+    const { ctx } = fakeCtx();
+    const s = new Sampler(ctx, routes());
+    press(s, 8, 2, 19); // bank B pad 4, on deck A's slot
+    expect(s.kitPlaying(19)).toBe(true);
+    expect(s.kitPlaying(3)).toBe(false);
+  });
+  it("everyone's voices follow the deck's tempo", () => {
+    const { ctx, sources } = fakeCtx();
+    const s = new Sampler(ctx, routes());
+    press(s, 8, 0, 3);
+    press(s, 9, 2, 4);
+    s.followDeck("A", 132);
+    expect(sources.map((x) => x.playbackRate.value)).toEqual([1.1, 1.1]);
   });
 });

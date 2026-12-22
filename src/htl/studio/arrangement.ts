@@ -396,6 +396,41 @@ export function unpackOps(p: unknown): Op[] {
   return ops;
 }
 
+/** The setpoints that turn song `now` back into song `was`, unstamped (the host's restore point). What did
+ *  not exist then is deleted; a field that had no value goes back to null (false for a kit pad), since LWW
+ *  cannot express "missing". The transport and the launcher are performance, not the song: left alone. */
+export function diffSong(was: unknown, now: unknown): Omit<Op, "stamp">[] {
+  const w = applyAll(emptyDoc(), unpackOps(was)).entities;
+  const n = applyAll(emptyDoc(), unpackOps(now)).entities;
+  const out: Omit<Op, "stamp">[] = [];
+  const nil = (v: unknown) => (v === undefined || v === false ? null : v);
+  for (const kind of KINDS)
+    for (const id of new Set([...Object.keys(w[kind]), ...Object.keys(n[kind])])) {
+      const a = w[kind][id];
+      const b = n[kind][id];
+      const put = (field: string, value: unknown) => out.push({ kind, id, field, value });
+      if (kind !== "song") {
+        const wasGone = !a || a.deleted?.value === true;
+        const isGone = !b || b.deleted?.value === true;
+        if (wasGone) {
+          if (!isGone) put("deleted", true);
+          continue;
+        }
+        if (isGone && b) put("deleted", false);
+      }
+      for (const field of new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])) {
+        if (field === "deleted" || field === "play") continue;
+        if (kind === "song" && id !== KIT_ID && field !== "tempoAuto") continue;
+        const v = a?.[field]?.value;
+        if (stable(nil(v)) !== stable(nil(b?.[field]?.value))) put(field, v ?? (id === KIT_ID ? false : null));
+      }
+    }
+  return out;
+}
+/** JSON with sorted keys: two copies of one pad compare equal however each was built. */
+const stable = (v: unknown): string =>
+  JSON.stringify(v, (_k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([p], [q]) => (p < q ? -1 : 1))) : x));
+
 /** Live (not deleted) block count — what MAX_BLOCKS bounds. */
 export function blockCount(doc: ArrangementDoc): number {
   return Object.values(doc.entities.block).filter((c) => c.deleted?.value !== true).length;

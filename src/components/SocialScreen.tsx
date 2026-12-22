@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { RestoreContext } from "./restoreContext";
 import { fetchFriendsOnline } from "@htl/account";
 import { heroState, type RoomState } from "@htl/room";
 import { maskName, setRevealed, usePrivacyRevealed } from "@htl/privacy";
@@ -53,6 +54,23 @@ import { deviceIcon } from "./social/util";
 type SessionTab = "room" | "chat" | "settings";
 let lastTab: SessionTab = "room"; // survives closing and reopening the panel
 let lastInviteUrl: string | null = null; // one link per session: reopen shows it, never re-creates
+
+/** The whole board, back as it was before the session: here only while something differs. The panel does
+ *  not re-render when a pad or a chain changes, so it asks once a second while it is open. */
+function RestoreBoard() {
+  const restore = useContext(RestoreContext);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const iv = window.setInterval(() => tick((n) => n + 1), 1000);
+    return () => window.clearInterval(iv);
+  }, []);
+  const go = restore?.board();
+  return go ? (
+    <button className="hw-btn small" data-restore-board title="Put the whole board back as it was before this session" onClick={go}>
+      ⟲ Restore board
+    </button>
+  ) : null;
+}
 
 export function SocialScreen({
   room,
@@ -515,6 +533,7 @@ export function SocialScreen({
                   ＋ Invite
                 </button>
               )}
+              <RestoreBoard />
             </span>
             {room.joined ? (
               <button className="hw-btn small danger" onClick={room.leave}>Leave session</button>

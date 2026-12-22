@@ -10,7 +10,7 @@ type PadMode = "cue" | "cue2" | "loop" | "sampler" | "fx";
 //
 // `id` is a board-namespaced action key ("padMode", "fxPad", …). `phase` is for momentary hold
 // gestures (down → on, up → off). `arg` is an optional scalar payload (a mode name, a pad slot).
-export type BoardApply = (deck: Deck, phase: "down" | "up" | undefined, arg: string | number | undefined) => void;
+export type BoardApply = (deck: Deck, phase: "down" | "up" | undefined, arg: string | number | undefined, from?: string) => void;
 
 const registry = new Map<string, BoardApply>();
 
@@ -20,12 +20,14 @@ export function registerBoardAction(id: string, apply: BoardApply): void {
   registry.set(id, apply);
 }
 
+/** `from` = who did it (a room peer's id), for an action two people can hold at once. */
 /** Apply a received/replayed board gesture to a deck. Unknown ids are ignored (forward-compat:
  *  a newer recipe with an action this build doesn't know simply no-ops, never throws). */
-export function applyBoardAction(deck: Deck, id: string, phase?: "down" | "up", arg?: string | number): boolean {
+export function applyBoardAction(deck: Deck, id: string, phase?: "down" | "up", arg?: string | number, from?: string): boolean {
   const fn = registry.get(id);
   if (!fn) return false;
-  fn(deck, phase, arg);
+  if (from === undefined) fn(deck, phase, arg);
+  else fn(deck, phase, arg, from);
   return true;
 }
 

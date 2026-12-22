@@ -1,5 +1,5 @@
 import { useContext, useEffect, useRef, useState } from "react";
-import { RESTORE_GLYPH, RestoreContext } from "./restoreContext";
+import { RestoreContext } from "./restoreContext";
 import { fetchFriendsOnline } from "@htl/account";
 import { heroState, type RoomState } from "@htl/room";
 import { maskName, setRevealed, usePrivacyRevealed } from "@htl/privacy";
@@ -67,7 +67,7 @@ function RestoreBoard() {
   const go = restore?.board();
   return go ? (
     <button className="hw-btn small" data-restore-board title="Put the whole board back as it was before this session" onClick={go}>
-      {RESTORE_GLYPH} Restore board
+      ⟲ Restore board
     </button>
   ) : null;
 }

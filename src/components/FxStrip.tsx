@@ -29,7 +29,7 @@ const REMOVE_ARM_MS = 2000;
 
 import { MixFader } from "./MixFader";
 import { useLongPress } from "./useLongPress";
-import { restoreAct, RestoreContext } from "./restoreContext";
+import { RestoreContext, RestoreRow } from "./restoreContext";
 import { DropLine, insertionToIndex, useReorderDrag } from "./useReorderDrag";
 import { useHoverDismiss } from "./useHoverDismiss";
 import { fxBypassIntent, fxParamIntent, fxRackIntent } from "@htl/room/fxWire";
@@ -1887,12 +1887,12 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
             { glyph: "▭", word: "Section", title: "Add a section to your saved chains", onClick: () => setDialog({ mode: "newSection", kind: CHAIN_KIND }) },
             // The whole chain, to the other deck — name, stems, devices, params, order.
             { glyph: "⇄", word: `To ${otherId}`, title: `Copy ${(deck.fxChain(chainMenu.id)?.name ?? "this chain")} to deck ${otherId}`, onClick: () => { copyChainToOther(chainMenu.id); setChainMenu(null); } },
-            ...restoreAct(restore?.chain(id, deck.fxChain(chainMenu.id)?.master ? null : deck.fxChain(chainMenu.id)?.name ?? ""), "this chain", () => setChainMenu(null)),
             ...(!!deck.fxChain(chainMenu.id)?.master
               ? [] // the master is the channel; it cannot leave
               : [{ glyph: "✕", word: "Delete", title: `Delete ${(deck.fxChain(chainMenu.id)?.name ?? "")}`, danger: true, onClick: () => { removeChain(chainMenu.id); setChainMenu(null); } }]),
           ]}
         >
+          <RestoreRow go={restore?.chain(id, deck.fxChain(chainMenu.id)?.master ? null : deck.fxChain(chainMenu.id)?.name ?? "")} what="this chain" onDone={() => setChainMenu(null)} />
           {/* ★ THE STEMS, at the top of the menu that opens on the chip they belong to. Same
               control the sampler's pad menu uses to pick which parts of a grab to keep — one
               question, one widget, one set of colours. A stem has exactly one owner, so taking one

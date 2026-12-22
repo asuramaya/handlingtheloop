@@ -204,4 +204,16 @@ set replay, the host's restore point and the boot restore.
   - a guest's pad presses are recorded into the host's set, numbered, without the guest's id.
   - Not covered: someone listening to a live public broadcast without having joined it cannot fetch the
     uploaded clips on the host's pads, so those pads are silent for them.
-- **PR C:** the host's restore point.
+- **PR C (restore-point):**
+  - the point is taken when the roster first shows a guest with control (the Decks button, the stage, or a
+    grant from another of the host's devices), and once per session. A session ends when the host has left
+    and no guest is still in it, so a reload or stepping out and back keeps the same point;
+  - every menu's Restore is a row of its own, there only while there is something to put back. A cleared
+    pad offers it too. The FX button's menu holds nothing else, so it opens only then;
+  - a deleted chain has no menu, so it comes back with the deck's FX. AUTO's and the mic's own chains are
+    never counted as changes or taken away;
+  - the whole board asks first, and what is playing keeps playing: a running deck keeps its track and
+    faders, and gets its FX and cues back. The crossfader waits until both decks are stopped;
+  - new on the wire: `eject` (a deck emptied), and the order of the chain row, which had never crossed.
+  - Not restored with the whole board: take loops, the SYNC/KEY roles, the tempo-fader range, and a loop
+    that was running.

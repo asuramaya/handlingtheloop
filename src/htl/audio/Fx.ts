@@ -308,6 +308,17 @@ export class FxRack {
     this.chains.splice(dst, 0, c);
     return dst !== from;
   }
+  /** Put the user's chains in the order these names give (duplicates pair first-come, as in chainPlan);
+   *  a chain not named keeps its place after them, and the reserved ones stay on the right. */
+  orderChains(names: readonly string[]): void {
+    const placed = new Set<string>();
+    for (const name of names) {
+      const c = this.chains.find((x) => x.name === name && !placed.has(x.id) && this.reservedRank(x) < 0);
+      if (!c) continue;
+      if (this.chains.indexOf(c) !== placed.size) this.moveChain(c.id, placed.size);
+      placed.add(c.id);
+    }
+  }
   setChainStems(id: string, stems: number) {
     const c = this.chain(id);
     if (!c || c.master) return;

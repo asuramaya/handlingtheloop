@@ -3454,6 +3454,10 @@ export class Deck {
         d.setBypass(s.bypassed, true); // restoring, not a live toggle — instant
       }
     }
+    // ★ THE ROW'S ORDER TOO. A new chain is added at the end and a dragged one was never moved here, so two
+    // boards showed one set of chains in different orders, and a rebuilt chain never went back to its place
+    // (two-board run, 2026-12-22). No audio moves: chain order is not signal order (FxRack.moveChain).
+    this.rack.orderChains(chains.map((c) => c.name));
   }
 
   /** Is the incoming chain list the same SHAPE as what we hold — names, stems, device kinds and

@@ -68,10 +68,16 @@ export const masterChanged = (was: Deck, now: Deck): boolean =>
 
 /** A stem chain, by its name (ids mean nothing across a reload). One made during the session has no old self. */
 export function chainChanged(was: Deck, now: Deck, name: string): boolean {
-  const p = was.fxChains?.find((c) => c.name === name);
+  const p = users(was.fxChains)?.find((c) => c.name === name);
   return !!p && !same(p, now.fxChains?.find((c) => c.name === name));
 }
-export const rackChanged = (was: Deck, now: Deck): boolean => masterChanged(was, now) || moved(was.fxChains, now.fxChains);
+/** The app's own chains (AutoMixer, the mic): they come and go by themselves and are never put back or taken. */
+const OURS = new Set(["AUTO", "MIC"]);
+const users = (c: readonly FxChainSlot[] | undefined) => c?.filter((x) => !OURS.has(x.name));
+export const rackChanged = (was: Deck, now: Deck): boolean => masterChanged(was, now) || moved(users(was.fxChains), users(now.fxChains));
+/** The chains a whole-rack restore writes: the user's as they were, the app's as they are now. */
+export const rackChains = (was: readonly FxChainSlot[] | undefined, now: readonly FxChainSlot[]): FxChainSlot[] | undefined =>
+  was && [...users(was)!, ...now.filter((c) => OURS.has(c.name))];
 
 /** `now`'s chains with `name` as it was. A stem has one owner, so what it takes back, another gives up. */
 export function withChain(was: readonly FxChainSlot[], now: readonly FxChainSlot[], name: string): FxChainSlot[] | null {

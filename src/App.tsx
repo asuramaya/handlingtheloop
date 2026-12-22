@@ -63,7 +63,7 @@ import { type FriendPresence, type Me, fetchFriendsOnline, fetchMe, logPlay, tri
 import { useRoom, type Intent, type DeckTick, type QueuedTrack, type NowPlaying } from "@htl/room";
 import { deviceId } from "@htl/room/client";
 import type { PadsSnapshot } from "@htl/state/session";
-import { anyDiff, boardDiff, chainChanged, cueSlotsChanged, cuesChanged, EQ_FIELDS, loadRestorePoint, masterChanged, pointStep, rackChanged, type RestorePoint, same, saveRestorePoint, withChain } from "@htl/state/restorePoint";
+import { anyDiff, boardDiff, chainChanged, cueSlotsChanged, cuesChanged, EQ_FIELDS, loadRestorePoint, masterChanged, pointStep, rackChains, rackChanged, type RestorePoint, same, saveRestorePoint, withChain } from "@htl/state/restorePoint";
 import { RestoreContext, type RestoreApi } from "./components/restoreContext";
 import { boardFingerprint, decideRepublish, nextRev, touchField, type OwnLoad, type TouchMap } from "@htl/room/snapshotRepair";
 import { ReplayBar } from "./components/ReplayBar";
@@ -344,9 +344,7 @@ export function App() {
   const spine = useMemo<Spine>(() => ({ engine, refresh, emitRef, roomRef }), [engine, refresh, emitRef, roomRef]);
   return (
     <SpineContext.Provider value={spine}>
-    <RestoreContext.Provider value={restoreApi}>
       <AppBody />
-    </RestoreContext.Provider>
     </SpineContext.Provider>
   );
 }
@@ -422,6 +420,8 @@ function AppBody() {
   // sent on deck A (board-wide). Received ops merge by stamp; nothing is re-emitted.
   useEffect(() => {
     engine.onStudioOps = (ops) => emitRef.current({ kind: "board", deck: "A", id: SONG_ACTION, arg: encodeSongOps(ops) });
+    // A deck emptied by the host's whole-board restore: no snapshot says "empty this deck" to a live room.
+    registerBoardAction("eject", (deck) => ejectDeckRef.current(deck === engine.deckA ? "A" : "B"));
     registerBoardAction(SONG_ACTION, (deck, _phase, arg) => {
       if (deck !== engine.deckA) return;
       const ops = decodeSongOps(arg);
@@ -1003,6 +1003,7 @@ function AppBody() {
   // Imperative handles into each deck's FxStrip so the FLX BEAT FX section can drive its
   // selection / reorder (BEAT ◀▶). The section targets the focused deck.
   const fxCtlA = useRef<FxStripCtl | null>(null);
+  const ejectDeckRef = useRef<(id: DeckId) => void>(() => {});
   const fxCtlB = useRef<FxStripCtl | null>(null);
   const fxCtlFor = (d: DeckId) => (d === "A" ? fxCtlA : fxCtlB).current;
   // FLX4 SMART FADER lamp (0x96/0x01) — app-driven, diffed.
@@ -2749,6 +2750,11 @@ function AppBody() {
     },
     [engine, setStatusFor, refresh],
   );
+
+  ejectDeckRef.current = (id) => {
+    ownLoad.current[id] = null; // the track may be one this device just shared
+    ejectDeck(id);
+  };
 
   const onLoadFile = useCallback(
     async (id: DeckId, file: File) => {
@@ -4675,6 +4681,7 @@ function AppBody() {
         grid: x.quantizing,
         eq: [x.eqLow, x.eqMid, x.eqHigh], // what a seek or a restore must bring back
         level: x.level,
+        rack: { master: x.fxSnapshot(), chains: x.fxChainSnapshot() },
         fx: deckSnapshot(x, latest.current.meta[id], null).fxChains?.map((c) => c.name) ?? [],
       });
       return {
@@ -4940,7 +4947,8 @@ function AppBody() {
   // so the room gets it and a recorded set has it.
   const restoreApi = useMemo<RestoreApi>(() => {
     const point = () => {
-      if (visitingNow() || roomRef.current?.isGuest) return null;
+      const r = roomRef.current;
+      if (visitingNow() || r?.isGuest || (r?.enabled && !r.controlling)) return null; // host only, and with the decks in hand
       return (pointRef.current ??= loadRestorePoint())?.snap ?? null;
     };
     const now = (id: DeckId) => deckSnapshot(engine.deck(id), latest.current.meta[id], latest.current.loaded[id]);
@@ -5013,7 +5021,7 @@ function AppBody() {
       },
       rack(id) {
         const was = point()?.decks[id];
-        return was && rackChanged(was, now(id)) ? () => { rack(id, was); refresh(); } : null;
+        return was && rackChanged(was, now(id)) ? () => { rack(id, { ...was, fxChains: rackChains(was.fxChains, engine.deck(id).fxChainSnapshot()) }); refresh(); } : null;
       },
       cues(id) {
         const was = point()?.decks[id];
@@ -5038,10 +5046,11 @@ function AppBody() {
           emit({ kind: "crossfade", value: was.crossfade });
         }
         for (const id of ["A", "B"] as DeckId[]) {
+          if (!decks.drive(id)) continue;
           const w = was.decks[id];
           const rest = () => {
             if (d[id].controls || d[id].track) controls(id, w);
-            if (d[id].rack || d[id].track) rack(id, w);
+            if (d[id].rack || d[id].track) rack(id, { ...w, fxChains: rackChains(w.fxChains, engine.deck(id).fxChainSnapshot()) });
             cues(id, w); // compares for itself, and only on the same track
             refresh();
           };
@@ -5053,7 +5062,10 @@ function AppBody() {
             // Loaded stopped, whatever it was doing then; its faders and cues are sent once it is here.
             void loadTrackToDeck(id, { videoId: vid, title: w.name, artist: w.artist, duration: w.duration, thumbnail: null, views: null, bpm: w.bpm }, { ...w, playing: false }).then((o) => { if (o.landed) rest(); });
           } else {
-            if (d[id].track) ejectDeck(id);
+            if (d[id].track) {
+              ejectDeckRef.current(id);
+              emit({ kind: "board", deck: id, id: "eject" });
+            }
             rest();
           }
         }
@@ -5637,6 +5649,7 @@ function AppBody() {
   );
 
   return (
+    <RestoreContext.Provider value={restoreApi}>
     <div className="app">
       {/* Top chin: panel launchers, reserving their own row at the top so they never
           overlap the board. No more ⇄ swap button — each floating dock (Library/
@@ -6167,5 +6180,6 @@ function AppBody() {
       <RestoreNotices notices={restoreNoticeList} onAction={onRestoreAction} onDismiss={(id) => dispatchRestore({ type: "dismiss", deck: id })} />
       <PerfRecChip />
     </div>
+    </RestoreContext.Provider>
   );
 }

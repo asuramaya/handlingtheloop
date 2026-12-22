@@ -16,7 +16,12 @@ export interface RestoreApi {
   boardNow(): void;
 }
 export const RestoreContext = createContext<RestoreApi | null>(null);
-export const RESTORE_GLYPH = "⟲";
-/** The act a menu's foot shows, or nothing. */
-export const restoreAct = (go: (() => void) | null | undefined, what: string, close: () => void) =>
-  go ? [{ glyph: RESTORE_GLYPH, word: "Restore", title: `Put ${what} back as it was before this session`, onClick: () => { go(); close(); } }] : [];
+/** The restore, as a menu shows it: a row of its own (a fifth word in the foot ran into the others), there
+ *  only when it has something to put back. */
+export function RestoreRow({ go, what, onDone }: { go: (() => void) | null | undefined; what: string; onDone: () => void }) {
+  return go ? (
+    <button className="fx-palette-item" role="menuitem" data-restore title="Put it back as it was before this session" onClick={() => { go(); onDone(); }}>
+      ⟲ Restore {what}
+    </button>
+  ) : null;
+}

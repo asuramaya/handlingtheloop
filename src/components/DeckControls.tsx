@@ -21,7 +21,7 @@ import type { StemName } from "@htl/stems";
 import { nextSkip, skipLabel, skipTitle, TEMPO_RANGES, PITCH_RANGES } from "@htl/state";
 import { ValueCell } from "./ValueCell";
 import { useLongPress } from "./useLongPress";
-import { restoreAct, RESTORE_GLYPH, RestoreContext } from "./restoreContext";
+import { RestoreContext, RestoreRow } from "./restoreContext";
 import { FxStrip, type FxStripCtl } from "./FxStrip";
 import { quantizedHotCue, quantizedTogglePlay } from "./quantizedTransport";
 import { cueDown, cueUp } from "./cueButton";
@@ -762,9 +762,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
 
         {fxOpts && (
           <Menu x={fxOpts.x} y={fxOpts.y} head={`FX ${id}`} onClose={() => setFxOpts(null)}>
-            <button className="fx-palette-item" role="menuitem" data-restore onClick={() => { restore?.rack(id)?.(); setFxOpts(null); }}>
-              {RESTORE_GLYPH} Restore this deck's FX
-            </button>
+            <RestoreRow go={restore?.rack(id)} what="FX" onDone={() => setFxOpts(null)} />
           </Menu>
         )}
 
@@ -775,8 +773,9 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             head={`CUE ${id}`}
             cover={`.bank[data-deck="${id}"]`}
             onClose={() => setCueOpts(null)}
-            acts={[{ glyph: "§", title: "Cue the sections (empty pads only)", onClick: () => { cueSections(); setCueOpts(null); } }, ...restoreAct(restore?.cues(id), "these cues and loops", () => setCueOpts(null))]}
+            acts={[{ glyph: "§", title: "Cue the sections (empty pads only)", onClick: () => { cueSections(); setCueOpts(null); } }]}
           >
+            <RestoreRow go={restore?.cues(id)} what="cues" onDone={() => setCueOpts(null)} />
             <div className="ctx-label">Sections</div>
             <div className="cue-sections" data-cue-sections>
               {deck.beatgrid?.phrases && deck.beatgrid.phrases.length ? (
@@ -814,7 +813,6 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               { glyph: shift ? "↶" : TAKE_REC_GLYPH[takePhase], title: shift ? "Undo the last take" : TAKE_REC_TITLE[takePhase], onClick: () => { takeRecPress(); setSmpOpts(null); } },
               { glyph: "↶", title: "Undo the last take", onClick: () => { if (locked || !take) return; take.undo(); refresh(); } },
               { glyph: "✕", title: "Clear this deck's loop", danger: true, onClick: () => { if (locked || !take) return; take.clear(); refresh(); setSmpOpts(null); } },
-              ...restoreAct(restore?.pads(Array.from({ length: 16 }, (_, i) => kitBank * 16 + i)), `bank ${"ABCDEFGH"[kitBank]}`, () => setSmpOpts(null)),
             ]}
           >
             {/* THE KIT BANK these pads play (deck A: its pads 1–8, deck B: 9–16) — shared with the song's kit. */}
@@ -826,6 +824,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
                 </button>
               ))}
             </div>
+            <RestoreRow go={restore?.pads(Array.from({ length: 16 }, (_, i) => kitBank * 16 + i))} what={`bank ${"ABCDEFGH"[kitBank]}`} onDone={() => setSmpOpts(null)} />
             {/* NOTE REPEAT: hold a pad and it repeats on this deck's grid. */}
             <div className="ctx-label">Repeat</div>
             <div className="smp-modes">
@@ -1197,11 +1196,7 @@ function SampleEditPop({ at, owner, sampler, locked, onClose, refresh }: { at: {
         <div className="samp-line" data-ctl="source">
           {source}
         </div>
-        {onRestore && (
-          <button className="fx-palette-item" role="menuitem" data-restore onClick={onRestore}>
-            {RESTORE_GLYPH} Restore this pad
-          </button>
-        )}
+        <RestoreRow go={onRestore} what="this pad" onDone={() => {}} />
       </Menu>
     );
   if (keeping && own)

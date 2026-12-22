@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyAll, emptyDoc, kitOf, packDoc, putKitPad, putLane, unpackOps, diffSong, type Op } from "../studio/arrangement";
 import type { DeckSnapshot, SessionSnapshot } from "./session";
-import { anyDiff, boardDiff, chainChanged, cueSlotsChanged, cuesChanged, masterChanged, pointStep, rackChanged, same, withChain } from "./restorePoint";
+import { anyDiff, boardDiff, chainChanged, cueSlotsChanged, cuesChanged, masterChanged, pointStep, rackChains, rackChanged, same, withChain } from "./restorePoint";
 
 const guest = (o = {}) => ({ host: false, joined: true, controlling: false, stage: false, ...o });
 const me = { host: true, joined: true, controlling: true, stage: false };
@@ -40,6 +40,12 @@ describe("what differs from the point", () => {
   it("a chain taking its stem back takes it from whoever has it now", () => {
     const now = [{ name: "VOX", stems: 0, devices: [] }, { name: "NEW", stems: 6, devices: [] }];
     expect(withChain(deck().fxChains!, now, "VOX")).toEqual([deck().fxChains![0], { name: "NEW", stems: 2, devices: [] }]);
+  });
+  it("AUTO's own chain is neither a change nor taken away", () => {
+    const auto = { name: "AUTO", stems: 0, devices: [] };
+    const now = [...deck().fxChains!, auto];
+    expect(rackChanged(deck(), deck({ fxChains: now }))).toBe(false);
+    expect(rackChains(deck().fxChains, now)).toEqual(now);
   });
   it("cues: only the slots that moved, and only for the same track", () => {
     expect(cueSlotsChanged(deck(), deck({ hotCues: [9, 5], hotLoops: [null, null] }))).toEqual([

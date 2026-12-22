@@ -317,6 +317,15 @@ describe("FxRack chain order — reserved chains pin right, the user owns the le
     expect(holds(rack)).toBe(true);
   });
 
+  it("takes another board's order: a rebuilt chain goes back to its place, reserved ones stay right", () => {
+    const { rack } = rackWith(0);
+    ["DRUMS", "NEW", "VOX", "VOX"].forEach((n, i) => rack.addChain(`c${i}`, n));
+    rack.addChain("auto", "AUTO");
+    rack.orderChains(["VOX", "AUTO", "DRUMS", "VOX", "GONE"]);
+    expect(names(rack)).toEqual(["VOX", "DRUMS", "VOX", "NEW", "AUTO", "MASTER"]);
+    expect(rack.chainList.map((c) => c.id).slice(0, 4)).toEqual(["c2", "c0", "c3", "c1"]);
+  });
+
   // Reserved-ness is keyed on the NAME, so a rename changes it — in either direction.
   it("renaming a custom chain to a reserved name pins it right; renaming away releases it", () => {
     const { rack } = rackWith(0);

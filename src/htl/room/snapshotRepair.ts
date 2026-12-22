@@ -89,6 +89,17 @@ export function boardFingerprint(snap: { decks: Record<string, unknown> } & Reco
   return JSON.stringify({ ...rest, decks: d });
 }
 
+/** Did a recorded set change this deck between two of its boards (playhead and play state aside)? */
+export function deckStateMoved(prev: unknown, next: unknown): boolean {
+  const keep = (d: unknown) => {
+    const { position: _p, playing: _pl, ...rest } = (d ?? {}) as Record<string, unknown>;
+    void _p;
+    void _pl;
+    return JSON.stringify(rest);
+  };
+  return keep(prev) !== keep(next);
+}
+
 // ── Local-touch grace (generalised from the stems' STEM_TOUCH_GRACE_MS) ──────────────────────────
 /** A field this device changed within this window is not overwritten by a snapshot: the snapshot
  *  is at least one round trip old and cannot yet contain our own gesture. Milliseconds. */
@@ -187,6 +198,10 @@ export interface OwnLoad {
   vid: string;
   at: number; //           when we shared it
   confirmedAt?: number; // when the anchor's tick first named it
+  /** ★ OUR TRACK OVER A REPLAY'S (operator, 2026-12-21: play along with a set). The track the set had
+   *  on this deck (null = none) when we loaded ours. No anchor will ever confirm it; ours stays until
+   *  the set changes this deck, or a seek. Set = a replay's own load. */
+  over?: string | null;
 }
 
 export type OwnLoadDecision =
@@ -202,6 +217,10 @@ export type OwnLoadDecision =
 export function decideOwnLoad(p: { own: OwnLoad | null; tickVid: string | null | undefined; loadedId: string | null; now: number }): OwnLoadDecision {
   const o = p.own;
   if (!o) return "none";
+  if (o.over !== undefined) {
+    if ((p.tickVid ?? null) !== o.over) return "expire"; // the set moved this deck on
+    return (p.loadedId || null) === o.over ? "none" : "hold"; // ours still loading → the set drives its own
+  }
   if (p.tickVid != null && p.tickVid === o.vid) return o.confirmedAt == null ? "confirm" : "none";
   if (o.confirmedAt != null) return "none";
   if (p.now - o.at >= OWN_LOAD_WINDOW_MS) return "expire";
@@ -212,9 +231,12 @@ export function decideOwnLoad(p: { own: OwnLoad | null; tickVid: string | null |
 /** May a snapshot overwrite `field` on this deck right now? No when this device changed it within
  *  the touch grace, or since its own shared load of this very track while that load is unconfirmed
  *  (the anchor's echo may predate the edit). */
-export function fieldHeld(p: { touchedAt: number | undefined; now: number; own: OwnLoad | null; snapVid: string | null }): boolean {
+export function fieldHeld(p: { touchedAt: number | undefined; now: number; own: OwnLoad | null; snapVid: string | null; replay?: boolean }): boolean {
   const t = p.touchedAt;
   if (t == null) return false;
+  // In a replay the snapshots are only heartbeats of a finished set: what you touched is yours until a
+  // recorded MOVE of the same control (an intent, applied directly) or a seek (which clears the map).
+  if (p.replay) return true;
   if (p.now - t < TOUCH_GRACE_MS) return true;
   const o = p.own;
   if (!o || o.vid !== p.snapVid || t < o.at) return false;

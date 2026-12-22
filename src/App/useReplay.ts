@@ -15,7 +15,7 @@ import type { AutoMixMirror } from "@htl";
 import { useSpine } from "./spine";
 
 export interface ReplayDeps {
-  applyRoomSnapshot: (snapshot: unknown) => void;
+  applyRoomSnapshot: (snapshot: unknown, opts?: { rebuild?: boolean }) => void;
   onRoomIntent: (intent: Intent) => void;
   onRoomTick: (decks: TickDecks) => void;
   setRemoteAutomix: Dispatch<SetStateAction<AutoMixMirror | null>>;
@@ -29,6 +29,8 @@ export interface ReplayDeps {
   setLibOpen: (open: boolean) => void;
   /** The track a deck has DECODED (App's loaded map), for the replay's wait-for-load hold. */
   loadedId: (deck: "A" | "B") => string | null;
+  /** The set's track the viewer put their own over on this deck (undefined = none): not waited for. */
+  ownTrackOver?: (deck: "A" | "B") => string | null | undefined;
   playSetRef: MutableRefObject<(id: string) => void>;
   /** Called synchronously before a set starts, so the board is set aside before any of the set
    *  lands (docs/session-state.md: a replay is a visit). */
@@ -70,8 +72,8 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
   // run their own clock once a transport intent starts them). The follow gates below are
   // forced open while replay.active so the handlers don't no-op outside a session.
   const replayDispatch = useCallback(
-    (m: ClientMsg) => {
-      if (m.t === "state") applyRoomSnapshot(m.snapshot);
+    (m: ClientMsg, rebuild?: boolean) => {
+      if (m.t === "state") applyRoomSnapshot(m.snapshot, { rebuild });
       else if (m.t === "intent") onRoomIntent(m.intent);
       else if (m.t === "tick") onRoomTick(m.decks);
       else if (m.t === "automix") setRemoteAutomix(m.state as AutoMixMirror | null);
@@ -90,6 +92,7 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
     missing: (want) =>
       (["A", "B"] as const).flatMap((d) => {
         const v = want[d];
+        if (v && deps.ownTrackOver?.(d) === v) return []; // the viewer is playing their own track here
         return v && !(loadedId(d) === v && engine.deck(d).hasLocalPcm) ? [v] : [];
       }),
     hold: (on) => engine.holdOutput(on),

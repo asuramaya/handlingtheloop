@@ -182,9 +182,14 @@ set replay, the host's restore point and the boot restore.
   - no saving during any visit;
   - replay loads the set's song and take loops;
   - an invited guest's leave goes home.
-- **Still to build in A's follow-up:**
-  - touching the board during a replay (today a replay still locks the board);
-  - asking to leave a room before opening a set.
+- **A's follow-up (replay-touch):**
+  - the board stays open during a replay. What you touch stays yours until the set moves that same
+    control, or you seek. A track you load stays until the set changes that deck. Recording a set to
+    a file still locks the board, because a touch would be in the file;
+  - a deck's play, pause and position always follow the set;
+  - AUTO is switched off when a set opens;
+  - a seek rebuilds the set's exact board, EQ, cues, chains and faders included;
+  - opening a set from a live room asks to leave it first.
 - **PR B:** each person's own voices, full load before a pad plays, Move, Keep a pad, clip access
   for set viewers.
 - **PR C:** the host's restore point.

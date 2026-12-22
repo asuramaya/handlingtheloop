@@ -27,14 +27,14 @@ export interface SeatState {
 }
 
 /** May this device DRIVE that deck — jog, seek, bend, the button bank? */
-export function canDriveDeck(seat: SeatState, id: DeckId, replayActive = false): boolean {
-  if (replayActive) return false; // replay is driving them; nobody else may
+export function canDriveDeck(seat: SeatState, id: DeckId, exporting = false): boolean {
+  if (exporting) return false; // a set is being recorded to a file: a touch would be in it
   return !seat.enabled || (seat.controlling && (seat.myDeck === null || seat.myDeck === id));
 }
 
 /** A whole-board move (the crossfader) needs FULL control — never a stage DJ, never a follower. */
-export function canDriveBoard(seat: SeatState, replayActive = false): boolean {
-  if (replayActive) return false;
+export function canDriveBoard(seat: SeatState, exporting = false): boolean {
+  if (exporting) return false;
   return !seat.enabled || (seat.controlling && seat.myDeck === null);
 }
 

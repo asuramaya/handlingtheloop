@@ -37,8 +37,8 @@ describe("per-deck drive permission", () => {
     expect(canDriveBoard(follower)).toBe(false);
   });
 
-  it("REPLAY locks both decks and the board, whoever you are", () => {
-    // Replay is driving them. A host who could still grab a deck mid-replay would be fighting it.
+  it("RECORDING A SET TO A FILE locks both decks and the board, whoever you are", () => {
+    // A touch would be in the file. A plain replay does not lock (operator, 2026-12-21: play along).
     for (const seat of [solo, host, stage, follower]) {
       expect(canDriveDeck(seat, "A", true)).toBe(false);
       expect(canDriveDeck(seat, "B", true)).toBe(false);

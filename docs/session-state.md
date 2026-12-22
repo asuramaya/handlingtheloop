@@ -85,11 +85,25 @@ set replay, the host's restore point and the boot restore.
   host's, saved to the host's account, and covered by the host's restore point.
 - Each person still gets their own voices, so two people hitting the same pad don't cut each
   other off. Today a pad's voice is its slot.
+- **Each person picks their own bank (operator, 2026-12-21)**, as today, so two people can play
+  different banks at once.
+- **Keep a pad (operator, 2026-12-21).** While visiting a room or watching a set, a pad's menu can
+  copy it into your own pads. Copying shows your own pad grid there and then, and you pick the
+  slot (switching bank first if you like). Only your set-aside pads change; the room's board
+  doesn't. You find the pad there when you get back. This is the only write to your own state
+  allowed during a visit.
+- **Move a pad (operator, 2026-12-21).** Pick Move in a pad's menu, then tap the slot to put it
+  on, switching bank first if needed. An occupied slot swaps the two. It works the same on phone
+  and desk, and never fires a pad by accident, because pads play the moment they're touched. It's
+  an ordinary board edit, so in a room it's for people with control, and it syncs.
 
 ## The host's restore point
 
-- **One automatic point:** "the board before this session", pads included. It's saved when a
-  session starts and replaced when the next one starts. Nothing to manage.
+- **One automatic point:** "the board before this session", pads included. It's saved the moment
+  the host first gives someone control in a session (operator, 2026-12-21). Listeners and a solo
+  broadcast never trigger it, because nobody else can change anything. Nothing to manage.
+- **It's kept on the host's device** like the board, so it survives a reload, a closed tab and
+  the end of the session. It's replaced only when the next point is taken.
 - **Restore is on the item, and appears only when that item changed since the point:**
 
   | Where | Restores |
@@ -116,6 +130,12 @@ set replay, the host's restore point and the boot restore.
   from it (`replayLog.seekRebuild`). The host publishes a snapshot on every change burst and on an
   8 s heartbeat, so they're close together. Still to check: a solo broadcast with no guests
   publishes at the same rate.
+- **Touching the board during a replay is allowed (operator, 2026-12-21)**: play along with it.
+  The next recorded move or a seek may override your change, and closing the replay discards
+  everything.
+- **Opening a set while you're in a live room** asks you to leave the room first, or to end your
+  session if you're hosting (operator, 2026-12-21). Then the replay runs, and closing it brings
+  your own board back.
 - **Uploaded clips in a published set:** the server lets the set's viewers fetch the clips the
   set's pads use. Today only the owner or a member of the live room can.
 
@@ -132,12 +152,22 @@ set replay, the host's restore point and the boot restore.
   - a set's pads play the set's sounds, old sets too;
   - the viewer's pads and account kit are unchanged afterwards;
   - a seek lands on the right board.
+- **Keep and move:**
+  - a pad copied during a visit is in the chosen slot of your own pads after leaving, and the
+    room's board is unchanged;
+  - Move onto an occupied slot swaps the two, on both boards.
 - **Host restore:**
   - a guest changes a pad and a chain, and restoring each from its own menu brings back exactly
     the old one on both boards;
   - an unchanged item shows no restore action.
 - **Real-engine runs** of each, per the multiplayer rule.
 
-## Open for the operator
+## Settled with the operator, 2026-12-21
 
-1. Anything in the inventory on the wrong side?
+- Tempo-fader range: the host's while visiting.
+- Pad bank: each person picks their own.
+- Replay: you can touch the board, and it's discarded on close.
+- A replay from inside a room: leave the room first, with a confirmation.
+- Keep a pad: copy into your own pads, picking the slot there and then.
+- Move a pad: Move in the pad's menu, then tap the target; an occupied slot swaps.
+- Restore point: taken at the first control grant, and kept on the device until the next one.

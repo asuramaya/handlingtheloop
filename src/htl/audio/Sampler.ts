@@ -25,7 +25,21 @@ export const samplerRouteOf = (i: number): SampleRoute =>
   i < SAMPLER_GLOBAL_COUNT ? "master" : i < SAMPLER_GLOBAL_COUNT + SAMPLER_REGION_COUNT ? "A" : "B";
 
 
+// ★ WHO PRESSED IT (docs/session-state.md): in a room everyone plays the same pads, and two people on
+// one pad must not cut each other off. A voice number is the pad's own (deck pad 0–23, or a kit layer)
+// plus the presser's span. 0 = this board; 1 = the take loops, a player of their own that sounds the
+// same on every board; 2 and up = the other people in the room (useSampler gives each one a number).
+export const PRESSER_SPAN = 4096;
+export const PRESSER_ME = 0;
+export const PRESSER_TAKE = 1;
+export const PRESSER_ROOM0 = 2;
+export const voiceOf = (pad: number, who = PRESSER_ME): number => pad + who * PRESSER_SPAN;
+
 export interface PlayOpts {
+  /** The KIT pad this voice sounds (0–127): what lights, stops and follows it. */
+  kit?: number;
+  /** Rides a deck's tempo: the rate is re-set from the deck's BPM while it sounds (followDeck). */
+  follow?: { deck: "A" | "B"; srcBpm: number; semis: number };
   buffer: AudioBuffer;
   offset?: number; // seconds into the buffer (region start; 0 for a whole file)
   duration?: number; // seconds to play (region length; undefined = to the buffer's end)
@@ -38,7 +52,7 @@ export interface PlayOpts {
 }
 
 export class Sampler {
-  private voices = new Map<number, { src: AudioBufferSourceNode; g: GainNode }>();
+  private voices = new Map<number, { src: AudioBufferSourceNode; g: GainNode; kit?: number; follow?: PlayOpts["follow"] }>();
   /** Fired when a voice starts or stops (so the UI can light/clear playing pads). */
   onChange: (() => void) | null = null;
 
@@ -118,7 +132,7 @@ export class Sampler {
         this.onChange?.();
       }
     };
-    this.voices.set(pad, { src, g });
+    this.voices.set(pad, { src, g, kit: o.kit, follow: o.follow });
     this.onChange?.();
     return () => {
       const v = this.voices.get(pad);
@@ -183,6 +197,37 @@ export class Sampler {
   stopAll(): void {
     for (const k of [...this.voices.keys()]) this.stop(k, true);
     this.onChange?.();
+  }
+
+  private stopWhere(f: (voice: number, kit: number | undefined) => boolean): void {
+    let any = false;
+    for (const [n, v] of [...this.voices]) if (f(n, v.kit)) (this.stop(n, true), (any = true));
+    if (any) this.onChange?.();
+  }
+  /** Stop kit pad `k`: every layer, and every presser's voice unless `who` names one. */
+  stopKit(k: number, who?: number): void {
+    this.stopWhere((n, kit) => kit === k && (who === undefined || Math.floor(n / PRESSER_SPAN) === who));
+  }
+  /** Stop pad number `pad` for every presser (its deck loaded another track). */
+  stopPad(pad: number): void {
+    this.stopWhere((n) => n % PRESSER_SPAN === pad);
+  }
+  /** Is anyone sounding kit pad `k`? (What lights it, on every board.) */
+  kitPlaying(k: number): boolean {
+    for (const v of this.voices.values()) if (v.kit === k) return true;
+    return false;
+  }
+  /** The kit pads sounding now. */
+  soundingKit(): Set<number> {
+    const out = new Set<number>();
+    for (const v of this.voices.values()) if (v.kit !== undefined) out.add(v.kit);
+    return out;
+  }
+  /** Deck `deck` now plays at `bpm`: every voice riding it follows, whoever pressed it. */
+  followDeck(deck: "A" | "B", bpm: number): void {
+    if (!(bpm > 0)) return;
+    for (const v of this.voices.values())
+      if (v.follow?.deck === deck) v.src.playbackRate.value = (bpm / v.follow.srcBpm) * 2 ** (v.follow.semis / 12);
   }
 
   isPlaying(pad: number): boolean {

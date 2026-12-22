@@ -548,6 +548,23 @@ export async function loadStemsPackedInt16(
   }
 }
 
+/** ONE FINISHED STEM of a track, wherever it is: this device's saved set, else the shared one (kept here
+ *  afterwards). Null when there is no finished set; never separates. For a pad cut from the stems of a
+ *  track no deck holds (studio/acquire.ts). */
+export async function loadOneStem(ctx: BaseAudioContext, videoId: string, modelId: string, name: StemName): Promise<PackedOneStem | null> {
+  const gi = STEM_NAMES.indexOf(name);
+  if (gi < 0) return null;
+  let blobs = await getStemBlobs(localKey(videoId, modelId));
+  if (!blobs || blobs.length !== STEM_NAMES.length) {
+    const manifest = await fetchStemManifest(videoId, modelId);
+    if (!manifest.complete) return null;
+    const ns = manifest.ns ?? modelId;
+    blobs = await Promise.all(STEM_NAMES.map((n) => downloadStemBytes(videoId, n, ns)));
+    void saveStemsLocal(videoId, modelId, blobs.map((b) => b.slice(0)));
+  }
+  return decodePackStem(ctx, blobs[gi].slice(0));
+}
+
 /** ONE cached stem → int16 + envelope, holding as little float32 as the format allows.
  *
  *  htl-Opus at the context's rate (the normal case: stems are stored at 48 kHz and phones/desktops

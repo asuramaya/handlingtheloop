@@ -31,6 +31,7 @@ export {
   SAMPLER_REGION_COUNT,
   SAMPLER_PAD_COUNT,
   samplerRouteOf,
+  PRESSER_ME,
   type SampleMode,
   type SampleRoute,
   type PlayOpts,

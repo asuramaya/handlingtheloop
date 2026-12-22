@@ -64,6 +64,8 @@ export function SampleEditor({
   chains,
   ownDeck,
   onBack,
+  onMove,
+  onKeep,
   onClear,
 }: {
   state: SampleState;
@@ -90,6 +92,10 @@ export function SampleEditor({
   ownDeck?: "A" | "B";
   /** ‹ at the start of the name row: leave the editor (it sits in a menu with no foot). */
   onBack?: () => void;
+  /** Pick the pad up: the next pad pressed is where it goes (padPick.ts). */
+  onMove?: () => void;
+  /** On someone else's board: copy it into your own pads (KeepPadGrid). */
+  onKeep?: () => void;
   /** Clear the pad, at the end of the name row. */
   onClear?: () => void;
 }) {
@@ -359,6 +365,16 @@ export function SampleEditor({
         {onPlay && (
           <button className="samp-play" title="Play it" aria-label="Play it" onClick={onPlay}>
             ▶
+          </button>
+        )}
+        {onKeep && (
+          <button className="samp-keep" title="Keep it: copy it into your own pads" aria-label="Keep it" onClick={onKeep}>
+            ＋
+          </button>
+        )}
+        {onMove && (
+          <button className="samp-move" title="Move it: then tap the pad it goes to" aria-label="Move it" onClick={onMove}>
+            ⇄
           </button>
         )}
         {onClear && (

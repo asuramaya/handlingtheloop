@@ -5,7 +5,9 @@ import { useEmit, useRefresh } from "../App/spine";
 import type { Deck, FxKind, PadMode } from "@htl/audio";
 import { HOT_CUE_BANK, cueBankBase, PAD_MODE_SHIFT, PAD_MODE_RESERVED } from "@htl/audio";
 import { deckPadBase, type SamplerApi, type SamplerPad } from "./useSampler";
-import { setKitBank, useKitBank } from "@htl/state/kitBank";
+import { kitBank as bankNow, setKitBank, useKitBank } from "@htl/state/kitBank";
+import { dropPad, pickPad, placePad, usePickedPad } from "@htl/state/padPick";
+import { KeepPadGrid } from "./KeepPadGrid";
 import { padsForDeck, fxPadArg, fxPadPress, fxPadRelease, fxPadIsOn } from "./fxPads";
 import { stemsToMask, maskToStems } from "./StemPicker";
 import { stemRowState } from "./stemRowState";
@@ -293,9 +295,20 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
     else take.stopRecording();
     refresh();
   };
+  const picked = usePickedPad(); // a pad being moved (padPick.ts): the next press, on either deck, places it
+  useEffect(() => {
+    if (picked === null) return;
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); dropPad(); } }; // claimed: Settings stays shut (escapeKey.ts)
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [picked]);
+  useEffect(() => {
+    if (locked) dropPad(); // control was taken away mid-move
+  }, [locked]);
   const smpDown = (pad: SamplerPad) => {
     if (locked) return; // watch-only: see the lock note above changePadMode
     if (!sampler) return;
+    if (placePad(sampler.kitIdx(pad.index), sampler.movePad)) { refresh(); return; }
     if (pad.kind === "empty") {
       if (shift) return;
       if (pad.hasTrack) { sampler.assignRegion(pad.index); refresh(); return; }
@@ -306,9 +319,10 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
     }
     if (shift) { sampler.clearPad(pad.index); refresh(); return; } // SHIFT on a filled pad = clear it
     const division = (repeatTriplet ? `${repeatDiv}T` : repeatDiv) as Division;
-    if (repeatDiv && sampler.holdRepeat(pad.index, division)) {
+    const rep = repeatDiv ? sampler.holdRepeat(pad.index, division) : null;
+    if (rep !== null) {
       // The room runs the same repeat on its own copy of this deck (it records nothing; this board does).
-      emit({ kind: "board", deck: id, id: REPEAT_ACTION, phase: "down", arg: encodeRepeat(pad.index, division, 50) });
+      emit({ kind: "board", deck: id, id: REPEAT_ACTION, phase: "down", arg: encodeRepeat(rep, division, 50) });
       refresh();
       return;
     }
@@ -318,12 +332,13 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
   };
   const smpUp = (pad: SamplerPad) => {
     if (locked) return; // watch-only: see the lock note above changePadMode
-    if (sampler?.releaseRepeat(pad.index)) emit({ kind: "board", deck: id, id: REPEAT_ACTION, phase: "up", arg: pad.index });
-    if (sampler && pad.mode === "gate") { sampler.release(pad.index); refresh(); }
+    const rep = sampler?.releaseRepeat(pad.index) ?? null;
+    if (rep !== null) emit({ kind: "board", deck: id, id: REPEAT_ACTION, phase: "up", arg: rep });
+    sampler?.release(pad.index); // lets go of a gate pad this board is holding
   };
   // Touch long-press on a sample pad opens its config menu — the right-click equivalent, which was
   // desktop-only (so inaccessible on touch). Opens the sample editor; tap still triggers immediately.
-  const smpLong = useLongPress<SamplerPad>((pad, x, y) => { if (locked) return; setSmpEdit({ i: pad.index, x, y }); });
+  const smpLong = useLongPress<SamplerPad>((pad, x, y) => { if (locked && !(pad.kind !== "empty" && sampler?.ownPads())) return; setSmpEdit({ i: pad.index, x, y }); });
   // Right-click an FX pad = REVEAL its effect's control surface in the rack below (tweak / "mode
   // making"). No load — the device is already a live resident; this just selects its tab. CENS has
   // no backing device, so it has nothing to reveal. (Touch reveals via the rack tabs directly.)
@@ -647,7 +662,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
           {smpPads.map((pad, i) => (
             <button
               key={pad.index}
-              className={`pad smp ${pad.kind === "empty" ? "" : "set"} ${pad.playing ? "playing" : ""} ${pad.stems ? "stemmed" : ""}`}
+              className={`pad smp ${picked === null ? "" : sampler.kitIdx(pad.index) === picked ? "picked" : "target"} ${pad.kind === "empty" ? "" : "set"} ${pad.playing ? "playing" : ""} ${pad.stems ? "stemmed" : ""}`}
               data-cue={i + 1}
               data-hw={hw(id, `hotcue${i + 1}`)}
               title={
@@ -1148,8 +1163,10 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
 function SampleEditPop({ at, owner, sampler, locked, onClose, refresh }: { at: { i: number; x: number; y: number }; owner: { id: "A" | "B"; hasStems: boolean }; sampler: SamplerApi; locked: boolean; onClose: () => void; refresh: () => void }) {
   const state = sampler.sampleOf(at.i);
   const pad = sampler.pads[at.i];
+  const own = sampler.ownPads();
+  const [keeping, setKeeping] = useState(false); // the page showing YOUR pads, to put this one on
   useEffect(() => {
-    const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); onClose(); } }; // claimed (escapeKey.ts)
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [onClose]);
@@ -1162,6 +1179,12 @@ function SampleEditPop({ at, owner, sampler, locked, onClose, refresh }: { at: {
         <div className="samp-line" data-ctl="source">
           {source}
         </div>
+      </Menu>
+    );
+  if (keeping && own)
+    return (
+      <Menu cover={`.bank[data-deck="${owner.id}"] || main.stage`} drill fit={440} footless className="smp-menu samp-menu" x={at.x} y={at.y} head={`Your pads · ${state.name}`} onClose={onClose}>
+        <KeepPadGrid own={own} bank={bankNow()} onPlace={(slot) => void sampler.keepPad(sampler.kitIdx(at.i), slot)} />
       </Menu>
     );
   // A CLIP (a recording / an imported file): no track around it and no stems of its own.
@@ -1182,12 +1205,14 @@ function SampleEditPop({ at, owner, sampler, locked, onClose, refresh }: { at: {
         state={state}
         locked={locked}
         peaksOf={sampler.peaksOf}
-        onPlay={() => sampler.trigger(at.i)}
+        onPlay={locked ? undefined : () => sampler.trigger(at.i)}
         onChange={(v, g) => !locked && sampler.editSample(at.i, v, g)}
         source={(onRec) => <PadSource pad={at.i} source={state.source} hasTrack={!!pad.hasTrack} sampler={sampler} locked={locked} onDone={refresh} onRec={onRec} />}
         chains={sampler.chainsOf()}
         ownDeck={owner.id}
         onBack={onClose}
+        onKeep={own ? () => setKeeping(true) : undefined}
+        onMove={locked ? undefined : () => { pickPad(sampler.kitIdx(at.i)); onClose(); }}
         onClear={locked ? undefined : () => { sampler.clearPad(at.i); onClose(); refresh(); }}
         clipLen={clip ? sampler.clipLength(state.source.videoId) ?? state.source.end : undefined}
         stems={owner.hasStems && !clip ? { mask: stemsToMask(pad.stems), onCommit: (m) => { if (locked) return; sampler.setStems(at.i, m === 0 ? undefined : maskToStems(m)); refresh(); } } : undefined}

@@ -84,3 +84,41 @@ describe("SourceAcquirer — a block's source on this board without its track on
     expect(a.holding).toBe(0); // the decoded track was released after the copy
   });
 });
+
+describe("a stem subset with no deck holding the track", () => {
+  const stem = (v: number) => ({ L: new Int16Array(10_000).fill(v), R: new Int16Array(10_000).fill(-v), sampleRate: 1000 });
+  const toBuffer = (ch: Float32Array[], sr: number) => ({ duration: ch[0].length / sr, sampleRate: sr, numberOfChannels: ch.length, length: ch[0].length, getChannelData: (c: number) => ch[c] }) as unknown as AudioBuffer;
+
+  it("is mixed from the finished stems, without decoding the full mix", async () => {
+    const asked: string[] = [];
+    const { d, calls } = deps({ toBuffer, stem: async (_v, n) => (asked.push(n), stem(n === "drums" ? 8192 : 4096)) });
+    const a = new SourceAcquirer(d);
+    expect(await a.acquire("x", false)).toBe(true);
+    const got = (await a.regionPcm("x", 2, 4, ["drums", "bass"]))!;
+    expect(got.shared).toBe(false);
+    expect(got.duration).toBe(2);
+    expect(got.buffer.getChannelData(0)[5]).toBeCloseTo(0.375);
+    expect(got.buffer.getChannelData(1)[5]).toBeCloseTo(-0.375);
+    expect(asked).toEqual(["drums", "bass"]);
+    expect(calls).toEqual([]);
+  });
+  it("a deck that has the track but not its stems yet does not make it unavailable", async () => {
+    const { d } = deps({ deckFor: () => "A", deckRegion: async () => null, toBuffer, stem: async () => stem(100) });
+    expect(await new SourceAcquirer(d).regionPcm("x", 0, 1, ["drums"])).not.toBeNull();
+  });
+  it("no finished set: null, never the full mix", async () => {
+    const { d } = deps({ cached: () => fakeBuf(60), toBuffer, stem: async () => null });
+    const a = new SourceAcquirer(d);
+    await a.acquire("x");
+    expect(await a.regionPcm("x", 0, 1, ["drums"])).toBeNull();
+  });
+  it("two users of one track: the first release leaves it for the second", async () => {
+    const { d } = deps();
+    const a = new SourceAcquirer(d);
+    await Promise.all([a.acquire("s1"), a.acquire("s1")]);
+    a.release("s1");
+    expect(await a.regionPcm("s1", 0, 1)).not.toBeNull();
+    a.release("s1");
+    expect(await a.regionPcm("s1", 0, 1)).toBeNull();
+  });
+});

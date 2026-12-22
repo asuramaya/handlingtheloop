@@ -75,3 +75,18 @@ describe("SetCapture", () => {
     expect(cap.capturing).toBe(false);
   });
 });
+
+describe("SetCapture — a guest's pad presses", () => {
+  it("are recorded, numbered by guest, without the peer's id; other guest moves are not", () => {
+    const cap = new SetCapture(() => 0);
+    cap.recordGuest({ kind: "sample", pad: 8, route: "A", action: "trigger", kit: 0 }, "peer-xyz"); // not live yet
+    cap.start();
+    cap.recordGuest({ kind: "sample", pad: 8, route: "A", action: "trigger", kit: 0 }, "peer-xyz");
+    cap.recordGuest({ kind: "board", deck: "A", id: "padRepeat", phase: "down", arg: "32|1/16|50" }, "peer-two");
+    cap.recordGuest({ kind: "sample", pad: 8, route: "A", action: "release", kit: 0 }, "peer-xyz");
+    cap.recordGuest({ kind: "crossfade", value: 0.5 } as never, "peer-xyz");
+    const set = cap.stop()!;
+    expect(set.log.map((e) => (e.m.t === "intent" ? e.m.by : null))).toEqual([1, 2, 1]);
+    expect(JSON.stringify(set)).not.toContain("peer-");
+  });
+});

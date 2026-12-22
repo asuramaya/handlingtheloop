@@ -4,14 +4,14 @@ import { barAlignedStart, phaseAlignedStart } from "./syncAlign";
 import { SYNC_INTEGRAL_K, SYNC_PHASE_K, SYNC_TICK_MS, loopKeepsPhase } from "./syncLoop";
 import { trace, event } from "../debug/trace";
 import { Deck, type SyncRole, type StretchEngineConfig } from "./Deck";
-import { cachedBytes } from "./trackCache";
-import { Sampler } from "./Sampler";
+import { cachedBytes, isPhone } from "./trackCache";
+import { PRESSER_TAKE, Sampler, voiceOf } from "./Sampler";
 import { PadPerformer } from "../studio/padPerformer";
 import { TakeLooper } from "../studio/takeLooper";
 import { edgeFades, FADE_SEC, Studio } from "../studio/studio";
 import { Baker } from "../studio/bake";
 import { idbBakeKv } from "../studio/bakeStore";
-import { SourceAcquirer } from "../studio/acquire";
+import { SourceAcquirer, type StemPcm } from "../studio/acquire";
 import { renderSong } from "../studio/render";
 import { SamplePeek, type PeekBaker } from "../studio/samplePeek";
 import { detectOnsets, onsetIndex, stitchPieces, WARP_CAL_AT_SEC, WARP_PAD_SEC, WARP_GUARD_SEC, WARP_XFADE, warpBakePlan, warpKey, type WarpMarkers, warpSpeed, warpStoreKey, warpTrim } from "../studio/warp";
@@ -230,7 +230,7 @@ export class AudioEngine {
   readonly clipBuffers = new Map<string, AudioBuffer>();
   /** Where a track's bytes come from when no deck holds it: this device's saved copy, else the
    *  network. App injects it (the engine stays free of storage and network code). */
-  trackSource: { stored: (vid: string) => Promise<ArrayBuffer | null>; download: (vid: string) => Promise<ArrayBuffer | null> } | null = null;
+  trackSource: { stored: (vid: string) => Promise<ArrayBuffer | null>; download: (vid: string) => Promise<ArrayBuffer | null>; stem?: (vid: string, name: StemName) => Promise<StemPcm | null> } | null = null;
   /** Room clock: server ms − performance.now() ms, or null solo / before the clock has synced.
    *  App sets it from the room client. Solo, the song's time base is performance.now(). */
   serverOffset: (() => number | null) | null = null;
@@ -272,7 +272,7 @@ export class AudioEngine {
   /** Each song track's mixer strip: level → pan → studioBus. */
   private readonly laneStrips = new Map<string, { gain: GainNode; pan: StereoPannerNode; out: LaneOut }>();
   /** Sound `pad` at ctx time `when` (0 = now). Null until the sampler hook binds it. */
-  padVoice: ((pad: number, when: number) => (() => void) | void) | null = null;
+  padVoice: ((pad: number, when: number, who: number) => (() => void) | void) | null = null;
   private padClockA: SongClockState | null = null;
   private padClockB: SongClockState | null = null;
 
@@ -395,14 +395,14 @@ export class AudioEngine {
     this.pads = new PadPerformer({
       nowServerMs: () => this.ctx.currentTime * 1000,
       toCtxTime: (ms) => ms / 1000,
-      playPad: (pad, when, deck, record) => {
+      playPad: (pad, when, deck, record, who) => {
         // A note-repeat hit is part of the performance: a recording take on that deck keeps it, at
         // the moment it SOUNDS (`when`), so its own occurrence is not replayed on top of it. It is
         // recorded when PLANNED, so if the voice is withdrawn (pad released before it sounds) the
         // recording is withdrawn with it: a take keeps only hits that were heard.
         const take = this.takes[deck];
         const id = record ? take.strike(pad, 100, when > 0 ? when * 1000 : this.ctx.currentTime * 1000) : null;
-        const stop = this.padVoice?.(pad, when);
+        const stop = this.padVoice?.(pad, when, who);
         if (!id) return stop;
         return () => {
           stop?.();
@@ -416,7 +416,7 @@ export class AudioEngine {
       new TakeLooper({
         nowMs: () => this.ctx.currentTime * 1000,
         toCtxTime: (ms) => ms / 1000,
-        playPad: (pad, when) => this.padVoice?.(pad, when),
+        playPad: (pad, when) => this.padVoice?.(pad, when, PRESSER_TAKE),
         author,
         onChange: () => this.onTakeChange?.(),
         onOp: (op) => this.onTakeOp?.(deck, op), // a LOCAL action → the room (App emits it as a board intent)
@@ -435,10 +435,17 @@ export class AudioEngine {
       cached: (vid) => this.clipBuffers.get(vid) ?? getCachedTrack(vid)?.buffer ?? null,
       stored: (vid) => this.keepClip(vid, this.trackSource?.stored(vid) ?? Promise.resolve(null)),
       download: (vid) => this.keepClip(vid, this.trackSource?.download(vid) ?? Promise.resolve(null)),
+      stem: (vid, name) => this.trackSource?.stem?.(vid, name as StemName) ?? Promise.resolve(null),
+      toBuffer: (channels, sampleRate) => {
+        const b = this.ctx.createBuffer(channels.length, Math.max(1, channels[0]?.length ?? 1), sampleRate);
+        channels.forEach((c, i) => b.copyToChannel(c as Float32Array<ArrayBuffer>, i));
+        return b;
+      },
+      stemHold: isPhone() ? 1 : 4,
       decode: (bytes) => decodeAudio(this.ctx, bytes),
     });
     this.baker = new Baker(idbBakeKv, {
-      acquire: (vid) => this.acquirer.acquire(vid),
+      acquire: (vid, mix) => this.acquirer.acquire(vid, mix),
       regionPcm: (vid, start, end, stems) => this.acquirer.regionPcm(vid, start, end, stems),
       release: (vid) => this.acquirer.release(vid),
       toBuffer: (channels, sampleRate) => {
@@ -447,7 +454,8 @@ export class AudioEngine {
         return b;
       },
       print: (channels, sampleRate, fx) => printFx(channels, sampleRate, fx),
-    });
+      // A pad out of memory is a pad that is silent, so a desk holds a whole kit; a phone keeps the old cap.
+    }, { memoryBudgetBytes: (isPhone() ? 64 : 256) * 1024 * 1024 });
     const serverNow = () => performance.now() + (this.serverOffset?.() ?? 0);
     this.studio = new Studio({
       nowServerMs: serverNow,
@@ -1857,42 +1865,62 @@ export class AudioEngine {
    * cut from a deck holding its track — at the song's tempo over the sound's (as a pad clip plays it),
    * repitched by the pad's pitch. Returns a stop (a gate pad's release). Silent if nothing has it yet.
    */
-  playKitPad(i: number, when = 0, o: { voice?: number; route?: "A" | "B" | "master"; bpm?: number } = {}): () => void {
+  playKitPad(i: number, when = 0, o: { voice?: number; route?: "A" | "B" | "master"; bpm?: number; who?: number } = {}): () => void {
     const p = this.studio.kit[i];
     if (!p) return () => {};
     this.resume();
-    const stops: (() => void)[] = [];
-    let dead = false;
-    padLayers(p).forEach((l, layer) => {
+    const layers = padLayers(p);
+    const sounds = layers.map((l) => {
+      const k = this.bakeKeys.get(JSON.stringify(l.source));
+      return typeof k === "string" ? this.baker.voice(k) : null;
+    });
+    // ★ ALL OF IT, OR NOTHING (operator, 2026-12-21: "2 full load should be required i think"). The pad
+    // sounds once every layer is finished here (its track, stems and printed effects). Before that a press
+    // is silent on this board, never a stand-in: the raw cut that used to play had no effects and no shape,
+    // and came late. Pressing asks for whatever is missing again (a bake dropped from memory, a failed fetch).
+    if (sounds.some((b) => !b)) {
+      void this.baker.warm(layers.map((l) => l.source)).then(() => this.bakesReady());
+      return () => {};
+    }
+    const who = o.who ?? 0;
+    const stops = layers.map((l, layer) => {
       // Its own voice per layer: a retrigger chokes the pad, never its other layers. A DECK's pad
-      // sounds layer 1 on the deck pad's own voice (`o.voice`), so its light, gate and stop work.
-      const voice = layer === 0 && o.voice !== undefined ? o.voice : KIT_VOICE0 + i * 4 + layer;
+      // sounds layer 1 on the deck pad's own voice (`o.voice`).
+      const voice = voiceOf(layer === 0 && o.voice !== undefined ? o.voice : KIT_VOICE0 + i * 4 + layer, who);
       // At the tempo it is played against: the deck's (a deck pad), else the song's.
       // TEMPO: stretched to the deck's / song's tempo, or FREE at its own speed; PITCH on top (varispeed).
-      const rate = (l.srcBpm && !l.free ? (o.bpm ?? this.studio.bpm) / l.srcBpm : 1) * 2 ** ((l.pitch ?? 0) / 12);
+      const semis = l.pitch ?? 0;
+      const rate = (l.srcBpm && !l.free ? (o.bpm ?? this.studio.bpm) / l.srcBpm : 1) * 2 ** (semis / 12);
       // WHERE: the pad's own route if it has one (BoardPad.route), else the caller's (the pressing deck's);
       // a printed sound always on the master.
       const route = kitRoute(p, l, o.route);
-      const opts = { route, mode: p.mode ?? ("oneshot" as const), gain: l.gain ?? 1, rate, when: when > 0 ? when : undefined };
-      const k = this.bakeKeys.get(JSON.stringify(l.source));
-      const baked = typeof k === "string" ? this.baker.voice(k) : null;
-      if (baked) return void stops.push(this.sampler.play(voice, { buffer: baked, offset: 0, duration: baked.duration, ...opts }));
-      const s = l.source;
-      void this.acquirer.regionPcm(s.videoId, s.start, s.end, s.stems).then((got) => {
-        if (got && !dead) stops.push(this.sampler.play(voice, { buffer: got.buffer, offset: got.offset, duration: got.duration, ...opts }));
+      const buffer = sounds[layer] as AudioBuffer;
+      return this.sampler.play(voice, {
+        buffer,
+        offset: 0,
+        duration: buffer.duration,
+        route,
+        mode: p.mode ?? "oneshot",
+        gain: l.gain ?? 1,
+        rate,
+        when: when > 0 ? when : undefined,
+        kit: i,
+        ...(l.srcBpm && !l.free && (o.route === "A" || o.route === "B") ? { follow: { deck: o.route, srcBpm: l.srcBpm, semis } } : {}),
       });
     });
     return () => {
-      dead = true;
       for (const s of stops) s();
     };
   }
 
-
-
-
-
-
+  /** Is every layer of kit pad `i` finished on this board? (Until then a press is silent here.) */
+  kitPadReady(i: number): boolean {
+    const p = this.studio.kit[i];
+    return !!p && padLayers(p).every((l) => {
+      const k = this.bakeKeys.get(JSON.stringify(l.source));
+      return typeof k === "string" && this.baker.readiness(k) === "ready";
+    });
+  }
 
   pushPadClocks(): void {
     const now = this.ctx.currentTime * 1000;

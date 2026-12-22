@@ -51,10 +51,16 @@ export const sampleAudioUrl = (id: string): string => `/api/samples/${id}/audio`
 // ★ THE ROOM A CLIP IS FETCHED FOR. A kit pad's clip may be ANY member's; the server lets a member read it
 // when both are in the room the request names, by the same selector the room socket used (useRoom sets it).
 let clipScope = "";
+// …or the recorded SET being watched: its pads' clips are readable by whoever can watch it. It comes first:
+// a set is only ever watched from home.
+let clipSet = "";
+export function setClipSet(id: string | null): void {
+  clipSet = id ? `set=${encodeURIComponent(id)}` : "";
+}
 export function setClipScope(q: { jam?: string | null; join?: string | null } | null): void {
   clipScope = q?.jam ? `jam=${encodeURIComponent(q.jam)}` : q?.join ? `join=${encodeURIComponent(q.join)}` : "";
 }
-export const clipAudioUrl = (id: string): string => `/api/samples/${encodeURIComponent(id)}/audio${clipScope ? `?${clipScope}` : ""}`;
+export const clipAudioUrl = (id: string): string => `/api/samples/${encodeURIComponent(id)}/audio${clipSet || clipScope ? `?${clipSet || clipScope}` : ""}`;
 
 /** Upload a LIBRARY clip (a recording or an imported file for a kit pad): not tied to a pad slot. */
 export async function uploadClip(name: string, durationMs: number, bytes: ArrayBuffer, contentType: string): Promise<SampleDto> {

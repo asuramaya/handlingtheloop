@@ -113,3 +113,23 @@ describe("PadPerformer — held pads repeat on their own deck's grid", () => {
     expect(r.hits[1].at).toBeCloseTo(75, 6); // then the grid: next 16th is 75 ms away
   });
 });
+
+describe("two people repeating one pad", () => {
+  it("each holds their own: both sound, and one letting go leaves the other", () => {
+    const hits: string[] = [];
+    let now = 0;
+    let wake = () => {};
+    const p = new PadPerformer({ nowServerMs: () => now, toCtxTime: (ms) => ms, playPad: (pad, at, _d, _r, who) => void hits.push(`${who}:${pad}@${at}`), setInterval: (f) => ((wake = f), 1), clearInterval: () => {}, lookaheadMs: 200 });
+    p.setDeckClock("A", { timeSig: { num: 4, den: 4 }, tempoMap: [{ bar: 0, bpm: 120 }], playing: true, anchor: { serverMs: 0, tick: 0 } });
+    p.hold(40, "A", "1/16");
+    p.hold(40, "A", "1/16", 50, { record: false, who: 2 });
+    now = 150;
+    wake();
+    expect(hits.some((h) => h.startsWith("0:40"))).toBe(true);
+    expect(hits.some((h) => h.startsWith("2:40"))).toBe(true);
+    p.release(40, 2);
+    expect(p.isHeld(40)).toBe(true);
+    p.releaseWho((w) => w === 0);
+    expect(p.isHeld(40)).toBe(false);
+  });
+});

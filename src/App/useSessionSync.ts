@@ -337,8 +337,13 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
         // The take loops (a joiner hears the loop already playing). Held while we just touched one,
         // like the pads, so our own op in flight is not reverted by an older board.
         // The song merges by stamp (LWW): always safe to apply, nothing newer can be lost to it.
-        if (snap.song && !replayActiveRef?.current) engine.studio.applySnapshot(snap.song);
-        if (snap.takes && !replayActiveRef?.current && !heldB("takes")) {
+        // ★ IN A REPLAY the recorded board IS the board (docs/session-state.md): each recorded snapshot
+        // REPLACES the song, so a seek back to an earlier snapshot can't keep a later one's changes
+        // (a merge keeps the newest stamp). The board was set aside when the set opened.
+        if (snap.song && replayActiveRef?.current) {
+          if (JSON.stringify(engine.studio.snapshot()) !== JSON.stringify(snap.song)) engine.studio.replaceSnapshot(snap.song);
+        } else if (snap.song) engine.studio.applySnapshot(snap.song);
+        if (snap.takes && (replayActiveRef?.current || !heldB("takes"))) {
           engine.takes.A.applySnapshot(snap.takes.A ?? null);
           engine.takes.B.applySnapshot(snap.takes.B ?? null);
         }

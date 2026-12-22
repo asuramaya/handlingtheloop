@@ -30,6 +30,9 @@ export interface ReplayDeps {
   /** The track a deck has DECODED (App's loaded map), for the replay's wait-for-load hold. */
   loadedId: (deck: "A" | "B") => string | null;
   playSetRef: MutableRefObject<(id: string) => void>;
+  /** Called synchronously before a set starts, so the board is set aside before any of the set
+   *  lands (docs/session-state.md: a replay is a visit). */
+  onStart?: () => void;
 }
 
 export interface ReplayApi {
@@ -100,6 +103,7 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
       if (roomRef.current?.listeningTo) roomRef.current.tuneOut();
       engine.unlock();
       setTrimEdit(null);
+      deps.onStart?.();
       replay.play(id, range);
       setProfileOpen(false);
       setDiscoverOpen(false);
@@ -115,6 +119,7 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
     (s: { id: string; trimStart?: number | null; trimEnd?: number | null; duration: number }) => {
       if (roomRef.current?.listeningTo) roomRef.current.tuneOut();
       engine.unlock();
+      deps.onStart?.();
       replay.play(s.id); // full, so they can scrub the whole tape
       setTrimEdit({ id: s.id, start: s.trimStart ?? 0, end: s.trimEnd ?? s.duration });
       setProfileOpen(false);

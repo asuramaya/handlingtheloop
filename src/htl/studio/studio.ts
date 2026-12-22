@@ -842,6 +842,19 @@ export class Studio {
     this.apply(unpackOps(p));
   }
 
+  /** ★ LOAD A SNAPSHOT WHOLE, discarding what is here (docs/session-state.md: the board is replaced
+   *  on a visit, never merged). Merging is right between copies of ONE board (a room's guests, two
+   *  tabs). Between two boards, it put one person's song and pads into another's. Undo goes too: its
+   *  entries describe the board that just left. null/absent = an empty song. Never emits. */
+  replaceSnapshot(p: unknown): void {
+    this.stopAll();
+    this.undoStack = [];
+    this.redoStack = [];
+    this.docState = applyAll(emptyDoc(), p ? unpackOps(p) : []);
+    for (const o of p ? unpackOps(p) : []) if (o.stamp.t > this.lastStamp) this.lastStamp = o.stamp.t;
+    this.changed();
+  }
+
   dispose(): void {
     this.scheduler.stop();
     this.stopAll();

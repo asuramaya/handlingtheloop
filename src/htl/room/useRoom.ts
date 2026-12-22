@@ -406,7 +406,26 @@ export function useRoom(cb: RoomCallbacks = {}, color?: string, nowPlaying?: Now
   // Actions are stable (they target the live client via a ref), so effects that
   // depend on them don't re-fire every render.
   const join = useCallback(() => clientRef.current?.join(), []);
-  const leave = useCallback(() => clientRef.current?.leave(), []);
+  // ★ AN INVITED GUEST WHO LEAVES GOES HOME (operator, 2026-12-21; docs/session-state.md). Leaving
+  // used to keep them in the host's room as a spectator, still on the host's board, with no way
+  // home short of being removed. Now it does what a removal does: drop the invite (and the ?join= in
+  // the address bar), so the socket reopens on their own session and their own board comes back.
+  const isGuestRef = useRef(isGuest);
+  isGuestRef.current = isGuest;
+  const leave = useCallback(() => {
+    clientRef.current?.leave();
+    if (!isGuestRef.current) return;
+    try {
+      const u = new URL(location.href);
+      if (u.searchParams.has("join")) {
+        u.searchParams.delete("join");
+        history.replaceState(history.state, "", u.pathname + u.search + u.hash);
+      }
+    } catch {
+      /* no URL API: dropping the code below still takes them home */
+    }
+    setJoinCode(null);
+  }, []);
   const setControl = useCallback((on: boolean) => clientRef.current?.control(on), []);
   const setListening = useCallback((on: boolean) => clientRef.current?.listen(on), []);
   const grantControl = useCallback((to: string, on: boolean) => clientRef.current?.grant(to, on), []);

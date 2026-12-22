@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { useLandscapePhone, usePhone } from "../htl/state/usePhone";
 import { useEmit, useRefresh } from "../App/spine";
 import type { Deck, FxKind } from "@htl/audio";
@@ -29,6 +29,7 @@ const REMOVE_ARM_MS = 2000;
 
 import { MixFader } from "./MixFader";
 import { useLongPress } from "./useLongPress";
+import { restoreAct, RestoreContext } from "./restoreContext";
 import { DropLine, insertionToIndex, useReorderDrag } from "./useReorderDrag";
 import { useHoverDismiss } from "./useHoverDismiss";
 import { fxBypassIntent, fxParamIntent, fxRackIntent } from "@htl/room/fxWire";
@@ -170,6 +171,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
   // The CHAIN menu — right-click a chain chip. Right-click used to delete the chain outright,
   // which is a destructive act on a single unconfirmable gesture; it lives in here now, under a
   // label, alongside the thing you actually reach for often (recall a chain you have built).
+  const restore = useContext(RestoreContext);
   const [chainMenu, setChainMenu] = useState<{ x: number; y: number; id: string } | null>(null);
   const openChainMenu = (id: string, x: number, y: number) => {
     cancelMenuTimer();
@@ -1885,6 +1887,7 @@ export function FxStrip({ deck, id, accent, otherDeck, otherAccent, emitControls
             { glyph: "▭", word: "Section", title: "Add a section to your saved chains", onClick: () => setDialog({ mode: "newSection", kind: CHAIN_KIND }) },
             // The whole chain, to the other deck — name, stems, devices, params, order.
             { glyph: "⇄", word: `To ${otherId}`, title: `Copy ${(deck.fxChain(chainMenu.id)?.name ?? "this chain")} to deck ${otherId}`, onClick: () => { copyChainToOther(chainMenu.id); setChainMenu(null); } },
+            ...restoreAct(restore?.chain(id, deck.fxChain(chainMenu.id)?.master ? null : deck.fxChain(chainMenu.id)?.name ?? ""), "this chain", () => setChainMenu(null)),
             ...(!!deck.fxChain(chainMenu.id)?.master
               ? [] // the master is the channel; it cannot leave
               : [{ glyph: "✕", word: "Delete", title: `Delete ${(deck.fxChain(chainMenu.id)?.name ?? "")}`, danger: true, onClick: () => { removeChain(chainMenu.id); setChainMenu(null); } }]),

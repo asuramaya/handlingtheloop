@@ -31,6 +31,7 @@
 import { type ClockEvent, LANE_LOOKAHEAD_MS, Scheduler, WAKE_MS } from "../clock/scheduler";
 import { PPQ, bpmAt, tickAt } from "../clock/songClock";
 import {
+  diffSong,
   type ArrangementDoc,
   type Op,
   type PackedDoc,
@@ -853,6 +854,16 @@ export class Studio {
     this.docState = applyAll(emptyDoc(), p ? unpackOps(p) : []);
     for (const o of p ? unpackOps(p) : []) if (o.stamp.t > this.lastStamp) this.lastStamp = o.stamp.t;
     this.changed();
+  }
+
+  /** Put the song back to `was` (the host's restore point) as an ordinary edit: new stamps, one undo step,
+   *  and the room gets it. True when anything changed. */
+  putBack(was: unknown): boolean {
+    const ops = diffSong(was, this.snapshot());
+    if (!ops.length) return false;
+    const stamp = this.stamp();
+    this.edit(ops.map((o) => ({ ...o, stamp })));
+    return true;
   }
 
   dispose(): void {

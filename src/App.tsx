@@ -63,6 +63,8 @@ import { type FriendPresence, type Me, fetchFriendsOnline, fetchMe, logPlay, tri
 import { useRoom, type Intent, type DeckTick, type QueuedTrack, type NowPlaying } from "@htl/room";
 import { deviceId } from "@htl/room/client";
 import type { PadsSnapshot } from "@htl/state/session";
+import { anyDiff, boardDiff, chainChanged, cueSlotsChanged, cuesChanged, EQ_FIELDS, loadRestorePoint, masterChanged, pointStep, rackChanged, type RestorePoint, same, saveRestorePoint, withChain } from "@htl/state/restorePoint";
+import { RestoreContext, type RestoreApi } from "./components/restoreContext";
 import { boardFingerprint, decideRepublish, nextRev, touchField, type OwnLoad, type TouchMap } from "@htl/room/snapshotRepair";
 import { ReplayBar } from "./components/ReplayBar";
 import { isVirtualPort, useMidi, type DeckFeedback } from "@htl/midi";
@@ -342,7 +344,9 @@ export function App() {
   const spine = useMemo<Spine>(() => ({ engine, refresh, emitRef, roomRef }), [engine, refresh, emitRef, roomRef]);
   return (
     <SpineContext.Provider value={spine}>
+    <RestoreContext.Provider value={restoreApi}>
       <AppBody />
+    </RestoreContext.Provider>
     </SpineContext.Provider>
   );
 }
@@ -3467,6 +3471,15 @@ function AppBody() {
 
   // Re-broadcast a deck's whole control state after a computed multi-param action
   // (SYNC / KEY-reset / gain-match) the buttons apply locally in one shot.
+  // The EQ and filter, whole. FILTER FIRST (EQ_FIELDS): it drives the EQ's cut handles on the other side.
+  const emitDeckEq = useCallback(
+    (id: DeckId) => {
+      const d = engine.deck(id);
+      for (const f of EQ_FIELDS) emit({ kind: "control", deck: id, param: f, value: f === "filter" ? d.filterValue : d[f] });
+      emit({ kind: "toggle", deck: id, param: "eqBypass", value: d.eqBypassed });
+    },
+    [engine, emit],
+  );
   const emitDeckControls = useCallback(
     (id: DeckId) => {
       if (!room.controlling) return;
@@ -3474,29 +3487,10 @@ function AppBody() {
       emit({ kind: "control", deck: id, param: "tempo", value: d.tempo });
       emit({ kind: "control", deck: id, param: "trim", value: d.trim });
       emit({ kind: "control", deck: id, param: "level", value: d.level });
-      emit({ kind: "control", deck: id, param: "eqLow", value: d.eqLow });
-      emit({ kind: "control", deck: id, param: "eqMid", value: d.eqMid });
-      emit({ kind: "control", deck: id, param: "eqHigh", value: d.eqHigh });
-      emit({ kind: "control", deck: id, param: "eqLowFreq", value: d.eqLowFreq });
-      emit({ kind: "control", deck: id, param: "eqMidFreq", value: d.eqMidFreq });
-      emit({ kind: "control", deck: id, param: "eqHighFreq", value: d.eqHighFreq });
-      emit({ kind: "control", deck: id, param: "eqMidQ", value: d.eqMidQ });
-      emit({ kind: "control", deck: id, param: "eqLowQ", value: d.eqLowQ });
-      emit({ kind: "control", deck: id, param: "eqHighQ", value: d.eqHighQ });
-      emit({ kind: "control", deck: id, param: "eqLowShape", value: d.eqLowShape });
-      emit({ kind: "control", deck: id, param: "eqMidShape", value: d.eqMidShape });
-      emit({ kind: "control", deck: id, param: "eqHighShape", value: d.eqHighShape });
-      emit({ kind: "control", deck: id, param: "eqHpFreq", value: d.eqHpFreq });
-      emit({ kind: "control", deck: id, param: "eqHpQ", value: d.eqHpQ });
-      emit({ kind: "control", deck: id, param: "eqLpFreq", value: d.eqLpFreq });
-      emit({ kind: "control", deck: id, param: "eqLpQ", value: d.eqLpQ });
-      emit({ kind: "control", deck: id, param: "eqMix", value: d.eqMix });
-      emit({ kind: "control", deck: id, param: "eqOut", value: d.eqOut });
-      emit({ kind: "toggle", deck: id, param: "eqBypass", value: d.eqBypassed });
-      emit({ kind: "control", deck: id, param: "filter", value: d.filterValue });
+      emitDeckEq(id);
       emit({ kind: "control", deck: id, param: "pitch", value: d.pitch });
     },
-    [engine, emit, room.controlling],
+    [engine, emit, emitDeckEq, room.controlling],
   );
   emitRef.current = emit;
   // The song's time base is the ROOM clock (server ms), so every board computes the same position.
@@ -4927,6 +4921,146 @@ function AppBody() {
     [engine, loadTrackToDeck, refresh, restoreSong, ejectDeck],
   );
 
+  // ★ THE HOST'S RESTORE POINT (htl/state/restorePoint.ts; docs/session-state.md). Taken off the ROSTER, not
+  // the Decks button: a listener brought up on stage, or a grant made on my other device, count the same.
+  const pointRef = useRef<RestorePoint | null | undefined>(undefined);
+  const hostingHere = room.host && !room.isGuest && room.attachment.to === "home" && room.status === "online";
+  useEffect(() => {
+    if (!hostingHere || visitingNow() || restorePendingRef.current) return;
+    const cur = loadRestorePoint() ?? pointRef.current ?? null; // storage first: another tab may have taken it
+    const step = pointStep(room.peers, room.enabled || room.wantsJoined(), !!cur?.live);
+    pointRef.current = step === "take" ? { at: Date.now(), snap: buildSnapshot(), live: true } : step === "end" && cur ? { ...cur, live: false } : cur;
+    if (!step || !pointRef.current) return;
+    saveRestorePoint(pointRef.current);
+    event("board.point", { step });
+  }, [hostingHere, room.peers, room.enabled, room.wantsJoined, buildSnapshot]);
+
+  const [askRestore, setAskRestore] = useState(false);
+  // ★ A RESTORE IS AN EDIT, NOT A REWIND: applied here, then sent as the same intents a hand would send,
+  // so the room gets it and a recorded set has it.
+  const restoreApi = useMemo<RestoreApi>(() => {
+    const point = () => {
+      if (visitingNow() || roomRef.current?.isGuest) return null;
+      return (pointRef.current ??= loadRestorePoint())?.snap ?? null;
+    };
+    const now = (id: DeckId) => deckSnapshot(engine.deck(id), latest.current.meta[id], latest.current.loaded[id]);
+    const sendRack = (id: DeckId) => {
+      emitDeckEq(id);
+      emit(fxRackIntent(engine.deck(id), id));
+    };
+    const rack = (id: DeckId, was: DeckSnapshot) => {
+      applyDeckRack(engine.deck(id), was);
+      sendRack(id);
+    };
+    const cues = (id: DeckId, was: DeckSnapshot) => {
+      const deck = engine.deck(id);
+      for (const { slot, cue, loop } of cueSlotsChanged(was, now(id))) {
+        deck.applyHotCue(slot, cue, loop);
+        emit(cue == null && !loop ? { kind: "hotcue", deck: id, slot, action: "clear" } : { kind: "hotcue", deck: id, slot, action: "press", cue, loop: loop ? { ...loop, active: false } : null });
+      }
+      if (deck.cuePoint !== was.cuePoint) {
+        deck.cuePoint = was.cuePoint;
+        emit({ kind: "cue", deck: id, position: was.cuePoint });
+      }
+    };
+    const controls = (id: DeckId, was: DeckSnapshot) => {
+      const deck = engine.deck(id);
+      deck.setTempo(was.tempo);
+      deck.setTrim(was.trim);
+      deck.setLevel(was.level);
+      deck.setPitch(was.pitchSemis ?? 0);
+      deck.setKeylock(was.keylock);
+      deck.setQuantize(was.quantize);
+      deck.skipBeats = was.skipBeats ?? 4;
+      emit({ kind: "control", deck: id, param: "tempo", value: deck.tempo });
+      emit({ kind: "control", deck: id, param: "trim", value: deck.trim });
+      emit({ kind: "control", deck: id, param: "level", value: deck.level });
+      emit({ kind: "control", deck: id, param: "pitch", value: deck.pitch });
+      emit({ kind: "toggle", deck: id, param: "keylock", value: deck.keylock });
+      emit({ kind: "toggle", deck: id, param: "quantize", value: deck.quantizing });
+      emit({ kind: "skip", deck: id, beats: deck.skipBeats });
+      for (const n of STEM_KEYS) {
+        if (was.stemGains?.[n] != null) deck.setStemGain(n, was.stemGains[n]);
+        if (was.stemMutes) deck.setStemMute(n, !!was.stemMutes[n]);
+        emit({ kind: "stemGain", deck: id, stem: n, value: deck.stemLevel(n) });
+        emit({ kind: "stem", deck: id, stem: n, on: deck.stemActive(n) });
+      }
+    };
+    return {
+      pads(ks) {
+        const snap = point();
+        if (!snap) return null;
+        const was = padsOfSong(snap.song);
+        const kit = engine.studio.kit;
+        const todo = ks.filter((k) => !same(was[k], kit[k]));
+        return todo.length ? () => { engine.studio.batch(() => todo.forEach((k) => engine.studio.loadPad(k, was[k] ?? null))); refresh(); } : null;
+      },
+      chain(id, name) {
+        const was = point()?.decks[id];
+        if (!was) return null;
+        if (name === null) {
+          if (!masterChanged(was, now(id))) return null;
+          return () => { rack(id, { ...was, fxChains: undefined }); refresh(); };
+        }
+        if (!chainChanged(was, now(id), name)) return null;
+        return () => {
+          const next = withChain(was.fxChains ?? [], engine.deck(id).fxChainSnapshot(), name);
+          if (!next) return;
+          engine.deck(id).applyFxChainSnapshot(next);
+          sendRack(id);
+          refresh();
+        };
+      },
+      rack(id) {
+        const was = point()?.decks[id];
+        return was && rackChanged(was, now(id)) ? () => { rack(id, was); refresh(); } : null;
+      },
+      cues(id) {
+        const was = point()?.decks[id];
+        return was && cuesChanged(was, now(id)) ? () => { cues(id, was); refresh(); } : null;
+      },
+      board() {
+        const was = point();
+        if (!was) return null;
+        const diff = () => boardDiff(was, buildSnapshot(), { A: engine.deckA.playing, B: engine.deckB.playing });
+        if (!anyDiff(diff())) return null;
+        return () => setAskRestore(true);
+      },
+      boardNow() {
+        const was = point();
+        if (!was) return;
+        const d = boardDiff(was, buildSnapshot(), { A: engine.deckA.playing, B: engine.deckB.playing });
+        event("board.restore-point", { song: d.song, A: d.A.track, B: d.B.track });
+        if (d.song) engine.studio.putBack(was.song);
+        if (d.crossfade) {
+          setCrossfade(was.crossfade);
+          engine.setCrossfade(was.crossfade);
+          emit({ kind: "crossfade", value: was.crossfade });
+        }
+        for (const id of ["A", "B"] as DeckId[]) {
+          const w = was.decks[id];
+          const rest = () => {
+            if (d[id].controls || d[id].track) controls(id, w);
+            if (d[id].rack || d[id].track) rack(id, w);
+            cues(id, w); // compares for itself, and only on the same track
+            refresh();
+          };
+          if (d[id].track && w.videoId) {
+            const vid = w.videoId;
+            roomLoadTarget.current[id] = vid; // our own load: the echo of it is not a reason to load again
+            if (roomRef.current?.enabled && !roomRef.current.isAnchor) ownLoad.current[id] = { vid, at: performance.now() };
+            emit({ kind: "load", deck: id, videoId: vid, name: w.name, artist: w.artist });
+            // Loaded stopped, whatever it was doing then; its faders and cues are sent once it is here.
+            void loadTrackToDeck(id, { videoId: vid, title: w.name, artist: w.artist, duration: w.duration, thumbnail: null, views: null, bpm: w.bpm }, { ...w, playing: false }).then((o) => { if (o.landed) rest(); });
+          } else {
+            if (d[id].track) ejectDeck(id);
+            rest();
+          }
+        }
+      },
+    };
+  }, [engine, emit, emitDeckEq, buildSnapshot, loadTrackToDeck, ejectDeck, refresh]);
+
   // P2: snapshot/restore my board across a VISIT to another rig. preVisit is captured the
   // instant I leave home, BEFORE the visited board overwrites my engine (network latency
   // makes the synchronous capture safe). On return I prefer the rig's LIVE state — another
@@ -5996,6 +6130,19 @@ function AppBody() {
 
       </div>
 
+      {askRestore && createPortal(
+        <div className="over-panels">
+        <ConfirmModal
+          title="Restore the whole board?"
+          message="It goes back to how it was before this session, for everyone. Anything playing keeps playing."
+          confirmLabel="Restore"
+          danger={false}
+          onConfirm={() => restoreApi.boardNow()}
+          onClose={() => setAskRestore(false)}
+        />
+        </div>,
+        document.body,
+      )}
       {askLeave && createPortal(
         // Asked from a set list inside a panel: above every panel, or its buttons can't be reached.
         <div className="over-panels">

@@ -65,6 +65,7 @@ export function SampleEditor({
   ownDeck,
   onBack,
   onMove,
+  onRestore,
   onKeep,
   onClear,
 }: {
@@ -94,6 +95,8 @@ export function SampleEditor({
   onBack?: () => void;
   /** Pick the pad up: the next pad pressed is where it goes (padPick.ts). */
   onMove?: () => void;
+  /** Host only, and only while this pad differs from the board before the session. */
+  onRestore?: () => void;
   /** On someone else's board: copy it into your own pads (KeepPadGrid). */
   onKeep?: () => void;
   /** Clear the pad, at the end of the name row. */
@@ -375,6 +378,11 @@ export function SampleEditor({
         {onMove && (
           <button className="samp-move" title="Move it: then tap the pad it goes to" aria-label="Move it" onClick={onMove}>
             ⇄
+          </button>
+        )}
+        {onRestore && (
+          <button className="samp-restore" title="Put this pad back as it was before this session" aria-label="Restore this pad" onClick={onRestore}>
+            ⟲
           </button>
         )}
         {onClear && (

@@ -8,6 +8,7 @@ import { readSessionId } from "./session";
 import { userBySession, type D1Database, type User } from "./db";
 import { json } from "./http";
 import { inviteOwner } from "./db/rooms";
+import { ensureSetsTable, getSet } from "./db/sets";
 import { ensureIdentityColumns, userByHandle } from "./db/identity";
 import { foldHandle } from "./security";
 import { STEM_DOWNLOAD_CONTENT_TYPE, DOWNLOAD_SAFE_HEADERS } from "./security";
@@ -110,11 +111,26 @@ async function roomHostOf(url: URL, env: SampleEnv, user: User): Promise<string 
   return user.id;
 }
 
-/** Routes under /api/samples (all account-gated). Returns null if the path isn't ours.
+/**
+ * ★ A PUBLISHED SET'S PADS PLAY FOR ITS VIEWERS (operator, 2026-12-21). A set is watched by anyone, signed in
+ * or not, and its pads may hold uploaded clips: `?set=<id>` serves a clip to them when that set is published
+ * (or is the requester's own draft) AND its recording names that clip. Nothing else of the owner's opens.
+ */
+async function setUsesClip(env: SampleEnv, setId: string, clipId: string, requesterId: string | null): Promise<boolean> {
+  if (!env.DB || !env.AUDIO || !/^[\w-]{6,40}$/.test(setId) || !/^[\w-]{6,64}$/.test(clipId)) return false;
+  await ensureSetsTable(env.DB);
+  const set = await getSet(env.DB, setId);
+  if (!set || (set.status !== "published" && set.hostId !== requesterId)) return false;
+  const log = await env.AUDIO.get(`sets/${set.id}.json`);
+  return !!log && (await new Response(log.body).text()).includes(`"clip:${clipId}"`);
+}
+
+/** Routes under /api/samples (all account-gated, but for a published set's clips). Returns null if the path isn't ours.
  *   GET    /api/samples            → list the signed-in user's global-pad samples
  *   POST   /api/samples?pad&name&durationMs  (raw audio body) → upload, replacing the pad
  *   POST   /api/samples?clip=1&name&durationMs  (raw audio body) → a new LIBRARY clip (no pad)
- *   GET    /api/samples/:id/audio[?jam|join]  → the clip's bytes (owner, or a member of the room it's used in)
+ *   GET    /api/samples/:id/audio[?jam|join|set]  → the clip's bytes (owner, a member of the room it's used in,
+ *                                            or a viewer of the published set that plays it)
  *   PATCH  /api/samples/:id        → a GLBL slot's clip becomes a library clip (pad g<n> → c:<id>)
  *   DELETE /api/samples/:id        → remove the clip (R2 + index) */
 export async function handleSampleRoute(url: URL, req: Request, env: SampleEnv): Promise<Response | null> {
@@ -123,7 +139,10 @@ export async function handleSampleRoute(url: URL, req: Request, env: SampleEnv):
 
   const sid = readSessionId(req);
   const user: User | null = sid ? await userBySession(env.DB, sid) : null;
-  if (!user) return json(401, { error: "sign in first" });
+  const clipPath = /^\/api\/samples\/([^/]+)\/audio$/.exec(url.pathname);
+  const setId = (url.searchParams.get("set") || "").trim();
+  const viaSet = req.method === "GET" && !!clipPath && !!setId && (await setUsesClip(env, setId, clipPath[1], user?.id ?? null).catch(() => false));
+  if (!user && !viaSet) return json(401, { error: "sign in first" });
   await ensureUserSamples(env.DB);
   const db = env.DB;
   const bucket = env.AUDIO;
@@ -139,7 +158,7 @@ export async function handleSampleRoute(url: URL, req: Request, env: SampleEnv):
     // stay strictly owner-scoped — the user_id bind turns a non-owner's row into a 404.
     const row = wantAudio
       ? await db.prepare("SELECT id, user_id, pad, name, r2_key, content_type, duration_ms, bytes, created_at FROM user_samples WHERE id = ?").bind(id).first<SampleRow>()
-      : await db.prepare("SELECT id, user_id, pad, name, r2_key, content_type, duration_ms, bytes, created_at FROM user_samples WHERE id = ? AND user_id = ?").bind(id, user.id).first<SampleRow>();
+      : await db.prepare("SELECT id, user_id, pad, name, r2_key, content_type, duration_ms, bytes, created_at FROM user_samples WHERE id = ? AND user_id = ?").bind(id, user?.id ?? "").first<SampleRow>();
     if (!row) return json(404, { error: "not found" });
 
     if (wantAudio) {
@@ -147,9 +166,13 @@ export async function handleSampleRoute(url: URL, req: Request, env: SampleEnv):
       // Owner always; otherwise the requester must be a JOINED participant of the owner's session.
       // ★ Or both are in the room the requester names (roomHostOf): a kit pad's clip is played by the
       // whole room, whoever loaded it. Without a room it is the old rule: a guest of the owner's room.
-      const host = row.user_id === user.id ? null : await roomHostOf(url, env, user).catch(() => null);
-      const inRoom = !!host && (await isSessionMember(env, host, row.user_id)) && (await isSessionMember(env, host, user.id));
-      if (row.user_id !== user.id && !inRoom && !(await isSessionMember(env, row.user_id, user.id))) {
+      const allowed = async (u: User): Promise<boolean> => {
+        if (row.user_id === u.id) return true;
+        const host = await roomHostOf(url, env, u).catch(() => null);
+        if (host && (await isSessionMember(env, host, row.user_id)) && (await isSessionMember(env, host, u.id))) return true;
+        return isSessionMember(env, row.user_id, u.id);
+      };
+      if (!viaSet && !(user && (await allowed(user)))) {
         return json(403, { error: "not a participant of this clip's session" });
       }
       const obj = await bucket.get(row.r2_key);
@@ -168,6 +191,7 @@ export async function handleSampleRoute(url: URL, req: Request, env: SampleEnv):
         },
       });
     }
+    if (!user) return json(401, { error: "sign in first" }); // a set opens the audio and nothing else
     // ★ A GLBL SLOT'S CLIP BECOMES A LIBRARY CLIP (the sampler merge, 2026-12-11: GLBL is gone and its
     // sounds move onto kit pads). Its row's pad turns from `g<n>` into `c:<id>`, so it is no longer a slot.
     if (req.method === "PATCH") {
@@ -182,6 +206,7 @@ export async function handleSampleRoute(url: URL, req: Request, env: SampleEnv):
     return json(405, { error: "method not allowed" });
   }
 
+  if (!user) return json(401, { error: "sign in first" });
   // /api/samples
   if (req.method === "GET") {
     const res = await db

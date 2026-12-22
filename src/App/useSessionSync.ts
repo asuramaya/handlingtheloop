@@ -99,7 +99,7 @@ export interface SessionSyncDeps {
   ejectDeck?: (id: DeckId) => void;
   mixQueueRef: MutableRefObject<MixQueue | null>;
   autoIsRemoteRef: MutableRefObject<boolean>;
-  samplerApplyRef: MutableRefObject<((intent: Extract<Intent, { kind: "sample" }>) => void) | null>;
+  samplerApplyRef: MutableRefObject<((intent: Extract<Intent, { kind: "sample" }>, from?: string) => void) | null>;
   // ★ The snapshot-repair bridges (operator, 2026-11-11: session sync audit). OPTIONAL so this hook
   // still builds against an App that has not wired them; without them the repair runs with no
   // touch grace, no own-load exemption and no pad sync.
@@ -116,7 +116,8 @@ export interface SessionSyncDeps {
 export interface SessionSync {
   runRoomLoad: (id: DeckId, videoId: string, track: TrackMeta, restore?: DeckSnapshot) => void;
   applyRoomSnapshot: (snapshot: unknown) => void;
-  onRoomIntent: (intent: Intent, at?: number) => void;
+  /** `from` = the sender (a room peer, or a presser of a recorded set): their pads are their own voices. */
+  onRoomIntent: (intent: Intent, at?: number, from?: string) => void;
   onRoomTick: (decks: TickDecks) => void;
 }
 
@@ -480,7 +481,7 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
   // so a test can drive it: while it sat inline here, "does this gesture reach the other device
   // intact?" was a question the suite could not ask. This is the wiring, that is the behaviour.
   const applyIntent = useCallback(
-    (intent: Intent, opts?: ApplyOpts) => {
+    (intent: Intent, opts?: ApplyOpts, from?: string) => {
       applyIntentTo(intent, engine as unknown as IntentEngine, {
         automix: (action) => autoMixerControlRef.current(action),
         board: (deckId, id, phase, arg) => {
@@ -489,14 +490,14 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
             if (typeof arg === "string") pressLight(deckId, arg, phase !== "up");
             return;
           }
-          applyBoardAction(engine.deck(deckId), id, phase, arg);
+          applyBoardAction(engine.deck(deckId), id, phase, arg, from);
         },
         // The authority rule and the four actions live in htl/room/queueIntent.ts — pure, so the
         // "a mirroring remote must NOT apply" decision is testable instead of readable.
         queue: (q) => {
           applyQueueIntent(q, mixQueueRef.current as unknown as QueueTarget | null, { mirroring: autoIsRemoteRef.current });
         },
-        sample: (s) => samplerApplyRef.current?.(s),
+        sample: (s) => samplerApplyRef.current?.(s, from),
         crossfade: (v) => setCrossfade(v),
         tempoRange: (v) => setSettings((st) => (st.tempoRange === v ? st : { ...st, tempoRange: v })),
         load: (deckId, videoId, name, artist) => {
@@ -548,7 +549,7 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
   }, [loaded, applyIntent, refresh]);
   // Inbound control intent from a co-DJ → apply locally + repaint. Never re-emit.
   const onRoomIntent = useCallback(
-    (intent: Intent, at?: number) => {
+    (intent: Intent, at?: number, from?: string) => {
       if (!followRef.current) return; // not following → ignore the controller's intents
       // A remote asked the audio host to make stems for a deck — handled specially (the
       // host separates + streams the view back); it's not a local control to apply.
@@ -601,7 +602,7 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
       const lateS = at != null && sNow != null ? (sNow - at) / 1000 : 0;
       remoteIntentRef?.current?.(intent);
       // A follower lands exactly where the sender did (ApplyOpts.exact); the anchor aligns a guest's press.
-      applyIntent(intent, { late: lateS > 0 && lateS < 1.5 ? lateS : 0, exact: snapFollowRef.current });
+      applyIntent(intent, { late: lateS > 0 && lateS < 1.5 ? lateS : 0, exact: snapFollowRef.current }, from);
       refresh();
     },
     [applyIntent, refresh, remoteIntentRef],

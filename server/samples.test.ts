@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 let me = "u-guest";
 vi.mock("./session", () => ({ readSessionId: () => "sid" }));
-vi.mock("./db", () => ({ userBySession: async () => ({ id: me }) }));
+vi.mock("./db", () => ({ userBySession: async () => (me ? { id: me } : null) }));
+const sets: Record<string, { id: string; hostId: string; status: string }> = {};
+vi.mock("./db/sets", () => ({ ensureSetsTable: async () => {}, getSet: async (_db: unknown, id: string) => sets[id] ?? null }));
 vi.mock("./db/rooms", () => ({ inviteOwner: async (_db: unknown, code: string) => (code === "INV" ? "u-host" : null) }));
 vi.mock("./db/identity", () => ({ ensureIdentityColumns: async () => {}, userByHandle: async (_db: unknown, h: string) => (h === "host" ? { id: "u-host" } : null) }));
 
@@ -49,7 +51,8 @@ const ROOM = {
     },
   }),
 };
-const AUDIO = { get: async () => ({ body: new Blob(["x"]).stream(), size: 1 }), put: async () => {}, delete: async () => {} };
+const logs: Record<string, string> = {};
+const AUDIO = { get: async (k: string) => ({ body: new Blob([logs[k] ?? "x"]).stream(), size: 1 }), put: async () => {}, delete: async () => {} };
 const env = { DB: fakeDb as never, AUDIO, ROOM };
 const audio = (id: string, q = "") => handleSampleRoute(new URL(`https://x/api/samples/${id}/audio${q}`), new Request("https://x"), env);
 
@@ -107,5 +110,42 @@ describe("GLBL slots become library clips", () => {
     me = "u-guest";
     expect((await (await patch("c1"))!.json()).pad).toBe("c:c1");
     expect(rows[0].pad).toBe("c:c1");
+  });
+});
+
+describe("a published set's clips: its viewers may fetch them", () => {
+  const SET = "e7ec7000-aaaa";
+  beforeEach(() => {
+    rows.push(clip("clip-one", "u-host"), clip("clip-two", "u-host"));
+    sets[SET] = { id: SET, hostId: "u-host", status: "published" };
+    logs[`sets/${SET}.json`] = JSON.stringify({ log: [{ m: { snapshot: { source: { videoId: "clip:clip-one" } } } }] });
+  });
+  it("signed in or not", async () => {
+    me = "u-stranger";
+    expect((await audio("clip-one", `?set=${SET}`))!.status).toBe(200);
+    me = "";
+    expect((await audio("clip-one", `?set=${SET}`))!.status).toBe(200);
+  });
+  it("only the clips that set plays", async () => {
+    me = "u-stranger";
+    expect((await audio("clip-two", `?set=${SET}`))!.status).toBe(403);
+    me = "";
+    expect((await audio("clip-two", `?set=${SET}`))!.status).toBe(401);
+  });
+  it("a draft opens them to nobody but its host", async () => {
+    sets[SET].status = "draft";
+    rows.push(clip("clip-guest", "u-guest2"));
+    logs[`sets/${SET}.json`] = '"clip:clip-one" "clip:clip-guest"';
+    me = "u-stranger";
+    expect((await audio("clip-one", `?set=${SET}`))!.status).toBe(403);
+    me = "u-host";
+    expect((await audio("clip-guest", `?set=${SET}`))!.status).toBe(200);
+  });
+  it("and it opens the audio only: no delete, no list", async () => {
+    me = "";
+    const u = (p: string) => new URL(`https://x${p}?set=${SET}`);
+    expect((await handleSampleRoute(u("/api/samples/clip-one"), new Request("https://x", { method: "DELETE" }), env))!.status).toBe(401);
+    expect((await handleSampleRoute(u("/api/samples/clip-one/audio"), new Request("https://x", { method: "DELETE" }), env))!.status).toBe(401);
+    expect((await handleSampleRoute(u("/api/samples"), new Request("https://x"), env))!.status).toBe(401);
   });
 });

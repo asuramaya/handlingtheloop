@@ -16,7 +16,7 @@ import type { FxStripCtl } from "./components/FxStrip";
 import { crossfadeGainsDb } from "./components/Crossfader";
 import { useLandscapePhone } from "./htl/state/usePhone";
 import { BoardBar } from "./components/BoardBar";
-import { useSampler, deckPadBase } from "./components/useSampler";
+import { useSampler, deckPadBase, type OwnPads } from "./components/useSampler";
 import { fxPadArg, fxPadIsOn, fxPadPress, fxPadRelease, padsForDeck } from "./components/fxPads";
 import { quantizedHotCue, quantizedTogglePlay, transportNow } from "./components/quantizedTransport";
 import { cueDown, cueUp } from "./components/cueButton";
@@ -131,6 +131,7 @@ import {
   setStemCacheLog,
   putAudio,
   loadStems,
+  loadOneStem,
   setSeparationAuthority,
   getStemModel,
   modelSupport,
@@ -167,7 +168,7 @@ import { loadOutputOffsetMs, onOutputOffsetChange } from "@htl/audio/outputOffse
 import { beginGridDrag, deckGridEdit, describeGridEdit, dragGrid, editDeckGrid, endGridDrag, GRID_NUDGE_MS, gridDragging, gridEditIdle, isEdited, isGridEditing, loadDeckGridEdit, noteGridEdit, oneHereEdit, resetDeckGrid, setGridEditing, touchGridEditing, undoDeckGrid, type GridAction, type GridEdit } from "@htl/audio/gridShift";
 import { resolveLyrics, getLyricsDiag, formatLyricsDiag, type LyricsSource, type LyricsLine } from "@htl/lyrics";
 import { whenIdle } from "./util/idle";
-import { useStemPipeline, stemSrcLabel, STEM_KEYS } from "./App/useStemPipeline";
+import { useStemPipeline, stemSrcLabel, STEM_KEYS, PROMOTE_ORDER } from "./App/useStemPipeline";
 // The APPLYING side of deck state, and the only place it lives — it declares its own narrowed
 // SnapshotDeck rather than taking a Deck, so an originating gesture cannot be written against it.
 import { createPortal } from "react-dom";
@@ -202,6 +203,9 @@ import { isApplyingRemote } from "@htl/room/remoteApply";
 import type { LoopEdit } from "@htl/audio/LoopEngine";
 import { syncStateIntents, keyStateIntents, FollowTempoGate, SYNC_ECHO_TEMPO_EPS, shouldAnnounceAutoRole } from "@htl/room/syncRoles";
 import { registerBoardAction } from "@htl/board/boardActions";
+import { presserOf } from "@htl/room/pressers";
+import { padsOfSong, songWithPad } from "@htl/studio/ownPads";
+import { placePad } from "@htl/state/padPick";
 import { REPEAT_ACTION, TAKE_ACTION, decodeRepeat, decodeTakeOp, encodeTakeOp } from "@htl/studio/takeWire";
 import { SONG_ACTION, decodeSongOps, encodeSongOps } from "@htl/studio/songWire";
 
@@ -429,16 +433,17 @@ function AppBody() {
       const op = decodeTakeOp(arg);
       if (op) engine.takes[deck === engine.deckA ? "A" : "B"].apply(op);
     });
-    registerBoardAction(REPEAT_ACTION, (deck, phase, arg) => {
+    registerBoardAction(REPEAT_ACTION, (deck, phase, arg, from) => {
+      const who = presserOf(from);
       const id = deck === engine.deckA ? "A" : "B";
       if (phase === "up") {
-        if (typeof arg === "number") engine.pads.release(arg);
+        if (typeof arg === "number") engine.pads.release(arg, who);
         return;
       }
       const r = decodeRepeat(arg);
       if (!r) return;
       engine.pushPadClocks(); // this board's deck clock as of the press, not up to a sync tick old
-      engine.pads.hold(r.pad, id, r.division, r.swing, { record: false });
+      engine.pads.hold(r.pad, id, r.division, r.swing, { record: false, who });
     });
     return () => {
       engine.onTakeOp = null;
@@ -611,6 +616,7 @@ function AppBody() {
   // The board a REPLAY set aside, put back when it closes. `fromStore` = the boot restore stood down
   // for a /set/ link, so this device's own board was never loaded: take it from storage instead.
   const preReplayRef = useRef<{ snap: SessionSnapshot | null } | null>(null);
+  const ownPadsRef = useRef<OwnPads | null>(null); // your own pads while you are on someone else's board (set below)
   const bootSkippedRef = useRef(false);
   const onReplayStartRef = useRef<() => void>(() => {}); // set once onReplayStart exists (below useReplay)
   // G4: a shared /set/:id link launches STRAIGHT into the replay (replay.play fetches the log) —
@@ -1645,6 +1651,7 @@ function AppBody() {
     const smpPad = (idx: number, shift: boolean) => {
       const sp = samplerRef.current;
       const pad = sp?.pads[idx];
+      if (sp && pad && pad.route !== "master" && placePad(sp.kitIdx(idx), sp.movePad)) return; // a pad being moved lands here
       if (!sp || !pad) return samplerCtl.current?.trigger(idx);
       if (pad.kind === "empty") {
         if (!shift && pad.route !== "master" && pad.hasTrack) sp.assignRegion(idx);
@@ -2232,7 +2239,10 @@ function AppBody() {
     stemJobs,
     snapFollowRef,
     lastSnapshotRef,
-    onDeriveSettled: (id) => settleRestoreStems(id),
+    onDeriveSettled: (id) => {
+      settleRestoreStems(id);
+      engine.warmStudio(); // a pad cut from this track's stems can be finished now
+    },
   });
   stemPipeRef.current = { running: deriveRunning, note: stemNote };
 
@@ -3074,7 +3084,7 @@ function AppBody() {
   const autoMixerControlRef = useRef<(action: "toggle" | "skip" | "mixnow" | "hold") => void>(() => {});
   const mixQueueRef = useRef<MixQueue | null>(null);
   const autoIsRemoteRef = useRef(false);
-  const samplerApplyRef = useRef<((intent: Extract<Intent, { kind: "sample" }>) => void) | null>(null);
+  const samplerApplyRef = useRef<((intent: Extract<Intent, { kind: "sample" }>, from?: string) => void) | null>(null);
   const remoteIntentRef = useRef<((i: Intent) => void) | null>(null); // the listener's follow (below)
   const { runRoomLoad, applyRoomSnapshot, onRoomIntent, onRoomTick } = useSessionSync({
     ejectDeck,
@@ -3209,8 +3219,8 @@ function AppBody() {
       // the CURRENT one rather than whatever was last published (a fresh page has published nothing).
       // During a replay that is the set's board, never ours to publish: answer with the one set aside.
       snapshotNow: () => stampSnapshot(preReplayRef.current?.snap ?? buildSnapshot()),
-      onIntent: (i, _from, at) => {
-        if (!replayOwnsDecks()) onRoomIntent(i, at);
+      onIntent: (i, from, at) => {
+        if (!replayOwnsDecks()) onRoomIntent(i, at, from);
       },
       onAutomix: (s) => {
         if (!replayOwnsDecks()) setRemoteAutomix(s as AutoMixMirror | null);
@@ -3498,6 +3508,15 @@ function AppBody() {
   // A song block's track when no deck holds it (studio/acquire.ts): the saved copy, else a download,
   // saved for next time exactly as a deck load saves it.
   engine.trackSource ??= {
+    // One finished stem of a track no deck holds (a pad cut from its drums): saved here, else the shared set.
+    stem: async (vid, name) => {
+      if (isClip(vid)) return null;
+      for (const mid of PROMOTE_ORDER) {
+        const got = await loadOneStem(engine.ctx, vid, mid, name);
+        if (got) return got;
+      }
+      return null;
+    },
     stored: async (vid) => (await getAudio(vid))?.bytes ?? null,
     download: async (vid) => {
       // A kit pad's CLIP (a recording / an imported file) comes from the account clip store, not YouTube.
@@ -3770,7 +3789,10 @@ function AppBody() {
   useEffect(() => void (knobPickup.current = {}), [focused]);
   // The sampler is lifted to App now (shared by the global strip AND each deck's SAMPLER
   // pad-mode): 12 global pads + 8 region pads per deck.
-  const sampler = useSampler(engine, loaded, me, emit);
+  const sampler = useSampler(engine, loaded, me, emit, ownPadsRef);
+  // Someone left the room holding a pad: let it go. And a board that changes hands goes quiet.
+  const peerIds = room.peers.map((p) => p.id).join();
+  useEffect(() => sampler.peersHere(new Set(peerIds ? peerIds.split(",") : [])), [peerIds, sampler.peersHere]);
   // The Song panel's shelf names a deck's material by its track (not "Deck A").
   // The shelf's stem chips: the deck's own stem toggle, intents and all (the keyboard's path).
   useEffect(() => {
@@ -3916,7 +3938,7 @@ function AppBody() {
               } else if (d.padMode === "sampler" || d.padMode === "global") {
                 const k = d.padMode === "sampler" ? deckPadBase(id) + i : i;
                 lit.push((pads?.[k]?.kind ?? "empty") !== "empty");
-                blink.push(engine.sampler.isPlaying(k));
+                blink.push(!!pads?.[k]?.playing);
               } else if (fx) {
                 const pad = fx[i];
                 lit.push(!!pad && (d.padMode === "fx" || (loaded && d.playing)));
@@ -4676,6 +4698,8 @@ function AppBody() {
         attach: room.attachment.to,
         visiting: visitingNow(),
         kit: Object.fromEntries(Object.entries(kitOf(engine.studio.doc)).map(([i, p]) => [i, p.name ?? `${p.source.videoId}@${p.source.start}`])),
+        sounding: [...engine.sampler.soundingKit()].sort((x, y) => x - y), // kit pads lit here, whoever pressed them
+        padsReady: Object.keys(engine.studio.kit).map(Number).filter((i) => engine.kitPadReady(i)),
         // B's beat against A's, in beats, folded for a half/double-time pair (what SYNC's lock reads)
         phaseErr: (() => {
           const a = engine.deckA, b = engine.deckB;
@@ -4847,14 +4871,35 @@ function AppBody() {
   // included) and the take loops are REPLACED, not merged, and a deck the board had empty is ejected,
   // so nothing of the visited board is left behind. null = nothing was saved (a first visit on a fresh
   // device): an empty board.
+  const silencePads = sampler.silence;
   const restoreSong = useCallback(
     (snap: SessionSnapshot | null) => {
+      silencePads(); // no loop of the last board sounds over this one
       engine.studio.replaceSnapshot(snap?.song ?? null);
       engine.takes.A.applySnapshot(snap?.takes?.A ?? null);
       engine.takes.B.applySnapshot(snap?.takes?.B ?? null);
     },
-    [engine],
+    [engine, silencePads],
   );
+  // ★ YOUR OWN PADS ON A VISIT (docs/session-state.md): set aside, readable, and writable one pad at a time
+  // (Keep). The write goes to the set-aside board, to this device's saved copy (a visit may end with the tab)
+  // and to the account; the board on show is not touched.
+  const parkedBoard = () => preVisitRef.current ?? preReplayRef.current?.snap ?? loadSession();
+  ownPadsRef.current = visitingNow()
+    ? {
+        kit: () => padsOfSong(parkedBoard()?.song),
+        write: (i, pad) => {
+          const snap = parkedBoard();
+          const { song, ops } = songWithPad(snap?.song, i, pad, Date.now(), "keep");
+          // A device with nothing saved yet still gets a board to put the pad on: an empty one.
+          const next = { ...(snap ?? { decks: {}, crossfade: 0, zoom: { A: 8, B: 8 } }), song } as SessionSnapshot;
+          if (preReplayRef.current) preReplayRef.current = { snap: next };
+          else if (roomRef.current?.attachment.to === "rig") preVisitRef.current = next;
+          saveSession(next);
+          if (signedInRef.current) void putKit(accountKitOps(ops));
+        },
+      }
+    : null;
   const restoreBoard = useCallback(
     (snap: SessionSnapshot | null) => {
       event("board.restore", { A: snap?.decks.A.videoId ?? null, B: snap?.decks.B.videoId ?? null });

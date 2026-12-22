@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { useSetReplay } from "@htl/replay";
+import { setClipSet } from "@htl/media/samples";
 import { type SetRecording, downloadBlob, exportFileName, recordStream } from "../htl/replay/setExport";
 import type { ClientMsg, Intent, TickDecks } from "@htl/room";
 import type { AutoMixMirror } from "@htl";
@@ -16,7 +17,7 @@ import { useSpine } from "./spine";
 
 export interface ReplayDeps {
   applyRoomSnapshot: (snapshot: unknown, opts?: { rebuild?: boolean }) => void;
-  onRoomIntent: (intent: Intent) => void;
+  onRoomIntent: (intent: Intent, at?: number, from?: string) => void;
   onRoomTick: (decks: TickDecks) => void;
   setRemoteAutomix: Dispatch<SetStateAction<AutoMixMirror | null>>;
   setProfileOpen: Dispatch<SetStateAction<boolean>>;
@@ -74,7 +75,7 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
   const replayDispatch = useCallback(
     (m: ClientMsg, rebuild?: boolean) => {
       if (m.t === "state") applyRoomSnapshot(m.snapshot, { rebuild });
-      else if (m.t === "intent") onRoomIntent(m.intent);
+      else if (m.t === "intent") onRoomIntent(m.intent, undefined, `set:${m.by ?? 0}`);
       else if (m.t === "tick") onRoomTick(m.decks);
       else if (m.t === "automix") setRemoteAutomix(m.state as AutoMixMirror | null);
     },
@@ -97,6 +98,12 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
       }),
     hold: (on) => engine.holdOutput(on),
   });
+  // …until that set closes. Not on mount: a /set/ link has already named its set by then.
+  useEffect(() => {
+    if (!replay.setId) return;
+    setClipSet(replay.setId); // again: opening a set over another runs the first one's cleanup after its own start
+    return () => setClipSet(null);
+  }, [replay.setId]);
   // Replay a recorded set on the decks (from Profile / Discover / a public profile). Tune out
   // of a live broadcast-listen first (only real conflict), prime audio, then close the docks so
   // the board is visible — the replay bar drives from there.
@@ -107,6 +114,7 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
       engine.unlock();
       setTrimEdit(null);
       deps.onStart?.();
+      setClipSet(id); // its pads may hold uploaded clips: they are fetched as this set's
       replay.play(id, range);
       setProfileOpen(false);
       setDiscoverOpen(false);
@@ -123,6 +131,7 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
       if (roomRef.current?.listeningTo) roomRef.current.tuneOut();
       engine.unlock();
       deps.onStart?.();
+      setClipSet(s.id);
       replay.play(s.id); // full, so they can scrub the whole tape
       setTrimEdit({ id: s.id, start: s.trimStart ?? 0, end: s.trimEnd ?? s.duration });
       setProfileOpen(false);

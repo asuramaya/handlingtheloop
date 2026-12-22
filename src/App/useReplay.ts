@@ -98,8 +98,11 @@ export function useReplay(deps: ReplayDeps): ReplayApi {
       }),
     hold: (on) => engine.holdOutput(on),
   });
+  // …until that set closes. Not on mount: a /set/ link has already named its set by then.
   useEffect(() => {
-    if (!replay.setId) setClipSet(null);
+    if (!replay.setId) return;
+    setClipSet(replay.setId); // again: opening a set over another runs the first one's cleanup after its own start
+    return () => setClipSet(null);
   }, [replay.setId]);
   // Replay a recorded set on the decks (from Profile / Discover / a public profile). Tune out
   // of a live broadcast-listen first (only real conflict), prime audio, then close the docks so

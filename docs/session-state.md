@@ -190,6 +190,18 @@ set replay, the host's restore point and the boot restore.
   - AUTO is switched off when a set opens;
   - a seek rebuilds the set's exact board, EQ, cues, chains and faders included;
   - opening a set from a live room asks to leave it first.
-- **PR B:** each person's own voices, full load before a pad plays, Move, Keep a pad, clip access
-  for set viewers.
+- **PR B (room-pads):**
+  - each person's presses are their own voices. The light, a stop, a release and note repeat all name
+    the KIT pad, so they are right whichever bank each board shows;
+  - a loop pad is one switch for the room: a tap on a lit one stops it, whoever started it. Otherwise
+    a guest who left with a loop running would leave it on for good;
+  - a pad sounds only from its finished bake, every layer of it. A pad cut from the stems of a track
+    no deck holds is finished from that track's saved or shared stems, and nothing is separated for it;
+  - Move, and Keep. Keep's grid stays open after a tap: another slot moves the pad there, the same
+    slot takes it back, and whatever a slot held returns;
+  - keeping someone's uploaded clip copies it into your own library (signed out: onto this device);
+  - `?set=<id>` serves a clip to a published set's viewers, only if that set's recording names it;
+  - a guest's pad presses are recorded into the host's set, numbered, without the guest's id.
+  - Not covered: someone listening to a live public broadcast without having joined it cannot fetch the
+    uploaded clips on the host's pads, so those pads are silent for them.
 - **PR C:** the host's restore point.

@@ -14,6 +14,11 @@ You bring your pads; you borrow the board.
 - **Yours** is everything personal: your pads, clips, presets, library and settings. A room never
   replaces or merges it. Others only ever see references to it.
 
+- **Instant save and resume (operator, 2026-12-21).** Joining a room or opening a set saves your
+  board at once, and leaving or closing brings it back by itself, with nothing to manage. The
+  state returns instantly. The audio reloads from this device's copy, unless the parked tracks
+  are still in memory (desktop), in which case it's instant too.
+
 There is one snapshot type and one way to load and restore it, used for joining a room, opening a
 set replay, a host checkpoint and the boot restore.
 
@@ -79,12 +84,14 @@ set replay, a host checkpoint and the boot restore.
   never stored and never merged into anyone's pads.
 - **Voices belong to the presser.** A retrigger, gate release or loop stop only affects that
   person's sounds, so two people's slot 5 never cut each other off.
-- **Routing resolves against the board you're on.** A route into a chain by name ("A:VOX") uses
-  the room's chain of that name, the same on every board. If there's none, it plays through
-  that deck's channel (today's fallback, operator to confirm). To carry your exact sound into any
-  room, print the effects into the pad.
-- **Not ready on time:** if a press arrives before a board has the stems or the baked print, that
-  board stays silent for that press rather than playing the raw full mix. Operator to confirm.
+- **Routing is the host's setup (operator, 2026-12-21).** The host's board loads at join, chains
+  included, and every press resolves against it. A route into a chain by name ("A:VOX") uses the
+  room's chain of that name. If the room has none, the pad plays through that deck's channel:
+  the host's EQ, master chain and fader. Nothing of a guest's own chains is brought along. To
+  carry your exact sound into any room, print the effects into the pad.
+- **Full load required (operator, 2026-12-21).** A board plays a pad only once it has fully
+  loaded it: track, stems and baked print. A press that arrives earlier is silent on that board,
+  never a stand-in like the raw full mix. Preloading from the join-time pad list keeps this rare.
 - **Display:**
   - Your pad grid shows and lights only your pads.
   - A remote press shows briefly in the deck's existing status line as "Sam · Vox chop".
@@ -127,9 +134,9 @@ set replay, a host checkpoint and the boot restore.
 
 ## Open for the operator
 
-1. A pad routed into a chain the room doesn't have: play through the deck's channel (today) or
-   stay silent?
-2. A press that arrives before a board is ready: silent there (recommended) or the raw full mix?
-3. How many host checkpoints to keep per session, and should they outlast the session (for
-   example, the last 3, kept until the next session)?
-4. Anything in the inventory on the wrong side?
+Settled 2026-12-21: routing is the host's setup with the deck-channel fallback; full load is
+required; leaving or closing saves and resumes instantly.
+
+1. The host's restore point: one automatic "board before this session", saved at session start
+   and replaced at the next one, or none at all?
+2. Anything in the inventory on the wrong side?

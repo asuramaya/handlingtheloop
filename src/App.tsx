@@ -35,7 +35,7 @@ import { markerStyleOf } from "./components/markerStyle";
 import { fetchMeta, searchYouTube } from "@htl/media";
 import { fetchClip } from "@htl/media/samples";
 import { accountKitOps, fetchKit, putKit } from "@htl/media/kitSync";
-import { kitFieldOps } from "@htl/studio/arrangement";
+import { kitFieldOps, kitOf } from "@htl/studio/arrangement";
 import { clipIdOf, isClip, isLocalClip } from "@htl/studio/source";
 import { LibraryPanel, type LibraryHandle } from "./components/LibraryPanel";
 import { autoLine } from "./components/automixStatus";
@@ -600,6 +600,17 @@ function AppBody() {
   // (assigned during render, so it's ready by the time this post-commit effect fires).
   const playSetRef = useRef<(id: string) => void>(() => {});
   const launchingSetRef = useRef(false); // a /set/ deep link is taking over → the boot-restore stands down
+  const replayOnRef = useRef(false); // read by the first-run seed, which runs before any replay renders
+  // ★ A VISIT (docs/session-state.md): someone else's board is on this one, a room's or a recorded
+  // set's. Nothing is saved while it lasts, neither the board nor the account's pads, so nothing seen
+  // on a visit can become yours. Before this, only a room visit stopped the save, and a replay wrote
+  // the set's pads into the viewer's account (seen 2026-12-21).
+  const visitingNow = () => roomRef.current?.attachment.to === "rig" || replayOnRef.current || launchingSetRef.current;
+  // The board a REPLAY set aside, put back when it closes. `fromStore` = the boot restore stood down
+  // for a /set/ link, so this device's own board was never loaded: take it from storage instead.
+  const preReplayRef = useRef<{ snap: SessionSnapshot | null } | null>(null);
+  const bootSkippedRef = useRef(false);
+  const onReplayStartRef = useRef<() => void>(() => {}); // set once onReplayStart exists (below useReplay)
   // G4: a shared /set/:id link launches STRAIGHT into the replay (replay.play fetches the log) —
   // it used to dump you on the owner's profile to find + click the set. Clean the URL so a
   // reload doesn't re-fire, and flag the boot-restore so it doesn't flash the old board first.
@@ -2268,7 +2279,7 @@ function AppBody() {
     if (!signedInRef.current || kitTimer.current !== undefined) return;
     kitTimer.current = window.setTimeout(() => {
       kitTimer.current = undefined;
-      if (!signedInRef.current || roomRef.current?.attachment.to === "rig") return;
+      if (!signedInRef.current || visitingNow()) return;
       const ops = accountKitOps(kitFieldOps(engine.studio.doc));
       const text = JSON.stringify(ops);
       if (text === kitSent.current) return;
@@ -2284,7 +2295,7 @@ function AppBody() {
       // mirror the visited board) the local engine reflects THEIR board — never let it overwrite
       // my own solo board in localStorage, or a cold reopen would boot into the visited set. My
       // board stays the last thing persisted before I left.
-      if (roomRef.current?.attachment.to === "rig" || restorePendingRef.current) return;
+      if (visitingNow() || restorePendingRef.current) return;
       const snap = buildSnapshot();
       const json = JSON.stringify(snap);
       if (json === lastPersist.current) return; // unchanged → no write, no jank
@@ -2958,7 +2969,10 @@ function AppBody() {
   useEffect(() => {
     if (didRestore.current) return;
     didRestore.current = true;
-    if (launchingSetRef.current) return; // a /set/ deep link owns the decks → don't flash the old board
+    if (launchingSetRef.current) {
+      bootSkippedRef.current = true; // the own board stays in storage; the replay's close loads it
+      return; // a /set/ deep link owns the decks → don't flash the old board
+    }
     const snap = loadSession();
     if (!snap) return;
     event("restore.boot", { A: snap.decks.A.videoId ?? null, B: snap.decks.B.videoId ?? null, online: typeof navigator === "undefined" || navigator.onLine !== false, ctx: engine.ctx.state });
@@ -2969,8 +2983,8 @@ function AppBody() {
     // ever applied it, so a reload emptied your song (found making a beat in Chrome, 2026-12-01: three
     // tracks, F5, nothing). Not for a visitor (an invite / a room): they are about to be given the
     // host's song, and their own old one would be merged into the view of it.
-    const visitingNow = roomRef.current?.attachment.to === "rig" || !!roomRef.current?.enabled || new URLSearchParams(location.search).has("join");
-    if (snap.song && !visitingNow) {
+    const visitingAtBoot = roomRef.current?.attachment.to === "rig" || !!roomRef.current?.enabled || new URLSearchParams(location.search).has("join");
+    if (snap.song && !visitingAtBoot) {
       engine.studio.applySnapshot(snap.song);
       if (engine.studio.clock.playing) engine.studio.stop(); // a reload comes back STOPPED, where it was
     }
@@ -3110,8 +3124,8 @@ function AppBody() {
     setLibOpen,
     loadedId: (d) => latest.current.loaded[d] || null,
     playSetRef,
+    onStart: () => onReplayStartRef.current(),
   });
-  const replayOnRef = useRef(false); // read by the first-run seed, which runs before any replay renders
   replayOnRef.current = replay.active;
 
   // The session stem-view concern (inbound host-streamed 4-lane envelopes + the outbound host
@@ -3782,7 +3796,7 @@ function AppBody() {
     if (!accountId) return;
     let dead = false;
     void fetchKit().then(async (ops) => {
-      if (dead || !ops || roomRef.current?.attachment.to === "rig") return;
+      if (dead || !ops || visitingNow()) return;
       engine.studio.adopt(ops); // the room hears the pads that won, with their own stamps
       engine.warmStudio();
       await migrateRef.current();
@@ -4637,6 +4651,10 @@ function AppBody() {
         A: d(engine.deckA, "A"),
         B: d(engine.deckB, "B"),
         zoom: { ...latest.current.zoom }, // each lane's window, real seconds (one zoom since 2026-11-15)
+        // ★ The board-visit checks (docs/session-state.md): which board this is, and its pads by name.
+        attach: room.attachment.to,
+        visiting: visitingNow(),
+        kit: Object.fromEntries(Object.entries(kitOf(engine.studio.doc)).map(([i, p]) => [i, p.name ?? `${p.source.videoId}@${p.source.start}`])),
         // B's beat against A's, in beats, folded for a half/double-time pair (what SYNC's lock reads)
         phaseErr: (() => {
           const a = engine.deckA, b = engine.deckB;
@@ -4803,20 +4821,41 @@ function AppBody() {
   // Not gated on the follower path (applyRoomSnapshot is), because here I'm the driver
   // restoring my own set. (A deck empty in the snapshot is left as-is for now — restoring
   // loaded decks is the common case; a stale visited track on an unused deck is a minor edge.)
+  // ★ PUT A WHOLE BOARD BACK (docs/session-state.md): the one way a visit ends. The song (pads
+  // included) and the take loops are REPLACED, not merged, and a deck the board had empty is ejected,
+  // so nothing of the visited board is left behind. null = nothing was saved (a first visit on a fresh
+  // device): an empty board.
+  const restoreSong = useCallback(
+    (snap: SessionSnapshot | null) => {
+      engine.studio.replaceSnapshot(snap?.song ?? null);
+      engine.takes.A.applySnapshot(snap?.takes?.A ?? null);
+      engine.takes.B.applySnapshot(snap?.takes?.B ?? null);
+    },
+    [engine],
+  );
   const restoreBoard = useCallback(
-    (snap: SessionSnapshot) => {
-      setCrossfade(snap.crossfade);
-      engine.setCrossfade(snap.crossfade);
-      setZoom(snap.zoom);
+    (snap: SessionSnapshot | null) => {
+      event("board.restore", { A: snap?.decks.A.videoId ?? null, B: snap?.decks.B.videoId ?? null });
+      restoreSong(snap);
+      const xf = snap?.crossfade ?? 0;
+      setCrossfade(xf);
+      engine.setCrossfade(xf);
+      if (snap?.zoom) setZoom(snap.zoom);
+      if (snap?.tempoRange != null) setSettings((s) => (s.tempoRange === snap.tempoRange ? s : { ...s, tempoRange: snap.tempoRange! }));
+      engine.applySyncRole(snap?.syncSlave ?? null);
+      engine.applyKeyRole(snap?.keySlave ?? null);
       (["A", "B"] as DeckId[]).forEach((id) => {
-        const d = snap.decks[id];
-        if (!d?.videoId) return;
+        const d = snap?.decks[id];
+        if (!d?.videoId) {
+          if (latest.current.loaded[id]) ejectDeck(id);
+          return;
+        }
         const track: TrackMeta = { videoId: d.videoId, title: d.name, artist: d.artist, duration: d.duration, thumbnail: null, views: null, bpm: d.bpm };
         void loadTrackToDeck(id, track, d);
       });
       refresh();
     },
-    [engine, loadTrackToDeck, refresh],
+    [engine, loadTrackToDeck, refresh, restoreSong, ejectDeck],
   );
 
   // P2: snapshot/restore my board across a VISIT to another rig. preVisit is captured the
@@ -4834,10 +4873,17 @@ function AppBody() {
     if (prev === cur) return;
     if (prev === "home" && cur === "rig") {
       preVisitRef.current = buildSnapshot();
+      restoreSong(null); // the room's song arrives whole; ours must not be merged into it
     } else if (prev === "rig" && cur === "home") {
       const armedAt = performance.now();
       const token = ++restoreTokenRef.current;
-      const snap = preVisitRef.current;
+      // A device that OPENED on a visit (an invite link) never loaded its own board, so nothing was set
+      // aside: it is still in storage, which nothing writes during a visit.
+      const snap = preVisitRef.current ?? loadSession();
+      preVisitRef.current = null;
+      // Our own song back AT ONCE, before a snapshot from another of our devices can merge into the
+      // room's. The decks wait for the grace below (that device may have moved them on).
+      restoreSong(snap);
       restorePendingRef.current = true; // suspend persistence: the decks still mirror the visited board until restore
       window.setTimeout(() => {
         if (restoreTokenRef.current !== token) return; // a newer transition owns the flag now → it clears it
@@ -4847,7 +4893,32 @@ function AppBody() {
         if (snap) restoreBoard(snap);
       }, 2000);
     }
-  }, [room.attachment.to, buildSnapshot, restoreBoard]);
+  }, [room.attachment.to, buildSnapshot, restoreBoard, restoreSong]);
+
+  // ★ A REPLAY IS A VISIT TOO. Opening a set sets this board aside (onReplayStart, synchronously,
+  // before the set's first snapshot can land) and empties the song; closing it puts the board back
+  // whole. Before, a replay ran on top of the live board, and closing it left the set's decks there,
+  // to be saved as your own.
+  const onReplayStart = useCallback(() => {
+    if (preReplayRef.current || roomRef.current?.attachment.to === "rig") return; // already set aside
+    // A /set/ link opens before (and instead of) the boot restore, so this device's own board was
+    // never loaded and lives only in storage, which nothing writes during a visit.
+    const fromStore = bootSkippedRef.current || !didRestore.current || launchingSetRef.current;
+    preReplayRef.current = { snap: fromStore ? loadSession() : buildSnapshot() };
+    bootSkippedRef.current = false;
+    restoreSong(null);
+    event("board.park", { why: "replay", fromStore, A: preReplayRef.current.snap?.decks.A.videoId ?? null, B: preReplayRef.current.snap?.decks.B.videoId ?? null });
+  }, [buildSnapshot, restoreSong]);
+  onReplayStartRef.current = onReplayStart;
+  const replayWasOn = useRef(false);
+  useEffect(() => {
+    const was = replayWasOn.current;
+    replayWasOn.current = replay.active;
+    if (!was || replay.active) return;
+    const parked = preReplayRef.current;
+    preReplayRef.current = null;
+    if (parked && roomRef.current?.attachment.to !== "rig") restoreBoard(parked.snap);
+  }, [replay.active, restoreBoard]);
 
   // Anonymous first run: nothing saved + empty collection → drop 2 random
   // community tracks onto the decks so a new user lands on something playable.

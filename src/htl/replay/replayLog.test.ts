@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ClientMsg } from "@htl/room";
-import { collapseForSeek, dropEmptyBlinks, seekRebuild, stampTickTracks, trackChange, tracksAt } from "./replayLog";
+import type { RecordedEntry } from "./useSetReplay";
+import { collapseForSeek, dropEmptyBlinks, seekRebuild, stampTickTracks, tickCarriedTo, trackChange, tracksAt } from "./replayLog";
 
 const state = (A: string | null, B: string | null) =>
   ({ t: "state", snapshot: { decks: { A: { videoId: A }, B: { videoId: B } } } }) as unknown as ClientMsg;
@@ -134,5 +135,19 @@ describe("tracksAt — the tracks a set has on its decks at a point (what a repl
     const v = { A: null, B: null } as { A: string | null; B: string | null };
     for (const e of log) trackChange(v, e.m);
     expect(v).toEqual(tracksAt(log, log.length));
+  });
+});
+
+describe("tickCarriedTo: a seek lands where the set was, not where its last tick was", () => {
+  const tick = { t: 1000, m: { t: "tick", decks: { A: { pos: 10, playing: true, rate: 1.1 }, B: { pos: 5, playing: false } } } } as unknown as RecordedEntry;
+  const pos = (m: unknown) => { const d = (m as { decks: Record<string, { pos: number }> }).decks; return [d.A.pos, d.B.pos]; };
+  it("carries a playing deck at its rate and leaves a paused one", () => {
+    const [a, b] = pos(tickCarriedTo([tick], 0, 1800));
+    expect(a).toBeCloseTo(10.88);
+    expect(b).toBe(5);
+  });
+  it("leaves a deck something moved in between", () => {
+    const seek = { t: 1500, m: { t: "intent", intent: { kind: "transport", deck: "A", action: "seek", position: 60 } } } as unknown as RecordedEntry;
+    expect(pos(tickCarriedTo([tick, seek], 0, 1800))[0]).toBe(10);
   });
 });

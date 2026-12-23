@@ -13,7 +13,7 @@
   padding: 7px 12px;
   font-size: 13px;
   cursor: pointer;
-  touch-action: manipulation;
+  touch-action: pan-x pan-y;
 }
 .top-btn:hover {
   border-color: var(--neon-cyan);

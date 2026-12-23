@@ -8,7 +8,7 @@
 // audio at 1x and the ticks correct drift — exactly the live-listener contract.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type ClientMsg, ENGINE_VERSION } from "@htl/room";
-import { type DeckTracks, seekRebuild, stampTickTracks, dropEmptyBlinks, trackChange, tracksAt } from "./replayLog";
+import { type DeckTracks, seekRebuild, stampTickTracks, dropEmptyBlinks, tickCarriedTo, trackChange, tracksAt } from "./replayLog";
 
 export interface RecordedEntry {
   t: number; // ms from set start
@@ -87,6 +87,10 @@ export function useSetReplay(control: ReplayControl): ReplayState {
   // from it), and the set carries on from that moment. An export records none of the wait.
   const wantRef = useRef<DeckTracks>({ A: null, B: null }); // the tracks the set has on its decks now
   const baseNeeded = useRef(true); // the next recorded board is a baseline: apply it whole
+  // ★ A SEEK THAT HAS TO LOAD A TRACK IS REBUILT AGAIN WHEN IT LANDS. The recorded moves went to a deck still
+  // holding the old track, and the new one arrives with a fresh deck: the set's +24 % tempo read 0 after a
+  // seek (2026-12-22), so the deck ran slow and was yanked forward every few seconds.
+  const rebuildOnLand = useRef(false);
   const holdRef = useRef<{ since: number; last: number } | null>(null);
   const gaveUpRef = useRef<Set<string>>(new Set()); // tracks we stopped waiting for
   const missingNow = (): string[] => {
@@ -124,6 +128,7 @@ export function useSetReplay(control: ReplayControl): ReplayState {
       }
       for (const v of missing) gaveUpRef.current.add(v); // waited long enough: play on without it
       releaseHold();
+      if (rebuildOnLand.current) rebuildAt(t - baseRef.current);
     }
     const elapsed = performance.now() - baseRef.current;
     const log = logRef.current;
@@ -187,7 +192,7 @@ export function useSetReplay(control: ReplayControl): ReplayState {
     const log = logRef.current;
     for (let i = Math.min(idxRef.current, log.length) - 1; i >= 0; i--) {
       if (log[i].t <= target && log[i].m.t === "tick") {
-        ctl.current.dispatch(log[i].m);
+        ctl.current.dispatch(tickCarriedTo(log, i, target));
         return;
       }
     }
@@ -212,8 +217,9 @@ export function useSetReplay(control: ReplayControl): ReplayState {
     // Intents + automix in order; faders keep only their last value, and an older set's loop and
     // hot-cue presses land where the playhead was (see seekRebuild).
     for (const m of seekRebuild(log.slice(Math.max(0, lastState), end))) ctl.current.dispatch(m);
-    if (lastTick >= 0) ctl.current.dispatch(log[lastTick].m);
+    if (lastTick >= 0) ctl.current.dispatch(tickCarriedTo(log, lastTick, target));
     wantRef.current = tracksAt(log, end);
+    rebuildOnLand.current = missingNow().length > 0;
     idxRef.current = end;
     posRef.current = target;
     setPosition(target);
@@ -236,6 +242,7 @@ export function useSetReplay(control: ReplayControl): ReplayState {
       wantRef.current = { A: null, B: null };
       gaveUpRef.current = new Set();
       baseNeeded.current = true;
+      rebuildOnLand.current = false;
       fetch(`/api/sets/${encodeURIComponent(id)}?log=1`, { credentials: "same-origin" })
         .then((r) => (r.ok ? (r.json() as Promise<RecordedLog>) : null))
         .then((data) => {

@@ -38,6 +38,13 @@ export interface FollowTickInput {
   deckPos: number; // our current playhead, seconds
   masterPos: number; // the tick's authoritative playhead, seconds
   sinceFollowSeekMs: number; // ms since our last follow-driven seek (now - followSeekAt)
+  /** ★ THE TICK COMES FROM A RECORDED SET, fired on its own clock: it is not late, so a lead is as wrong
+   *  as a lag and is pulled back too. Without it a viewer who jumped ahead, or scrubbed the set back
+   *  within one track, stayed ahead for good (measured 2026-12-22: +2.9 s, then +43.9 s). */
+  recorded?: boolean;
+  /** The viewer moved this deck themselves since we last placed it: put it back exactly, however small
+   *  the error (a nudge of 0.2 s is a flam against the set's other deck). */
+  realign?: boolean;
 }
 
 // Mirror the master's transport + correct drift for ONE deck. The caller has already established the
@@ -46,6 +53,10 @@ export function decideFollowTick(p: FollowTickInput): FollowAction {
   const drift = Math.abs(p.deckPos - p.masterPos);
   if (p.masterPlaying && !p.deckPlaying) return { kind: "start", seek: drift > FLIP_SEEK_DRIFT };
   if (!p.masterPlaying && p.deckPlaying) return { kind: "stop", seek: drift > FLIP_SEEK_DRIFT };
+  if (p.recorded && p.deckPlaying) {
+    if (p.realign) return drift > FLIP_SEEK_DRIFT ? { kind: "catchup" } : { kind: "hold" };
+    return drift > BEHIND_THRESHOLD && p.sinceFollowSeekMs > SEEK_GRACE_MS ? { kind: "catchup" } : { kind: "hold" };
+  }
   if (p.deckPlaying) {
     // Both playing. behind > 0 = we're behind the (already stale) tick. Only correct a real lag,
     // never a lead, and not more than once per grace window.

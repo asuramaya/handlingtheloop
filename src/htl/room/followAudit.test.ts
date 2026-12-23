@@ -23,7 +23,7 @@ import {
   TRANSPORT_GRACE_MAX_MS,
   type FollowErrState,
 } from "./sessionFollow";
-import { isRemoteLoopApply, noteLocalIntent, resetLocalGestures, sinceLocalLoopMs, sinceLocalTransportMs, withRemoteLoopApply } from "./localGestures";
+import { isRemoteLoopApply, lastLocalClockAt, lastLocalMoveAt, noteLocalIntent, resetLocalGestures, sinceLocalLoopMs, sinceLocalTransportMs, withRemoteLoopApply } from "./localGestures";
 
 const loop = { s: 10, e: 12 }; // a 2 s loop
 const base = { masterPlaying: true, deckPlaying: true, deckLatency: 0.05, sinceFollowSeekMs: 5000, loop, deckInLoop: true };
@@ -186,5 +186,28 @@ describe("resync in-flight age — a load parked for a muted passenger is not st
     expect(inFlightAgeMs({ loadingThis: true, deferred: false, now: 100_000, since: 0 })).toBe(0);
     expect(inFlightAgeMs({ loadingThis: false, deferred: false, now: 100_000, since: 1 })).toBeNull();
     expect(RESYNC_STUCK_MS).toBeLessThan(20_000);
+  });
+});
+
+describe("what a set takes back from its viewer (localGestures, 2026-12-22)", () => {
+  it("knows a drag, a jump and a loop as moves, and a fader as none", () => {
+    resetLocalGestures();
+    noteLocalIntent({ kind: "control", deck: "A", param: "level", value: 0.5 }, 10);
+    expect(lastLocalMoveAt("A")).toBe(0);
+    noteLocalIntent({ kind: "jog", deck: "A", phase: "end" }, 20);
+    expect(lastLocalMoveAt("A")).toBe(20);
+    noteLocalIntent({ kind: "transport", deck: "A", action: "seek", position: 3 }, 30);
+    expect(lastLocalMoveAt("A")).toBe(30);
+    expect(lastLocalMoveAt("B")).toBe(0);
+  });
+  it("knows a hand on the tempo and a SYNC press, not a tempo the lock produced", () => {
+    resetLocalGestures();
+    noteLocalIntent({ kind: "control", deck: "A", param: "tempo", value: 2, follow: true }, 10);
+    expect(lastLocalClockAt()).toBe(0);
+    noteLocalIntent({ kind: "control", deck: "A", param: "tempo", value: 2 }, 20);
+    expect(lastLocalClockAt()).toBe(20);
+    noteLocalIntent({ kind: "sync", slave: "B" }, 30);
+    expect(lastLocalClockAt()).toBe(30);
+    resetLocalGestures();
   });
 });

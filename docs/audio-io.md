@@ -27,7 +27,7 @@ headphone cue, second device). Source of truth: `src/htl/audio/` (`AudioEngine`,
 
  deck pre-fader cueSends ─┐
  mic monitor (PFL) ───────┴─→ cueMaster ─→ cuePflGain ─┐
-                                                       ├─→ cueOut ─→ MediaStreamDest ─→ <audio>.setCueSinkId ─→ 2nd device
+                                                       ├─→ cueOut ─→ MediaStreamDest ─→ <audio>.setSinkId ─→ 2nd device, or the controller's jack (3-4)
                           master ─→ cueMasterSend ─────┘   (level)
 ```
 
@@ -106,8 +106,19 @@ pad keeps its mode and route.
   `setSinkId(deviceId)` routes the whole context to a chosen device (Chromium/Edge: `AudioContext.setSinkId`).
 - **Headphone CUE / PFL (2nd device):** deck **pre-fader** cueSends + mic monitor → `cueMaster`; a tap of
   `master` → `cueMasterSend`; both blend into `cueOut` → `MediaStreamDestination` → hidden `<audio>` →
-  `setCueSinkId`. `setCueMix` (constant-power CUE↔MST), `setCueLevel` (headphone level). Pre-fader means
+  a second device. `setCueMix` (constant-power CUE↔MST), `setCueLevel` (headphone level). Pre-fader means
   you can cue a deck that's faded all the way out.
+- **The controller's own headphone jack** (`cueJack.ts`, `AudioEngine.routeCue`): a DDJ-FLX4 is one device
+  with four channels, speakers on 1-2 and headphones on 3-4. **Cue / Headphone → Automatic** (the default)
+  finds it by name and sends `cueOut` to 3-4. Two routes: *native*, when the main output is the controller
+  and the browser offers its four channels (`destination.maxChannelCount >= 4`), with no added delay;
+  *stream*, on Linux, where Chrome reports 2 channels for every device but plays a 4-channel
+  `MediaStream` as it is (measured 2026-12-22 on a virtual 4-channel device: no gaps in 14 s, right pitch,
+  the cue a steady ~60 ms behind the speakers). A device not known to have four channels is never used: it would fold the
+  cue into the speakers. Names are readable only after the one audio permission grant.
+  Not tried on a Mac or on Windows. From Chrome's source: on a Mac, 140 and 150 report only the speaker
+  layout set in Audio MIDI Setup (quadraphonic would give four), and the current development source
+  reports all of a device's channels; on Windows it is the channel count set for the device.
 - **iOS background audio:** `enableBackgroundAudio()` — same MediaStream→`<audio>` bridge keeps sound
   alive when backgrounded.
 

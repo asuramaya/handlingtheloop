@@ -1,3 +1,4 @@
+import type { CueRoute } from "@htl/audio/cueJack";
 import { separationForces, type SeparatePurpose } from "./App/separatePurpose";
 import { canArmAutoMix } from "./htl/automix/autoMixAuthority";
 import { installEdgeSwipeGuard } from "./htl/state/edgeSwipeGuard";
@@ -1882,11 +1883,22 @@ function AppBody() {
     return onOutputOffsetChange(apply);
   }, [engine, settings.audioOutputId]);
 
-  // Route the headphone-cue (PFL) bus to a separate device. "" = no separate cue
-  // (single output) — the CUE button stays a plain cue-point button.
+  // Route the headphones: a second device, the controller's own jack, or nowhere (cueJack.ts). Runs
+  // after the main output above, and again when a device comes or goes. With nowhere to send them,
+  // the CUE button stays a plain cue-point button.
+  const [cueRoute, setCueRoute] = useState<CueRoute>({ plan: { kind: "none" }, jacks: [] });
   useEffect(() => {
-    void engine.setCueSinkId(settings.audioCueOutputId);
-  }, [engine, settings.audioCueOutputId]);
+    let gone = false;
+    const route = () => void engine.routeCue(settings.audioCueOutputId).then((r) => { if (!gone) setCueRoute(r); });
+    route();
+    const md = navigator.mediaDevices;
+    md?.addEventListener?.("devicechange", route);
+    return () => {
+      gone = true;
+      md?.removeEventListener?.("devicechange", route);
+    };
+  }, [engine, settings.audioCueOutputId, settings.audioOutputId]);
+  const cueOn = cueRoute.plan.kind !== "none";
 
   // Chosen microphone input — remembered by the engine so the next enableMic() uses it, and
   // re-acquired live if the mic is already running. "" = system default mic.
@@ -5634,7 +5646,7 @@ function AppBody() {
               refresh(); // the strip reads the rack directly — nothing else tells it a chain arrived
             }}
             phones={
-              !!settings.audioCueOutputId && engine.canCueDevice
+              cueOn
                 ? {
                     mix: cueMix,
                     level: cueLevel,
@@ -5914,7 +5926,7 @@ function AppBody() {
             onGridLock={() => toggleGridLock("A")}
             follow={follow?.deck === "A" ? follow : null}
             roleLocked={boardLocked}
-            cueFader={!!settings.audioCueOutputId && engine.canCueDevice}
+            cueFader={cueOn}
             locked={deckLocked("A")}
             emitControls={emitDeckControls}
             sampler={sampler}
@@ -5948,7 +5960,7 @@ function AppBody() {
             onGridLock={() => toggleGridLock("B")}
             follow={follow?.deck === "B" ? follow : null}
             roleLocked={boardLocked}
-            cueFader={!!settings.audioCueOutputId && engine.canCueDevice}
+            cueFader={cueOn}
             locked={deckLocked("B")}
             emitControls={emitDeckControls}
             sampler={sampler}
@@ -6030,6 +6042,8 @@ function AppBody() {
             refresh();
           }}
           outputSupported={engine.canSetSink}
+          cueRoute={cueRoute}
+          onNamesRevealed={() => void engine.routeCue(settings.audioCueOutputId).then(setCueRoute)}
           debug={collectDebug}
           midi={midi}
         />

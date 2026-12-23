@@ -133,6 +133,10 @@ set replay, the host's restore point and the boot restore.
 - **Touching the board during a replay is allowed (operator, 2026-12-21)**: play along with it.
   The next recorded move or a seek may override your change, and closing the replay discards
   everything.
+  **What you change is the sound, not the time (2026-12-22, after the operator found that touching the
+  board on a phone broke the set):** where a deck is, whether it plays, its loop, its tempo and SYNC
+  belong to the set, and go back at its next tick (about a second). Faders, EQ, FX and pads stay yours
+  until the set moves them. A deck holding your own track is yours whole.
 - **Opening a set while you're in a live room** asks you to leave the room first, or to end your
   session if you're hosting (operator, 2026-12-21). Then the replay runs, and closing it brings
   your own board back.

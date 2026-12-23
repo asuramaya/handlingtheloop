@@ -122,7 +122,10 @@ async function setUsesClip(env: SampleEnv, setId: string, clipId: string, reques
   const set = await getSet(env.DB, setId);
   if (!set || (set.status !== "published" && set.hostId !== requesterId)) return false;
   const log = await env.AUDIO.get(`sets/${set.id}.json`);
-  return !!log && (await new Response(log.body).text()).includes(`"clip:${clipId}"`);
+  if (!log) return false;
+  const text = await new Response(log.body).text();
+  // A kit pad's source, or (sets recorded before the sampler merge) a press of a GLBL pad.
+  return text.includes(`"clip:${clipId}"`) || text.includes(`"sampleId":"${clipId}"`);
 }
 
 /** Routes under /api/samples (all account-gated, but for a published set's clips). Returns null if the path isn't ours.

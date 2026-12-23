@@ -54,6 +54,22 @@ describe("decideFollowTick", () => {
     });
   });
 
+  describe("a recorded set's tick is not late: a lead is pulled back too", () => {
+    const rec = { ...base, recorded: true };
+    it("brings a deck that got ahead back to the set", () => {
+      expect(decideFollowTick({ ...rec, deckPos: 15, masterPos: 10 })).toEqual({ kind: "catchup" });
+      expect(decideFollowTick({ ...rec, deckPos: 10, masterPos: 15 })).toEqual({ kind: "catchup" });
+    });
+    it("leaves small jitter alone and spaces its seeks", () => {
+      expect(decideFollowTick({ ...rec, deckPos: 10.3, masterPos: 10 })).toEqual({ kind: "hold" });
+      expect(decideFollowTick({ ...rec, deckPos: 15, masterPos: 10, sinceFollowSeekMs: 200 })).toEqual({ kind: "hold" });
+    });
+    it("after the viewer's own nudge it lands exactly, at once", () => {
+      expect(decideFollowTick({ ...rec, realign: true, deckPos: 10.2, masterPos: 10, sinceFollowSeekMs: 200 })).toEqual({ kind: "catchup" });
+      expect(decideFollowTick({ ...rec, realign: true, deckPos: 10.02, masterPos: 10 })).toEqual({ kind: "hold" });
+    });
+  });
+
   describe("steady playback — only ever pull FORWARD (the loop-forever bug)", () => {
     it("holds when in sync", () => {
       expect(decideFollowTick({ ...base, deckPos: 10, masterPos: 10 })).toEqual({ kind: "hold" });

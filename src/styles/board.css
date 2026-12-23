@@ -1133,7 +1133,7 @@
   letter-spacing: 0.3px;
   padding: 11px 4px;
   cursor: pointer;
-  touch-action: manipulation;
+  touch-action: pan-x pan-y;
   transition: color 0.12s, background 0.12s;
 }
 .chin-btn:hover {
@@ -1707,7 +1707,7 @@
   letter-spacing: 0.5px;
   cursor: pointer;
   user-select: none;
-  touch-action: manipulation;
+  touch-action: pan-x pan-y;
   transition: border-color 0.12s, box-shadow 0.12s, color 0.12s;
 }
 .hw-btn:hover {
@@ -2252,10 +2252,10 @@ body.no-glow .hw-btn.shift.on {
   color: var(--muted);
   /* Pads FIRE on pointerdown (low-latency, like a real sample pad). Without an explicit touch-action
      iOS Safari treats the tap as an ambiguous zoom/scroll gesture and suppresses the pointer events,
-     so the pad never triggers on touch. `manipulation` claims the tap (no double-tap-zoom / 350ms
+     so the pad never triggers on touch. `pan-x pan-y` claims the tap (no pinch, no double-tap-zoom / 350ms
      delay) while still letting the bank scroll. Every other board control (.btn/.hw-btn/.vcell) does
      this too — .pad was the one that was missed, which is why the sampler was dead on touch. */
-  touch-action: manipulation;
+  touch-action: pan-x pan-y;
   transition: border-color 0.12s, box-shadow 0.12s, color 0.12s;
 }
 .bank .pad:hover {
@@ -2888,7 +2888,7 @@ body.no-glow .hw-btn.shift.on {
   background: rgba(8, 10, 14, 0.88);
   backdrop-filter: blur(6px);
   pointer-events: auto;
-  touch-action: manipulation;
+  touch-action: pan-x pan-y;
   user-select: none;
 }
 .grid-edit-bar button {

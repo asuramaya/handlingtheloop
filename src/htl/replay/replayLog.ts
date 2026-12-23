@@ -182,3 +182,28 @@ export function seekRebuild(entries: RecordedEntry[]): ClientMsg[] {
   }
   return collapseForSeek(out);
 }
+
+/** What moves a deck's playhead other than time. */
+const MOVES_HEAD = new Set(["transport", "jog", "hotcue", "cue", "loop", "loopBounds", "load"]);
+
+/** ★ THE LAST TICK BEFORE A MOMENT IS UP TO A SECOND OLD (a recording keeps about one a second). Landing a
+ *  seek or a resume on it left each deck that much behind the set, too little for the follower to correct.
+ *  Returns the tick at `i` with every playing deck's playhead carried to `target`; a deck something moved in
+ *  between keeps its recorded one. */
+export function tickCarriedTo(log: RecordedEntry[], i: number, target: number): ClientMsg {
+  const m = log[i].m;
+  if (m.t !== "tick") return m;
+  const dt = (target - log[i].t) / 1000;
+  if (!(dt > 0)) return m;
+  const moved = new Set<string>();
+  for (let j = i + 1; j < log.length && log[j].t <= target; j++) {
+    const x = log[j].m;
+    if (x.t === "intent" && MOVES_HEAD.has(x.intent.kind) && "deck" in x.intent) moved.add(x.intent.deck);
+  }
+  const decks = { ...m.decks };
+  for (const k of ["A", "B"] as DeckKey[]) {
+    const d = decks[k];
+    if (d?.playing && !moved.has(k)) decks[k] = { ...d, pos: d.pos + dt * (d.rate && d.rate > 0 ? d.rate : 1) };
+  }
+  return { ...m, decks };
+}

@@ -15,6 +15,7 @@ import {
   MAX_SAMPLE_MS,
   deleteSample,
   listSamples,
+  clipAudioUrl,
   sampleAudioUrl,
   uploadClip,
   adoptClip,
@@ -1020,8 +1021,8 @@ export function useSampler(
         if (cached) return play(cached);
         void (async () => {
           try {
-            const res = await fetch(sampleAudioUrl(id), { credentials: "same-origin" });
-            if (!res.ok) return; // cross-account guest can't read the host's clip yet (needs session-scoped access)
+            const res = await fetch(clipAudioUrl(id), { credentials: "same-origin" }); // scoped: a set's viewer or a room member may read it
+            if (!res.ok) return;
             const buf = await decodeAudio(engine.ctx, await res.arrayBuffer());
             remoteGlobalBuf.current.set(id, buf);
             play(buf);

@@ -41,12 +41,16 @@ body {
   -webkit-text-size-adjust: 100%; /* stop iOS Safari inflating text */
 }
 
-/* Avoid the 300ms tap delay / double-tap-zoom on controls (iOS Safari). */
-.btn,
-.mini,
-.lib-nav,
-.lib-add {
-  touch-action: manipulation;
+/* ★ THE BROWSER NEVER READS A PINCH OR A DOUBLE-TAP HERE (operator, 2026-12-22: "disable the zoom/tap
+   default actions ... while doing board interactions"). `manipulation` still allows a pinch, so two fingers
+   on two pads were claimed as one: the browser cancelled both pointers and the held pads were cut off. The
+   property is not inherited, so it is set on everything; scrolling stays. `*` has no specificity: a drag
+   surface's own `touch-action: none` wins. */
+* {
+  touch-action: pan-x pan-y;
+}
+html {
+  -webkit-tap-highlight-color: transparent; /* the controls light themselves; no blue flash on a tap */
 }
 
 /* Three-section DJ-table layout, identical on mobile and desktop:

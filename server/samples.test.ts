@@ -132,6 +132,12 @@ describe("a published set's clips: its viewers may fetch them", () => {
     me = "";
     expect((await audio("clip-two", `?set=${SET}`))!.status).toBe(401);
   });
+  it("an older set's GLBL pad press opens its clip too", async () => {
+    logs[`sets/${SET}.json`] = JSON.stringify({ log: [{ m: { t: "intent", intent: { kind: "sample", pad: 0, sampleId: "clip-one" } } }] });
+    me = "";
+    expect((await audio("clip-one", `?set=${SET}`))!.status).toBe(200);
+    expect((await audio("clip-two", `?set=${SET}`))!.status).toBe(401);
+  });
   it("a draft opens them to nobody but its host", async () => {
     sets[SET].status = "draft";
     rows.push(clip("clip-guest", "u-guest2"));

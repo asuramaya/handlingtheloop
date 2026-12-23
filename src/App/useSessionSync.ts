@@ -39,7 +39,7 @@ import {
   type FollowErrState,
 } from "@htl/room/sessionFollow";
 import { checkScrub, scrubBegin, scrubEnd, scrubMove, scrubTailDone, SCRUB_TAIL_MS, type ScrubFlag } from "@htl/room/scrubGuard";
-import { sinceLocalLoopMs, sinceLocalTransportMs, withRemoteLoopApply } from "@htl/room/localGestures";
+import { lastLocalClockAt, lastLocalMoveAt, sinceLocalLoopMs, sinceLocalTransportMs, withRemoteLoopApply } from "@htl/room/localGestures";
 import { applyIntent as applyIntentTo, type ApplyOpts, type IntentEngine } from "@htl/room/applyIntent";
 import { PendingDeckState, deckStateKey, pendingTarget } from "@htl/room/pendingDeckState";
 import type { Settings } from "@htl/state";
@@ -321,6 +321,7 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
       if (rebuild) {
         if (localTouch) localTouch.current = { A: {}, B: {}, board: {} };
         if (ownLoad) ownLoad.current = { A: null, B: null };
+        placeExact.current = { A: true, B: true };
       }
       // In a replay a recorded piece is applied when the SET changed it since its last board, so a
       // heartbeat that repeats the same value never takes back what the viewer is playing with.
@@ -603,6 +604,8 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
       remoteIntentRef?.current?.(intent);
       // A follower lands exactly where the sender did (ApplyOpts.exact); the anchor aligns a guest's press.
       applyIntent(intent, { late: lateS > 0 && lateS < 1.5 ? lateS : 0, exact: snapFollowRef.current }, from);
+      if (intent.kind === "sync") setClock.current.slave = intent.slave;
+      else if (intent.kind === "control" && intent.param === "tempo") setClock.current.tempo[intent.deck] = intent.value;
       refresh();
     },
     [applyIntent, refresh, remoteIntentRef],
@@ -616,6 +619,13 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
   // LARGE desync while playing; align tightly only when paused (silent → no skip) and do a
   // clean catch-up seek on a play/pause flip.
   const followErr = useRef<Record<DeckId, FollowErrState | null>>({ A: null, B: null }); // smoothed timed-follow error
+  // A replay's deck that must land exactly on the next tick that drives it: after a seek of the set, or
+  // after the viewer moved it (see `recorded` below).
+  const moveSeen = useRef<Record<DeckId, number>>({ A: 0, B: 0 }); // the viewer's last move already undone
+  const loopSeen = useRef<Record<DeckId, number>>({ A: 0, B: 0 }); // …and their last loop
+  const clockSeen = useRef(0); // …and their last tempo / SYNC change
+  const setClock = useRef<{ tempo: Record<DeckId, number>; slave: DeckId | null }>({ tempo: { A: 0, B: 0 }, slave: null }); // the set's own
+  const placeExact = useRef<Record<DeckId, boolean>>({ A: false, B: false });
   const onRoomTick = useCallback(
     (decks: TickDecks) => {
       if (!followRef.current) return; // not following → our playhead is our own
@@ -625,6 +635,26 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
       // trim path sets one; every other path through this tick (untimed, hold, diverged, scrub, a
       // deck missing from the tick) leaves 0, applied after the loop. See sessionFollow.followTrimFor.
       const trimOut: Partial<Record<DeckId, number>> = {};
+      // ★ IN A REPLAY THE SPEED IS THE SET'S TOO (see `recorded` below): a tempo or SYNC the viewer changed
+      // goes back at the next tick, or the deck would drift and be pulled back every second. Not on a deck
+      // they put their own track on, nor SYNC while there is one.
+      if (replayActiveRef?.current) {
+        const mine = (id: DeckId) => ownLoad?.current[id]?.over !== undefined && latest.current.loaded[id] === ownLoad.current[id]!.vid;
+        const c = setClock.current;
+        if (lastLocalClockAt() > clockSeen.current) {
+          clockSeen.current = lastLocalClockAt();
+          if (!mine("A") && !mine("B")) engine.applySyncRole(c.slave);
+          for (const id of c.slave === "A" ? (["B", "A"] as const) : (["A", "B"] as const)) {
+            if (mine(id)) continue;
+            engine.applyRemoteTempo(id, c.tempo[id], c.slave === id);
+            if (localTouch) delete localTouch.current[id].tempo;
+          }
+          flipped = true;
+        } else {
+          c.slave = engine.syncSlave;
+          for (const id of ["A", "B"] as const) if (!mine(id)) c.tempo[id] = engine.deck(id).tempo;
+        }
+      }
       (["A", "B"] as DeckId[]).forEach((id) => {
         const t = decks[id];
         const deck = engine.deck(id);
@@ -750,7 +780,24 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
           followErr.current[id] = null;
           flipped = true;
         }
-        const tickLoop = t.loop ?? null;
+        // ★ A SET KEEPS ITS OWN TIME (operator, 2026-12-22: touching the board on a phone "causes problems
+        // for the set playback"). Playing along may change the SOUND; where a deck is belongs to the set,
+        // so a jump, drag, pause or loop of the viewer's is undone by the set's next tick.
+        const recorded = !!replayActiveRef?.current;
+        const movedAt = lastLocalMoveAt(id);
+        if (recorded && movedAt > moveSeen.current[id]) {
+          moveSeen.current[id] = movedAt;
+          placeExact.current[id] = true;
+        }
+        // An older set's ticks don't say whether the deck loops: the viewer's own loop is left by hand.
+        if (recorded && t.loop === undefined && (sinceLocalLoopMs(id, now) ?? Infinity) < now - loopSeen.current[id] && deck.loopRegion()?.active) {
+          loopSeen.current[id] = now;
+          withRemoteLoopApply(() => deck.exitLoop());
+          flipped = true;
+        }
+        // …and while its recorded loop runs, compare the short way round it.
+        const own = recorded && t.loop === undefined ? deck.loopRegion() : null;
+        const tickLoop = t.loop ?? (own?.active ? { s: own.start, e: own.end } : null);
         const deckInLoop = sameActiveLoop(tickLoop, deck.loopRegion());
         // Our own play / pause / seek a moment ago: the anchor's tick may predate it, so no
         // start / stop / seek this tick (sessionFollow.inLocalTransportGrace).
@@ -832,7 +879,10 @@ export function useSessionSync(deps: SessionSyncDeps): SessionSync {
           deckPos: deckInLoop ? masterPos + loopDelta(deck.position(), masterPos, tickLoop) : deck.position(),
           masterPos,
           sinceFollowSeekMs: now - followSeekAt.current[id],
+          recorded,
+          realign: placeExact.current[id],
         });
+        if (!graceHeld) placeExact.current[id] = false;
         if (action.kind !== "hold" && !graceHeld) event("room.follow", { deck: id, kind: action.kind, untimed: true, errMs: Math.round((deck.position() - masterPos) * 1000) });
         if (graceHeld) {
           // our own transport gesture is in flight: the tick may predate it (inLocalTransportGrace)

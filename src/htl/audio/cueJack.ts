@@ -30,7 +30,10 @@ export interface OutputInfo {
 export type CuePlan =
   | { kind: "none" }
   | { kind: "device"; deviceId: string } // a second device, stereo
-  | { kind: "jack"; via: "native" | "stream"; deviceId: string };
+  // ownMixer: the board blends cue with master, and sets the level, on its own knobs (after 3-4), so the
+  // app sends the plain cue there. Blending here too applied the knob twice: at full MST the board
+  // ignores 3-4, and what the app had put there was never heard (operator, 2026-12-24, on the FLX4).
+  | { kind: "jack"; via: "native" | "stream"; deviceId: string; ownMixer: boolean };
 
 /** What the board and Settings need to know: where they go, and the jacks that could be chosen. */
 export interface CueRoute {
@@ -45,7 +48,8 @@ export interface CueWorld {
   linux: boolean;
 }
 
-/** Controllers whose headphones are known to be on 3-4, so the cue may go there unasked. */
+/** Controllers whose headphones are known to be on 3-4, so the cue may go there unasked, and whose own
+ *  MIX, LEVEL and MASTER CUE work the headphones inside the board. */
 const KNOWN = /\bDDJ-FLX4\b/i;
 /** How Linux names a device it opened with four channels, front and rear pairs. */
 const FOUR = /\bsurround 4\.0\b/i;
@@ -77,5 +81,5 @@ export function planCue(setting: string, w: CueWorld): CuePlan {
   if (setting && !setting.endsWith(JACK)) return { kind: "device", deviceId: setting };
   const d = setting ? w.outs.find((o) => jackId(o.deviceId) === setting) : jacksOf(w).find((o) => KNOWN.test(o.label));
   const via = d && jackVia(d, w);
-  return d && via ? { kind: "jack", via, deviceId: d.deviceId } : { kind: "none" };
+  return d && via ? { kind: "jack", via, deviceId: d.deviceId, ownMixer: KNOWN.test(d.label) } : { kind: "none" };
 }

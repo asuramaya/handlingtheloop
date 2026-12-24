@@ -313,6 +313,8 @@ export class AudioEngine {
   private cueEl: HTMLAudioElement | null = null;
   private cueJack: { pair: GainNode; merge: ChannelMergerNode } | null = null; // channels 3-4 (cueJack.ts)
   private cuePlan: CuePlan = { kind: "none" }; // where the headphones go now
+  private cueMix = 0; // CUE↔MST as set, 0 = all cue
+  private cueLevel = 1; // headphone level as set
   private cueTurn = 0; // the newest routeCue call wins
   private mainSinkId = ""; // the main output in force ("" = system default)
   private sinkSettled: Promise<unknown> = Promise.resolve();
@@ -1425,6 +1427,7 @@ export class AudioEngine {
     if (JSON.stringify(plan) !== JSON.stringify(this.cuePlan)) {
       this.teardownCueBus();
       this.cuePlan = plan;
+      this.applyCueMixer();
       const ok = plan.kind === "none" || (plan.kind === "jack" && plan.via === "native" ? this.openJack() : await this.openCueStream(plan.deviceId, plan.kind === "jack"));
       if (turn !== this.cueTurn) return { plan: this.cuePlan, jacks };
       if (!ok) {
@@ -2001,17 +2004,27 @@ export class AudioEngine {
 
   /** Headphone CUE↔MST blend, 0 = full PFL cue … 1 = full master mix (constant-power). */
   setCueMix(v: number) {
-    const x = Math.max(0, Math.min(1, v));
-    this.cuePflGain.gain.value = Math.cos((x * Math.PI) / 2);
-    this.cueMasterSend.gain.value = Math.sin((x * Math.PI) / 2);
+    this.cueMix = Math.max(0, Math.min(1, v));
+    this.applyCueMixer();
   }
   /** Headphone master (cue-device) output level, 0..1. */
   setCueLevel(v: number) {
-    this.cueOut.gain.value = Math.max(0, Math.min(1, v));
+    this.cueLevel = Math.max(0, Math.min(1, v));
+    this.applyCueMixer();
+  }
+  /** The blend and level as set, or, on a jack whose board has its own mixer, the plain cue at full
+   *  level: the board's knobs do the rest (cueJack.ts). The set values are kept for the next route. */
+  private applyCueMixer() {
+    const own = this.cuePlan.kind === "jack" && this.cuePlan.ownMixer;
+    const x = own ? 0 : (this.cueMix * Math.PI) / 2;
+    this.cuePflGain.gain.value = Math.cos(x);
+    this.cueMasterSend.gain.value = Math.sin(x);
+    this.cueOut.gain.value = own ? 1 : this.cueLevel;
   }
 
   private teardownCueBus(): void {
     this.cuePlan = { kind: "none" };
+    this.applyCueMixer();
     if (this.cueJack) {
       this.cueOut.disconnect(this.cueJack.pair);
       this.cueJack.merge.disconnect();

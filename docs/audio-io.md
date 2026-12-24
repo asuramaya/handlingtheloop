@@ -116,6 +116,10 @@ pad keeps its mode and route.
   `MediaStream` as it is (measured 2026-12-22 on a virtual 4-channel device: no gaps in 14 s, right pitch,
   the cue a steady ~60 ms behind the speakers). A device not known to have four channels is never used: it would fold the
   cue into the speakers. Names are readable only after the one audio permission grant.
+  The FLX4 blends inside the board: MIX, LEVEL and MASTER CUE act on the headphones after 1-2 and 3-4
+  arrive, so on its jack the app sends the plain cue at full level and hides its own BLEND and LVL
+  (`ownMixer`). MASTER CUE must be lit for the MST side to sound. On the *stream* route the board's
+  master is therefore ~60 ms ahead of the cue inside the headphones too.
   Not tried on a Mac or on Windows. From Chrome's source: on a Mac, 140 and 150 report only the speaker
   layout set in Audio MIDI Setup (quadraphonic would give four), and the current development source
   reports all of a device's channels; on Windows it is the channel count set for the device.

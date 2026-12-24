@@ -225,7 +225,7 @@ export function AudioTab({
           </select>
           {!settings.audioCueOutputId && !outputNeedsPerm && (
             <p className="settings-note">
-              {cueRoute?.plan.kind === "jack" ? `Using the headphone jack on ${outputs.find((d) => d.deviceId === jackDevice)?.label ?? "your controller"}.` : "No controller headphone jack found."}
+              {cueRoute?.plan.kind === "jack" ? `Using the headphone jack on ${outputs.find((d) => d.deviceId === jackDevice)?.label ?? "your controller"}. Its own MIX and LEVEL knobs set the blend, and its MASTER CUE button adds the main mix.` : "No controller headphone jack found."}
             </p>
           )}
           {/* Bluetooth/wireless cue device → warn: A2DP adds large latency and can shift pitch

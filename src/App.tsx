@@ -5650,6 +5650,7 @@ function AppBody() {
                 ? {
                     mix: cueMix,
                     level: cueLevel,
+                    ownMixer: cueRoute.plan.kind === "jack" && cueRoute.plan.ownMixer,
                     onMix: (v) => { engine.setCueMix(v); setCueMixSt(v); },
                     onLevel: (v) => { engine.setCueLevel(v); setCueLevelSt(v); },
                   }

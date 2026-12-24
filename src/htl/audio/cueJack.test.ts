@@ -10,10 +10,10 @@ const mac = (o: Partial<CueWorld> = {}): CueWorld => ({ outs: [dev("default", "D
 
 describe("the controller's own headphone jack", () => {
   test("Linux: a DDJ-FLX4 is used unasked, whatever the main output is", () => {
-    for (const mainId of ["", "spk", "flx"]) expect(planCue("", linux({ mainId }))).toEqual({ kind: "jack", via: "stream", deviceId: "flx" });
+    for (const mainId of ["", "spk", "flx"]) expect(planCue("", linux({ mainId }))).toEqual({ kind: "jack", via: "stream", deviceId: "flx", ownMixer: true });
   });
   test("four channels on the main output: straight to 3-4, by id or as the system default", () => {
-    for (const mainId of ["", "flx"]) expect(planCue("", mac({ mainId }))).toEqual({ kind: "jack", via: "native", deviceId: "flx" });
+    for (const mainId of ["", "flx"]) expect(planCue("", mac({ mainId }))).toEqual({ kind: "jack", via: "native", deviceId: "flx", ownMixer: true });
   });
   test("never on a device not known to have four channels: 3-4 would fold into the speakers", () => {
     expect(planCue("", mac({ mainChannels: 2 }))).toEqual({ kind: "none" });
@@ -25,7 +25,7 @@ describe("the controller's own headphone jack", () => {
     const w = linux({ outs: [speaker, dev("x", "Other Card Analog Surround 4.0")] });
     expect(jacksOf(w).map((d) => d.deviceId)).toEqual(["x"]);
     expect(planCue("", w)).toEqual({ kind: "none" });
-    expect(planCue(jackId("x"), w)).toEqual({ kind: "jack", via: "stream", deviceId: "x" });
+    expect(planCue(jackId("x"), w)).toEqual({ kind: "jack", via: "stream", deviceId: "x", ownMixer: false });
   });
   test("None is off, a second device is itself, and an unplugged jack is silence", () => {
     expect(planCue(CUE_NONE, linux())).toEqual({ kind: "none" });

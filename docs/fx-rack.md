@@ -161,9 +161,9 @@ opaquely). Every emit site builds its intent through `fxWire.ts` (`fxParamIntent
   (ECHO, VERB, SAT, CRUSH, MOD, EQ curve throw, GATE, NOISE). A device with no throw (COMP,
   a stem chain's EQ) gets a generic pad whose throw is its bypass. A plain press is live
   while held; SHIFT+press latches.
-- **FX2** is not a chain: LOCK (key lock) · BPM ± (next tempo range) · KEY ± (next key range) · a free
-  pad on top (2026-12-24), and the four stems on pads 5–8 (DRUMS · BASS · VOCAL · INST: tap toggles,
-  SHIFT solos). Pads 1–3 run the same board actions as the keys Z, S and D (`FxPadDef.action`) and send
+- **FX2** is not a chain: LOCK (key lock) · BPM ± (next tempo range) · KEY ± (next key range) · GAIN
+  (match gain) on top (2026-12-24), and the four stems on pads 5–8 (DRUMS · BASS · VOCAL · INST: tap toggles,
+  SHIFT solos). Pads 1–4 run the same board actions as the keys Z, S, D and R (`FxPadDef.action`) and send
   those intents, never a pad press. FREEZE · SPIN · BRAKE · CUT held 1–4 until then: sets recorded before
   still play them, since `@moves:N` on the wire keeps its old meaning (`MOVE_PADS`).
 

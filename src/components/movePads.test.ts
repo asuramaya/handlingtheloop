@@ -4,7 +4,7 @@ import { MOVE_PADS } from "./movePads";
 import { fireFxPadArg, fxPadPress, fxPadRelease, padsForDeck } from "./fxPads";
 import type { Deck } from "@htl/audio";
 
-// FX2 (operator, 2026-12-24): key lock · tempo range · key range · free, then the stems (2026-11-15),
+// FX2 (operator, 2026-12-24): key lock · tempo range · key range · match gain, then the stems (2026-11-15),
 // SHIFT solos. The wire's "@moves:0-3" stay FREEZE · SPIN · BRAKE · CUT, for sets recorded before.
 function fakeDeck(padMode = "fx2") {
   const held = new Set<string>();
@@ -29,13 +29,13 @@ function fakeDeck(padMode = "fx2") {
 }
 const D = (d: ReturnType<typeof fakeDeck>) => d as unknown as Deck;
 
-describe("FX2: key and tempo on 1-3, 4 free, the stems on 5-8", () => {
+describe("FX2: key and tempo on 1-3, match gain on 4, the stems on 5-8", () => {
   it("the bank", () => {
-    expect(padsForDeck(D(fakeDeck())).map((p) => p?.label ?? null)).toEqual(["LOCK", "BPM ±", "KEY ±", null, "DRUMS", "BASS", "VOCAL", "INST"]);
+    expect(padsForDeck(D(fakeDeck())).map((p) => p?.label ?? null)).toEqual(["LOCK", "BPM ±", "KEY ±", "GAIN", "DRUMS", "BASS", "VOCAL", "INST"]);
   });
 
-  it("pads 1-3 name the board button they press, with or without SHIFT, and send nothing themselves", () => {
-    ["keylock", "tempoRange", "pitchRange"].forEach((action, i) => {
+  it("pads 1-4 name the board button they press, with or without SHIFT, and send nothing themselves", () => {
+    ["keylock", "tempoRange", "pitchRange", "matchGain"].forEach((action, i) => {
       for (const shift of [false, true]) {
         const d = fakeDeck();
         expect(fxPadPress(D(d), "Y", i, shift)).toEqual({ fired: false, action });
@@ -44,11 +44,7 @@ describe("FX2: key and tempo on 1-3, 4 free, the stems on 5-8", () => {
         expect(d.calls).toEqual([]);
       }
     });
-    expect(Object.keys(DEFAULT_BINDINGS)).toEqual(expect.arrayContaining(["keylock", "tempoRange", "pitchRange"]));
-  });
-
-  it("the free pad does nothing", () => {
-    expect(fxPadPress(D(fakeDeck()), "Z", 3)).toEqual({ fired: false });
+    expect(Object.keys(DEFAULT_BINDINGS)).toEqual(expect.arrayContaining(["keylock", "tempoRange", "pitchRange", "matchGain"]));
   });
 });
 

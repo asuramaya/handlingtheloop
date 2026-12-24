@@ -108,7 +108,7 @@ What pad keys `1`–`8` do in each mode (`HANDLERS.hotcueN`):
 | `cue` / `cue2` | Hot cue *n* (or 8+*n*): empty → store it here; set → jump there and play, from pause too. Grid lock quantizes the jump only when Settings `gridLockCues` allows (`quantizedHotCue`) | With a loop active and the slot empty: save the loop there. Otherwise clear the slot |
 | `loop` / `roll` | Beat loop of size `LOOP_BEATS[n-1]` (1/16 … 8); same size again exits | same |
 | `fx` | FX pad *n* (`fxPadPress`): on while held | Toggle the latch |
-| `fx2` | 1 key lock, 2 tempo range, 3 key range, 4 free, 5–8 stem in / out | 5–8: solo the stem |
+| `fx2` | 1 key lock, 2 tempo range, 3 key range, 4 match gain, 5–8 stem in / out | 5–8: solo the stem |
 | `sampler` | Deck kit pad. Empty → capture the deck's loop into it; full → play | Clear the pad |
 | `global` | *(retired 2026-12-11)* a deck left in `global` mode is read as `sampler` | — |
 

@@ -96,8 +96,8 @@ What a pad does per mode (the same `HANDLERS` the keyboard's 1–8 use):
   on an existing cue plays; a soft tap only jumps. Only the cue banks launch playback.
 - **LOOP** — beat loop of that size; press again to exit. **ROLL** — held loop, slips back on release.
 - **FX** — the focused chain's effect is on while held; SHIFT + press toggles its latch.
-  **FX2** — key lock · tempo range · key range · free on 1–4, the four stems on 5–8, each a tap. Pads
-  1–3 are lamps: LOCK is lit while the key is locked, the ranges always.
+  **FX2** — key lock · tempo range · key range · match gain on 1–4, the four stems on 5–8, each a tap. Pads
+  1–4 are lamps: LOCK is lit while the key is locked, the others always.
 - **SMP** — deck A plays kit pads 1–8 of the bank on show, deck B 9–16. Empty pad: grab the deck's
   loop into it. Full pad: play. SHIFT + full pad: clear it.
   The sample editor (source, start/end, pitch, gain, fades, reverse, sync, stems, mode, route) is the

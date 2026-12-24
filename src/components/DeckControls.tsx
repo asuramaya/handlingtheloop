@@ -76,6 +76,7 @@ interface DeckControlsProps {
   levelGainDb: number; // post-crossfade attenuation for this deck's level meter
   onCycleTempoRange: () => void;
   onCyclePitchRange: () => void;
+  onMatchGain: () => void; // TRIM to the other deck's loudness (FX2 pad 4, key R)
   onToggleShift: () => void;
   onSync: () => void;
   onKey: () => void;
@@ -128,7 +129,7 @@ const PAD_MODE_BTNS: { base: PadMode; label: string; shiftLabel: string; kbd: st
 //   • ⌗ → a skip-size selector (1/16 beat … 8 bars) instead of the grid magnet
 //   • a pad → save the active loop to that pad (empty) / clear it (set)
 // `mirror` flips deck B so the two banks are symmetric around the center mixer.
-export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused, onFocus, expanded, collapsed, mirror, shift, stemPending, stemPendingPct, otherStemPending, tempoRange, pitchRange, levelGainDb, onCycleTempoRange, onCyclePitchRange, onToggleShift, onSync, onKey, onGridLock, follow, roleLocked, cueFader, knobs, locked, emitControls, sampler, onFxSelect, fxCtlRef }: DeckControlsProps) {
+export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused, onFocus, expanded, collapsed, mirror, shift, stemPending, stemPendingPct, otherStemPending, tempoRange, pitchRange, levelGainDb, onCycleTempoRange, onCyclePitchRange, onMatchGain, onToggleShift, onSync, onKey, onGridLock, follow, roleLocked, cueFader, knobs, locked, emitControls, sampler, onFxSelect, fxCtlRef }: DeckControlsProps) {
   const emit = useEmit();
   const refresh = useRefresh();
   // Beat size currently rolling (Shift-held loop pad), or null. A roll engages a
@@ -365,11 +366,12 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
     emit({ kind: "toggle", deck: id, param: "keylock", value: on });
     refresh();
   };
-  // The board buttons that sit on FX2's pads 1-3 (movePads.ts): the same acts as the pitch row's own.
+  // The board buttons that sit on FX2's pads 1-4 (movePads.ts): the same acts as their keys.
   const padAction = (action: string) => {
     if (action === "keylock") toggleKeylock();
     else if (action === "tempoRange") onCycleTempoRange();
     else if (action === "pitchRange") onCyclePitchRange();
+    else if (action === "matchGain") onMatchGain();
   };
   // The gesture itself lives in fxPads (shared by touch, keyboard and MIDI) — this is just the
   // pointer transport for it.
@@ -751,7 +753,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             not follow it — the one place the two can disagree, and an unlabelled disagreement is
             how this bank accumulated three contradictory comments in the first place (9ee26ff4).
             Until 2026-09-10 this was an exact duplicate of the bank above. */}
-        {/* FX2 (movePads.ts): key lock, tempo range, key range and a free pad, then the four stems on
+        {/* FX2 (movePads.ts): key lock, tempo range, key range and match gain, then the four stems on
             pads 5-8. Every pad here is a tap. */}
         {deck.padMode === "fx2" && (
         <div className="hotcues fx-bank fx2-bank" ref={fxBankRef}>

@@ -29,7 +29,7 @@ export interface FxPadDef {
   /** SHIFT's own layer for this pad, replacing the latch: `on` at the press, `off` (if any) at the
    *  release. A one-shot has no `off` (FX2 SPIN: a real backspin); a held alternate has both (the
    *  scratch pads: SHIFT plays the pair's other pattern while held). */
-  /** A BOARD BUTTON on a pad (FX2's key lock and ranges): the press runs this board action (the same one
+  /** A BOARD BUTTON on a pad (FX2's key lock, ranges and match gain): the press runs this board action (the same one
    *  its key runs), which sends its own intent. The pad itself then sends nothing. */
   action?: string;
   shift?: { on: (d: Deck) => void; off?: (d: Deck) => void; active?: (d: Deck) => boolean };

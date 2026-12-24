@@ -55,8 +55,8 @@ const stem = (label: string, name: StemName): FxPadDef => ({
 });
 
 // ★ THE TOP ROW IS KEY AND TEMPO (operator, 2026-12-24: "remove fx2 1-4 and replace with more essential
-// buttons and functions … key/tempo sync (z), f tempo range d key range"). Pads 1-3 press the same
-// board buttons the keyboard and the pitch row do, so each sends its own intent; pad 4 is kept free.
+// buttons and functions … key/tempo sync (z), f tempo range d key range"). Pad 4 is match gain
+// (same day). They press the same board buttons the keyboard does, so each sends its own intent.
 const board = (label: string, action: string, hint: string, extra: Partial<FxPadDef> = {}): FxPadDef => ({
   label,
   hold: false,
@@ -69,13 +69,13 @@ const board = (label: string, action: string, hint: string, extra: Partial<FxPad
 
 const STEM_ROW = [stem("DRUMS", "drums"), stem("BASS", "bass"), stem("VOCAL", "vocals"), stem("INST", "other")];
 
-//   LOCK   · BPM ± · KEY ±  · (free)
+//   LOCK   · BPM ± · KEY ±  · GAIN
 //   DRUMS  · BASS    · VOCAL  · INST
-export const FX2_PADS: (FxPadDef | null)[] = [
+export const FX2_PADS: FxPadDef[] = [
   board("LOCK", "keylock", "Key lock: the key holds while the tempo moves · off = the key rides the tempo", { active: (d) => d.keylock }),
   board("BPM ±", "tempoRange", "Next tempo range"),
   board("KEY ±", "pitchRange", "Next key range"),
-  null,
+  board("GAIN", "matchGain", "Match gain: sets this deck's TRIM so it is as loud as the other deck"),
   ...STEM_ROW,
 ];
 

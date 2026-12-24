@@ -1244,6 +1244,14 @@ function AppBody() {
     },
     [engine, refresh, MIN_TRIM, MAX_TRIM],
   );
+  // The press, whichever surface it came from: match, then send the trim it landed on.
+  const pressMatchGain = useCallback(
+    (id: DeckId) => {
+      matchGain(id);
+      emitRef.current({ kind: "control", deck: id, param: "trim", value: engine.deck(id).trim });
+    },
+    [engine, matchGain],
+  );
 
   // The physical Shift key acts as a momentary modifier; the on-screen SHIFT
   // button latches it.
@@ -1317,8 +1325,9 @@ function AppBody() {
     // syncs + records like the on-screen pad. The keyboard transport for the shared pad gesture (fxPads). It used to toggle, on the
     // grounds that "the keyboard has no key-up" — it does; nothing was listening.
     const fxKeyDown = (deck: DeckRef, id: DeckId, i: number, s = false) => {
-      const { fired, off, repeat, kind, alt } = fxPadPress(deck, id, i, s); // s = SHIFT → toggle the latch
+      const { fired, off, repeat, kind, alt, action } = fxPadPress(deck, id, i, s); // s = SHIFT → toggle the latch
       if (repeat) return; // auto-repeat: the throw, the reveal and the render all stay put
+      if (action) HANDLERS[action]?.(deck, id, false); // a board button on a pad (FX2 1-4): it sends its own intent
       if (fired) emitRef.current({ kind: "board", deck: id, id: "fxPad", phase: "down", arg: fxPadArg(deck, i, alt) });
       if (off) emitRef.current({ kind: "board", deck: id, id: "fxPad", phase: "up", arg: fxPadArg(deck, i) });
       if (kind) fxCtlFor(id)?.selectKind(kind); // press IS reveal
@@ -1473,10 +1482,7 @@ function AppBody() {
       pitchRange: (_deck, _id, s) => {
         if (!s) cyclePitchRange();
       },
-      matchGain: (deck, id) => {
-        matchGain(id);
-        emitRef.current({ kind: "control", deck: id, param: "trim", value: deck.trim });
-      },
+      matchGain: (_deck, id) => pressMatchGain(id),
       grid: (deck, id, s) => {
         if (s) {
           deck.skipBeats = nextSkip(deck.skipBeats);
@@ -1819,7 +1825,7 @@ function AppBody() {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("keyup", onKeyRelease);
     };
-  }, [engine, doSync, pressSync, pressKey, shift, focused, matchGain, cycleTempoRange, cyclePitchRange, refresh, libOpen, settings.keyBindings]);
+  }, [engine, doSync, pressSync, pressKey, shift, focused, pressMatchGain, cycleTempoRange, cyclePitchRange, refresh, libOpen, settings.keyBindings]);
 
   useEffect(() => {
     applySettings(settings);
@@ -3934,8 +3940,8 @@ function AppBody() {
           cuePfl: d.cueLevel > 0, // channel headphone PFL active
           // ★ One pad-light rule for every bank (MidiEngine.drawPads): lit = there is something on
           // the pad, blinking = sounding now, dark = nothing there. Lit: a set hot cue (CUE / CUE2), a
-          // loaded slot (SAMPLER = this deck's LOCAL bank, GLOBAL), a slot with an effect (FX), every
-          // move while the deck plays (FX2: a move on a stopped deck does nothing), the loop size
+          // loaded slot (SAMPLER = this deck's LOCAL bank, GLOBAL), a slot with an effect (FX), the
+          // stems while the deck plays and the key / tempo switches (FX2), the loop size
           // that is looping (LOOP / ROLL).
           ...(() => {
             const lit: boolean[] = [];
@@ -3953,8 +3959,10 @@ function AppBody() {
                 blink.push(!!pads?.[k]?.playing);
               } else if (fx) {
                 const pad = fx[i];
-                lit.push(!!pad && (d.padMode === "fx" || (loaded && d.playing)));
-                blink.push(!!pad && fxPadIsOn(d, pad));
+                // A board button on a pad (FX2 1-4) is a lamp, not a sound: lit while its switch is on,
+                // or always for one that only steps. It never blinks.
+                lit.push(!!pad && (pad.action ? (pad.active?.(d) ?? true) : d.padMode === "fx" || (loaded && d.playing)));
+                blink.push(!!pad && !pad.action && fxPadIsOn(d, pad));
               } else {
                 // LOOP / ROLL (operator, 2026-11-10: "it should stay lit if looped or light up when
                 // pressed in roll mode"): only the size that is looping is lit; a roll lasts as long
@@ -5921,6 +5929,7 @@ function AppBody() {
             levelGainDb={levelGainsDb.a}
             onCycleTempoRange={cycleTempoRange}
             onCyclePitchRange={cyclePitchRange}
+            onMatchGain={() => pressMatchGain("A")}
             onToggleShift={() => setShiftLatched((v) => !v)}
             onSync={() => pressSync("A")}
             onKey={() => pressKey("A")}
@@ -5955,6 +5964,7 @@ function AppBody() {
             levelGainDb={levelGainsDb.b}
             onCycleTempoRange={cycleTempoRange}
             onCyclePitchRange={cyclePitchRange}
+            onMatchGain={() => pressMatchGain("B")}
             onToggleShift={() => setShiftLatched((v) => !v)}
             onSync={() => pressSync("B")}
             onKey={() => pressKey("B")}

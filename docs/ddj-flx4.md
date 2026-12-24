@@ -82,7 +82,7 @@ pad mode, not the hardware bank", which left the pads stuck on CUE after a bank 
 | BEAT JUMP | `0x20–27` | LOOP — beat loops 1/16 … 8 | HW |
 | SAMPLER | `0x30–37` | SMP — this deck's kit pads | HW |
 | KEYBOARD (SHIFT+HOT CUE) | `0x40–47` | CUE2 — hot cues 9–16 | code |
-| PAD FX2 (SHIFT+PAD FX) | `0x50–57` | FX2 — deck moves | code |
+| PAD FX2 (SHIFT+PAD FX) | `0x50–57` | FX2 — key / tempo, stems | code |
 | BEAT LOOP (SHIFT+BEAT JUMP) | `0x60–67` | ROLL | code |
 | KEY SHIFT (SHIFT+SAMPLER) | `0x70–77` | SMP — the same kit pads (GLBL was removed 2026-12-11; `Deck.setPadMode("global")` lands on SMP) | code |
 
@@ -96,7 +96,8 @@ What a pad does per mode (the same `HANDLERS` the keyboard's 1–8 use):
   on an existing cue plays; a soft tap only jumps. Only the cue banks launch playback.
 - **LOOP** — beat loop of that size; press again to exit. **ROLL** — held loop, slips back on release.
 - **FX** — the focused chain's effect is on while held; SHIFT + press toggles its latch.
-  **FX2** — FREEZE · SPIN · BRAKE · CUT on 1–4, the four stems on 5–8, same hold/latch gesture.
+  **FX2** — key lock · tempo range · key range · match gain on 1–4, the four stems on 5–8, each a tap. Pads
+  1–4 are lamps: LOCK is lit while the key is locked, the others always.
 - **SMP** — deck A plays kit pads 1–8 of the bank on show, deck B 9–16. Empty pad: grab the deck's
   loop into it. Full pad: play. SHIFT + full pad: clear it.
   The sample editor (source, start/end, pitch, gain, fades, reverse, sync, stems, mode, route) is the

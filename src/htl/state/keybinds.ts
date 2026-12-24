@@ -28,13 +28,15 @@ export const KEY_ACTIONS: KeyAction[] = [
   { id: "play", label: "Play / pause", group: "Transport", defaultKey: "Space", shiftLabel: "Reset channel" },
   { id: "cue", label: "Cue", group: "Transport", defaultKey: "KeyC", shiftLabel: "Jump to start" },
 
-  { id: "sync", label: "Beat sync", group: "Mix", defaultKey: "KeyS", shiftLabel: "Reset tempo" },
+  // ★ A S D F IS THE PITCH ROW, LEFT TO RIGHT (operator, 2026-12-24: "in order they are asdf"): KEY ·
+  // TEMPO (its range) · KEY knob (its range) · SYNC. It read A F D S.
+  { id: "sync", label: "Beat sync", group: "Mix", defaultKey: "KeyF", shiftLabel: "Reset tempo" },
   { id: "keyMatch", label: "Key match", group: "Mix", defaultKey: "KeyA", shiftLabel: "Reset pitch" },
   // Z sits physically right under A/S — a dedicated key for key-lock rather than a ⇧F combo,
-  // which read as confusing (F already means something plain-pressed; overloading its shift
+  // which read as confusing (the range key already means something plain-pressed; overloading its shift
   // for a persistent toggle wasn't obvious). Own key, own on-screen button (DeckControls).
   { id: "keylock", label: "Key lock (couple/decouple tempo & pitch)", group: "Mix", defaultKey: "KeyZ" },
-  { id: "tempoRange", label: "Cycle tempo range", group: "Mix", defaultKey: "KeyF" },
+  { id: "tempoRange", label: "Cycle tempo range", group: "Mix", defaultKey: "KeyS" },
   { id: "pitchRange", label: "Cycle pitch range", group: "Mix", defaultKey: "KeyD" },
   { id: "matchGain", label: "Match gain (dB)", group: "Mix", defaultKey: "KeyR" },
   { id: "grid", label: "Grid magnet (snap)", group: "Mix", defaultKey: "KeyG", shiftLabel: "Step skip size" },
@@ -68,7 +70,7 @@ export const KEY_ACTIONS: KeyAction[] = [
   { id: "chainPrev", label: "Previous FX chain", group: "Pads", defaultKey: "Comma" },
   { id: "chainNext", label: "Next FX chain", group: "Pads", defaultKey: "Period" },
   { id: "padModeCue", label: "Pad mode: Hot Cue", group: "Pads", defaultKey: "KeyU", shiftLabel: "Pad mode: Hot Cue 2 (cues 9–16)" },
-  { id: "padModeFx", label: "Pad mode: FX", group: "Pads", defaultKey: "KeyI", shiftLabel: "Pad mode: FX2 (moves)" },
+  { id: "padModeFx", label: "Pad mode: FX", group: "Pads", defaultKey: "KeyI", shiftLabel: "Pad mode: FX2 (key / tempo, stems)" },
   { id: "padModeLoop", label: "Pad mode: Loop", group: "Pads", defaultKey: "KeyO", shiftLabel: "Pad mode: Roll" },
   { id: "padModeSampler", label: "Pad mode: Sampler (local)", group: "Pads", defaultKey: "KeyP", shiftLabel: "Pad mode: Global" },
   // The 8 beat-loop sizes still exist as actions (MIDI / rebindable), but their dedicated

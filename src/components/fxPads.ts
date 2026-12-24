@@ -1,6 +1,6 @@
 import type { Deck, FxKind } from "@htl/audio";
 import { registerBoardAction } from "@htl/board/boardActions";
-import { MOVE_PADS } from "./movePads";
+import { FX2_PADS, MOVE_PADS } from "./movePads";
 
 // The deck's FX pad-mode bank ("Pad-FX") — 8 fixed performance effects over the one 8-pad
 // bank (and the keyboard 1-8 when padMode === "fx"). The "Throws + Motion" shape:
@@ -29,6 +29,9 @@ export interface FxPadDef {
   /** SHIFT's own layer for this pad, replacing the latch: `on` at the press, `off` (if any) at the
    *  release. A one-shot has no `off` (FX2 SPIN: a real backspin); a held alternate has both (the
    *  scratch pads: SHIFT plays the pair's other pattern while held). */
+  /** A BOARD BUTTON on a pad (FX2's key lock, ranges and match gain): the press runs this board action (the same one
+   *  its key runs), which sends its own intent. The pad itself then sends nothing. */
+  action?: string;
   shift?: { on: (d: Deck) => void; off?: (d: Deck) => void; active?: (d: Deck) => boolean };
 }
 
@@ -84,7 +87,7 @@ function genericPad(deck: Deck, kind: FxKind, label: string): FxPadDef {
  *  focused chain in FX, the master chain in FX2. A null slot is an empty slot — it is not a broken
  *  pad, it is a chain with room in it. */
 export function padsForDeck(deck: Deck): (FxPadDef | null)[] {
-  if (deck.padMode === "fx2") return MOVE_PADS; // FX2 = the deck-moves bank (movePads.ts), not a chain
+  if (deck.padMode === "fx2") return FX2_PADS; // FX2 = key / tempo and the stems (movePads.ts), not a chain
   const chain = deck.fxChain(deck.padChain) ?? deck.fxChain("master");
   const pads: (FxPadDef | null)[] = (chain?.devices ?? []).map((d) => BY_KIND.get(d.kind) ?? genericPad(deck, d.kind, d.kind.toUpperCase()));
   while (pads.length < 8) pads.push(null);
@@ -125,12 +128,16 @@ const heldPads = new Map<string, { wasOn: boolean; latch: boolean; alt?: boolean
 /** Press. Plain: engage while held. SHIFT: toggle the latch now. Reports whether the effect went
  *  ON (`fired`, so the caller emits a down) or OFF (`off`, emit an up), and which device to reveal.
  *  Repeats are ignored — a held keyboard key auto-repeats forty times a second. */
-export function fxPadPress(deck: Deck, deckId: string, slot: number, shift = false): { fired: boolean; off?: boolean; repeat?: boolean; kind?: FxKind; alt?: boolean } {
+export function fxPadPress(deck: Deck, deckId: string, slot: number, shift = false): { fired: boolean; off?: boolean; repeat?: boolean; kind?: FxKind; alt?: boolean; action?: string } {
   const pad = padsForDeck(deck)[slot];
   if (!pad) return { fired: false };
   const key = `${deckId}${slot}`;
   if (heldPads.has(key)) return { fired: false, repeat: true, kind: pad.kind };
   const wasOn = fxPadIsOn(deck, pad);
+  if (pad.action) {
+    heldPads.set(key, { wasOn, latch: true }); // the release is inert
+    return { fired: false, action: pad.action };
+  }
   if (shift && pad.shift) {
     heldPads.set(key, { wasOn, latch: !pad.shift.off, alt: true }); // a one-shot's release is inert
     pad.shift.on(deck);

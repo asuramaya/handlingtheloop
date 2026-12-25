@@ -193,6 +193,9 @@ function makePrintDevice(kind: string, ctx: AudioContext): FxDevice | null {
 /** Kit pads sound on sampler voices from here up (4 per pad, one per layer) — clear of the 24 pads. */
 const KIT_VOICE0 = 1000;
 
+const CUE_OVERLAP_MS = 400; // both headphone streams open, so the new one is really new (freshenCue)
+const CUE_REST_MS = 7000; // least time between two of them: longer than Chrome keeps a stopped stream
+
 export class AudioEngine {
   readonly ctx: AudioContext;
   readonly deckA: Deck;
@@ -315,6 +318,8 @@ export class AudioEngine {
   private cuePlan: CuePlan = { kind: "none" }; // where the headphones go now
   private cueMix = 0; // CUE↔MST as set, 0 = all cue
   private cueLevel = 1; // headphone level as set
+  private cueFreshAt = -Infinity; // when the headphone stream was last opened anew (freshenCue)
+  private cueFreshTimer: ReturnType<typeof setTimeout> | null = null;
   private cueTurn = 0; // the newest routeCue call wins
   private mainSinkId = ""; // the main output in force ("" = system default)
   private sinkSettled: Promise<unknown> = Promise.resolve();
@@ -553,6 +558,8 @@ export class AudioEngine {
     this.cueMaster = this.ctx.createGain();
     this.deckA.cueSend.connect(this.cueMaster);
     this.deckB.cueSend.connect(this.cueMaster);
+    this.deckA.onCueStart = () => this.cueStarting(this.deckB.cueLevel > 0 || this.mic.monitoring);
+    this.deckB.onCueStart = () => this.cueStarting(this.deckA.cueLevel > 0 || this.mic.monitoring);
     // Live mic: talkover into master with a sidechain that ducks the music bus; its tap doubles
     // as a record source. Recorder captures any node into an AudioBuffer for the sampler.
     // Mic routes to the PA (master, with auto-duck) or INTO a deck's channel input (the deck's FX
@@ -1300,6 +1307,7 @@ export class AudioEngine {
   }
   /** PFL — route the mic to the headphone/cue device so you can hear yourself. */
   setMicMonitor(on: boolean) {
+    if (on && !this.mic.monitoring) this.cueStarting(this.deckA.cueLevel > 0 || this.deckB.cueLevel > 0);
     this.mic.setMonitor(on);
   }
   get micMonitoring(): boolean {
@@ -1478,11 +1486,7 @@ export class AudioEngine {
         dest.channelInterpretation = "discrete";
         this.jackMerger().connect(dest);
       } else this.cueOut.connect(dest); // post blend + headphone-level
-      const el = (this.cueEl = document.createElement("audio"));
-      el.setAttribute("playsinline", "");
-      el.autoplay = true;
-      el.srcObject = dest.stream;
-      el.style.display = "none";
+      const el = (this.cueEl = this.cueElement(dest));
       await el.setSinkId(deviceId); // before it can play: never a moment of cue in the speakers
       if (this.cueEl !== el) return true; // a newer route replaced this one
       document.body.appendChild(el);
@@ -1496,6 +1500,76 @@ export class AudioEngine {
     }
   }
 
+  private cueElement(dest: MediaStreamAudioDestinationNode): HTMLAudioElement {
+    const el = document.createElement("audio");
+    el.setAttribute("playsinline", "");
+    el.autoplay = true;
+    el.srcObject = dest.stream;
+    el.style.display = "none";
+    return el;
+  }
+
+  /** The first cue of a round. The old stream is silenced at once: it may be in the speakers. */
+  private cueStarting(alreadyCueing: boolean) {
+    if (!alreadyCueing) void this.freshenCue(true);
+  }
+
+  /** Back at the window, where the system's output may have been changed meanwhile. */
+  recheckCue() {
+    if (this.deckA.cueLevel > 0 || this.deckB.cueLevel > 0 || this.mic.monitoring) void this.freshenCue(false);
+  }
+
+  /** Open the headphone stream anew on its device (operator, 2026-12-25: "the main output does not get the
+   *  cue signal"). On Linux the sound server can MOVE a playing stream: once the system default has been
+   *  the controller and then something else, the cue follows the default, and channels 3-4 fold into the
+   *  speakers. The page is told nothing (no devicechange, and sinkId reads the same), and setSinkId to the
+   *  same id does nothing, so only a new output stream puts it back.
+   *  ★ A new element is not yet a new stream: Chrome keeps a stopped one for about 5 s (measured) and gives
+   *  it, moved as it is, to the next element. So the old plays on until the new has its own (CUE_OVERLAP),
+   *  and swaps keep CUE_REST apart; one asked for sooner runs when the rest is over. */
+  private async freshenCue(silenceOld: boolean): Promise<void> {
+    const old = this.cueEl;
+    const dest = this.cueStreamDest;
+    if (!old || !dest || this.cuePlan.kind === "none") return;
+    const rest = this.cueFreshAt + CUE_REST_MS - performance.now();
+    if (rest > 0) {
+      this.cueFreshTimer ??= setTimeout(() => {
+        this.cueFreshTimer = null;
+        this.recheckCue();
+      }, rest);
+      return;
+    }
+    this.cueFreshAt = performance.now();
+    const el = (this.cueEl = this.cueElement(dest));
+    // One of the two sounds during the overlap: the new one at a cue's start, else the old one.
+    old.muted = silenceOld;
+    el.muted = !silenceOld;
+    try {
+      await el.setSinkId(this.cuePlan.deviceId);
+      if (this.cueEl === el) {
+        document.body.appendChild(el);
+        await el.play();
+        await new Promise((r) => setTimeout(r, CUE_OVERLAP_MS));
+      }
+    } catch (e) {
+      console.warn("[htl] cue stream not reopened:", e);
+    }
+    el.muted = false;
+    // Also when this one was replaced or refused: an old stream left playing is the leak.
+    this.dropCueElement(old);
+    if (this.cueEl !== el) this.dropCueElement(el);
+  }
+
+  private dropCueElement(el: HTMLAudioElement) {
+    try {
+      el.pause();
+      el.srcObject = null;
+      el.remove();
+    } catch {
+      /* ignore */
+    }
+  }
+
   /** Disconnect + remove the cue bridge, reverting to single-output. Safe to call when
    *  nothing is built. cueMaster stays (dangling/silent) for the next time around. */
   /** Stop the engine's background timers (the sync phase-lock poll). For teardown /
@@ -1505,6 +1579,7 @@ export class AudioEngine {
     this.takes.A.dispose();
     this.takes.B.dispose();
     this.studio.dispose();
+    if (this.cueFreshTimer != null) clearTimeout(this.cueFreshTimer);
     if (this.syncCorrectTimer != null) {
       clearInterval(this.syncCorrectTimer);
       this.syncCorrectTimer = null;
@@ -2045,13 +2120,7 @@ export class AudioEngine {
       this.cueStreamDest = null;
     }
     if (this.cueEl) {
-      try {
-        this.cueEl.pause();
-        this.cueEl.srcObject = null;
-        this.cueEl.remove();
-      } catch {
-        /* ignore */
-      }
+      this.dropCueElement(this.cueEl);
       this.cueEl = null;
     }
   }

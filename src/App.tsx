@@ -5655,7 +5655,10 @@ function AppBody() {
           overlap the board. No more ⇄ swap button — each floating dock (Library/
           Settings/Profile/Session) picks its own edge independently now instead of one
           global left↔right flip; Library's is in Settings ▸ Controls ▸ Library placement. */}
-      <nav className="chin" ref={setChinEl}>
+      {/* The chin and, during a replay, the set's transport under it: measured together (--chin-h), so every
+          panel opens below both. */}
+      <div className="chin-stack" ref={setChinEl}>
+      <nav className="chin">
         {/* ★ AUTO LIVES ON THE MAIN SCREEN, AT THE LEFT END (operator, 2026-11-04: "move the button
             outside the library section into the main screen", then "move auto button to the left side,
             the visual of it feels off"). A chin button like its neighbours — a status dot, the word,
@@ -5725,6 +5728,29 @@ function AppBody() {
         </button>
         <RoomBar room={room} onExpand={toggleSocial} />
       </nav>
+      <ReplayBar
+        replay={replay}
+        exporting={exporting && replay.setId === exporting.id ? exporting.phase : null}
+        trim={
+          trimEdit && replay.setId === trimEdit.id
+            ? {
+                setId: trimEdit.id,
+                start: trimEdit.start,
+                end: trimEdit.end,
+                onSave: (start, end) => {
+                  void trimSet(trimEdit.id, start || null, end);
+                  setTrimEdit(null);
+                  replay.stop();
+                },
+                onClear: () => {
+                  setTrimEdit(null);
+                  replay.stop();
+                },
+              }
+            : null
+        }
+      />
+      </div>
       {/* The chin's "?" button is GONE. It opened a modal whose entire content was the same
           <KeyMap> that Settings ▸ Controls already renders — the identical editable map, from
           the identical `settings.keyBindings`, reachable one click away. A second door to one
@@ -6100,28 +6126,6 @@ function AppBody() {
           }}
         />
       )}
-      <ReplayBar
-        replay={replay}
-        exporting={exporting && replay.setId === exporting.id ? exporting.phase : null}
-        trim={
-          trimEdit && replay.setId === trimEdit.id
-            ? {
-                setId: trimEdit.id,
-                start: trimEdit.start,
-                end: trimEdit.end,
-                onSave: (start, end) => {
-                  void trimSet(trimEdit.id, start || null, end);
-                  setTrimEdit(null);
-                  replay.stop();
-                },
-                onClear: () => {
-                  setTrimEdit(null);
-                  replay.stop();
-                },
-              }
-            : null
-        }
-      />
 
       {publicHandle && (
         <PublicProfileScreen

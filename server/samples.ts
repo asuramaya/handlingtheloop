@@ -10,6 +10,7 @@ import { json } from "./http";
 import { inviteOwner } from "./db/rooms";
 import { ensureSetsTable, getSet } from "./db/sets";
 import { ensureIdentityColumns, userByHandle } from "./db/identity";
+import { relationship } from "./db/social";
 import { foldHandle } from "./security";
 import { STEM_DOWNLOAD_CONTENT_TYPE, DOWNLOAD_SAFE_HEADERS } from "./security";
 
@@ -128,12 +129,32 @@ async function setUsesClip(env: SampleEnv, setId: string, clipId: string, reques
   return text.includes(`"clip:${clipId}"`) || text.includes(`"sampleId":"${clipId}"`);
 }
 
-/** Routes under /api/samples (all account-gated, but for a published set's clips). Returns null if the path isn't ours.
+/**
+ * ★ A LIVE BROADCAST'S PADS PLAY FOR ITS LISTENERS (operator, 2026-12-25). They tune in by @handle, signed in or
+ * not, and never join, so `?room=<handle>` serves them a clip while that room is public AND its board has
+ * that clip on it (the room answers both). A block shuts them out, as it does from the room itself.
+ */
+async function broadcastPlaysClip(env: SampleEnv, handle: string, clipId: string, requesterId: string | null): Promise<boolean> {
+  if (!env.DB || !env.ROOM || !handle) return false;
+  await ensureIdentityColumns(env.DB);
+  const host = await userByHandle(env.DB, foldHandle(handle));
+  if (!host) return false;
+  if (requesterId && requesterId !== host.id) {
+    const rel = await relationship(env.DB, requesterId, host.id);
+    if (rel.blocking || rel.blockedBy) return false;
+  }
+  const stub = env.ROOM.get(env.ROOM.idFromName(`home:${host.id}`));
+  const res = await stub.fetch(new Request(`https://room/internal/plays-clip?id=${encodeURIComponent(clipId)}`));
+  return res.ok && !!((await res.json()) as { plays?: boolean }).plays;
+}
+
+/** Routes under /api/samples (all account-gated, but for a published set's or a live broadcast's clips). Returns null if the path isn't ours.
  *   GET    /api/samples            → list the signed-in user's global-pad samples
  *   POST   /api/samples?pad&name&durationMs  (raw audio body) → upload, replacing the pad
  *   POST   /api/samples?clip=1&name&durationMs  (raw audio body) → a new LIBRARY clip (no pad)
- *   GET    /api/samples/:id/audio[?jam|join|set]  → the clip's bytes (owner, a member of the room it's used in,
- *                                            or a viewer of the published set that plays it)
+ *   GET    /api/samples/:id/audio[?jam|join|set|room]  → the clip's bytes (owner, a member of the room it's used in,
+ *                                            a viewer of the published set that plays it,
+ *                                            or a listener of the live broadcast whose board has it)
  *   PATCH  /api/samples/:id        → a GLBL slot's clip becomes a library clip (pad g<n> → c:<id>)
  *   DELETE /api/samples/:id        → remove the clip (R2 + index) */
 export async function handleSampleRoute(url: URL, req: Request, env: SampleEnv): Promise<Response | null> {
@@ -145,7 +166,9 @@ export async function handleSampleRoute(url: URL, req: Request, env: SampleEnv):
   const clipPath = /^\/api\/samples\/([^/]+)\/audio$/.exec(url.pathname);
   const setId = (url.searchParams.get("set") || "").trim();
   const viaSet = req.method === "GET" && !!clipPath && !!setId && (await setUsesClip(env, setId, clipPath[1], user?.id ?? null).catch(() => false));
-  if (!user && !viaSet) return json(401, { error: "sign in first" });
+  const roomHandle = (url.searchParams.get("room") || "").trim();
+  const viaRoom = req.method === "GET" && !!clipPath && !!roomHandle && !viaSet && (await broadcastPlaysClip(env, roomHandle, clipPath[1], user?.id ?? null).catch(() => false));
+  if (!user && !viaSet && !viaRoom) return json(401, { error: "sign in first" });
   await ensureUserSamples(env.DB);
   const db = env.DB;
   const bucket = env.AUDIO;
@@ -175,7 +198,7 @@ export async function handleSampleRoute(url: URL, req: Request, env: SampleEnv):
         if (host && (await isSessionMember(env, host, row.user_id)) && (await isSessionMember(env, host, u.id))) return true;
         return isSessionMember(env, row.user_id, u.id);
       };
-      if (!viaSet && !(user && (await allowed(user)))) {
+      if (!viaSet && !viaRoom && !(user && (await allowed(user)))) {
         return json(403, { error: "not a participant of this clip's session" });
       }
       const obj = await bucket.get(row.r2_key);
@@ -194,7 +217,7 @@ export async function handleSampleRoute(url: URL, req: Request, env: SampleEnv):
         },
       });
     }
-    if (!user) return json(401, { error: "sign in first" }); // a set opens the audio and nothing else
+    if (!user) return json(401, { error: "sign in first" }); // a set or a broadcast opens the audio and nothing else
     // ★ A GLBL SLOT'S CLIP BECOMES A LIBRARY CLIP (the sampler merge, 2026-12-11: GLBL is gone and its
     // sounds move onto kit pads). Its row's pad turns from `g<n>` into `c:<id>`, so it is no longer a slot.
     if (req.method === "PATCH") {

@@ -1899,9 +1899,12 @@ function AppBody() {
     route();
     const md = navigator.mediaDevices;
     md?.addEventListener?.("devicechange", route);
+    const back = () => engine.recheckCue();
+    window.addEventListener("focus", back);
     return () => {
       gone = true;
       md?.removeEventListener?.("devicechange", route);
+      window.removeEventListener("focus", back);
     };
   }, [engine, settings.audioCueOutputId, settings.audioOutputId]);
   const cueOn = cueRoute.plan.kind !== "none";

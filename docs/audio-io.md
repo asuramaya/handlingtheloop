@@ -120,6 +120,11 @@ pad keeps its mode and route.
   arrive, so on its jack the app sends the plain cue at full level and hides its own BLEND and LVL
   (`ownMixer`). MASTER CUE must be lit for the MST side to sound. On the *stream* route the board's
   master is therefore ~60 ms ahead of the cue inside the headphones too.
+  ★ On Linux the sound server can move a playing headphone stream: once the system default has been the
+  controller (or the cue device) and then something else, the cue follows the default and 3-4 fold into
+  the speakers, with no event in the page. `freshenCue` opens a new stream as a cue starts and when the
+  window gets focus while cueing. Chrome reuses a stopped stream for about 5 s, so the two overlap 400 ms
+  and swaps are 7 s apart. A move while cueing is heard in the speakers until one of those.
   Not tried on a Mac or on Windows. From Chrome's source: on a Mac, 140 and 150 report only the speaker
   layout set in Audio MIDI Setup (quadraphonic would give four), and the current development source
   reports all of a device's channels; on Windows it is the channel count set for the device.

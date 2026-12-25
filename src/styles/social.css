@@ -1261,138 +1261,174 @@ span.profile-handle:hover {
   color: var(--muted);
 }
 
-/* --- Replay bar (G1c): the recorded-set transport over the decks ---------------- */
-.replay-bar {
-  position: fixed;
-  left: 50%;
-  bottom: 14px;
-  transform: translateX(-50%);
-  z-index: 60;
-  width: min(520px, calc(100vw - 28px));
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 10px 14px;
-  border-radius: 12px;
-  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line));
-  background: color-mix(in srgb, var(--panel) 92%, black);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
-  animation: panel-in 0.16s ease-out;
+/* --- Replay bar (G1c): the recorded-set transport, a row of its own under the chin. In the flow, so the
+   board gives it the height and nothing of the board is covered (operator, 2026-12-24). It is measured
+   with the chin (--chin-h), so panels open below it and a set can be paused or closed from any of them. */
+.chin-stack {
+  flex: 0 0 auto;
+  position: relative;
+  z-index: 5000; /* the chin's own (board.css): above every dock and backdrop */
 }
-.replay-row {
+/* The waveforms give the row its height, past their floor too, so the controls stay where they were. */
+.chin-stack:has(.replay-bar) ~ .workspace {
+  --replay-row: 43px;
+}
+.replay-bar {
+  display: flex;
+  flex-wrap: wrap; /* the trim row goes under the transport */
+  align-items: center;
+  gap: 4px 8px;
+  padding: 3px 8px;
+  background: var(--panel);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.replay-toggle,
+.replay-stop,
+.replay-link,
+.replay-trim-save,
+.replay-trim-set {
+  flex: none;
+  height: 36px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.replay-toggle {
+  width: 40px;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.replay-stop {
+  width: 36px;
+}
+.replay-link {
+  min-width: 74px; /* "Copied" and "Copy link" hold the same place */
+  padding: 0 8px;
+}
+.replay-toggle:disabled,
+.replay-trim-save:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.replay-link:hover {
+  color: var(--text);
+}
+.replay-stop:hover {
+  border-color: #c8506a;
+  color: #e87f97;
+}
+.replay-time {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+/* The whole height of the row takes the seek; the rail is only what is drawn. */
+.replay-track {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  height: 36px;
   display: flex;
   align-items: center;
-  gap: 10px;
-}
-.replay-tag {
-  font-size: 12.5px;
-  font-weight: 700;
-  color: var(--accent);
-  flex: 1;
-}
-.replay-tag.exporting {
-  color: #e05a6e;
+  cursor: pointer;
 }
 .replay-track.locked {
   cursor: default;
 }
-.rec-error {
-  margin: 4px 6px;
-  font-size: 12px;
-  color: #e7b65a;
+.replay-rail {
+  position: relative;
+  flex: 1;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--line);
 }
-.replay-stale {
-  font-size: 11px;
-  color: #e7b65a;
+.replay-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.replay-status {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  font-size: 10px;
+  line-height: 13px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.replay-status.exporting {
+  color: #e05a6e;
 }
 .replay-trim-save {
-  padding: 4px 11px;
-  border-radius: 6px;
-  border: 1px solid #c8506a;
+  padding: 0 11px;
+  border-color: #c8506a;
   background: #c8506a;
   color: #fff;
-  font-size: 11.5px;
   font-weight: 700;
-  cursor: pointer;
-}
-.replay-trim-save:hover {
-  filter: brightness(1.08);
-}
-.replay-trim-save:disabled {
-  opacity: 0.45;
-  cursor: default;
 }
 .replay-trim-row {
+  flex: 1 0 100%;
   display: flex;
-  align-items: center;
   gap: 8px;
-  margin-top: 6px;
 }
 .replay-trim-set {
-  padding: 4px 9px;
-  border-radius: 6px;
-  border: 1px solid var(--accent);
-  background: transparent;
+  flex: 1 1 0;
+  border-color: var(--accent);
   color: var(--accent);
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
 }
 .replay-trim-set:hover {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
-}
-.replay-trim-hint {
-  flex: 1;
-  text-align: center;
-  font-size: 10.5px;
-  color: var(--muted);
-}
-.replay-track {
-  position: relative;
-}
-/* Trim mode: give the bar room so the IN/OUT handles read clearly above it. */
-.replay-track.trimming {
-  height: 12px;
-  overflow: visible;
-  margin: 12px 0;
 }
 .replay-trim-shade {
   position: absolute;
   top: 0;
   bottom: 0;
-  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  background: color-mix(in srgb, var(--text) 30%, transparent);
   pointer-events: none;
 }
-/* The IN/OUT markers — tall accent handles with a flag label, sitting proud of the track. */
+/* The IN/OUT markers: accent handles with a flag label, standing proud of the rail. */
 .replay-trim-mark {
   position: absolute;
-  top: -7px;
-  bottom: -7px;
+  top: -4px;
+  bottom: -4px;
   width: 3px;
   background: var(--accent);
   border-radius: 2px;
-  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 70%, transparent);
   pointer-events: none;
-  z-index: 2;
 }
 .replay-trim-mark::after {
   content: attr(data-label);
   position: absolute;
-  top: -15px;
-  left: 50%;
-  transform: translateX(-50%);
-  font-size: 8.5px;
+  top: -10px;
+  left: 0;
+  font-size: 8px;
+  line-height: 10px;
   font-weight: 800;
-  letter-spacing: 0.4px;
   color: #08111a;
   background: var(--accent);
-  padding: 1px 4px;
-  border-radius: 3px;
-  white-space: nowrap;
+  padding: 0 3px;
+  border-radius: 2px;
 }
 .replay-trim-mark.out::after {
   top: auto;
-  bottom: -15px;
+  bottom: -10px;
+  left: auto;
+  right: 0;
+}
+.rec-error {
+  margin: 4px 6px;
+  font-size: 12px;
+  color: #e7b65a;
 }
 .rec-trim,
 .rec-export {
@@ -1408,75 +1444,6 @@ span.profile-handle:hover {
 .rec-export:hover {
   border-color: var(--accent);
   color: var(--accent);
-}
-.replay-link {
-  height: 24px;
-  padding: 0 10px;
-  margin-left: auto;
-  border-radius: 6px;
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.replay-link:hover {
-  color: var(--text);
-}
-.replay-stop {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-}
-.replay-stop:hover {
-  border-color: #c8506a;
-  color: #e87f97;
-}
-.replay-controls {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.replay-toggle {
-  width: 34px;
-  height: 34px;
-  flex: none;
-  border-radius: 50%;
-  border: 1px solid var(--accent);
-  background: var(--accent);
-  color: #08111a;
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
-}
-.replay-toggle:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-.replay-time {
-  font-size: 11px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-  flex: none;
-}
-.replay-track {
-  flex: 1;
-  height: 8px;
-  border-radius: 999px;
-  background: var(--line);
-  cursor: pointer;
-  overflow: hidden;
-}
-.replay-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--accent);
 }
 
 /* --- Recordings (G1b): the host's captured sets, collapsible in Session --------- */

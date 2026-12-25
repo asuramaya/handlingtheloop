@@ -4877,8 +4877,8 @@ function AppBody() {
     (snap: SessionSnapshot | null) => {
       silencePads(); // no loop of the last board sounds over this one
       engine.studio.replaceSnapshot(snap?.song ?? null);
-      engine.takes.A.applySnapshot(snap?.takes?.A ?? null);
-      engine.takes.B.applySnapshot(snap?.takes?.B ?? null);
+      engine.takes.A.replaceSnapshot(snap?.takes?.A ?? null);
+      engine.takes.B.replaceSnapshot(snap?.takes?.B ?? null);
     },
     [engine, silencePads],
   );
@@ -5045,11 +5045,32 @@ function AppBody() {
           engine.setCrossfade(was.crossfade);
           emit({ kind: "crossfade", value: was.crossfade });
         }
+        if (d.range) {
+          setSettings((s) => ({ ...s, tempoRange: was.tempoRange! }));
+          emit({ kind: "tempoRange", value: was.tempoRange! });
+        }
+        // ★ THE ROLES COME OFF FIRST AND GO BACK LAST. A follower's tempo and key are its leader's: a fader put
+        // back while they are engaged would let go of them, or be overwritten.
+        const sendRoles = () => { for (const i of [...syncStateIntents(engine, null), ...keyStateIntents(engine)]) emit(i); };
+        const touched = (["A", "B"] as const).some((id) => d[id].track || d[id].controls);
+        const still = !engine.deckA.playing && !engine.deckB.playing;
+        const roles = still && !!decks.drive("A") && !!decks.drive("B") && (d.roles || (touched && !!(engine.syncSlave || engine.keySlave)));
+        if (roles) {
+          engine.applySyncRole(null);
+          engine.applyKeyRole(null);
+          sendRoles();
+        }
+        const loads: Promise<unknown>[] = [];
         for (const id of ["A", "B"] as DeckId[]) {
           if (!decks.drive(id)) continue;
           const w = was.decks[id];
           const rest = () => {
-            if (d[id].controls || d[id].track) controls(id, w);
+            if (d[id].controls || d[id].track || roles) controls(id, w);
+            if (w.videoId && (d[id].loop || d[id].track)) {
+              engine.deck(id).applyLoopState(w.loop, w.loopInPoint);
+              emit(loopEditIntent(id, { action: w.loop ? "reloop" : "clear" }, { loop: w.loop, inPoint: w.loopInPoint }));
+            }
+            if (w.videoId && was.takes && (d[id].take || d[id].track)) engine.takes[id].putBack(was.takes[id] ?? null);
             if (d[id].rack || d[id].track) rack(id, { ...w, fxChains: rackChains(w.fxChains, engine.deck(id).fxChainSnapshot()) });
             cues(id, w); // compares for itself, and only on the same track
             refresh();
@@ -5060,7 +5081,7 @@ function AppBody() {
             if (roomRef.current?.enabled && !roomRef.current.isAnchor) ownLoad.current[id] = { vid, at: performance.now() };
             emit({ kind: "load", deck: id, videoId: vid, name: w.name, artist: w.artist });
             // Loaded stopped, whatever it was doing then; its faders and cues are sent once it is here.
-            void loadTrackToDeck(id, { videoId: vid, title: w.name, artist: w.artist, duration: w.duration, thumbnail: null, views: null, bpm: w.bpm }, { ...w, playing: false }).then((o) => { if (o.landed) rest(); });
+            loads.push(loadTrackToDeck(id, { videoId: vid, title: w.name, artist: w.artist, duration: w.duration, thumbnail: null, views: null, bpm: w.bpm }, { ...w, playing: false }).then((o) => { if (o.landed) rest(); }));
           } else {
             if (d[id].track) {
               ejectDeckRef.current(id);
@@ -5069,6 +5090,14 @@ function AppBody() {
             rest();
           }
         }
+        if (roles)
+          void Promise.allSettled(loads).then(() => {
+            if (engine.deckA.playing || engine.deckB.playing) return; // someone has started since
+            engine.applySyncRole(was.syncSlave ?? null);
+            engine.applyKeyRole(was.keySlave ?? null);
+            sendRoles();
+            refresh();
+          });
       },
     };
   }, [engine, emit, emitDeckEq, buildSnapshot, loadTrackToDeck, ejectDeck, refresh]);

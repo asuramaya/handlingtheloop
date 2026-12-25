@@ -35,7 +35,8 @@ export type TakeOp =
   | { t: "hit"; ev: WireEvent } // one recorded event
   | { t: "del"; ids: string[] } // undo / a retracted repeat
   | { t: "mode"; phase: TakePhase } // overdub / punch out
-  | { t: "clear" }; // drop the loop entirely
+  | { t: "clear" } // drop the loop entirely
+  | { t: "put"; take: TakeSnapshot }; // the whole take at once (the host's restore); an older board ignores it
 
 /** A whole take, for a late joiner (the board snapshot). Keyed by the track it was played over.
  *  `events` is PACKED ("id,pad,tick,vel;…", see packEvents): the board snapshot is one stored value
@@ -89,6 +90,8 @@ export function encodeTakeOp(op: TakeOp): string {
       return ["mode", op.phase].join(SEP);
     case "clear":
       return "clear";
+    case "put": // the packed events hold no SEP
+      return ["put", op.take.vid, op.take.startTick, op.take.loopTicks, op.take.phase, op.take.events].join(SEP);
   }
 }
 
@@ -114,6 +117,12 @@ export function decodeTakeOp(arg: unknown): TakeOp | null {
       return PHASES.includes(f[0] as TakePhase) ? { t: "mode", phase: f[0] as TakePhase } : null;
     case "clear":
       return { t: "clear" };
+    case "put": {
+      const s = num(f[1]);
+      const l = num(f[2]);
+      if (!f[0] || s === null || l === null || l <= 0 || !PHASES.includes(f[3] as TakePhase)) return null;
+      return { t: "put", take: { vid: f[0], startTick: s, loopTicks: l, phase: f[3] as TakePhase, events: f[4] ?? "" } };
+    }
     default:
       return null;
   }

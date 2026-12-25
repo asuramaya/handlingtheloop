@@ -115,6 +115,10 @@ set replay, the host's restore point and the boot restore.
   | A deck's cue menu | that deck's cues and loops |
   | The Session panel | the whole board |
 
+- **The whole board includes (operator, 2026-12-25)** the pad take loops, the SYNC and KEY roles, the
+  tempo range and a deck's loop. A take loop comes back playing, never recording. The range, the roles and a
+  loop on a running deck wait until it is stopped, like the faders and the crossfader. Roles come off
+  first and go back last, so they can't overwrite the restored tempo and key.
 - **A restore is a new edit, not a rewind.** It syncs to the room and is recorded in the set like
   any other change, so it never loses anything. Changing your mind is just another edit.
 - **Host only.** Guests with control can edit but not restore.

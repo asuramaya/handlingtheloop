@@ -68,6 +68,8 @@ export class TakeLooper {
   private lastPass = Number.NEGATIVE_INFINITY;
   /** The track this take was played over (null = unknown). A different track drops it. */
   private vid: string | null = null;
+  /** The track on the deck now: not `vid` while the take's own track is still loading. */
+  private loadedVid: string | null = null;
   /** Ops this board saw recently (local or remote), by event id: a snapshot older than them must
    *  neither resurrect a deleted event nor drop a fresh one. */
   private readonly recent = new Map<string, { at: number; alive: boolean }>();
@@ -196,10 +198,40 @@ export class TakeLooper {
    * board finished loading already named the track, so the load that follows keeps it.
    */
   setTrack(vid: string | null): void {
+    const before = this.loadedVid;
+    this.loadedVid = vid;
     if (vid === this.vid) return;
+    // …through the deck's empty moment too: it is emptied, then filled, and a guest joining lost the host's
+    // loop in between (2026-12-25).
+    if (vid === null && this.range && this.vid !== null && this.vid !== before) return;
     const had = this.vid;
     this.vid = vid;
     if (had !== null && this.range) this.drop();
+  }
+
+  /** The loop as it was (the host's restore point), as an edit: here, then to the room. It plays; it does not
+   *  go back to recording. Null = there was none. */
+  putBack(was: TakeSnapshot | null): void {
+    if (!was) return this.clear();
+    const take: TakeSnapshot = { ...was, phase: "idle" };
+    this.put(take);
+    this.d.onOp?.({ t: "put", take });
+  }
+
+  private put(take: TakeSnapshot): void {
+    const events = unpackEvents(take.events);
+    this.mark(this.take?.events.map((e) => e.id) ?? [], false);
+    this.mark(events.map((e) => e.id), true);
+    this.vid = take.vid; // a board still loading that track keeps the loop when it lands (setTrack)
+    this.range = { startTick: take.startTick, loopTicks: take.loopTicks };
+    let t = setPhase(createTake(take.loopTicks), take.phase);
+    for (const ev of events) t = insertEvent(t, ev);
+    this.take = t;
+    this.playFrom.clear();
+    this.lastPass = Number.POSITIVE_INFINITY;
+    this.structuralAt = this.d.nowMs(); // a snapshot already on its way is older than this
+    this.replan();
+    this.ensureRunning();
   }
 
   /** Drop the loop with no op — the deck loaded another track, so the take's ticks mean nothing now.
@@ -323,6 +355,9 @@ export class TakeLooper {
       case "clear":
         this.drop();
         return;
+      case "put":
+        this.put(op.take);
+        return;
     }
   }
 
@@ -372,6 +407,16 @@ export class TakeLooper {
     this.lastPass = snap.phase === "recording" && now !== null ? this.passAt(now) : Number.POSITIVE_INFINITY;
     this.replan();
     this.ensureRunning();
+  }
+
+  /** Another board is put on (joining, leaving, a set opening): its loop whole, whatever this board just did.
+   *  Emptying the board on the way in counted as a fresh CLEAR here, so the host's snapshot was refused for
+   *  TAKE_GRACE_MS and a guest joined without the loop (seen 2026-12-25). */
+  replaceSnapshot(snap: TakeSnapshot | null): void {
+    this.structuralAt = Number.NEGATIVE_INFINITY;
+    this.recent.clear();
+    this.applySnapshot(snap);
+    this.structuralAt = Number.NEGATIVE_INFINITY;
   }
 
   // ── internals ──────────────────────────────────────────────────────────────────────────────────

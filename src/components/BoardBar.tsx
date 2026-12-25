@@ -45,7 +45,7 @@ export function BoardBar({
   ctlRef?: MutableRefObject<{ trigger: (i: number) => void; release: (i: number) => void } | null>;
   micSetRef?: MutableRefObject<((v: number) => void) | null>;
   micToggleRef?: MutableRefObject<(() => void) | null>;
-  phones?: { mix: number; level: number; onMix: (v: number) => void; onLevel: (v: number) => void } | null;
+  phones?: { mix: number; level: number; onMix: (v: number) => void; onLevel: (v: number) => void; ownMixer: boolean } | null;
   hasMic?: boolean;
   onMicRoute?: (dest: "master" | "A" | "B") => void;
   // A phone on its side: the strip stands as a column between the waveforms and the controls.

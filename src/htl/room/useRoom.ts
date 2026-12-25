@@ -260,7 +260,7 @@ export function useRoom(cb: RoomCallbacks = {}, color?: string, nowPlaying?: Now
       color: colorRef.current,
     });
     clientRef.current = c;
-    setClipScope(jamming ? { jam: jamHandle } : !tuning && joinCode ? { join: joinCode } : null);
+    setClipScope(tuning ? { room: listenHandle } : jamming ? { jam: jamHandle } : joinCode ? { join: joinCode } : null);
     c.on({
       status: setStatus,
       presence: setPeers,

@@ -106,6 +106,8 @@ export class DjRoom {
   private loaded = false;
   private seq = 0;
   private lastSnapshot: unknown;
+  /** Uploaded clips named by edits since that snapshot: a pad just loaded, not yet in a published board. */
+  private freshClips = new Set<string>();
   // Per-deck stem waveform envelopes (opaque), from whoever has the stems — so a
   // stem-less remote (a phone) can render the 4-lane display. Stored so a late joiner
   // gets them on request-state, like the snapshot.
@@ -580,6 +582,16 @@ export class DjRoom {
       return new Response(JSON.stringify({ listeners: this.listenerCount(), public: this.isPublic }), {
         headers: { "content-type": "application/json" },
       });
+    }
+    // ★ IS THIS CLIP ON THE BOARD BEING BROADCAST? (operator, 2026-12-25) Listeners to an open room do not join
+    // it, so membership can never let them fetch the host's uploaded sounds. This does, for the clips the live
+    // board names and only while the room is public (server/samples.ts ?room=).
+    if (url.pathname === "/internal/plays-clip") {
+      await this.load();
+      const id = url.searchParams.get("id") || "";
+      const plays =
+        this.isPublic && /^[\w-]{6,64}$/.test(id) && (this.freshClips.has(id) || JSON.stringify(this.lastSnapshot ?? null).includes(`"clip:${id}"`));
+      return new Response(JSON.stringify({ plays }), { headers: { "content-type": "application/json" } });
     }
     // Is a given ACCOUNT a JOINED participant of this room? Lets the Worker authorize a session
     // GUEST fetching the HOST's global sample clip (#48) without making the clip public. The acct is
@@ -1110,6 +1122,8 @@ export class DjRoom {
         // out at input rate. Everything else (load/cue/loop/transport/hotcue/sync/fxRack/…)
         // passes straight through.
         const kind = msg.intent.kind;
+        if (msg.intent.kind === "board" && typeof msg.intent.arg === "string")
+          for (const m of msg.intent.arg.matchAll(/clip:([\w-]{6,64})/g)) if (this.freshClips.size < 256) this.freshClips.add(m[1]);
         if (DjRoom.LISTENER_DROP_KINDS.has(kind)) break;
         if (DjRoom.COALESCE_KINDS.has(kind)) this.queueDigest(msg.intent, out);
         else {
@@ -1176,6 +1190,7 @@ export class DjRoom {
             console.warn(`[htl-room] state publish accepted: publisher=${self} ${fp}`);
           }
           this.lastSnapshot = msg.snapshot;
+          this.freshClips.clear();
           this.relay(self, { t: "state", snapshot: msg.snapshot });
           // Persist THROTTLED + best-effort — the in-memory copy above already serves live relay
           // and catch-up; disk is just the cold-restart fallback, so one write per PERSIST_MIN_MS

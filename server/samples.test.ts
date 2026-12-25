@@ -9,6 +9,9 @@ vi.mock("./db/sets", () => ({ ensureSetsTable: async () => {}, getSet: async (_d
 vi.mock("./db/rooms", () => ({ inviteOwner: async (_db: unknown, code: string) => (code === "INV" ? "u-host" : null) }));
 vi.mock("./db/identity", () => ({ ensureIdentityColumns: async () => {}, userByHandle: async (_db: unknown, h: string) => (h === "host" ? { id: "u-host" } : null) }));
 
+let blocked = false;
+vi.mock("./db/social", () => ({ relationship: async () => ({ blocking: false, blockedBy: blocked }) }));
+
 import { handleSampleRoute, MAX_CLIPS } from "./samples";
 
 type Row = { id: string; user_id: string; pad: string; name: string; r2_key: string; content_type: string; duration_ms: number; bytes: number; created_at: number };
@@ -41,11 +44,14 @@ const fakeDb = {
 };
 // Rooms: home:<host> → its joined member accounts.
 const rooms: Record<string, string[]> = { "u-host": ["u-guest", "u-guest2"] };
+const onAir: Record<string, string[]> = {}; // home:<host> → the clips its public board names
 const ROOM = {
   idFromName: (n: string) => n,
   get: (id: unknown) => ({
     fetch: async (req: Request) => {
       const host = String(id).replace("home:", "");
+      const at = new URL(req.url);
+      if (at.pathname === "/internal/plays-clip") return new Response(JSON.stringify({ plays: (onAir[host] ?? []).includes(at.searchParams.get("id") ?? "") }));
       const acct = new URL(req.url).searchParams.get("acct") ?? "";
       return new Response(JSON.stringify({ member: (rooms[host] ?? []).includes(acct) }));
     },
@@ -110,6 +116,38 @@ describe("GLBL slots become library clips", () => {
     me = "u-guest";
     expect((await (await patch("c1"))!.json()).pad).toBe("c:c1");
     expect(rows[0].pad).toBe("c:c1");
+  });
+});
+
+describe("a live broadcast's clips: its listeners may fetch them (operator, 2026-12-25)", () => {
+  beforeEach(() => {
+    blocked = false;
+    rows.push(clip("clip-one", "u-host"), clip("clip-two", "u-host"), clip("clip-guest", "u-guest"));
+    onAir["u-host"] = ["clip-one", "clip-guest"];
+  });
+  it("signed in or not, whoever's clip it is", async () => {
+    for (const who of ["", "u-stranger"]) {
+      me = who;
+      expect((await audio("clip-one", "?room=host"))!.status).toBe(200);
+      expect((await audio("clip-guest", "?room=host"))!.status).toBe(200);
+    }
+  });
+  it("only what the board has on it, and nothing once the broadcast is over", async () => {
+    me = "";
+    expect((await audio("clip-two", "?room=host"))!.status).toBe(401);
+    expect((await audio("clip-one", "?room=nobody"))!.status).toBe(401);
+    onAir["u-host"] = [];
+    expect((await audio("clip-one", "?room=host"))!.status).toBe(401);
+  });
+  it("not someone the host blocked", async () => {
+    me = "u-stranger";
+    blocked = true;
+    expect((await audio("clip-one", "?room=host"))!.status).toBe(403);
+  });
+  it("and the audio only", async () => {
+    me = "";
+    const del = await handleSampleRoute(new URL("https://x/api/samples/clip-one?room=host"), new Request("https://x", { method: "DELETE" }), env);
+    expect(del!.status).toBe(401);
   });
 });
 

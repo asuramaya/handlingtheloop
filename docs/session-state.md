@@ -206,8 +206,8 @@ set replay, the host's restore point and the boot restore.
   - keeping someone's uploaded clip copies it into your own library (signed out: onto this device);
   - `?set=<id>` serves a clip to a published set's viewers, only if that set's recording names it;
   - a guest's pad presses are recorded into the host's set, numbered, without the guest's id.
-  - Not covered: someone listening to a live public broadcast without having joined it cannot fetch the
-    uploaded clips on the host's pads, so those pads are silent for them.
+  - `?room=<handle>` serves a clip to people listening to a live public broadcast without having joined
+    it, only while the room is public and only if the board on air names the clip (2026-12-25).
 - **PR C (restore-point):**
   - the point is taken when the roster first shows a guest with control (the Decks button, the stage, or a
     grant from another of the host's devices), and once per session. A session ends when the host has left

@@ -2423,7 +2423,11 @@ function AppBody() {
       // restore and a room snapshot racing each other on one deck can leave the loser invisible.
       // The ring is the right home: the listener this happens to is on a phone with no console.
       event("load.start", { deck: id, vid: track.videoId ?? null, seq });
-      engine.deck(id).setStems(null);
+      // deferEngine: the stem STATE clears now, but the engine is not handed the old track's mix
+      // only for setBuffer to replace it a moment later (that copy + post stalled the shared audio
+      // thread, so the OTHER, playing deck stuttered: thread 00a61245). The finally below settles it
+      // if this load never reaches setBuffer.
+      engine.deck(id).setStems(null, false, undefined, { deferEngine: true });
       deriveGuard.current[id] = ""; // new load → allow a fresh derive even for the same track
       stemLoadedKey.current[id] = ""; // new track → the old deck stems are gone
       setCaptions((c) => ({ ...c, [id]: [] })); // drop the old track's captions
@@ -2718,6 +2722,12 @@ function AppBody() {
         return failOutcome(e);
       } finally {
         if (!stale()) setLoading((l) => ({ ...l, [id]: false }));
+        // A load that never reached setBuffer leaves the engine on the old track's stems while the
+        // deck says plain mix (the up-front clear was deferred): reload it now. No-op once any
+        // setBuffer (ours, or a successor's that already landed) has replaced the PCM.
+        // ★ Not when a newer load took over: its own setBuffer (or its finally) pays, and settling here
+        // would send the old track just before the new one, the very stall this avoids.
+        if (!landed && !stale()) engine.deck(id).settleEngine();
         // Release the in-flight claim whenever it never landed AND it's still OURS — the
         // `=== claimedVid` check proves no newer load took it over, so this is safe even when we
         // were SUPERSEDED (stale). The old code only released on !stale(), so a superseded load

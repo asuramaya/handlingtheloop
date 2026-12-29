@@ -1871,31 +1871,32 @@ function AppBody() {
     // the waveform that happens to take it as a prop.
   }, [settings, engine, ACCENT.A, ACCENT.B]);
 
-  // Route the mix to the chosen output device (only re-applies when it changes, so a
-  // theme tweak never re-routes audio). "" = system default.
   useEffect(() => {
     // Clear a dead id rather than retrying it every load: the engine falls back to the default
     // output and tells us which device vanished, and the SETTING is ours to fix, not its.
     engine.onSinkLost = (gone) => {
       setSettings((s) => (s.audioOutputId === gone ? { ...s, audioOutputId: "" } : s));
     };
-    void engine.setSinkId(settings.audioOutputId);
-  }, [engine, settings.audioOutputId, setSettings]);
+  }, [engine, setSettings]);
+  const [cueRoute, setCueRoute] = useState<CueRoute>({ mainId: "", plan: { kind: "none" }, jacks: [] });
+  const routeOutputs = useCallback(async () => {
+    await engine.routeMain(settings.audioOutputId);
+    return engine.routeCue(settings.audioCueOutputId);
+  }, [engine, settings.audioOutputId, settings.audioCueOutputId]);
   // The hand-entered delay of THIS output (Settings ▸ Audio ▸ Output offset), per device, from this
   // browser's storage; re-read when the output changes or the setting is moved (outputOffset.ts).
   useEffect(() => {
-    const apply = () => engine.setOutputOffsetMs(loadOutputOffsetMs(settings.audioOutputId));
+    const apply = () => engine.setOutputOffsetMs(loadOutputOffsetMs(cueRoute.mainId));
     apply();
     return onOutputOffsetChange(apply);
-  }, [engine, settings.audioOutputId]);
+  }, [engine, cueRoute.mainId]);
 
-  // Route the headphones: a second device, the controller's own jack, or nowhere (cueJack.ts). Runs
-  // after the main output above, and again when a device comes or goes. With nowhere to send them,
-  // the CUE button stays a plain cue-point button.
-  const [cueRoute, setCueRoute] = useState<CueRoute>({ plan: { kind: "none" }, jacks: [] });
+  // Route the main mix and the headphones (cueJack.ts): Automatic is a controller's own speaker outputs
+  // and headphone jack when one is plugged in. Again when a device comes or goes. With nowhere to send
+  // the headphones, the CUE button stays a plain cue-point button.
   useEffect(() => {
     let gone = false;
-    const route = () => void engine.routeCue(settings.audioCueOutputId).then((r) => { if (!gone) setCueRoute(r); });
+    const route = () => void routeOutputs().then((r) => { if (!gone) setCueRoute(r); });
     route();
     const md = navigator.mediaDevices;
     md?.addEventListener?.("devicechange", route);
@@ -1906,7 +1907,7 @@ function AppBody() {
       md?.removeEventListener?.("devicechange", route);
       window.removeEventListener("focus", back);
     };
-  }, [engine, settings.audioCueOutputId, settings.audioOutputId]);
+  }, [engine, routeOutputs]);
   const cueOn = cueRoute.plan.kind !== "none";
 
   // Chosen microphone input — remembered by the engine so the next enableMic() uses it, and
@@ -6112,7 +6113,7 @@ function AppBody() {
           }}
           outputSupported={engine.canSetSink}
           cueRoute={cueRoute}
-          onNamesRevealed={() => void engine.routeCue(settings.audioCueOutputId).then(setCueRoute)}
+          onNamesRevealed={() => void routeOutputs().then(setCueRoute)}
           debug={collectDebug}
           midi={midi}
         />

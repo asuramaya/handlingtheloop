@@ -1,4 +1,4 @@
-import { jacksOf, planCue, type CuePlan, type CueRoute, type CueWorld, type OutputInfo } from "./cueJack";
+import { jacksOf, lastMain, planCue, planMain, rememberMain, type CuePlan, type CueRoute, type CueWorld, type OutputInfo } from "./cueJack";
 import { barAnchor, barPhase, beatPhase, beatTimeOffset, commonPhaseError, localTempoDev, nearestBeat, piTrim, slaveFoldTarget, smartKeyShift } from "../analysis/analyze";
 import { crossfadeGains } from "./crossfadeCurve";
 import { barAlignedStart, phaseAlignedStart } from "./syncAlign";
@@ -298,15 +298,19 @@ export class AudioEngine {
   private readonly cueOut: GainNode; // headphone master level → the cue-device bridge
   private cueStreamDest: MediaStreamAudioDestinationNode | null = null;
   private cueEl: HTMLAudioElement | null = null;
-  private cueJack: { pair: GainNode; merge: ChannelMergerNode } | null = null; // channels 3-4 (cueJack.ts)
+  private cueJack: { pair: GainNode; merge: ChannelMergerNode; main?: ChannelSplitterNode } | null = null; // channels 3-4 (cueJack.ts)
   private cuePlan: CuePlan = { kind: "none" }; // where the headphones go now
   private cueMix = 0; // CUE↔MST as set, 0 = all cue
   private cueLevel = 1; // headphone level as set
   private cueFreshAt = -Infinity; // when the headphone stream was last opened anew (freshenCue)
   private cueFreshTimer: ReturnType<typeof setTimeout> | null = null;
   private cueTurn = 0; // the newest routeCue call wins
+  private mainTurn = 0; // …and the newest routeMain
   private mainSinkId = ""; // the main output in force ("" = system default)
   private sinkSettled: Promise<unknown> = Promise.resolve();
+  // ★ The main output was unplugged: Chrome fires `error` on the context, then SUSPENDS it, and only then
+  // `devicechange` (measured 2026-12-29). It stays silent on its next output unless it is resumed.
+  private sinkGone = false;
   // Desired WSOLA engine config; re-applied whenever the stretch nodes (re)attach.
   private stretchCfg: StretchEngineConfig = { frame: 1024, search: 200, stride: 2 };
   // TEMP iPhone diagnostics: surface worklet-module load failures (console is
@@ -324,7 +328,10 @@ export class AudioEngine {
   private bgAudioOn = false;
 
   constructor() {
-    this.ctx = new AudioContext({ latencyHint: "interactive" });
+    // Started on the output it last played on, not moved there after (cueJack.ts, lastMain).
+    const sinkId = "setSinkId" in AudioContext.prototype ? lastMain() : "";
+    this.ctx = new AudioContext({ latencyHint: "interactive", ...(sinkId && { sinkId }) } as AudioContextOptions);
+    this.mainSinkId = sinkId;
     // CarPlay/BT skip diagnostic: log every state transition into the flight-recorder ring (see
     // debug/trace.ts) — cheap, always-on, and it's exactly what a one-click bug report dumps. Lets a
     // periodic-skip report be read back as a timeline instead of a single live glance, since nobody
@@ -364,6 +371,7 @@ export class AudioEngine {
     this.headroom.connect(this.limiter);
     this.limiter.connect(this.masterOut);
     this.masterOut.connect(this.ctx.destination);
+    this.ctx.addEventListener("error", () => (this.sinkGone = true));
     this.masterMeter = this.ctx.createAnalyser();
     this.masterMeter.fftSize = 1024;
     this.masterMeter.smoothingTimeConstant = 0; // the UI owns its ballistics, as every other meter here does
@@ -1154,6 +1162,24 @@ export class AudioEngine {
     return typeof (this.ctx as unknown as { setSinkId?: unknown }).setSinkId === "function";
   }
 
+  /** Play the main mix where the setting says, on the devices present now (cueJack.ts, planMain): "" is a
+   *  known controller's own speaker outputs when one is plugged in, else the system default. Call again
+   *  when the devices change. */
+  async routeMain(setting: string): Promise<void> {
+    const turn = ++this.mainTurn;
+    const outs = await this.outputs();
+    if (turn !== this.mainTurn) return;
+    await this.setSinkId(planMain(setting, outs));
+  }
+
+  private async outputs(): Promise<OutputInfo[]> {
+    try {
+      return (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "audiooutput");
+    } catch {
+      return []; // locked-down context: a plainly chosen device still works
+    }
+  }
+
   /** Route the whole mix to a specific audio output device (Settings → Audio).
    *  `deviceId` "" = system default. No-op returning false when unsupported, so
    *  the UI can explain instead of throwing. Safe on a suspended context. */
@@ -1165,11 +1191,21 @@ export class AudioEngine {
   private async moveSink(deviceId: string): Promise<boolean> {
     const ctx = this.ctx as unknown as { setSinkId?: (id: string) => Promise<void> };
     if (typeof ctx.setSinkId !== "function") return false;
+    if (deviceId === this.mainSinkId && !this.sinkGone) return true;
     // The jack belongs to the output being left: back to stereo first, routeCue opens it again.
     if (this.cuePlan.kind === "jack" && this.cuePlan.via === "native" && deviceId !== this.mainSinkId) this.teardownCueBus();
+    // Paused around the switch: that crashed the tab about a third as often (cueJack.ts, lastMain).
+    const playing = this.ctx.state === "running";
+    if (playing) await this.ctx.suspend().catch(() => {});
+    const wake = () => {
+      if ((playing || this.sinkGone) && !this.outputHeld) void this.ctx.resume();
+      this.sinkGone = false;
+      rememberMain(this.mainSinkId);
+    };
     try {
       await ctx.setSinkId(deviceId || ""); // "" → default device
       this.mainSinkId = deviceId || "";
+      wake();
       return true;
     } catch (e) {
       // ★ A DEVICE THAT IS GONE IS NOT AN ERROR TO REPEAT FOREVER. The chosen output id is
@@ -1185,12 +1221,14 @@ export class AudioEngine {
         try {
           await ctx.setSinkId("");
           this.mainSinkId = "";
+          wake();
           return true;
         } catch {
           /* even the default refused — nothing left to try */
         }
       }
       console.warn("[htl] setSinkId failed:", e);
+      wake();
       return false;
     }
   }
@@ -1340,12 +1378,7 @@ export class AudioEngine {
    *  the devices change. Resolves to where they went; a newer call wins over one still waiting. */
   async routeCue(setting: string): Promise<CueRoute> {
     const turn = ++this.cueTurn;
-    let outs: OutputInfo[] = [];
-    try {
-      outs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "audiooutput");
-    } catch {
-      /* locked-down context: a plainly chosen device still works */
-    }
+    const outs = await this.outputs();
     await this.sinkSettled; // the main output decides how many channels there are
     const world: CueWorld = {
       outs,
@@ -1355,22 +1388,24 @@ export class AudioEngine {
     };
     const jacks = this.canCueDevice || world.mainChannels >= 4 ? jacksOf(world) : [];
     let plan = planCue(setting, world);
-    if (turn !== this.cueTurn) return { plan: this.cuePlan, jacks };
+    const mainId = world.mainId;
+    if (turn !== this.cueTurn) return { plan: this.cuePlan, jacks, mainId };
     if (JSON.stringify(plan) !== JSON.stringify(this.cuePlan)) {
       this.teardownCueBus();
       this.cuePlan = plan;
       this.applyCueMixer();
       const ok = plan.kind === "none" || (plan.kind === "jack" && plan.via === "native" ? this.openJack() : await this.openCueStream(plan.deviceId, plan.kind === "jack"));
-      if (turn !== this.cueTurn) return { plan: this.cuePlan, jacks };
+      if (turn !== this.cueTurn) return { plan: this.cuePlan, jacks, mainId };
       if (!ok) {
         this.teardownCueBus();
         plan = this.cuePlan;
       }
     }
-    return { plan, jacks };
+    return { plan, jacks, mainId };
   }
 
-  /** cueOut's two sides on outputs 3 and 4 of a new merger; 1 and 2 stay empty. */
+  /** cueOut's two sides on outputs 3 and 4 of a new merger. 1 and 2 carry the main mix only when this
+   *  stream is its one way to the controller (`mainToo`). */
   private jackMerger(): ChannelMergerNode {
     const pair = this.ctx.createGain(); // a mono cue still reaches both ears
     pair.channelCount = 2;
@@ -1380,7 +1415,14 @@ export class AudioEngine {
     this.cueOut.connect(pair).connect(split);
     split.connect(merge, 0, 2);
     split.connect(merge, 1, 3);
-    this.cueJack = { pair, merge };
+    let main: ChannelSplitterNode | undefined;
+    if (this.cuePlan.kind === "jack" && this.cuePlan.mainToo) {
+      main = this.ctx.createChannelSplitter(2);
+      this.masterOut.connect(main);
+      main.connect(merge, 0, 0);
+      main.connect(merge, 1, 1);
+    }
+    this.cueJack = { pair, merge, main };
     return merge;
   }
 
@@ -1440,7 +1482,8 @@ export class AudioEngine {
 
   /** Back at the window, where the system's output may have been changed meanwhile. */
   recheckCue() {
-    if (this.deckA.cueLevel > 0 || this.deckB.cueLevel > 0 || this.mic.monitoring) void this.freshenCue(false);
+    const main = this.cuePlan.kind === "jack" && this.cuePlan.mainToo; // sounding all the time
+    if (main || this.deckA.cueLevel > 0 || this.deckB.cueLevel > 0 || this.mic.monitoring) void this.freshenCue(false);
   }
 
   /** Open the headphone stream anew on its device (operator, 2026-12-25: "the main output does not get the
@@ -1688,6 +1731,7 @@ export class AudioEngine {
     if (this.cueJack) {
       this.cueOut.disconnect(this.cueJack.pair);
       this.cueJack.merge.disconnect();
+      if (this.cueJack.main) this.masterOut.disconnect(this.cueJack.main);
       this.cueJack = null;
       try {
         this.ctx.destination.channelCount = 2;

@@ -63,7 +63,7 @@ describe("the offset reaches both ends of a session", () => {
     expect(body).toMatch(/\+ this\.outputOffsetS/);
     const app = readFileSync(new URL("../../App.tsx", import.meta.url), "utf8");
     expect(app).toMatch(/deck\.position\(\) - engine\.audibleLatency\(\) \* rate/); // the tick
-    expect(app).toMatch(/engine\.setOutputOffsetMs\(loadOutputOffsetMs\(settings\.audioOutputId\)\)/);
+    expect(app).toMatch(/engine\.setOutputOffsetMs\(loadOutputOffsetMs\(cueRoute\.mainId\)\)/);
     const follow = readFileSync(new URL("../../App/useSessionSync.ts", import.meta.url), "utf8");
     expect(follow).toMatch(/engine\.audibleLatency\(\) \* rate/); // the follower
   });

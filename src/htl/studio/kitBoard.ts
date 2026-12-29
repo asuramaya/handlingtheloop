@@ -242,7 +242,7 @@ export class KitBoard {
     for (const o of ops) {
       if ((o.kind === "song" && !UNDOABLE_SONG.has(o.field) && o.id !== KIT_ID) || o.field === "play") continue; // the transport and the launcher are performance, not edits
       const ent = this.docState.entities[o.kind]?.[o.id];
-      if (!ent) {
+      if (!ent && o.id !== KIT_ID) { // the kit is never deleted: its first pad comes back empty, below
         const k = `${o.kind}/${o.id}/deleted`;
         if (!seen.has(k)) (seen.add(k), undo.push({ kind: o.kind, id: o.id, field: "deleted", value: true }));
         continue;
@@ -250,7 +250,7 @@ export class KitBoard {
       const k = `${o.kind}/${o.id}/${o.field}`;
       if (seen.has(k)) continue;
       seen.add(k);
-      const prev = ent[o.field]?.value;
+      const prev = ent?.[o.field]?.value;
       undo.push({ kind: o.kind, id: o.id, field: o.field, value: prev === undefined ? (o.field === "deleted" || o.id === KIT_ID ? false : null) : prev });
     }
     if (undo.length === 0) return;

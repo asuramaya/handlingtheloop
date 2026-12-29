@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { DEFAULT_BINDINGS } from "@htl/state/keybinds";
 import { MOVE_PADS } from "./movePads";
 import { fireFxPadArg, fxPadPress, fxPadRelease, padsForDeck } from "./fxPads";
 import type { Deck } from "@htl/audio";
 
-// FX2 (operator, 2026-11-07, re-laid 2026-11-15): FREEZE · SPIN · BRAKE · CUT, plain = SLIP (lands on
-// the beat), SHIFT = COMMIT; pads 5-8 switch the stems (drums, bass, vocals, other), SHIFT solos.
+// FX2 (operator, 2026-12-24): key lock · tempo range · key range · match gain, then the stems (2026-11-15),
+// SHIFT solos. The wire's "@moves:0-3" stay FREEZE · SPIN · BRAKE · CUT, for sets recorded before.
 function fakeDeck(padMode = "fx2") {
   const held = new Set<string>();
   return {
@@ -27,46 +28,28 @@ function fakeDeck(padMode = "fx2") {
   };
 }
 const D = (d: ReturnType<typeof fakeDeck>) => d as unknown as Deck;
-const LABELS = ["FREEZE", "SPIN", "BRAKE", "CUT", "DRUMS", "BASS", "VOCAL", "INST"];
-const KINDS = ["freeze", "spin", "brake", null, null, null, null, null];
 
-describe("FX2: plain = slip, SHIFT = commit, on every pad", () => {
+describe("FX2: key and tempo on 1-3, match gain on 4, the stems on 5-8", () => {
   it("the bank", () => {
-    expect(padsForDeck(D(fakeDeck())).map((p) => p?.label ?? null)).toEqual(LABELS);
+    expect(padsForDeck(D(fakeDeck())).map((p) => p?.label ?? null)).toEqual(["LOCK", "BPM ±", "KEY ±", "GAIN", "DRUMS", "BASS", "VOCAL", "INST"]);
   });
 
-  it("every move pad: plain holds the slip move, SHIFT holds the SAME move committed", () => {
-    KINDS.forEach((k, i) => {
-      if (!k) return;
-      const d = fakeDeck();
-      fxPadPress(D(d), "Y", i);
-      expect(fxPadRelease(D(d), "Y", i)).toBe(true);
-      expect(fxPadPress(D(d), "Y", i, true)).toMatchObject({ fired: true, alt: true });
-      expect(fxPadRelease(D(d), "Y", i)).toBe("alt");
-      expect(d.calls).toEqual([`down ${k}`, `up ${k}`, `down ${k} commit`, `up ${k}`]);
+  it("pads 1-4 name the board button they press, with or without SHIFT, and send nothing themselves", () => {
+    ["keylock", "tempoRange", "pitchRange", "matchGain"].forEach((action, i) => {
+      for (const shift of [false, true]) {
+        const d = fakeDeck();
+        expect(fxPadPress(D(d), "Y", i, shift)).toEqual({ fired: false, action });
+        expect(fxPadPress(D(d), "Y", i, shift)).toMatchObject({ repeat: true }); // a held key does not run through the ranges
+        expect(fxPadRelease(D(d), "Y", i)).toBe(false);
+        expect(d.calls).toEqual([]);
+      }
     });
+    expect(Object.keys(DEFAULT_BINDINGS)).toEqual(expect.arrayContaining(["keylock", "tempoRange", "pitchRange", "matchGain"]));
   });
+});
 
-  it("CUT: plain mutes while the track runs on; SHIFT is a real pause", () => {
-    const d = fakeDeck();
-    fxPadPress(D(d), "C", 3);
-    expect(d.cut).toBe(true);
-    fxPadRelease(D(d), "C", 3);
-    expect(d.cut).toBe(false);
-    fxPadPress(D(d), "C", 3, true);
-    expect(d.paused).toBe(true);
-    fxPadRelease(D(d), "C", 3);
-    expect(d.calls).toEqual(["pause true", "pause false"]);
-  });
-
-  it("SHIFT never latches on this bank: the release always ends the move", () => {
-    const d = fakeDeck();
-    fxPadPress(D(d), "L", 1, true);
-    expect(fxPadRelease(D(d), "L", 1)).toBe("alt");
-    expect(d.calls).toEqual(["down spin commit", "up spin"]);
-  });
-
-  it("both layers cross the wire: a co-DJ hears the slip or the commit you played", () => {
+describe("a set recorded when 1-4 were the moves still plays them", () => {
+  it("both layers: the slip or the commit, by pad number", () => {
     const d = fakeDeck("cue");
     fireFxPadArg(D(d), "@moves:1", true);
     fireFxPadArg(D(d), "@moves:1", false);

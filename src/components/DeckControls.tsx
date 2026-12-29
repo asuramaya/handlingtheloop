@@ -76,6 +76,7 @@ interface DeckControlsProps {
   levelGainDb: number; // post-crossfade attenuation for this deck's level meter
   onCycleTempoRange: () => void;
   onCyclePitchRange: () => void;
+  onMatchGain: () => void; // TRIM to the other deck's loudness (FX2 pad 4, key R)
   onToggleShift: () => void;
   onSync: () => void;
   onKey: () => void;
@@ -128,7 +129,7 @@ const PAD_MODE_BTNS: { base: PadMode; label: string; shiftLabel: string; kbd: st
 //   • ⌗ → a skip-size selector (1/16 beat … 8 bars) instead of the grid magnet
 //   • a pad → save the active loop to that pad (empty) / clear it (set)
 // `mirror` flips deck B so the two banks are symmetric around the center mixer.
-export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused, onFocus, expanded, collapsed, mirror, shift, stemPending, stemPendingPct, otherStemPending, tempoRange, pitchRange, levelGainDb, onCycleTempoRange, onCyclePitchRange, onToggleShift, onSync, onKey, onGridLock, follow, roleLocked, cueFader, knobs, locked, emitControls, sampler, onFxSelect, fxCtlRef }: DeckControlsProps) {
+export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused, onFocus, expanded, collapsed, mirror, shift, stemPending, stemPendingPct, otherStemPending, tempoRange, pitchRange, levelGainDb, onCycleTempoRange, onCyclePitchRange, onMatchGain, onToggleShift, onSync, onKey, onGridLock, follow, roleLocked, cueFader, knobs, locked, emitControls, sampler, onFxSelect, fxCtlRef }: DeckControlsProps) {
   const emit = useEmit();
   const refresh = useRefresh();
   // Beat size currently rolling (Shift-held loop pad), or null. A roll engages a
@@ -358,14 +359,29 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
     const kind = padsForDeck(deck)[slot]?.kind;
     if (kind) fxCtlRef?.current?.openMenu(kind, e.clientX, e.clientY);
   };
+  const toggleKeylock = () => {
+    if (locked) return; // watch-only
+    const on = !deck.keylock;
+    deck.setKeylock(on);
+    emit({ kind: "toggle", deck: id, param: "keylock", value: on });
+    refresh();
+  };
+  // The board buttons that sit on FX2's pads 1-4 (movePads.ts): the same acts as their keys.
+  const padAction = (action: string) => {
+    if (action === "keylock") toggleKeylock();
+    else if (action === "tempoRange") onCycleTempoRange();
+    else if (action === "pitchRange") onCyclePitchRange();
+    else if (action === "matchGain") onMatchGain();
+  };
   // The gesture itself lives in fxPads (shared by touch, keyboard and MIDI) — this is just the
   // pointer transport for it.
   const fxPadDown = (e: React.PointerEvent, slot: number) => {
     if (locked) return; // watch-only: see the lock note above changePadMode
     if (e.button !== 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    const { fired, off, repeat, kind, alt } = fxPadPress(deck, id, slot, shift || e.shiftKey); // SHIFT → toggle the latch
+    const { fired, off, repeat, kind, alt, action } = fxPadPress(deck, id, slot, shift || e.shiftKey); // SHIFT → toggle the latch
     if (repeat) return;
+    if (action) padAction(action);
     if (fired) emit({ kind: "board", deck: id, id: "fxPad", phase: "down", arg: fxPadArg(deck, slot, alt) });
     if (off) emit({ kind: "board", deck: id, id: "fxPad", phase: "up", arg: fxPadArg(deck, slot) });
     // ★ PRESS IS REVEAL. You threw it, so it is what you are looking at — which closes the hole
@@ -737,8 +753,8 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             not follow it — the one place the two can disagree, and an unlabelled disagreement is
             how this bank accumulated three contradictory comments in the first place (9ee26ff4).
             Until 2026-09-10 this was an exact duplicate of the bank above. */}
-        {/* FX2 (movePads.ts): FREEZE · SPIN · BRAKE · CUT, then the four stems on pads 5-8
-            (2026-11-15). Same gesture as the FX bank; the stem pads are toggles. */}
+        {/* FX2 (movePads.ts): key lock, tempo range, key range and match gain, then the four stems on
+            pads 5-8. Every pad here is a tap. */}
         {deck.padMode === "fx2" && (
         <div className="hotcues fx-bank fx2-bank" ref={fxBankRef}>
           {padsForDeck(deck).map((pad, i) => (
@@ -748,7 +764,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               data-cue={i + 1}
               data-hw={hw(id, `hotcue${i + 1}`)}
               disabled={!pad}
-              title={pad ? `${pad.label} — ${pad.hint} · hold = live, SHIFT = latch` : ""}
+              title={pad ? `${pad.label} — ${pad.hint}` : ""}
               onPointerDown={(e) => fxPadDown(e, i)}
               onPointerUp={(e) => fxPadUp(i, e.currentTarget)}
               onPointerCancel={(e) => fxPadUp(i, e.currentTarget)}
@@ -939,8 +955,8 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
         </div>
 
         {/* TEMPO + KEY knobs, bracketed by KEY-match (left) and SYNC (right) — swapped from
-            SYNC-left/KEY-right so the on-screen order reads A···S left-to-right, matching
-            where those two keys actually sit on the keyboard (A left of S). */}
+            SYNC-left/KEY-right so the row reads A · S · D · F left to right, as the keys sit
+            on the keyboard (Z, the key lock, is under them). */}
         <div className="pitch-row">
           <button
             data-hw={hw(id, "keyMatch")}
@@ -988,7 +1004,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
               return `${t > 0 ? "+" : ""}${t.toFixed(bent ? 2 : 1)}`;
             }}
             onTap={() => { onCycleTempoRange(); refresh(); }}
-            kbd="F"
+            kbd="S"
           >
             {/* Which of the 6 tempo-range tiers is active — a tap cycles it, this shows where
                 you landed without needing digits (there's no room for "±50%" at mobile widths). */}
@@ -1015,13 +1031,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
                 ? "Key lock ON — pitch holds steady as tempo changes. Tap to decouple (or Z)."
                 : "Key lock OFF — pitch rides with tempo, vinyl-style. Tap to relock (or Z)."
             }
-            onClick={() => {
-              if (locked) return; // watch-only
-              const on = !deck.keylock;
-              deck.setKeylock(on);
-              emit({ kind: "toggle", deck: id, param: "keylock", value: on });
-              refresh();
-            }}
+            onClick={toggleKeylock}
           >
             {riding ? (
               // The key is riding the tempo: the lock becomes a LINK, two joined links between
@@ -1088,7 +1098,7 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
           >
             <span className="btn-label-full">{deck.syncRole === "master" ? "MASTER" : deck.syncRole === "slave" && deck.syncPhaseFree ? "BPM" : "SYNC"}</span>
             <span className="btn-label-short">{deck.syncRole === "master" ? "M" : "S"}</span>
-            <span className="kbd">S</span>
+            <span className="kbd">F</span>
           </button>
         </div>
 

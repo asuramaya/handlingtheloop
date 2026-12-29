@@ -27,9 +27,9 @@ describe("mergeBindings", () => {
 
   test("a couple of real defaults resolve to their documented codes", () => {
     const merged = mergeBindings(undefined);
-    // From the source: play=Space, sync=KeyS, jogBackBeat=ArrowLeft, hotcue1=Digit1.
+    // From the source: play=Space, sync=KeyF, jogBackBeat=ArrowLeft, hotcue1=Digit1.
     expect(merged.play.primary).toBe("Space");
-    expect(merged.sync.primary).toBe("KeyS");
+    expect(merged.sync.primary).toBe("KeyF");
     expect(merged.jogBackBeat.primary).toBe("ArrowLeft");
     expect(merged.hotcue1.primary).toBe("Digit1");
   });
@@ -73,7 +73,7 @@ describe("bindingIndex", () => {
     const idx = bindingIndex(DEFAULT_BINDINGS);
     expect(idx.get("Space")).toBe("play");
     expect(idx.get("KeyA")).toBe("keyMatch");
-    expect(idx.get("KeyS")).toBe("sync");
+    expect(["KeyA", "KeyS", "KeyD", "KeyF"].map((k) => idx.get(k))).toEqual(["keyMatch", "tempoRange", "pitchRange", "sync"]); // the pitch row, left to right
     expect(idx.get("ArrowLeft")).toBe("jogBackBeat");
   });
 

@@ -262,3 +262,51 @@ describe("a take crosses the room: both boards hear the same loop", () => {
   });
 });
 
+
+describe("putting a take back (the host's restore point)", () => {
+  const was = { vid: "v", startTick: 3840, loopTicks: 3840, phase: "recording" as const, events: "a1,3,0,100;a2,5,960,80" };
+  it("crosses whole, as one string", () => {
+    expect(decodeTakeOp(encodeTakeOp({ t: "put", take: was }))).toEqual({ t: "put", take: was });
+    expect(decodeTakeOp("put|v|x|3840|idle|")).toBeNull();
+    expect(decodeTakeOp("put||0|3840|idle|")).toBeNull();
+  });
+  it("both boards end on the old loop, playing and not recording, whatever a guest did to it", () => {
+    const r = room();
+    r.a.putBack(was);
+    r.at(500);
+    r.b.clear(); // the guest drops it…
+    r.at(1000);
+    expect(r.a.loop).toBeNull();
+    r.a.putBack(was); // …the host puts it back
+    r.at(1500);
+    for (const l of [r.a, r.b]) {
+      expect(l.loop).toEqual({ startTick: 3840, loopTicks: 3840 });
+      expect(l.events.map((e) => e.id)).toEqual(["a1", "a2"]);
+      expect(l.phase).toBe("playing");
+    }
+    r.b.applySnapshot(null); // a board snapshot from before the restore, arriving late
+    expect(r.b.loop).not.toBeNull();
+    r.a.putBack(null);
+    r.at(2000);
+    expect([r.a.loop, r.b.loop]).toEqual([null, null]);
+  });
+  it("a board emptied to join a room takes the host's loop at once", () => {
+    const r = room();
+    r.b.putBack({ ...was, vid: "mine", events: "m1,0,0,100" });
+    r.at(100);
+    r.b.replaceSnapshot(null);
+    r.b.applySnapshot(was);
+    expect(r.b.events.map((e) => e.id)).toEqual(["a1", "a2"]);
+  });
+  it("a board still loading the track keeps it when the track lands", () => {
+    const r = room();
+    r.b.setTrack("other");
+    r.a.putBack(was);
+    r.at(100);
+    r.b.setTrack(null); // emptied for the load
+    r.b.setTrack("v");
+    expect(r.b.events).toHaveLength(2);
+    r.b.setTrack(null); // and an eject still drops it
+    expect(r.b.loop).toBeNull();
+  });
+});

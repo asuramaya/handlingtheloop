@@ -5,6 +5,7 @@
 import { diffSong } from "../studio/arrangement";
 import type { DeckSnapshot, SessionSnapshot } from "./session";
 import type { FxChainSlot } from "../room/protocol";
+import { type TakeSnapshot, unpackEvents } from "../studio/takeWire";
 
 export interface RestorePoint {
   at: number;
@@ -105,32 +106,57 @@ export const cuesChanged = (was: Deck, now: Deck): boolean =>
   !!was.videoId && was.videoId === now.videoId && (!same(was.cuePoint, now.cuePoint) || cueSlotsChanged(was, now).length > 0);
 
 const CONTROLS = ["tempo", "trim", "level", "pitchSemis", "keylock", "quantize", "skipBeats", "stemGains", "stemMutes"] as const;
+/** The recorded pad loop: its bars and its hits, whatever order they came in. Recording or playing is not it. */
+const takeOf = (t: TakeSnapshot | null | undefined) =>
+  t ? { start: t.startTick, ticks: t.loopTicks, hits: unpackEvents(t.events).map((e) => `${e.pad},${e.tick},${e.velocity}`).sort() } : null;
+const loopOf = (d: Deck) => (d.loop ? { start: d.loop.start, end: d.loop.end, active: d.loop.active } : null);
+
 export interface DeckDiff {
   track: boolean;
   rack: boolean;
   cues: boolean;
   controls: boolean;
+  /** The deck's own loop (the region it repeats). */
+  loop: boolean;
+  /** Its pad loop (REC on the pads). */
+  take: boolean;
 }
 export interface BoardDiff {
   song: boolean;
   crossfade: boolean;
+  /** The tempo faders' range. */
+  range: boolean;
+  /** Which deck follows in SYNC and in KEY. */
+  roles: boolean;
   A: DeckDiff;
   B: DeckDiff;
 }
 /** What restoring the whole board would change. ★ WHAT IS PLAYING KEEPS PLAYING: a running deck keeps its
- *  track and faders (its rack and cues do come back), and the crossfader waits for both to stop. */
+ *  track, faders and loop (its rack, cues and pad loop do come back), and the crossfader, the tempo range and
+ *  the SYNC / KEY roles, which would move a running deck's tempo or key, wait for both to stop. */
 export function boardDiff(was: SessionSnapshot, now: SessionSnapshot, playing: { A: boolean; B: boolean }): BoardDiff {
   const deck = (id: "A" | "B"): DeckDiff => {
     const w = was.decks[id];
     const n = now.decks[id];
     const track = !playing[id] && (w.videoId ?? null) !== (n.videoId ?? null);
-    return { track, rack: rackChanged(w, n), cues: cuesChanged(w, n), controls: !playing[id] && CONTROLS.some((f) => moved(w[f], n[f])) };
+    const own = !!w.videoId && w.videoId === n.videoId; // loops belong to their track; a track that comes back brings its own
+    return {
+      track,
+      rack: rackChanged(w, n),
+      cues: cuesChanged(w, n),
+      controls: !playing[id] && CONTROLS.some((f) => moved(w[f], n[f])),
+      loop: own && !playing[id] && !same(loopOf(w), loopOf(n)),
+      take: own && !!was.takes && !same(takeOf(was.takes[id]), takeOf(now.takes?.[id])),
+    };
   };
+  const still = !playing.A && !playing.B;
   return {
     song: diffSong(was.song, now.song).length > 0,
-    crossfade: !playing.A && !playing.B && !same(was.crossfade, now.crossfade),
+    crossfade: still && !same(was.crossfade, now.crossfade),
+    range: still && moved(was.tempoRange, now.tempoRange),
+    roles: still && (moved(was.syncSlave, now.syncSlave) || moved(was.keySlave, now.keySlave)),
     A: deck("A"),
     B: deck("B"),
   };
 }
-export const anyDiff = (d: BoardDiff): boolean => d.song || d.crossfade || [d.A, d.B].some((x) => x.track || x.rack || x.cues || x.controls);
+export const anyDiff = (d: BoardDiff): boolean => d.song || d.crossfade || d.range || d.roles || [d.A, d.B].some((x) => x.track || x.rack || x.cues || x.controls || x.loop || x.take);

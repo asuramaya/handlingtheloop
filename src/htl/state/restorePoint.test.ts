@@ -63,6 +63,30 @@ describe("what differs from the point", () => {
   });
 });
 
+describe("what the whole board also brings back (operator, 2026-12-25)", () => {
+  const b = (A: DeckSnapshot, o = {}) => ({ decks: { A, B: deck() }, crossfade: 0, zoom: { A: 1, B: 1 }, ...o }) as SessionSnapshot;
+  const stop = { A: false, B: false };
+  const take = (events: string) => ({ vid: "v", startTick: 0, loopTicks: 3840, phase: "idle", events });
+  it("the tempo range and the SYNC / KEY roles, once both decks are stopped", () => {
+    const was = b(deck(), { tempoRange: 8, syncSlave: "B", keySlave: null });
+    const now = b(deck(), { tempoRange: 16, syncSlave: null, keySlave: "A" });
+    expect(boardDiff(was, now, stop)).toMatchObject({ range: true, roles: true });
+    expect(anyDiff(boardDiff(was, now, { A: false, B: true }))).toBe(false);
+    expect(anyDiff(boardDiff(b(deck()), now, stop))).toBe(false); // a point from before these were in it
+  });
+  it("a deck's loop when it is stopped; its pad loop either way; neither from another track", () => {
+    const loop = { active: true, start: 1, end: 3, beats: 4 };
+    const was = b(deck({ loop }), { takes: { A: take("a1,3,0,100;a2,5,960,80"), B: null } });
+    const now = b(deck(), { takes: { A: take("a1,3,0,100"), B: null } });
+    expect(boardDiff(was, now, stop).A).toMatchObject({ loop: true, take: true });
+    expect(boardDiff(was, now, { A: true, B: false }).A).toMatchObject({ loop: false, take: true });
+    const other = boardDiff(was, b(deck({ videoId: "x" }), { takes: { A: null, B: null } }), stop).A;
+    expect(other).toMatchObject({ track: true, loop: false, take: false });
+    const again = b(deck({ loop }), { takes: { A: { ...take("a2,5,960,80;a1,3,0,100"), phase: "overdub" }, B: null } });
+    expect(anyDiff(boardDiff(was, again, stop))).toBe(false); // the same hits in another order, recording or not
+  });
+});
+
 describe("the song put back", () => {
   const at = (t: number, author = "a") => ({ t, author });
   const pad = (n: string) => ({ source: { videoId: "v", start: 0, end: 1 }, name: n });

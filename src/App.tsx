@@ -2725,7 +2725,9 @@ function AppBody() {
         // A load that never reached setBuffer leaves the engine on the old track's stems while the
         // deck says plain mix (the up-front clear was deferred): reload it now. No-op once any
         // setBuffer (ours, or a successor's that already landed) has replaced the PCM.
-        if (!landed) engine.deck(id).settleEngine();
+        // ★ Not when a newer load took over: its own setBuffer (or its finally) pays, and settling here
+        // would send the old track just before the new one, the very stall this avoids.
+        if (!landed && !stale()) engine.deck(id).settleEngine();
         // Release the in-flight claim whenever it never landed AND it's still OURS — the
         // `=== claimedVid` check proves no newer load took it over, so this is safe even when we
         // were SUPERSEDED (stale). The old code only released on !stale(), so a superseded load

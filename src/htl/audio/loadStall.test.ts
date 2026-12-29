@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { Deck } from "./Deck";
 import { STEM_NAMES, type Stems } from "../stems";
@@ -73,6 +74,10 @@ describe("a track load sends the engine each track once", () => {
     expect(loads().at(-1)!.groups).toBe(1); // the mix, not the stems
     deck.settleEngine(); // paid once only
     expect(loads().length).toBe(before + 1);
+  });
+
+  it("a load replaced by a newer one leaves the settling to it", () => {
+    expect(readFileSync("src/App.tsx", "utf8")).toMatch(/if \(!landed && !stale\(\)\) engine\.deck\(id\)\.settleEngine\(\)/);
   });
 
   it("a 'no stems' verdict after the load does not send the new track again (fault 2)", () => {

@@ -34,6 +34,8 @@ import {
 import { SECURITY_HEADERS, crossSiteWrite, foldHandle } from "../server/security";
 import { routeForHost, shareBridgeHtml } from "../server/hosts";
 
+declare const __HTL_DAW__: boolean | undefined; // wrangler.jsonc "define"
+
 /** Origins other than the request's own that may write: the app's two faces, and any embedder. */
 function writeOrigins(env: Env): string[] {
   const hosts = [env.APP_HOST, env.SITE_HOST].filter((h): h is string => !!h).map((h) => `https://${h}`);
@@ -61,9 +63,12 @@ async function handleApi(url: URL, req: Request, env: Env, ctx: ExecutionContext
     const kitRes = await handleKitRoute(url, req, env);
     if (kitRes) return kitRes;
 
-    // The SOUND LIBRARY (server/library.ts): an account's sounds, as references. Null when not its path.
-    const libRes = await handleLibraryRoute(url, req, env);
-    if (libRes) return libRes;
+    // The SOUND LIBRARY (server/library.ts): PARKED with the DAW layer (src/htl/studio/daw.ts). Written out
+    // here rather than through DAW_LAYER so the bundler drops the route and its module.
+    if (typeof __HTL_DAW__ !== "undefined" && __HTL_DAW__) {
+      const libRes = await handleLibraryRoute(url, req, env);
+      if (libRes) return libRes;
+    }
 
     // /api/* route groups — each returns a Response for its own paths, else null. Order is
     // irrelevant (exact-pathname match), so this is just a flat chain; the first hit wins.

@@ -21,7 +21,7 @@ function findChromium() {
   return undefined;
 }
 const BASE = "http://127.0.0.1:5199";
-const PAGE = `<!doctype html><meta charset="utf-8"><body><script type="module">
+const PAGE = `<!doctype html><meta charset="utf-8"><body><script>var __HTL_DAW__ = true; /* the parked DAW layer (studio/daw.ts) */</script><script type="module">
 import { AudioEngine } from "/src/htl/audio/AudioEngine.ts";
 import { bufferToWav } from "/src/htl/audio/encodeWav.ts";
 window.run = async () => {
@@ -37,7 +37,7 @@ window.run = async () => {
   const st = e.studio;
   st.setTempo(120);
   st.placeRegion(st.addLane("melody"), 0, { videoId: "trk", start: 10, end: 12.4 }, 100, 2);
-  const r = await e.exportSong();
+  const r = await e.daw.exportSong();
   if (!r.ok) return { error: "missing " + r.missing.length };
   const bytes = await r.wav.arrayBuffer();
   const wavKb = Math.round(bytes.byteLength / 1024); // before decode, which detaches the buffer

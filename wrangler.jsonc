@@ -12,6 +12,8 @@
   // request over the cap fails, and the verdict is saved only on success, so that video would fail
   // on every ask. Hence 2 s (operator, 2026-12-10); billing is for CPU used, not this ceiling.
   "limits": { "cpu_ms": 2000 },
+  // The parked DAW layer (src/htl/studio/daw.ts): "true" puts its /api/library route back.
+  "define": { "__HTL_DAW__": "false" },
   // Non-secret config. Secrets live in `wrangler secret put`, never here — this file is public.
   //
   // PUBLIC_ORIGIN — where the room Durable Object POSTs its internal bridge calls

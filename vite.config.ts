@@ -120,7 +120,8 @@ function gitSha(): string {
 
 export default defineConfig({
   plugins: [react(), xxitApi(), ortVendor(), htlDebugSink()],
-  define: { __HTL_BUILD__: JSON.stringify(gitSha()) },
+  // __HTL_DAW__: the parked DAW layer (src/htl/studio/daw.ts), left out of the build unless HTL_DAW=1.
+  define: { __HTL_BUILD__: JSON.stringify(gitSha()), __HTL_DAW__: JSON.stringify(process.env.HTL_DAW === "1") },
   resolve: {
     alias: { "@htl": htlDir },
   },

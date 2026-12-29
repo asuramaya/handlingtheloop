@@ -27,7 +27,7 @@ function findChromium() {
 const i = process.argv.indexOf("--url");
 const BASE = i > 0 ? process.argv[i + 1] : "http://127.0.0.1:5199";
 
-const PAGE = `<!doctype html><meta charset="utf-8"><body><script type="module">
+const PAGE = `<!doctype html><meta charset="utf-8"><body><script>var __HTL_DAW__ = true; /* the parked DAW layer (studio/daw.ts) */</script><script type="module">
 import { AudioEngine } from "/src/htl/audio/AudioEngine.ts";
 import { decodeSongOps, encodeSongOps } from "/src/htl/studio/songWire.ts";
 import { fingerprint } from "/src/htl/studio/arrangement.ts";
@@ -54,7 +54,7 @@ window.run = async (offDeck) => {
       const x = ev.inputBuffer.getChannelData(0);
       for (let k = 0; k < x.length; k++) { const v = Math.abs(x[k]); if (v > 0.3 && prev <= 0.3) onsets.push(ev.playbackTime + k / sr); prev = v; }
     };
-    e.studioBus.connect(sp); sp.connect(e.ctx.destination);
+    e.daw.studioBus.connect(sp); sp.connect(e.ctx.destination);
     // ★ The ctx↔performance clock mapping, SAMPLED through the run. The audio clock and the system
     // clock drift apart (measured: ~0.3% here); judging every onset with one mapping read at the end
     // made a correctly-scheduled pass look 9.5 ms off. Each onset is judged with the sample nearest it.
@@ -77,7 +77,7 @@ window.run = async (offDeck) => {
   // Tap lag per board: one click straight into the studio bus at a known time.
   const lagOf = async (b) => {
     const x = b.e.ctx.createBuffer(1, 96, b.e.ctx.sampleRate); x.getChannelData(0).fill(0.8);
-    const s = b.e.ctx.createBufferSource(); s.buffer = x; s.connect(b.e.studioBus);
+    const s = b.e.ctx.createBufferSource(); s.buffer = x; s.connect(b.e.daw.studioBus);
     const t = b.e.ctx.currentTime + 0.2; s.start(t); await wait(450);
     const l = b.onsets[0] - t; b.onsets.length = 0; return l;
   };

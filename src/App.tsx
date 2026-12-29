@@ -3033,7 +3033,7 @@ function AppBody() {
     const visitingAtBoot = roomRef.current?.attachment.to === "rig" || !!roomRef.current?.enabled || new URLSearchParams(location.search).has("join");
     if (snap.song && !visitingAtBoot) {
       engine.studio.applySnapshot(snap.song);
-      if (engine.studio.clock.playing) engine.studio.stop(); // a reload comes back STOPPED, where it was
+      if (engine.daw?.studio.clock.playing) engine.daw.studio.stop(); // a reload comes back STOPPED, where it was
     }
     (["A", "B"] as DeckId[]).forEach((id) => {
       const d = snap.decks[id];

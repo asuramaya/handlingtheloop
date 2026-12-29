@@ -23,7 +23,7 @@ function findChromium() {
 const i = process.argv.indexOf("--url");
 const BASE = i > 0 ? process.argv[i + 1] : "http://127.0.0.1:5199";
 
-const PAGE = `<!doctype html><meta charset="utf-8"><body><script type="module">
+const PAGE = `<!doctype html><meta charset="utf-8"><body><script>var __HTL_DAW__ = true; /* the parked DAW layer (studio/daw.ts) */</script><script type="module">
 import { AudioEngine } from "/src/htl/audio/AudioEngine.ts";
 window.run = async () => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -45,7 +45,7 @@ window.run = async () => {
     for (let k = 0; k < L.length; k++) { l = Math.max(l, Math.abs(L[k])); r = Math.max(r, Math.abs(R[k])); }
     if (l > 0.05 || r > 0.05) peaks.push({ t: ev.playbackTime, l: +l.toFixed(3), r: +r.toFixed(3) });
   };
-  e.studioBus.connect(sp); sp.connect(e.ctx.destination);
+  e.daw.studioBus.connect(sp); sp.connect(e.ctx.destination);
   const s = e.studio;
   const SRC = { videoId: "trk", start: 10, end: 12 }; // 2 s at 120 = one bar, click at its start
   const t1 = s.addLane("one"), t2 = s.addLane("two"), t3 = s.addLane("three");
@@ -60,7 +60,7 @@ window.run = async () => {
   s.stop();
   const live = peaks.splice(0);
   // The export of the same song.
-  const x = await e.exportSong();
+  const x = await e.daw.exportSong();
   const wav = await e.ctx.decodeAudioData(await x.wav.arrayBuffer());
   const at = (sec) => { const k0 = Math.round(sec * wav.sampleRate); let l = 0, r = 0; for (let k = k0; k < k0 + 200; k++) { l = Math.max(l, Math.abs(wav.getChannelData(0)[k])); r = Math.max(r, Math.abs(wav.getChannelData(1)[k])); } return { l: +l.toFixed(3), r: +r.toFixed(3) }; };
   const exported = [at(0), at(2), at(4)];

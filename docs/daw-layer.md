@@ -1,5 +1,11 @@
 # STUDIO MODE — a remix-native DAW layer for htl
 
+> **PARKED 2026-12-28** (operator: *"keep the daw layer turned off and set aside in the main branch as a
+> dead end that we might touch later but is off and not deployed with the main site"*). The song engine
+> stays in the tree and in the tests, behind one switch, `DAW_LAYER` (`src/htl/studio/daw.ts`), and is
+> left out of the site and the Worker. Turn it on with `HTL_DAW=1 npx vite` (or `vite build`), and
+> `"__HTL_DAW__": "true"` in `wrangler.jsonc` for `/api/library`. The pads are not part of it.
+>
 > **Status as of 2026-12-16** (`main` @ `f8c79b4`, deployed): the clock, note repeat,
 > the per-deck take looper, the 128-pad kit (clips, sources, routing, on the account) and the
 > sample editor are **live**. The SONG
@@ -60,11 +66,14 @@ is the original plan; read it as the record of why the parts below exist.
   come from `studio/samplePeek.ts` (baked on demand, batched per draw, re-asked after the
   baker drops one). Every change is a kit edit the room gets; a drag is one undo.
 
-**In the tree, no UI** — kept by `db241f5` because shrinking the song document would
-change the wire: the arrangement document and its playback (lanes, region/pad blocks,
+**In the tree, switched OFF** (2026-12-28, `DAW_LAYER`; not in the deployed site) — the song half of the
+engine: `studio/studio.ts` (`Studio`, on top of the live `KitBoard` in `studio/kitBoard.ts`) and
+`studio/dawEngine.ts` (tracks, automation, warp, export; `engine.daw`, null when off). The DOCUMENT keeps
+its whole shape, because shrinking it would change the wire: an old song in a room or a saved board is
+kept and passed on, and never played. What is parked: the arrangement document and its playback (lanes, region/pad blocks,
 transport, loop brace, launcher evaluation, volume/pan automation, tempo points, warp and
-warp markers, groove), `AudioEngine.exportSong()` / `studio/render.ts`, `studio/shelf.ts`
-(`engine.shelf` and `engine.chop` are still set by `useSampler`; nothing reads them), and the
+warp markers, groove), `engine.daw.exportSong()` / `studio/render.ts`, `studio/shelf.ts`
+(`engine.shelf` and `engine.chop`, set by `useSampler` only with the switch on), and the
 server sound library (`server/library.ts`). Details under "Retired" in §8.
 
 **Retired 2026-12-05** — the SONG panel (timeline, session launcher, hit grid, warp editor,

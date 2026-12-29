@@ -53,7 +53,7 @@ export function BoardIo({
   ctlRef?: MutableRefObject<{ trigger: (i: number) => void; release: (i: number) => void } | null>;
   micSetRef?: MutableRefObject<((v: number) => void) | null>;
   micToggleRef?: MutableRefObject<(() => void) | null>;
-  phones?: { mix: number; level: number; onMix: (v: number) => void; onLevel: (v: number) => void } | null;
+  phones?: { mix: number; level: number; onMix: (v: number) => void; onLevel: (v: number) => void; ownMixer: boolean } | null;
   hasMic?: boolean;
   // Told which way the mic now points, so the owner can offer that deck its MIC chain. The policy
   // (offered once, sticky) is settings-shaped and lives with settings; this row only reports.
@@ -271,7 +271,8 @@ export function BoardIo({
 
       <div className="xtail xtail-r" style={{ width: tail }}>
       <div className="xtail-in">
-      {phones && (
+      {/* A controller that mixes its own headphones has these on its knobs: nothing to set here. */}
+      {phones && !phones.ownMixer && (
         <button
           className="dev-btn dev-cue"
           onClick={tapped(() => setPop({ kind: "cue", x: 0, y: 0 }))}
@@ -323,7 +324,7 @@ export function BoardIo({
           )}
         </Menu>
       )}
-      {pop?.kind === "cue" && phones && (
+      {pop?.kind === "cue" && phones && !phones.ownMixer && (
         <Menu cover=".decks-third" x={pop.x || 40} y={pop.y || 40} head="CUE" onClose={() => setPop(null)}>
           <div className="io-pop-row">
             {/* BLEND, not "MIX", so it never collides with the REC source value MST. */}

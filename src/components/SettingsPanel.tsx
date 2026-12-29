@@ -1,3 +1,4 @@
+import type { CueRoute } from "@htl/audio/cueJack";
 import { useLayoutEffect, useRef, useState } from "react";
 import { applySearch } from "./settings/settingsSearch";
 import { SECTION_KEYS, changedKeys, resetPatch, type SectionKey } from "./settings/settingsSections";
@@ -30,6 +31,8 @@ interface SettingsPanelProps {
   lyricDecks?: LyricDeck[]; // per-deck lyric state (source/line count/live progress) — the "are they firing?" readout
   onRetranscribe?: (deck: "A" | "B") => void; // wipe one deck's transcript and re-resolve it
   onGpuReenable?: () => void; // user opted to re-enable GPU after a crash auto-disabled it
+  cueRoute?: CueRoute; // where the headphones go now, and the controller jacks in reach
+  onNamesRevealed?: () => void; // device names just became readable: look for a controller again
   outputSupported?: boolean; // browser can route to a chosen output device (AudioContext.setSinkId)
   debug?: () => DebugSection[]; // live engine/session/device diagnostics (Debug tab)
   midi?: UseMidi; // USB-MIDI controller status + learn (MIDI tab)
@@ -67,6 +70,8 @@ export function SettingsPanel({
   onRetranscribe,
   onGpuReenable,
   outputSupported = false,
+  cueRoute,
+  onNamesRevealed,
   debug,
   midi,
   dockMode = "right",
@@ -147,7 +152,7 @@ export function SettingsPanel({
       case "midi":
         return midi ? <MidiPanel midi={midi} settings={settings} onChange={onChange} /> : null;
       case "audio":
-        return <AudioTab settings={settings} set={set} outputSupported={outputSupported} />;
+        return <AudioTab settings={settings} set={set} outputSupported={outputSupported} cueRoute={cueRoute} onNamesRevealed={onNamesRevealed} />;
       case "stems":
         return (
           <StemsTab

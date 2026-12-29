@@ -6,16 +6,21 @@ import { FxBankSettings } from "./FxBankSettings";
 import { InfoDot } from "./InfoDot";
 import { type Settings, isMobileDevice, MIC_NONE } from "@htl";
 import { Slider } from "./Slider";
+import { CUE_NONE, jackId, type CueRoute } from "@htl/audio/cueJack";
 import { loadOutputOffsetMs, saveOutputOffsetMs, OUTPUT_OFFSET_MAX_MS } from "@htl/audio/outputOffset";
 
 export function AudioTab({
   settings,
   set,
   outputSupported,
+  cueRoute,
+  onNamesRevealed,
 }: {
   settings: Settings;
   set: (patch: Partial<Settings>) => void;
   outputSupported: boolean;
+  cueRoute?: CueRoute;
+  onNamesRevealed?: () => void;
 }) {
   // Audio OUTPUT devices (speaker select). enumerateDevices only fills in `label`
   // once the page has been granted mic permission at least once; until then the OS
@@ -85,6 +90,7 @@ export function AudioTab({
       const all = await navigator.mediaDevices.enumerateDevices();
       const devs = all.filter((d) => d.kind === "audiooutput");
       setOutputs(devs);
+      onNamesRevealed?.(); // a controller can be recognised only by its name
       setInputs(all.filter((d) => d.kind === "audioinput")); // the same grant reveals mic names
       setOutputNeedsPerm(devs.length > 0 && devs.every((d) => !d.label));
     } catch (e) {
@@ -101,6 +107,8 @@ export function AudioTab({
       );
     }
   };
+
+  const jackDevice = cueRoute?.plan.kind === "jack" ? cueRoute.plan.deviceId : "";
 
   return (
     <>
@@ -188,7 +196,7 @@ export function AudioTab({
           <div className="settings-section-head">
             <span className="settings-label">Cue / Headphone</span>
             <InfoDot
-              text="Headphones for pre-listening a deck before the room hears it, like a DJ board. The deck's CUE button becomes a fader: tap to set or jump to the cue point, drag or scroll to set its headphone level. It taps before the channel fader, so a deck faded all the way out can still be cued."
+              text="Headphones for pre-listening a deck before the room hears it, like a DJ board. The deck's CUE button becomes a fader: tap to set or jump to the cue point, drag or scroll to set its headphone level. Automatic uses the headphone jack on your controller when the browser can reach it. It taps before the channel fader, so a deck faded all the way out can still be cued."
               label="Cue / Headphone"
             />
           </div>
@@ -198,7 +206,13 @@ export function AudioTab({
             onChange={(e) => set({ audioCueOutputId: e.target.value })}
             aria-label="Cue output device"
           >
-            <option value="">None — single output</option>
+            <option value="">Automatic</option>
+            <option value={CUE_NONE}>None — single output</option>
+            {cueRoute?.jacks.map((d) => (
+              <option key={jackId(d.deviceId)} value={jackId(d.deviceId)}>
+                {d.label} — headphone jack
+              </option>
+            ))}
             {/* Exclude the main PA device — cueing to the SAME physical output double-plays the
                 master to it (the cue's master-tap + the main path), phasing/doubling the mix. */}
             {outputs
@@ -209,6 +223,11 @@ export function AudioTab({
                 </option>
               ))}
           </select>
+          {!settings.audioCueOutputId && !outputNeedsPerm && (
+            <p className="settings-note">
+              {cueRoute?.plan.kind === "jack" ? `Using the headphone jack on ${outputs.find((d) => d.deviceId === jackDevice)?.label ?? "your controller"}. Its own MIX and LEVEL knobs set the blend, and its MASTER CUE button adds the main mix.` : "No controller headphone jack found."}
+            </p>
+          )}
           {/* Bluetooth/wireless cue device → warn: A2DP adds large latency and can shift pitch
               (the cue routes through a MediaStream <audio> sink, unlike the native master). The
               fix is a wired/USB output — no code makes a Bluetooth cue accurate. (#13) */}

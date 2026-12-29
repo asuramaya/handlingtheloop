@@ -50,7 +50,9 @@ SHIFT, never the keyboard/focus shift.
 | Channel CUE (PFL) | `0x54` | headphone pre-listen toggle, local only (never sent to a session) | — | code |
 
 Key lock is deliberately unmapped (operator, 2026-11-10). The single headphone/master CUE button
-(`0x96 0x63`, SHIFT `0x96 0x78`, HW) is unbound and reserved by the operator.
+(`0x96 0x63`, SHIFT `0x96 0x78`, HW) is unbound and reserved by the operator. In the board itself it puts
+the main mix (USB 1-2) on the MST side of the headphones; the MIX and LEVEL knobs work there too, so on
+the FLX4's own jack the app leaves both to the board (audio/cueJack.ts).
 
 ## Jog
 

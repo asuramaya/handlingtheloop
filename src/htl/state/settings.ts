@@ -90,7 +90,7 @@ export interface Settings {
   stretchTThresh: number; // WSOLA transient-detector threshold (flux/EMA ratio); lower = more sensitive
   stemQuality: StemQuality; // demucs-GPU separation quality (shift-TTA + overlap), desktop only
   audioOutputId: string; // chosen audio output device (AudioContext.setSinkId); "" = system default
-  audioCueOutputId: string; // separate cue/headphone output device (PFL pre-listen); "" = no separate cue (single output)
+  audioCueOutputId: string; // where the headphones go (audio/cueJack.ts): "" = automatic (a known controller's own jack), CUE_NONE = nowhere, a device id, or a device's jack
   // ★ THE MIC IS A DEVICE YOU PLUG IN, exactly like the cue output above it. MIC_NONE is the
   // default and means there is no microphone — the whole talkover/monitor section of the board is
   // absent, not merely inert. Before this, the mic UI was gated on `engine.canMic`, which is
@@ -352,7 +352,7 @@ export const DEFAULT_SETTINGS: Settings = {
   stretchTThresh: 2.2, // matches the worklet's built-in default
   stemQuality: "balanced", // desktop demucs-GPU: 1 shift + 50% overlap by default
   audioOutputId: "", // system default output until the user picks a device
-  audioCueOutputId: "", // no separate cue device by default (CUE stays a plain button)
+  audioCueOutputId: "", // automatic: a known controller's jack when one is here, else none (CUE stays a plain button)
   audioInputId: MIC_NONE, // no microphone until one is chosen (a stored "" still means system default)
   wirelessOutput: false, // auto-detect by default; the user forces it on for a Bluetooth/CarPlay output that skips
   autoEnhance: true, // desktop auto-upgrades DSP → cached neural; toggle off to stay on the picked model

@@ -396,6 +396,7 @@ export class Deck {
   // Beat-sync role, OWNED by AudioEngine (the 2-deck relationship lives there) and
   // mirrored here so the UI can light the SYNC button. "slave" follows the master.
   syncRole: SyncRole = "off";
+  onCueStart?: () => void; // AudioEngine hook, fired as the headphone cue goes from off to on
   onTempoChange?: () => void; // AudioEngine hook, fired at the end of setTempo
   /** AudioEngine hook: where this deck should really START (play, or a jump while playing) so a
    *  SYNC pair starts in phase. Returns the position unchanged when not synced. See syncAlign.ts. */
@@ -2595,6 +2596,7 @@ export class Deck {
    *  session. A short ramp avoids zipper noise while the cue fader is dragged. */
   setCueLevel(v: number) {
     const g = Math.max(0, Math.min(1, v));
+    if (g > 0 && this._cueLevel === 0) this.onCueStart?.();
     this._cueLevel = g;
     const now = this.ctx.currentTime;
     this.cueSend.gain.cancelScheduledValues(now);

@@ -20,7 +20,7 @@ function findChromium() {
 const i = process.argv.indexOf("--url");
 const BASE = i > 0 ? process.argv[i + 1] : "http://127.0.0.1:5199";
 
-const PAGE = `<!doctype html><meta charset="utf-8"><body><script type="module">
+const PAGE = `<!doctype html><meta charset="utf-8"><body><script>var __HTL_DAW__ = true; /* the parked DAW layer (studio/daw.ts) */</script><script type="module">
 import { AudioEngine } from "/src/htl/audio/AudioEngine.ts";
 window.run = async () => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));

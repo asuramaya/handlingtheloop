@@ -18,7 +18,7 @@ function findChromium() {
   return undefined;
 }
 const BASE = "http://127.0.0.1:5199";
-const PAGE = `<!doctype html><meta charset="utf-8"><body><script type="module">
+const PAGE = `<!doctype html><meta charset="utf-8"><body><script>var __HTL_DAW__ = true; /* the parked DAW layer (studio/daw.ts) */</script><script type="module">
 import { AudioEngine } from "/src/htl/audio/AudioEngine.ts";
 import { tickAt } from "/src/htl/clock/songClock.ts";
 // Tone frequency between clicks, and click onsets, of a mono signal (with each sample's time).
@@ -83,7 +83,7 @@ window.run = async () => {
   const expGap = exp.on.slice(1).map((t, i) => (t - exp.on[i]) * 1000);
   // A reload: the in-memory warps are gone — the warp must come back from the store, not be re-rendered.
   const rendered = e.daw["warpRenders"];
-  e["warps"].clear();
+  e.daw["warps"].clear();
   const t0 = performance.now();
   let reloaded = null;
   while (!reloaded && performance.now() - t0 < 5000) { reloaded = e.daw.warpedOf({ videoId: "trk", start: 10, end: 12 }, 120, 100); await wait(20); }

@@ -19,7 +19,7 @@ function findChromium() {
   return undefined;
 }
 const BASE = "http://127.0.0.1:5199";
-const PAGE = `<!doctype html><meta charset="utf-8"><body><script type="module">
+const PAGE = `<!doctype html><meta charset="utf-8"><body><script>var __HTL_DAW__ = true; /* the parked DAW layer (studio/daw.ts) */</script><script type="module">
 import { AudioEngine } from "/src/htl/audio/AudioEngine.ts";
 import { tickAt } from "/src/htl/clock/songClock.ts";
 // Tone frequency between clicks, and click onsets, of a mono signal (with each sample's time).

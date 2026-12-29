@@ -1,7 +1,6 @@
 import type { LyricsSource } from "@htl/lyrics";
 import { isMobileDevice, type Settings } from "@htl";
-import { InfoDot } from "./settings/InfoDot";
-import { OptionRow } from "./settings/OptionRow";
+import { ToggleRow } from "./settings/ControlsTab";
 
 /** What a deck's lyrics ARE right now — the lyric twin of the stem per-deck row. */
 export interface LyricDeck {
@@ -44,34 +43,17 @@ export function LyricsSettings({
     <div className="settings-section">
       <div className="settings-section-head">
         <span className="settings-label">Lyrics</span>
-        <InfoDot
-          text="Lyrics for each loaded track, timed to the vocal. Word-by-word timing needs the track's vocal stem; without one they still show, line by line."
-          label="Lyrics"
-        />
-        <button
-          className={`toggle ${settings.lyricsAuto ? "on" : ""}`}
-          onClick={() => set({ lyricsAuto: !settings.lyricsAuto })}
-          role="switch"
-          aria-checked={settings.lyricsAuto}
-          aria-label="Lyrics"
-        >
-          <span className="toggle-knob" />
-        </button>
+        <span className={`stem-badge ${wordLevel ? "cached" : "ok"}`}>{wordLevel ? "Word-timed" : "Line-timed"}</span>
       </div>
+      <ToggleRow
+        label="Show lyrics"
+        info={`Published lyrics, matched by acoustic fingerprint, in any language. Free, nothing to download. ${wordLevel ? "Every word is timed to the vocal stem." : "Line by line until stems are on; with a vocal stem every word is timed."}`}
+        on={settings.lyricsAuto}
+        onToggle={() => set({ lyricsAuto: !settings.lyricsAuto })}
+      />
 
       {settings.lyricsAuto && (
         <>
-          {/* The one source, one badge, the explanation behind the ⓘ. */}
-          <div className="stem-models" aria-label="Lyrics source">
-            <OptionRow
-              on
-              onPick={() => {}}
-              label="Lyrics database"
-              badge={<span className={`stem-badge ${wordLevel ? "cached" : "ok"}`}>{wordLevel ? "Word-timed" : "Line-timed"}</span>}
-              info={`Published lyrics, matched by acoustic fingerprint, in any language. Free, nothing to download. ${wordLevel ? "Every word is timed to the vocal stem." : "Line by line until stems are on; with a vocal stem every word is timed."}`}
-            />
-          </div>
-
           {/* Per-deck state — the answer to "are they even firing?" */}
           {decks.length === 0 ? (
               <div className="stem-reanalyze-empty">Load a track to look up its lyrics.</div>
@@ -114,8 +96,8 @@ export function LyricsSettings({
           {!wordLevel && !mobile && (
             <p className="settings-note warn">
               {settings.autoEnhance
-                ? "Separation is off: word timing only for tracks with cached stems, line-by-line otherwise."
-                : "Stems are off — right words, line-by-line timing."}
+                ? "Separation is off, so only tracks with cached stems get word timing."
+                : "Stems are off, so lyrics are timed by the line."}
             </p>
           )}
         </>

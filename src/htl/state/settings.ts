@@ -8,7 +8,7 @@ import type { MidiLearnMap, MidiMap } from "../midi/types";
 import type { ColorProfile } from "./colorProfiles";
 import type { FxBank } from "../audio/fxPresets";
 import type { KeyProfile } from "./keyProfiles";
-import type { AudioProfile } from "./audioProfiles";
+import type { FeelProfile } from "./settingsProfiles";
 
 /** `audioInputId` sentinel: no microphone at all. Distinct from "" (system default device), which
  *  is what every pre-existing install has stored — so this can be the new default without a
@@ -63,10 +63,11 @@ export interface Settings {
   keyBindings: KeyBindings; // the LIVE working keymap overlay (id → primary/secondary code); {} = defaults
   keyProfiles: KeyProfile[]; // saved, shareable keyboard profiles (synced to account, same as midiMaps)
   activeKeyProfileId: string | null; // which saved profile keyBindings was loaded from (null = ad-hoc / default)
-  // The fourth profile family. Audio was the only settings tab with nothing to save: engine
-  // setup was re-tuned by hand per machine. Devices are deliberately NOT in it — see
-  // audioProfiles.ts for why a synced device id is a bug you chase in the sound.
-  audioProfiles: AudioProfile[];
+  feelProfiles: FeelProfile[]; // saved Turntable profiles (settingsProfiles.ts), synced like the others
+  activeFeelProfileId: string | null;
+  // The Audio "setups" these replaced (2026-12-29). Always empty: migrateSettings moves any it finds, from
+  // this browser or from a device still running the older app, into feelProfiles.
+  audioProfiles: FeelProfile[];
   activeAudioProfileId: string | null;
   midiEnabled: boolean; // enable USB-MIDI controller support (Web MIDI; desktop Chromium only)
   gamepadEnabled: boolean; // a connected gamepad drives the decks (on by default; off = ignore any pad)
@@ -335,7 +336,9 @@ export const DEFAULT_SETTINGS: Settings = {
   keyBindings: {}, // empty → every action uses its default key (see @htl keybinds)
   keyProfiles: [], // no saved keyboard profiles yet
   activeKeyProfileId: null,
-  audioProfiles: [], // no saved audio setups yet
+  feelProfiles: [], // no saved Turntable profiles yet
+  activeFeelProfileId: null,
+  audioProfiles: [], // retired: see migrateSettings
   activeAudioProfileId: null,
   midiEnabled: false, // off until the user opts in (Web MIDI shows a permission prompt)
   gamepadEnabled: true, // the Gamepad API needs no permission, and a pad is plugged in on purpose
@@ -489,6 +492,15 @@ export function migrateSettings<T extends Partial<Settings>>(raw: T): T {
   // take out youtube lyrics"), and Whisper's "base"/"small"/"turbo" before it. Whatever a stored or
   // synced blob says, it reads as LRCLIB — here, so the settings-sync merge gets it too.
   if ("lyricsModel" in s && (s as { lyricsModel?: unknown }).lyricsModel !== "lrclib") s.lyricsModel = "lrclib";
+  // Audio setups → Turntable profiles (operator, 2026-12-29: "your old Audio profiles move to Turntable with
+  // nothing lost"): the same id and everything they hold. Moved once: the old list is left empty.
+  if (s.audioProfiles?.length) {
+    const have = s.feelProfiles ?? [];
+    s.feelProfiles = [...have, ...s.audioProfiles.filter((a) => a?.setup && !have.some((f) => f.id === a.id))];
+    s.activeFeelProfileId ??= s.activeAudioProfileId ?? null;
+    s.audioProfiles = [];
+    s.activeAudioProfileId = null;
+  }
   return s;
 }
 

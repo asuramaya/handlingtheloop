@@ -1,10 +1,10 @@
-// Named COLOUR PROFILES: a saved, shareable snapshot of the theme's colour settings.
-// Mirrors the MIDI maps (src/htl/midi/maps.ts): stored in Settings → account-synced
-// for free (the @htl Settings blob syncs to /api/me/settings), and exported as JSON to
-// share a look with other users. No Settings import here (keeps this dep-free / no cycle
-// — settings.ts imports the TYPE from this file).
+// Named LOOKS (Interface's profiles; the stored field and file kind still say "colour"): a saved, shareable
+// snapshot of everything on the Interface tab (settingsProfiles.ts, LOOK_KEYS). Kept in Settings, so it
+// syncs with the account, and exported as JSON to share. One saved before 2026-12-29 holds colours only,
+// and changes only those when loaded.
+import { LOOK_KEYS, pick } from "./settingsProfiles";
 
-export type ColorValue = string | number | boolean;
+export type ColorValue = string | number | boolean | string[];
 export type ColorSnapshot = Record<string, ColorValue>;
 
 export interface ColorProfile {
@@ -14,31 +14,7 @@ export interface ColorProfile {
   updatedAt: number;
 }
 
-// The Settings keys a colour profile captures — a complete "look": deck accents, the
-// theme base (bg/text/border), the waveform colours (selector/loop/marker/accents/strip),
-// the per-stem lane colours, the frequency-band hues, and the band display options.
-export const COLOR_PROFILE_KEYS = [
-  "accentA",
-  "accentB",
-  "bgColor",
-  "textColor",
-  "borderColor",
-  "selectorColor",
-  "loopColor",
-  "markerColor",
-  "shiftColor",
-  "stripColor",
-  "stemDrumsColor",
-  "stemBassColor",
-  "stemVocalsColor",
-  "stemOtherColor",
-  "freqLowColor",
-  "freqMidColor",
-  "freqHighColor",
-  "freqColors",
-  "freqVividness",
-  "glow",
-] as const;
+export const COLOR_PROFILE_KEYS = LOOK_KEYS;
 
 import { uid, exportEnvelope, parseEnvelope } from "./profiles";
 
@@ -47,13 +23,11 @@ const EXPORT_VERSION = 1;
 
 // Pull the colour-profile keys out of a settings-like object into a flat snapshot.
 export function snapshotColors(s: Record<string, ColorValue>): ColorSnapshot {
-  const out: ColorSnapshot = {};
-  for (const k of COLOR_PROFILE_KEYS) if (k in s && s[k] !== undefined) out[k] = s[k];
-  return out;
+  return pick(s, LOOK_KEYS) as ColorSnapshot;
 }
 
 export function createColorProfile(name: string, colors: ColorSnapshot): ColorProfile {
-  return { id: uid("c"), name: name.trim() || "Untitled theme", colors: { ...colors }, updatedAt: Date.now() };
+  return { id: uid("c"), name: name.trim() || "Untitled look", colors: { ...colors }, updatedAt: Date.now() };
 }
 
 export function duplicateColorProfile(p: ColorProfile): ColorProfile {
@@ -71,15 +45,11 @@ export function parseColorProfile(text: string): ColorProfile | null {
   return parseEnvelope<ColorProfile>(EXPORT_KIND, "profile", text, (raw) => {
     const p = raw as Partial<ColorProfile>;
     if (!p || typeof p.colors !== "object" || p.colors == null) return null;
-    const allowed = new Set<string>(COLOR_PROFILE_KEYS);
-    const colors: ColorSnapshot = {};
-    for (const [k, v] of Object.entries(p.colors)) {
-      if (allowed.has(k) && (typeof v === "string" || typeof v === "number" || typeof v === "boolean")) colors[k] = v;
-    }
+    const colors = snapshotColors(p.colors as ColorSnapshot);
     if (Object.keys(colors).length === 0) return null;
     return {
       id: uid("c"),
-      name: typeof p.name === "string" && p.name.trim() ? p.name : "Imported theme",
+      name: typeof p.name === "string" && p.name.trim() ? p.name : "Imported look",
       colors,
       updatedAt: Date.now(),
     };

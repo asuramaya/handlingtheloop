@@ -105,13 +105,8 @@ export function SettingsPanel({
   const frameRef = useRef<HTMLDivElement>(null);
   const NAV_OVERLAY_BELOW = 520; // px of panel width under which the list overlays the content
   const current = TABS.find((t) => t.key === tab)!;
-  // ★ ONE SAVE/SHARE/MANAGE CONTROL, IN THE HEADER, FOR THE WHOLE PANEL. It used to be an
-  // inline bar per tab — Color, Controls and MIDI each grew their own, and Audio, the tab whose
-  // setup most wants carrying between machines, had none. Three copies of one idea plus a hole.
-  // Now it lives on the title line and simply changes what it operates on with the tab, which is
-  // also what made Audio's missing profiles a two-line fix instead of a fourth bar.
-  // Interface: its saved profiles are the colour themes (placement is not part of a theme).
-  const tabProfiles = profilesForTab(tab === "interface" ? "color" : tab, settings, onChange, midi);
+  // One save control, in the header, for whatever the open tab saves (settings/profileAdapters.tsx).
+  const tabProfiles = profilesForTab(tab, settings, onChange, midi);
   // This component only exists in the DOM while open (App conditionally mounts it), so mount
   // itself IS "just opened" — no separate open/close transition to track like Library's.
   const centerZ = useCenterZIndex(dockMode, true);
@@ -195,10 +190,9 @@ export function SettingsPanel({
               {query.trim() ? "Search" : current.label}
             </h2>
           </button>
-          {/* Absent on Debug / About, which have nothing to save. A control that is present but
-              inert on a third of the tabs teaches people to stop looking at it. */}
+          {/* Absent on a tab with nothing to save: a control that is there but dead is one people stop using. */}
           {tabProfiles && (
-            <ProfileBar key={tab} adapter={tabProfiles.adapter} compact />
+            <ProfileBar key={tab} adapter={tabProfiles} />
           )}
         </div>
 

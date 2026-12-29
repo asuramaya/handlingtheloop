@@ -147,7 +147,7 @@ export function TurntableTab({ settings, set }: { settings: Settings; set: (patc
           >
             <ToggleRow
               label="Slip"
-              info="On release, playback snaps to where it would have been, on the beat, instead of catching up from where you let go. Toggle key: Z."
+              info="On release, playback snaps to where it would have been, on the beat, instead of catching up from where you let go. Toggle key: K."
               on={settings.slip}
               onToggle={() => set({ slip: !settings.slip })}
             />
@@ -169,18 +169,6 @@ export function TurntableTab({ settings, set }: { settings: Settings; set: (patc
             reset
           </button>
         </div>
-        <ToggleRow
-          label="Grid lock waits for the beat"
-          info="With grid lock (G) on, a hot cue, CUE or play while the music runs. Off: it happens the instant you press, landing shifted so the beat does not slip (rekordbox's 'jump before reaching the next beat'). On: it waits for the next boundary of the grid size (1 beat, or up to a bar at 4), like a CDJ."
-          on={settings.quantizeMode === "wait"}
-          onToggle={() => set({ quantizeMode: settings.quantizeMode === "wait" ? "jump" : "wait" })}
-        />
-        <ToggleRow
-          label="Grid lock holds cues & hot cues"
-          info="Off: CUE and the hot-cue pads ignore grid lock — a mark lands exactly where you are and a pad fires the instant you hit it, so you can play them like a sampler and cut chops between beats. Grid lock still snaps loops and beat jumps and starts PLAY in step. On: cue marks snap to the grid and hot-cue jumps land in phase, like a CDJ."
-          on={settings.gridLockCues}
-          onToggle={() => set({ gridLockCues: !settings.gridLockCues })}
-        />
         <div className="tt-tiles">
           <Tile
             c={ring}
@@ -202,6 +190,26 @@ export function TurntableTab({ settings, set }: { settings: Settings; set: (patc
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Its own card: grid lock is about when a cue lands, not about the jog wheel it used to sit under. */}
+      <div className="settings-section">
+        <div className="settings-section-head">
+          <span className="settings-label">Grid lock</span>
+          <InfoDot label="Grid lock" text="The ⌗ button on each deck (G). What it does to cues and starts while it is on." />
+        </div>
+        <ToggleRow
+          label="Wait for the beat"
+          info="With grid lock (G) on, a hot cue, CUE or play while the music runs. Off: it happens the instant you press, landing shifted so the beat does not slip (rekordbox's 'jump before reaching the next beat'). On: it waits for the next boundary of the grid size (1 beat, or up to a bar at 4), like a CDJ."
+          on={settings.quantizeMode === "wait"}
+          onToggle={() => set({ quantizeMode: settings.quantizeMode === "wait" ? "jump" : "wait" })}
+        />
+        <ToggleRow
+          label="Also hold cues & hot cues"
+          info="Off: CUE and the hot-cue pads ignore grid lock — a mark lands exactly where you are and a pad fires the instant you hit it, so you can play them like a sampler and cut chops between beats. Grid lock still snaps loops and beat jumps and starts PLAY in step. On: cue marks snap to the grid and hot-cue jumps land in phase, like a CDJ."
+          on={settings.gridLockCues}
+          onToggle={() => set({ gridLockCues: !settings.gridLockCues })}
+        />
       </div>
 
       <div className="settings-section tt-tempo">

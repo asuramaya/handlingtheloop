@@ -90,8 +90,13 @@ Settings ▸ Controls.
 
 ## Profiles
 
-MIDI maps, colour themes and keymaps all save as **named, shareable profiles** (`midiMaps`,
-`colorProfiles`, `keyProfiles` in settings) and ride account sync ([sync.md](./sync.md)) — the same
+Each Settings tab with something to save has one list of **named, shareable profiles**, and a profile holds
+exactly what its tab shows (operator, 2026-12-29; `src/htl/state/settingsProfiles.ts`): Interface = looks
+(`colorProfiles`), Turntable = feel (`feelProfiles`), Controls = keys (`keyProfiles`), MIDI = maps
+(`midiMaps`). Audio has none: what is there belongs to one machine. Its old "setups" move to `feelProfiles`
+in `migrateSettings`. The header control marks settings changed since the profile was saved, with Save and
+Revert; loading or reverting first puts the changed settings aside on this device (`htl:unsaved:<list>`).
+They all ride account sync ([sync.md](./sync.md)) — the same
 LWW blob contract as the preset banks, and the same 256 KB per-user cap (the server answers 413). A
 profile that embeds a full MIDI map is the one part of that blob with no fixed ceiling, so it is the
 growth vector to watch.

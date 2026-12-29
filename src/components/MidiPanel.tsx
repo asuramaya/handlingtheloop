@@ -8,6 +8,7 @@ import {
   matchProfile,
   type UseMidi,
 } from "@htl/midi";
+import { ToggleRow } from "./settings/ControlsTab";
 import { InfoDot } from "./settings/InfoDot";
 
 // The full MIDI settings surface: device detection, the tested-controller list,
@@ -39,57 +40,32 @@ export function MidiPanel({ midi, settings, onChange }: { midi: UseMidi; setting
     <>
       <div className="settings-section">
         <div className="settings-section-head">
-          <span className="settings-label">USB-MIDI</span>
-          <InfoDot
-            text="Plug a DJ controller in over USB and the board follows it. Desktop Chrome and Edge only: Safari and iOS have no Web MIDI at all, so the switch stays off there whatever you do."
-            label="USB-MIDI"
-          />
+          <span className="settings-label">Controllers</span>
         </div>
-        <div className="settings-row">
-          <span className="settings-label">Enable controllers</span>
-          <button
-            className={`toggle ${settings.midiEnabled ? "on" : ""}`}
-            onClick={() => {
-              const next = !settings.midiEnabled;
-              set({ midiEnabled: next });
-              if (next) midi.connect(); // request inside the click so Chrome prompts
-            }}
-            role="switch"
-            aria-checked={settings.midiEnabled}
-            aria-label="Enable controllers"
-            disabled={!midi.supported}
-          >
-            <span className="toggle-knob" />
-          </button>
-        </div>
+        <ToggleRow
+          label="USB controllers"
+          info="Plug a DJ controller in over USB and the board follows it. Desktop Chrome and Edge only: Safari and iOS have no Web MIDI at all, so the switch stays off there whatever you do."
+          on={settings.midiEnabled}
+          disabled={!midi.supported}
+          onToggle={() => {
+            const next = !settings.midiEnabled;
+            set({ midiEnabled: next });
+            if (next) midi.connect(); // request inside the click so Chrome prompts
+          }}
+        />
         {!isChromium() && (
           <p className="settings-note bad">This browser has no Web MIDI. Use desktop Chrome or Edge.</p>
         )}
         {settings.midiEnabled && <StatusLine midi={midi} />}
-      </div>
-      {/* ★ A SWITCH FOR THE PAD (2026-12-08). It was always on: any gamepad plugged in — a game
+        {/* ★ A SWITCH FOR THE PAD (2026-12-08). It was always on: any gamepad plugged in — a game
           controller left connected for something else — drove the focused deck, with no way to
           stop it short of unplugging. Turning it off releases anything it was holding. */}
-      <div className="settings-section">
-        <div className="settings-section-head">
-          <span className="settings-label">Gamepad</span>
-          <InfoDot
-            text="An Xbox-style pad drives the focused deck: A play, sticks scratch and crossfade, triggers filter. Works in any browser with the Gamepad API."
-            label="Gamepad"
-          />
-        </div>
-        <div className="settings-row">
-          <span className="settings-label">Use a gamepad</span>
-          <button
-            className={`toggle ${settings.gamepadEnabled !== false ? "on" : ""}`}
-            onClick={() => set({ gamepadEnabled: settings.gamepadEnabled === false })}
-            role="switch"
-            aria-checked={settings.gamepadEnabled !== false}
-            aria-label="Use a gamepad"
-          >
-            <span className="toggle-knob" />
-          </button>
-        </div>
+        <ToggleRow
+          label="Gamepad"
+          info="An Xbox-style pad drives the focused deck: A play, sticks scratch and crossfade, triggers filter. Works in any browser with the Gamepad API."
+          on={settings.gamepadEnabled !== false}
+          onToggle={() => set({ gamepadEnabled: settings.gamepadEnabled === false })}
+        />
       </div>
 
       {/* Hardware detection + the tested-device list */}

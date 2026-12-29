@@ -8,32 +8,10 @@ import {
   parseColorProfile,
   type ColorSnapshot,
 } from "./colorProfiles";
+import { defaultsOf, LOOK_KEYS } from "./settingsProfiles";
 
-// A snapshot exercising every COLOR_PROFILE_KEYS field with a value of a legal type
-// (string | number | boolean). freqColors is technically meant to be a structured
-// value but the codec only keeps string|number|boolean, so we use a string here.
-const fullColors: ColorSnapshot = {
-  accentA: "#ff0000",
-  accentB: "#00ff00",
-  bgColor: "#111111",
-  textColor: "#eeeeee",
-  borderColor: "#333333",
-  selectorColor: "#abcdef",
-  loopColor: "#ffcc00",
-  markerColor: "#cc00ff",
-  shiftColor: "#00ccff",
-  stripColor: "#444444",
-  stemDrumsColor: "#aa0000",
-  stemBassColor: "#00aa00",
-  stemVocalsColor: "#0000aa",
-  stemOtherColor: "#aaaa00",
-  freqLowColor: "#100000",
-  freqMidColor: "#001000",
-  freqHighColor: "#000010",
-  freqColors: "true",
-  freqVividness: 0.75,
-  glow: true,
-};
+// Every key a look holds, each moved off its default where a colour allows it.
+const fullColors: ColorSnapshot = { ...(defaultsOf(LOOK_KEYS) as ColorSnapshot), accentA: "#ff0000", freqVividness: 0.75, bandFromDeck: true };
 
 describe("snapshotColors", () => {
   it("picks only COLOR_PROFILE_KEYS from a settings-like object, dropping foreign keys", () => {
@@ -59,8 +37,8 @@ describe("createColorProfile", () => {
     expect(typeof p.updatedAt).toBe("number");
   });
 
-  it("falls back to 'Untitled theme' for an empty/blank name", () => {
-    expect(createColorProfile("   ", fullColors).name).toBe("Untitled theme");
+  it("falls back to 'Untitled look' for an empty/blank name", () => {
+    expect(createColorProfile("   ", fullColors).name).toBe("Untitled look");
   });
 });
 
@@ -135,8 +113,8 @@ describe("exportColorProfile / parseColorProfile round-trip", () => {
     expect(parseColorProfile(JSON.stringify({ name: "n", colors: { junk: 1 } }))).toBeNull();
   });
 
-  it("missing name on import falls back to 'Imported theme'", () => {
+  it("missing name on import falls back to 'Imported look'", () => {
     const parsed = parseColorProfile(JSON.stringify({ colors: { accentA: "#fff" } }));
-    expect(parsed!.name).toBe("Imported theme");
+    expect(parsed!.name).toBe("Imported look");
   });
 });

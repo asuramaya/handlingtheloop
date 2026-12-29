@@ -195,7 +195,19 @@ export function ColorTab({ settings, set }: { settings: Settings; set: (patch: P
             />
           </>
         )}
-        <ToggleRow label="Neon glow" info="A soft coloured bloom behind the wave." on={settings.glow} onToggle={() => set({ glow: !settings.glow })} />
+        <ToggleRow
+          label="Stems in one lane"
+          info="With stems, the deck's waveform stays one lane: the four stems stacked inside it in their colours, instead of split into four lanes. A muted stem goes faint in place."
+          on={!!settings.stemsOneLane}
+          onToggle={() => set({ stemsOneLane: !settings.stemsOneLane })}
+        />
+        <ToggleRow
+          label="Waveforms meet in the middle"
+          info="Deck B's header goes below its waveform, so the two waveforms touch and lining up beats, bars and cues is a straight line across both."
+          on={settings.lanesMeet ?? true}
+          onToggle={() => set({ lanesMeet: !(settings.lanesMeet ?? true) })}
+        />
+        <ToggleRow label="Neon glow" info="A soft coloured light around the wave, the buttons and the panels." on={settings.glow} onToggle={() => set({ glow: !settings.glow })} />
         <ToggleRow
           label="De-brickwall"
           info="Loud modern masters are limited so hard the waveform flattens into a block. This opens the hidden detail back out, while drops and breakdowns stay visibly lower. Off shows raw amplitude."
@@ -213,7 +225,7 @@ export function ColorTab({ settings, set }: { settings: Settings; set: (patch: P
         {swatch({ key: "loopColor", label: "Loops" })}
         {swatch({ key: "markerColor", label: "Beat grid" })}
         <Slider
-          label="Cue & loop bars"
+          label="Cue & loop width"
           hint={`${settings.markerThickness ?? 2}px`}
           value={settings.markerThickness ?? 2}
           onChange={(v) => set({ markerThickness: v })}
@@ -223,7 +235,7 @@ export function ColorTab({ settings, set }: { settings: Settings; set: (patch: P
           info="Width of the cue, hot-cue and loop marker bars on the deck waveform."
         />
         <Slider
-          label="Playhead"
+          label="Playhead width"
           hint={`${settings.playheadWidth ?? 2}px`}
           value={settings.playheadWidth ?? 2}
           onChange={(v) => set({ playheadWidth: v })}
@@ -243,7 +255,7 @@ export function ColorTab({ settings, set }: { settings: Settings; set: (patch: P
           info="How heavy the bar, beat and phrase lines are. Above 1× they also get more opaque."
         />
         <Slider
-          label="Overview markers"
+          label="Overview marker size"
           hint={`${(settings.overviewMarkerScale ?? 1).toFixed(1)}×`}
           value={settings.overviewMarkerScale ?? 1}
           onChange={(v) => set({ overviewMarkerScale: v })}
@@ -251,18 +263,6 @@ export function ColorTab({ settings, set }: { settings: Settings; set: (patch: P
           max={2.5}
           step={0.1}
           info="Size of the cue, loop and section marks on the song overview strips: their lines, letters and how close a tap has to be to jump to one."
-        />
-        <ToggleRow
-          label="Stems in one lane"
-          info="With stems, the deck's waveform stays one lane: the four stems stacked inside it in their colours, instead of split into four lanes. A muted stem goes faint in place."
-          on={!!settings.stemsOneLane}
-          onToggle={() => set({ stemsOneLane: !settings.stemsOneLane })}
-        />
-        <ToggleRow
-          label="Waveforms meet in the middle"
-          info="Deck B's header goes below its waveform, so the two waveforms touch and lining up beats, bars and cues is a straight line across both."
-          on={settings.lanesMeet ?? true}
-          onToggle={() => set({ lanesMeet: !(settings.lanesMeet ?? true) })}
         />
         <ToggleRow
           label="Dark edge on markers"
@@ -275,7 +275,7 @@ export function ColorTab({ settings, set }: { settings: Settings; set: (patch: P
       <div className="settings-section color-group">
         <div className="settings-section-head color-group-head">
           <span className="settings-label color-group-title">Surfaces</span>
-          <InfoDot label="Surfaces" text="The app around the decks: background, text, the lines between panels, and the highlight SHIFT gives the buttons it changes." />
+          <InfoDot label="Surfaces" text="The app around the decks: background, text, the lines between panels, and SHIFT's highlight, which marks the buttons that do something else while SHIFT is on." />
         </div>
         {swatch({ key: "bgColor", label: "Background" })}
         {swatch({ key: "textColor", label: "Text" })}

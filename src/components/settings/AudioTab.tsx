@@ -3,6 +3,7 @@
 // 2026-11-02: "keep audio cleaner"); the stretch engine lives in Turntable ▸ Tempo.
 import { useEffect, useState } from "react";
 import { FxBankSettings } from "./FxBankSettings";
+import { ToggleRow } from "./ControlsTab";
 import { InfoDot } from "./InfoDot";
 import { type Settings, isMobileDevice, MIC_NONE } from "@htl";
 import { Slider } from "./Slider";
@@ -161,13 +162,10 @@ export function AudioTab({
             This browser cannot switch outputs. Pick a speaker in your system sound settings, or use Chrome or Edge.
           </p>
         )}
-      </div>
-
-      <div className="settings-section">
         <Slider
           label="Output offset"
           info="How late THIS output really sounds, beyond what it tells the browser. Only a shared session uses it: devices line up by what each one plays out, and a Bluetooth speaker or headset often reports no delay at all while sounding 150 to 250 ms late, so everyone else hears it trail. Leave it at 0 for a wired output. To set it, join a session with a second device on a wired output, play a track, and raise this until the two sound together. It is kept on this device, for this output only."
-          hint={offsetMs === 0 ? "0 ms (wired, or reports its own)" : `${offsetMs} ms`}
+          hint={`${offsetMs} ms`}
           value={offsetMs}
           onChange={(v) => setOffsetMs(saveOutputOffsetMs(mainId, v))}
           min={0}
@@ -178,24 +176,12 @@ export function AudioTab({
 
       {isMobileDevice() && (
         <div className="settings-section">
-          <div className="settings-row">
-            <span className="settings-label">
-              Force wireless buffering
-              <InfoDot
-                text="Bluetooth and car-stereo skips are already handled on their own: dropouts are detected, buffering goes up, and it backs off once playback is clean. This pins the full buffer, about 120 milliseconds, from the start instead of waiting for the first skip. It costs a little latency on a wired output."
-                label="Force wireless buffering"
-              />
-            </span>
-            <button
-              className={`toggle ${settings.wirelessOutput ? "on" : ""}`}
-              onClick={() => set({ wirelessOutput: !settings.wirelessOutput })}
-              role="switch"
-              aria-checked={settings.wirelessOutput}
-              aria-label="Force wireless buffering"
-            >
-              <span className="toggle-knob" />
-            </button>
-          </div>
+          <ToggleRow
+            label="Force wireless buffering"
+            info="Bluetooth and car-stereo skips are already handled on their own: dropouts are detected, buffering goes up, and it backs off once playback is clean. This pins the full buffer, about 120 milliseconds, from the start instead of waiting for the first skip. It costs a little latency on a wired output."
+            on={settings.wirelessOutput}
+            onToggle={() => set({ wirelessOutput: !settings.wirelessOutput })}
+          />
         </div>
       )}
 
@@ -215,10 +201,10 @@ export function AudioTab({
             aria-label="Cue output device"
           >
             <option value="">Automatic</option>
-            <option value={CUE_NONE}>None — single output</option>
+            <option value={CUE_NONE}>None</option>
             {cueRoute?.jacks.map((d) => (
               <option key={jackId(d.deviceId)} value={jackId(d.deviceId)}>
-                {d.label} — headphone jack
+                {d.label}, headphone jack
               </option>
             ))}
             {/* Exclude the main PA device — cueing to the SAME physical output double-plays the
@@ -265,7 +251,7 @@ export function AudioTab({
               pick None and MIC / DUCK / MON are gone from the board entirely, rather than sitting
               there forever for the (many) people who never use a microphone. */}
           <select className="settings-select" value={settings.audioInputId} onChange={(e) => set({ audioInputId: e.target.value })} aria-label="Microphone device">
-            <option value={MIC_NONE}>None — no microphone</option>
+            <option value={MIC_NONE}>None</option>
             <option value="">System default mic</option>
             {inputs.map((d, i) => (
               <option key={d.deviceId || i} value={d.deviceId}>
@@ -306,25 +292,16 @@ export function AudioTab({
             and no per-deck control can reach it, because the limiter sees the decks already summed.
             3 dB of trim here took it to 0.02 dB. It defaults to 0 — the fix costs output level, so
             it is offered, not imposed. */}
-        <div className="settings-row">
-          <span className="settings-label">
-            Limit each deck
-            <InfoDot label="Limit each deck" text="The master limiter hears BOTH decks at once, so one deck's kick asks it for gain reduction that lands on the other — that is the 'one deck pumps the other' effect, measured at 1.88 dB on a hot mix and 0.00 dB at a moderate one. Master headroom only moves the level where that starts; limiting each deck BEFORE they are summed can remove that shared stage, but measured it only works when each deck is held about 7 dB down: a limiter caps a signal rather than lowering it, so two decks sitting at the master's own ceiling still sum over it and the master reduces HARDER than before. This is therefore not a free alternative to headroom, it IS headroom taken per deck. Expect it quieter, and expect it to sound different, because two independent limiters do not sound like one bus limiter. Off by default — try it on a mix that pumps and keep it only if you prefer how it sounds." />
-          </span>
-          <button
-            className={`toggle ${settings.perDeckLimiter ? "on" : ""}`}
-            onClick={() => set({ perDeckLimiter: !settings.perDeckLimiter })}
-            role="switch"
-            aria-checked={settings.perDeckLimiter}
-            aria-label="Limit each deck"
-          >
-            <span className="toggle-knob" />
-          </button>
-        </div>
+        <ToggleRow
+          label="Limit each deck"
+          info="The master limiter hears both decks, so a kick on one can duck the other. This limits each deck on its own first. It only helps when each deck ends up about 7 dB quieter, so expect less level and a different sound. Off by default; try it on a mix that pumps."
+          on={settings.perDeckLimiter}
+          onToggle={() => set({ perDeckLimiter: !settings.perDeckLimiter })}
+        />
         <Slider
           label="Master headroom"
-          info="How far the master is pulled down before the limiter. At 0 a loud two-deck mix runs into the ceiling, and the limiter — which hears both decks at once — ducks the whole mix on every kick, so one deck appears to pump the other. Measured: 3 dB of headroom removes that almost entirely. The cost is output level; every dB here is a dB quieter, so turn the amp up instead."
-          hint={settings.masterHeadroomDb === 0 ? "none — loudest, may pump" : `${-settings.masterHeadroomDb} dB quieter`}
+          info="Lowers the mix before the limiter. At 0 a loud two-deck mix hits the ceiling and every kick ducks the whole mix. 3 dB down removes almost all of that; turn the amp up to make up for it."
+          hint={`${settings.masterHeadroomDb} dB`}
           value={settings.masterHeadroomDb}
           onChange={(v) => set({ masterHeadroomDb: v })}
           min={-12}

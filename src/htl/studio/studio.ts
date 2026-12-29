@@ -2,12 +2,10 @@
 // (docs/daw-layer.md §3.2 "studio mode", stage 2). Multiplayer from its first line (operator ruling
 // fab0a232: "multiplayer has to work for everything being built end to end").
 //
-// ★ STATUS (2026-12-07). The song PANEL that drove this was retired 2026-12-05, and song record /
-// overdub / capture / clip editing / the metronome were pruned 2026-12-07 (db241f5). What still has a
-// live caller is the KIT: the decks' SMP pads read and write the kit pads in this document (loadPad),
-// and the document, its room wire (songWire) and its snapshot path stay so those edits reach every
-// board. Apart from App's stop() on reload, the transport, lanes, launcher, automation, warp and tempo
-// methods below are reached only by tests and lab harnesses now — see docs/daw-layer.md "Retired".
+// ★ PARKED (operator, 2026-12-28: "keep the daw layer turned off and set aside in the main branch as a dead
+// end that we might touch later but is off and not deployed"). Nothing live uses this class: it is built
+// only by dawEngine.ts, behind the DAW_LAYER switch (daw.ts). The pads' part of the document is KitBoard
+// (kitBoard.ts), which this extends. Its tests still run, so it stays in working order.
 //
 // ★ ONE DOCUMENT, ONE MERGE RULE. Everything — lanes, blocks, AND the transport — lives in the
 // arrangement CRDT (arrangement.ts): per-field last-writer-wins on server-time stamps, deletes as
@@ -31,26 +29,17 @@
 import { type ClockEvent, LANE_LOOKAHEAD_MS, Scheduler, WAKE_MS } from "../clock/scheduler";
 import { PPQ, bpmAt, tickAt } from "../clock/songClock";
 import {
-  diffSong,
   type ArrangementDoc,
   type Op,
-  type PackedDoc,
   MAX_BLOCKS,
   MAX_CLIP_NOTES,
-  applyAll,
   blockCount,
   emptyDoc,
   lanes,
-  packDoc,
   packNotes,
   patterns,
   type KitPad,
-  type BoardPad,
-  KIT_ID,
-  KIT_PADS,
-  kitOf,
   padLayers,
-  putKitPad,
   type LaneMix,
   MAX_LANE_GAIN,
   type PatternView,
@@ -76,7 +65,6 @@ import {
   transportOf,
   tempoAutoOf,
   type Stamp,
-  unpackOps,
 } from "./arrangement";
 import { type Block, blockEvents, blockHitAt, blockPhase } from "./block";
 import { OPEN_END, playable, type Playable } from "./playable";
@@ -87,13 +75,12 @@ import { arrangementMap, setTempoPoint, splitHit, type TempoAuto, tempoCuts } fr
 import { type LoopBrace, passes, posOf } from "./loop";
 import { chain, launchTick, type LaunchSettings, normalizeLaunch, type PlayState, segments } from "./session";
 import type { SourceRef } from "./source";
+import { KitBoard, type KitBoardDeps } from "./kitBoard";
 import { serverMsAtTick, type SongClockState, ticksPerBar } from "../clock/songClock";
 
-export interface StudioDeps {
+export interface StudioDeps extends KitBoardDeps {
   /** Room server time (ClockSync) — or performance.now() solo. The transport's time base. */
   nowServerMs: () => number;
-  /** Time for edit STAMPS: server time in a room, wall clock solo (survives a reload, unlike perf). */
-  stampMs: () => number;
   /** Server ms → AudioContext time at which that moment is audible (audibleCtxTime). */
   toCtxTime: (serverMs: number) => number;
   /**
@@ -113,12 +100,6 @@ export interface StudioDeps {
   /** The source WARPED from `srcBpm` to the song's `bpm` (warp.ts) — its own pitch at the song's
    *  tempo — or null while it is being made (the clip plays varispeed meanwhile). Synchronous. */
   warpedOf?: (source: SourceRef, srcBpm: number, bpm: number, markers?: WarpMarkers) => AudioBuffer | null;
-  /** Who edits — the stamp tie-breaker, and the prefix of every id this board mints. */
-  author: string;
-  /** LOCAL edits → the room. Never called for applied remote ops. */
-  onOps?: (ops: Op[]) => void;
-  /** The document changed (local or remote) — the UI re-renders. */
-  onChange?: () => void;
   /** What pad `pad` sounds like right now (its slice, tempo, pitch, gain) — captured into a pad clip's
    *  kit when the pad is recorded, so the clip owns its sounds. Null = this pad cannot be recorded. */
   padSource?: (pad: number) => KitPad | null;
@@ -153,21 +134,6 @@ export type BlockCopy =
   | { kind: "audio"; lane: string; startTick: number; lengthTicks: number; loopTicks?: number; offsetTicks?: number; source: SourceRef; gain?: number; srcBpm?: number; warp?: WarpMarkers; pitch?: number }
   | { kind: "pads"; lane: string; startTick: number; lengthTicks: number; loopTicks: number; offsetTicks?: number; kit: Record<number, KitPad>; notes: string; name?: string; groove?: Groove | null };
 
-/** One undoable gesture: what to write to put it back, and what to write to do it again. */
-interface UndoEntry {
-  undo: Omit<Op, "stamp">[];
-  redo: Omit<Op, "stamp">[];
-  /** A continuous gesture (a fader drag): later edits with the same key join this entry. */
-  key?: string;
-  at?: number;
-}
-
-/** How long a paused gesture still joins its undo entry (ms). */
-const GESTURE_JOIN_MS = 1500;
-
-/** How many gestures undo remembers. */
-export const UNDO_DEPTH = 100;
-
 /** Where a new clip lands. Defaults: the ARMED track (else a new one), at the playhead's bar. With
  *  `slot`, it goes into the launcher (the session) instead of onto the timeline. */
 export interface ClipTarget {
@@ -192,9 +158,8 @@ export interface TrackLauncher {
  *  sample-aligned, with nothing to chase. Covers output latency plus a typical room round trip. */
 export const PLAY_LEAD_MS = 150;
 
-export class Studio {
-  private docState: ArrangementDoc = emptyDoc();
-  private lastStamp = 0;
+export class Studio extends KitBoard {
+  protected declare readonly d: StudioDeps;
   private seq = 0;
   private readonly scheduler: Scheduler<Hit>;
   private readonly lookahead: number;
@@ -204,13 +169,8 @@ export class Studio {
   private cache: { doc: ArrangementDoc; lanes?: ReturnType<typeof lanes>; blocks?: Block[]; patterns?: PatternView[]; session?: SessionClipView[]; settings?: SessionSettings } = { doc: emptyDoc() };
   private transportSig = "";
   private rateSig = "";
-  /** This board's own edits, undoable: each entry is the setpoints that put things back. */
-  private undoStack: UndoEntry[] = [];
-  private redoStack: UndoEntry[] = [];
-  /** Inside batch(): edits join this one entry instead of making their own. */
-  private batching: UndoEntry | null = null;
-
-  constructor(private readonly d: StudioDeps) {
+  constructor(d: StudioDeps) {
+    super(d);
     this.lookahead = d.lookaheadMs ?? LANE_LOOKAHEAD_MS;
     this.scheduler = new Scheduler<Hit>({
       nowServerMs: d.nowServerMs,
@@ -229,14 +189,11 @@ export class Studio {
 
   // ── reading ────────────────────────────────────────────────────────────────────────────────────
 
-  get doc(): ArrangementDoc {
-    return this.docState;
-  }
   get clock() {
     return transportOf(this.docState);
   }
   /** The tempo NOW (a scene's tempo takes over at its line). */
-  get bpm(): number {
+  override get bpm(): number {
     const c = this.clock;
     return bpmAt(c, Math.max(0, tickAt(c, this.d.nowServerMs())));
   }
@@ -282,7 +239,7 @@ export class Studio {
     return perfOffsetOf(this.docState);
   }
   /** Every distinct source the song needs — what the bake layer should warm. */
-  get sources(): SourceRef[] {
+  override get sources(): SourceRef[] {
     const seen = new Set<string>();
     const out: SourceRef[] = [];
     const add = (src: SourceRef) => {
@@ -351,17 +308,6 @@ export class Studio {
   }
 
   /** The song's tempo points ([] = none: one tempo). */
-  // ── THE KIT (arrangement.ts): the board's 8×16 pads, song data ─────────────────────────────────
-  /** The kit: pad index (0–127) → its sound. */
-  get kit(): Record<number, BoardPad> {
-    return kitOf(this.docState);
-  }
-  /** Load kit pad `i` with a sound (null empties it). An edit: the room gets it, undo takes it back. */
-  loadPad(i: number, pad: BoardPad | null, gesture?: string): void {
-    if (!(i >= 0 && i < KIT_PADS)) return;
-    this.edit(putKitPad(this.stamp(), i, pad), true, gesture);
-  }
-
   get tempoPoints(): TempoAuto {
     return tempoAutoOf(this.docState).points ?? [];
   }
@@ -751,124 +697,16 @@ export class Studio {
   }
 
 
-  /** Run several edits as ONE undoable gesture (a multi-select move, a group duplicate). */
-  batch<T>(fn: () => T): T {
-    if (this.batching) return fn();
-    const entry: UndoEntry = { undo: [], redo: [] };
-    this.batching = entry;
-    try {
-      return fn();
-    } finally {
-      this.batching = null;
-      if (entry.undo.length) {
-        this.undoStack.push(entry);
-        if (this.undoStack.length > UNDO_DEPTH) this.undoStack.shift();
-        this.redoStack = [];
-      }
-    }
-  }
-
-  get canUndo(): boolean {
-    return this.undoStack.length > 0;
-  }
-  get canRedo(): boolean {
-    return this.redoStack.length > 0;
-  }
-
-  /**
-   * Undo this board's last gesture. LOCAL undo, multiplayer-safe: it writes the previous values back
-   * as NEW setpoints (fresh stamps), so it crosses the room like any edit and every board converges.
-   * It never reaches into another board's edits.
-   */
-  undo(): boolean {
-    const e = this.undoStack.pop();
-    if (!e) return false;
-    this.redoStack.push(e);
-    this.replay(e.undo);
-    return true;
-  }
-
-  redo(): boolean {
-    const e = this.redoStack.pop();
-    if (!e) return false;
-    this.undoStack.push(e);
-    this.replay(e.redo);
-    return true;
-  }
-
-  private replay(ops: readonly Omit<Op, "stamp">[]): void {
-    const stamp = this.stamp();
-    const now = this.d.nowServerMs();
-    // Undoing a tempo edit while playing re-anchors where the music IS, as the edit itself did.
-    // (Only the anchor: the hand's tempo underneath is not the undo's to change.)
-    const anchor = this.clock.playing && ops.some((o) => o.kind === "song" && o.field === "tempoAuto") ? this.anchorOps(stamp, { playing: true, atMs: now, tick: this.posAt(now) }).filter((o) => o.field !== "bpm") : [];
-    this.edit([...ops.map((o) => ({ ...o, stamp })), ...anchor], false);
-  }
-
-  // ── the room ───────────────────────────────────────────────────────────────────────────────────
-
-  /** Ops from another board. Never emits. Order-free and idempotent (LWW on stamps). */
-  apply(ops: readonly Op[]): void {
-    const before = this.docState;
-    for (const o of ops) if (o.stamp.t > this.lastStamp) this.lastStamp = o.stamp.t; // never stamp behind what we have seen
-    this.docState = applyAll(this.docState, ops);
-    if (this.docState !== before) this.changed();
-  }
-
-  /** ★ OPS FROM ELSEWHERE THAT THIS BOARD NOW OWNS (the account's kit, server/kit.ts): applied like
-   *  `apply`, and the ones that WON handed to the room with their own stamps, so the room converges on
-   *  them too. Not undoable: it is a restore, not an edit. */
-  adopt(ops: readonly Op[]): Op[] {
-    const won: Op[] = [];
-    for (const o of ops) {
-      const before = this.docState;
-      if (o.stamp.t > this.lastStamp) this.lastStamp = o.stamp.t;
-      this.docState = applyAll(this.docState, [o]);
-      if (this.docState !== before) won.push(o);
-    }
-    if (won.length) {
-      this.changed();
-      this.d.onOps?.(won);
-    }
-    return won;
-  }
-
-  /** The whole document, packed, for the board snapshot. */
-  snapshot(): PackedDoc {
-    return packDoc(this.docState);
-  }
-
-  /** Merge a snapshot. Never emits; merging is applying its cells, so nothing newer is lost. */
-  applySnapshot(p: unknown): void {
-    this.apply(unpackOps(p));
-  }
-
-  /** ★ LOAD A SNAPSHOT WHOLE, discarding what is here (docs/session-state.md: the board is replaced
-   *  on a visit, never merged). Merging is right between copies of ONE board (a room's guests, two
-   *  tabs). Between two boards, it put one person's song and pads into another's. Undo goes too: its
-   *  entries describe the board that just left. null/absent = an empty song. Never emits. */
-  replaceSnapshot(p: unknown): void {
-    this.stopAll();
-    this.undoStack = [];
-    this.redoStack = [];
-    this.docState = applyAll(emptyDoc(), p ? unpackOps(p) : []);
-    for (const o of p ? unpackOps(p) : []) if (o.stamp.t > this.lastStamp) this.lastStamp = o.stamp.t;
-    this.changed();
-  }
-
-  /** Put the song back to `was` (the host's restore point) as an ordinary edit: new stamps, one undo step,
-   *  and the room gets it. True when anything changed. */
-  putBack(was: unknown): boolean {
-    const ops = diffSong(was, this.snapshot());
-    if (!ops.length) return false;
-    const stamp = this.stamp();
-    this.edit(ops.map((o) => ({ ...o, stamp })));
-    return true;
-  }
-
-  dispose(): void {
+  override dispose(): void {
     this.scheduler.stop();
-    this.stopAll();
+    super.dispose();
+  }
+
+  /** Undoing a tempo edit while playing re-anchors where the music IS, as the edit itself did.
+   *  (Only the anchor: the hand's tempo underneath is not the undo's to change.) */
+  protected override replayExtra(ops: readonly Omit<Op, "stamp">[], stamp: Stamp): Op[] {
+    const now = this.d.nowServerMs();
+    return this.clock.playing && ops.some((o) => o.kind === "song" && o.field === "tempoAuto") ? this.anchorOps(stamp, { playing: true, atMs: now, tick: this.posAt(now) }).filter((o) => o.field !== "bpm") : [];
   }
 
   // ── internals ──────────────────────────────────────────────────────────────────────────────────
@@ -966,68 +804,8 @@ export class Studio {
     return Math.max(this.d.nowServerMs(), this.d.earliestServerMs?.() ?? -Infinity);
   }
 
-  private stamp() {
-    const t = Math.max(this.d.stampMs(), this.lastStamp + 1);
-    this.lastStamp = t;
-    return { t, author: this.d.author };
-  }
-
   private mint(kind: string): string {
     return `${this.d.author}:${kind}${this.seq++}`;
-  }
-
-  private edit(ops: Op[], record = true, gesture?: string): void {
-    if (record) this.remember(ops, gesture);
-    this.docState = applyAll(this.docState, ops);
-    this.d.onOps?.(ops);
-    this.changed();
-  }
-
-  /**
-   * Note how to put back what `ops` are about to change. The transport is not undoable (play/stop is
-   * not an edit to the song). An entity that did not exist comes back as deleted; a field that had no
-   * value comes back as null (every view ignores a null) — never as "missing", which LWW cannot express.
-   */
-  private remember(ops: readonly Op[], gesture?: string): void {
-    const undo: Omit<Op, "stamp">[] = [];
-    const seen = new Set<string>();
-    for (const o of ops) {
-      if ((o.kind === "song" && !UNDOABLE_SONG.has(o.field) && o.id !== KIT_ID) || o.field === "play") continue; // the transport and the launcher are performance, not edits
-      const ent = this.docState.entities[o.kind]?.[o.id];
-      if (!ent) {
-        const k = `${o.kind}/${o.id}/deleted`;
-        if (!seen.has(k)) (seen.add(k), undo.push({ kind: o.kind, id: o.id, field: "deleted", value: true }));
-        continue;
-      }
-      const k = `${o.kind}/${o.id}/${o.field}`;
-      if (seen.has(k)) continue;
-      seen.add(k);
-      const prev = ent[o.field]?.value;
-      undo.push({ kind: o.kind, id: o.id, field: o.field, value: prev === undefined ? (o.field === "deleted" || o.id === KIT_ID ? false : null) : prev });
-    }
-    if (undo.length === 0) return;
-    // Redo writes the ops again — and lifts the tombstone undo put on anything they CREATED.
-    const created = undo.filter((u) => u.field === "deleted" && u.value === true && !ops.some((o) => o.kind === u.kind && o.id === u.id && o.field === "deleted"));
-    const redo = [...ops.filter((o) => (o.kind !== "song" || UNDOABLE_SONG.has(o.field) || o.id === KIT_ID) && o.field !== "play").map(({ kind, id, field, value }) => ({ kind, id, field, value })), ...created.map((u) => ({ ...u, value: false }))];
-    const last = this.undoStack[this.undoStack.length - 1];
-    const now = this.d.stampMs();
-    if (gesture && !this.batching && last?.key === gesture && now - (last.at ?? 0) < GESTURE_JOIN_MS) {
-      // The same drag, still going: keep the values from before it began; redo goes to where it is now.
-      last.redo.push(...redo);
-      last.at = now;
-      this.redoStack = [];
-      return;
-    }
-    if (this.batching) {
-      // Earlier ops in the batch already hold the ORIGINAL values: keep theirs.
-      const have = new Set(this.batching.undo.map((u) => `${u.kind}/${u.id}/${u.field}`));
-      this.batching.undo.push(...undo.filter((u) => !have.has(`${u.kind}/${u.id}/${u.field}`)));
-      this.batching.redo.push(...redo);
-      return;
-    }
-    this.undoStack.push({ undo, redo, key: gesture, at: now });
-    if (this.undoStack.length > UNDO_DEPTH) this.undoStack.shift();
-    this.redoStack = [];
   }
 
   /** Every block hit in the scheduler's window, with the block it belongs to. */
@@ -1085,7 +863,7 @@ export class Studio {
     };
   }
 
-  private stopAll(): void {
+  protected override stopAll(): void {
     for (const v of this.voices.values()) v.stop();
     this.voices.clear();
   }
@@ -1097,7 +875,7 @@ export class Studio {
    * then, while playing, CHASE: every block that should be sounding now but has no voice starts at
    * once, offset into its audio. That is also how a board that heard "play" late catches up.
    */
-  private changed(): void {
+  protected override changed(): void {
     const now = this.d.nowServerMs();
     const c = this.clock;
     // The tempo IN FORCE now — a scene tempo still waiting for its bar changes nothing that sounds yet
@@ -1227,9 +1005,6 @@ export function edgeFades(offsetSec: number, durSec: number, bufDuration: number
 export function naturalTicks(source: SourceRef, srcBpm: number): number {
   return Math.round(((source.end - source.start) * srcBpm * PPQ) / 60);
 }
-
-/** The song (transport) fields that are EDITS, not performance: undo takes them back. */
-const UNDOABLE_SONG = new Set(["tempoAuto"]);
 
 /** What a voice depends on. NOT the length: a clip that only gets shorter keeps its voice, cut at its new end. */
 const blockSig = (b: Block) => b.sig ?? JSON.stringify([b.startTick, b.loopTicks, b.offsetTicks, b.source, b.gain, b.srcBpm, warpKey(b.warp), b.pitch ?? 0]);

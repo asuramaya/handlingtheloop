@@ -42,7 +42,7 @@ Sizes are non-test files · lines.
 | `server/` + `worker/` — resolver, accounts, room, social, identify, usage, admin | 76 · 16.7k (server) | [rooms-server](./rooms-server.md) · [accounts](./accounts.md) · [youtube-relay](./youtube-relay.md) · [security-handoff](./security-handoff.md) · [identify](./identify.md) · [usage-ledger](./usage-ledger.md) | current; see *Code problems found* below |
 | `src/htl/automix` — auto-DJ, queue | 14 · 5.9k | [automix](./automix.md) · [automix-redesign](./automix-redesign.md) · [smart-fader](./smart-fader.md) | current |
 | `src/htl/room` — session protocol + client | 30 · 5.1k | [shared-session](./shared-session.md) · [sync](./sync.md) | current (25 intent kinds + the `board` action registry) |
-| `src/htl/studio` — the kit, bake, take looper, the song document | 23 · 4.6k | [daw-layer](./daw-layer.md) | current; the arranger UI is retired, its engine pruned |
+| `src/htl/studio` — the kit, bake, take looper, the song document | 23 · 4.6k | [daw-layer](./daw-layer.md) | the kit, bake and takes are current; the song engine is **PARKED** behind `DAW_LAYER` (`daw.ts`), not in the build |
 | `src/App` — spine, 7 concern hooks, pure rule modules | 27 · 4.5k | [app-architecture](./app-architecture.md) · [deck-write-origin](./deck-write-origin.md) | current |
 | `src/htl/analysis` — LOD pyramid, beatgrid, sections, key, palette | 12 · 3.4k | [analysis](./analysis.md) · [analysis-reversioning](./analysis-reversioning.md) | current (`ANALYSIS_VERSION` 10) |
 | `src/htl/stems` — cache, separator worker, model registry, GPU queue | 12 · 3.1k | [stems](./stems.md) · [engine-stem-paging](./engine-stem-paging.md) (streaming pack + budget built; the pager is not, deferred 2026-12-16) | current |

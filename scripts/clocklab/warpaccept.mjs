@@ -48,13 +48,13 @@ window.run = async () => {
   const chunks = []; let first = null;
   const sp = e.ctx.createScriptProcessor(4096, 1, 1);
   sp.onaudioprocess = (ev) => { if (first === null) first = ev.playbackTime; chunks.push(ev.inputBuffer.getChannelData(0).slice()); };
-  e.studioBus.connect(sp); sp.connect(e.ctx.destination);
+  e.daw.studioBus.connect(sp); sp.connect(e.ctx.destination);
   const map = [];
   const mt = setInterval(() => { const ts = e.ctx.getOutputTimestamp(); if (ts.contextTime && ts.performanceTime) map.push([ts.contextTime, ts.performanceTime]); }, 50);
   // Tap lag (ScriptProcessor buffering): a click straight into the bus at a known time.
   // Tap lag: one click straight into the song bus at a KNOWN ctx time, found in the capture.
   const cal = e.ctx.createBuffer(1, 96, sr); cal.getChannelData(0).fill(0.9);
-  const cs = e.ctx.createBufferSource(); cs.buffer = cal; cs.connect(e.studioBus);
+  const cs = e.ctx.createBufferSource(); cs.buffer = cal; cs.connect(e.daw.studioBus);
   const tCal = e.ctx.currentTime + 0.3; cs.start(tCal);
   await wait(700);
   let calOn = null; { let o2 = 0; for (const c of chunks) { for (let k = 0; k < c.length; k++) if (calOn === null && c[k] > 0.5) calOn = first + (o2 + k) / sr; o2 += c.length; } }
@@ -65,7 +65,7 @@ window.run = async () => {
   const lane = s.addLane("warp");
   s.placeRegion(lane, 0, { videoId: "trk", start: 10, end: 12 }, 120, 6); // a 1-bar clip (4 source beats) × 6
   await wait(1500); // the raw bake (the warp has NOT been asked for yet: nothing has played)
-  const warpedBefore = !!e.warpedOf({ videoId: "trk", start: 10, end: 12 }, 120, 100); // asks → starts the bake
+  const warpedBefore = !!e.daw.warpedOf({ videoId: "trk", start: 10, end: 12 }, 120, 100); // asks → starts the bake
   s.play(0);
   await wait(15000);
   const clock = s.clock; // the RUNNING clock (a stopped one maps every moment to its stop tick)
@@ -77,18 +77,18 @@ window.run = async () => {
   // Onset ctx times → song ticks (via the sampled mapping), and how far each is off the beat grid.
   const toPerf = (t) => { let best = map[0]; for (const m of map) if (Math.abs(m[0] - t) < Math.abs(best[0] - t)) best = m; return best[1] + (t - best[0]) * 1000; };
   const grid = live.on.map((t) => { const tick = tickAt(clock, toPerf(t - tapLag)); const beat = tick / 960; return { beat: Math.round(beat), signed: +((beat - Math.round(beat)) * 600).toFixed(1), errMs: Math.abs(beat - Math.round(beat)) * 600 }; });
-  const x = await e.exportSong();
+  const x = await e.daw.exportSong();
   const wav = await e.ctx.decodeAudioData(await x.wav.arrayBuffer());
   const exp = analyse(wav.getChannelData(0), 0, wav.sampleRate);
   const expGap = exp.on.slice(1).map((t, i) => (t - exp.on[i]) * 1000);
   // A reload: the in-memory warps are gone — the warp must come back from the store, not be re-rendered.
-  const rendered = e["warpRenders"];
+  const rendered = e.daw["warpRenders"];
   e["warps"].clear();
   const t0 = performance.now();
   let reloaded = null;
-  while (!reloaded && performance.now() - t0 < 5000) { reloaded = e.warpedOf({ videoId: "trk", start: 10, end: 12 }, 120, 100); await wait(20); }
+  while (!reloaded && performance.now() - t0 < 5000) { reloaded = e.daw.warpedOf({ videoId: "trk", start: 10, end: 12 }, 120, 100); await wait(20); }
   const reloadMs = performance.now() - t0;
-  const renderedAfter = e["warpRenders"];
+  const renderedAfter = e.daw["warpRenders"];
   e.dispose();
   return { rendered, renderedAfter, reloadMs, reloaded: !!reloaded, warpedBefore, liveHz: live.hz.map((h) => Math.round(h)), grid, expHz: exp.hz.map((h) => Math.round(h)), expGap: expGap.map((g) => +g.toFixed(1)), expFirst: exp.on[0] };
 };

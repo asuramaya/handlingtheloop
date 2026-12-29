@@ -47,7 +47,7 @@ window.run = async () => {
       quiet = a > 0.02 ? 0 : quiet + 1;
     }
   };
-  e.studioBus.connect(sp); sp.connect(e.ctx.destination);
+  e.daw.studioBus.connect(sp); sp.connect(e.ctx.destination);
   const s = e.studio;
   const lane = s.addLane("auto");
   s.placeRegion(lane, 0, { videoId: "trk", start: 10, end: 12 }, 120, 4);
@@ -58,7 +58,7 @@ window.run = async () => {
   await wait(8300);
   s.stop();
   const live = peaks.splice(0);
-  const x = await e.exportSong();
+  const x = await e.daw.exportSong();
   const wav = await e.ctx.decodeAudioData(await x.wav.arrayBuffer());
   const d = wav.getChannelData(0);
   const exp = [];

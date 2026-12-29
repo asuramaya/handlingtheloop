@@ -26,6 +26,7 @@ import type { Me } from "@htl/account";
 import type { Division } from "@htl/clock/noteRepeat";
 import { chopPlan, deckGrab, fitTempo, type ShelfItem, shelfItem, stemsPhrase } from "../htl/studio/shelf";
 import { detectOnsets } from "../htl/studio/warp";
+import { DAW_LAYER } from "@htl/studio/daw";
 import { putAudio } from "@htl/persistence";
 import { clipIdOf, clipVid, isClip, isLocalClip, normalizeSource, type SourceRef } from "@htl/studio/source";
 import { planGlobalMove } from "@htl/studio/globalMove";
@@ -678,6 +679,7 @@ export function useSampler(
   // The SOUNDS SHELF (studio/shelf.ts): the song panel's material, read when it is dragged or clicked
   // (a deck's "bars from here" follows its playhead). Decks first, then the cut pads of each deck.
   useEffect(() => {
+    if (!DAW_LAYER) return; // parked with the song panel it fed (studio/daw.ts)
     engine.shelf = () => {
       const out: ShelfItem[] = [];
       for (const id of ["A", "B"] as const) {

@@ -310,6 +310,12 @@ export function tempoAutoOf(doc: ArrangementDoc): { points: TempoAuto | undefine
   return { points: normalizeTempoAuto(t?.tempoAuto?.value, num * PPQ), off: t?.tempoAutoOff?.value === true };
 }
 
+/** The tempo the document holds (120 when nobody has set one), without the song's tempo points. */
+export function songBpm(doc: ArrangementDoc): number {
+  const v = doc.entities.song?.[TRANSPORT_ID]?.bpm?.value;
+  return typeof v === "number" ? Math.min(MAX_BPM, Math.max(MIN_BPM, v)) : 120;
+}
+
 /** The song clock the document describes (stopped at bar 1, 120 BPM, when nobody has set one). */
 export function transportOf(doc: ArrangementDoc): SongClockState {
   const t = doc.entities.song?.[TRANSPORT_ID];

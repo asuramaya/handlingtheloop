@@ -37,7 +37,7 @@ window.run = async () => {
   const st = e.studio;
   st.setTempo(120);
   st.placeRegion(st.addLane("melody"), 0, { videoId: "trk", start: 10, end: 12.4 }, 100, 2);
-  const r = await e.exportSong();
+  const r = await e.daw.exportSong();
   if (!r.ok) return { error: "missing " + r.missing.length };
   const bytes = await r.wav.arrayBuffer();
   const wavKb = Math.round(bytes.byteLength / 1024); // before decode, which detaches the buffer

@@ -49,11 +49,11 @@ window.run = async () => {
   const chunks = []; let first = null;
   const sp = e.ctx.createScriptProcessor(4096, 1, 1);
   sp.onaudioprocess = (ev) => { if (first === null) first = ev.playbackTime; chunks.push(ev.inputBuffer.getChannelData(0).slice()); };
-  e.studioBus.connect(sp); sp.connect(e.ctx.destination);
+  e.daw.studioBus.connect(sp); sp.connect(e.ctx.destination);
   const map = [];
   const mt = setInterval(() => { const ts = e.ctx.getOutputTimestamp(); if (ts.contextTime && ts.performanceTime) map.push([ts.contextTime, ts.performanceTime]); }, 50);
   const cal = e.ctx.createBuffer(1, 96, sr); cal.getChannelData(0).fill(0.9);
-  const cs = e.ctx.createBufferSource(); cs.buffer = cal; cs.connect(e.studioBus);
+  const cs = e.ctx.createBufferSource(); cs.buffer = cal; cs.connect(e.daw.studioBus);
   const tCal = e.ctx.currentTime + 0.3; cs.start(tCal);
   await wait(700);
   let calOn = null; { let o2 = 0; for (const c of chunks) { for (let k = 0; k < c.length; k++) if (calOn === null && c[k] > 0.5) calOn = first + (o2 + k) / sr; o2 += c.length; } }
@@ -66,7 +66,7 @@ window.run = async () => {
   const id = s.placeRegion(lane, 0, src, 120, 3);
   s.setLoop(id, 7680); // an 8-beat loop: the take's last beat (3.7 → 4.2 s) fills beat 8
   let onsets = null;
-  for (let i = 0; i < 100 && !onsets; i++) { await wait(50); onsets = e.clipOnsets(src); }
+  for (let i = 0; i < 100 && !onsets; i++) { await wait(50); onsets = e.daw.clipOnsets(src); }
   s.quantizeWarp(id, onsets, 960); // AUTO-WARP: each transient onto its beat
   const markers = s.warpMarkers(id);
   s.play(0);
@@ -79,10 +79,10 @@ window.run = async () => {
   const live = analyse(all, first, sr);
   const toPerf = (t) => { let best = map[0]; for (const m of map) if (Math.abs(m[0] - t) < Math.abs(best[0] - t)) best = m; return best[1] + (t - best[0]) * 1000; };
   const grid = live.on.map((t) => { const beat = tickAt(clock, toPerf(t - tapLag)) / 960; return { beat: Math.round(beat), signed: +((beat - Math.round(beat)) * 600).toFixed(1) }; });
-  const x = await e.exportSong();
+  const x = await e.daw.exportSong();
   const wav = await e.ctx.decodeAudioData(await x.wav.arrayBuffer());
   const exp = analyse(wav.getChannelData(0), 0, wav.sampleRate);
-  const renders = e["warpRenders"];
+  const renders = e.daw["warpRenders"];
   e.dispose();
   return { onsets, markers, renders, liveHz: live.hz.map((h) => Math.round(h)), grid, expHz: exp.hz.map((h) => Math.round(h)), expOn: exp.on.map((t) => +(t * 1000).toFixed(1)) };
 };

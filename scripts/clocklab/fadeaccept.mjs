@@ -48,7 +48,7 @@ window.run = async () => {
       if (Math.abs(x[k]) > 0.05) n++;
     }
   };
-  e.studioBus.connect(sp); sp.connect(e.ctx.destination);
+  e.daw.studioBus.connect(sp); sp.connect(e.ctx.destination);
   const s = e.studio;
   const lane = s.addLane("sine");
   // Every slice is a whole number of cycles (440 Hz × 2 s), so its own loop seam is smooth: what is

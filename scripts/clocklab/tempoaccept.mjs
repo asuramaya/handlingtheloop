@@ -49,13 +49,13 @@ window.run = async () => {
   const chunks = []; let first = null;
   const sp = e.ctx.createScriptProcessor(4096, 1, 1);
   sp.onaudioprocess = (ev) => { if (first === null) first = ev.playbackTime; chunks.push(ev.inputBuffer.getChannelData(0).slice()); };
-  e.studioBus.connect(sp); sp.connect(e.ctx.destination);
+  e.daw.studioBus.connect(sp); sp.connect(e.ctx.destination);
   const map = [];
   const mt = setInterval(() => { const ts = e.ctx.getOutputTimestamp(); if (ts.contextTime && ts.performanceTime) map.push([ts.contextTime, ts.performanceTime]); }, 50);
   // Tap lag (ScriptProcessor buffering): a click straight into the bus at a known time.
   // Tap lag: one click straight into the song bus at a KNOWN ctx time, found in the capture.
   const cal = e.ctx.createBuffer(1, 96, sr); cal.getChannelData(0).fill(0.9);
-  const cs = e.ctx.createBufferSource(); cs.buffer = cal; cs.connect(e.studioBus);
+  const cs = e.ctx.createBufferSource(); cs.buffer = cal; cs.connect(e.daw.studioBus);
   const tCal = e.ctx.currentTime + 0.3; cs.start(tCal);
   await wait(700);
   let calOn = null; { let o2 = 0; for (const c of chunks) { for (let k = 0; k < c.length; k++) if (calOn === null && c[k] > 0.5) calOn = first + (o2 + k) / sr; o2 += c.length; } }
@@ -68,7 +68,7 @@ window.run = async () => {
   const lane = s.addLane("tempo");
   s.placeRegion(lane, 0, { videoId: "trk", start: 10, end: 12 }, 120, 6); // a 1-bar clip × 6
   await wait(1500);
-  e.warpedOf({ videoId: "trk", start: 10, end: 12 }, 120, 90); // bake the 90 BPM warp ahead (the 120 one needs none)
+  e.daw.warpedOf({ videoId: "trk", start: 10, end: 12 }, 120, 90); // bake the 90 BPM warp ahead (the 120 one needs none)
   await wait(2500);
   s.play(0);
   await wait(2 * 2000 + 4 * 2667 + 600);
@@ -81,7 +81,7 @@ window.run = async () => {
   const toPerf = (t) => { let best = map[0]; for (const m of map) if (Math.abs(m[0] - t) < Math.abs(best[0] - t)) best = m; return best[1] + (t - best[0]) * 1000; };
   // Off the grid in ms at the tempo in force there (beat = 500 ms before bar 3, 666.7 after).
   const grid = live.on.map((t) => { const beat = tickAt(clock, toPerf(t - tapLag)) / 960; const b = Math.round(beat); return { beat: b, signed: +((beat - b) * (b < 8 ? 500 : 666.7)).toFixed(1) }; });
-  const x = await e.exportSong();
+  const x = await e.daw.exportSong();
   const wav = await e.ctx.decodeAudioData(await x.wav.arrayBuffer());
   const exp = analyse(wav.getChannelData(0), 0, wav.sampleRate);
   const expGap = exp.on.slice(1).map((t, i) => (t - exp.on[i]) * 1000);

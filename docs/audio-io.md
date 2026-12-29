@@ -108,6 +108,16 @@ pad keeps its mode and route.
   `master` → `cueMasterSend`; both blend into `cueOut` → `MediaStreamDestination` → hidden `<audio>` →
   a second device. `setCueMix` (constant-power CUE↔MST), `setCueLevel` (headphone level). Pre-fader means
   you can cue a deck that's faded all the way out.
+- **Main output, as in other DJ software** (operator, 2026-12-29; `planMain`, `AudioEngine.routeMain`): **Output
+  device → Automatic** plays on a plugged-in DDJ-FLX4's RCAs (1-2), else on the system's output. Another
+  output chosen by hand plays as well as the RCAs, like rekordbox's PC MASTER OUT, so the board's MIX knob
+  has its MST side either way. That copy (`mainToo`) rides in the headphone stream, about 60 ms behind, and
+  only on Linux: elsewhere the FLX4's channels are reached only when it is the main output, so a laptop
+  chosen by hand there means no FLX4 sound. `default` chosen by hand gets no copy (it may be the FLX4).
+  An output unplugged while playing: Chrome suspends the context, and `sinkGone` resumes it on the next one.
+  ★ Moving a running context to another output can crash the tab (Chrome 150, Linux, under load). So the
+  output in force is remembered (`lastMain`) and the next load opens on it: 60 loads, no crash. A move while
+  the page is open (plugging, unplugging, the setting) pauses the sound around it, which crashed less often.
 - **The controller's own headphone jack** (`cueJack.ts`, `AudioEngine.routeCue`): a DDJ-FLX4 is one device
   with four channels, speakers on 1-2 and headphones on 3-4. **Cue / Headphone → Automatic** (the default)
   finds it by name and sends `cueOut` to 3-4. Two routes: *native*, when the main output is the controller

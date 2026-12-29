@@ -54,8 +54,9 @@ export function AudioTab({
 
   // ★ OUTPUT OFFSET, per output device, stored in this browser only (outputOffset.ts; operator,
   // 2026-11-18). Re-read whenever the chosen output changes, since each speaker has its own delay.
-  const [offsetMs, setOffsetMs] = useState(() => loadOutputOffsetMs(settings.audioOutputId));
-  useEffect(() => setOffsetMs(loadOutputOffsetMs(settings.audioOutputId)), [settings.audioOutputId]);
+  const mainId = cueRoute?.mainId ?? settings.audioOutputId;
+  const [offsetMs, setOffsetMs] = useState(() => loadOutputOffsetMs(mainId));
+  useEffect(() => setOffsetMs(loadOutputOffsetMs(mainId)), [mainId]);
 
   // Microphone INPUT devices (for the mic talkover + sampling source). Same label-permission
   // quirk as outputs; gated on getUserMedia. The "Show device names" reveal fills both.
@@ -108,6 +109,12 @@ export function AudioTab({
     }
   };
 
+  const nameOf = (id: string) => outputs.find((d) => d.deviceId === id)?.label || "your controller";
+  const mainNote = mainId && mainId !== settings.audioOutputId
+    ? `Playing on the speaker outputs of ${nameOf(mainId)}.`
+    : cueRoute?.plan.kind === "jack" && cueRoute.plan.mainToo
+      ? `Also playing on the speaker outputs of ${nameOf(cueRoute.plan.deviceId)}.`
+      : "";
   const jackDevice = cueRoute?.plan.kind === "jack" ? cueRoute.plan.deviceId : "";
 
   return (
@@ -116,7 +123,7 @@ export function AudioTab({
         <div className="settings-section-head">
           <span className="settings-label">Output device (PA)</span>
           <InfoDot
-            text="Your PA or house output: the speakers the room hears. It carries the main mix and the microphone. Headphones are chosen separately under Cue, so you can pre-listen to one deck while the room hears another."
+            text="Your PA or house output: the speakers the room hears. It carries the main mix and the microphone. Automatic plays on your DJ controller's speaker outputs when one is plugged in, and on the system's output when not. Headphones are chosen separately under Cue, so you can pre-listen to one deck while the room hears another."
             label="Output device"
           />
         </div>
@@ -128,7 +135,7 @@ export function AudioTab({
               onChange={(e) => set({ audioOutputId: e.target.value })}
               aria-label="Output device"
             >
-              <option value="">System default</option>
+              <option value="">Automatic</option>
               {outputs.map((d, i) => (
                 <option key={d.deviceId || i} value={d.deviceId}>
                   {d.label || `Output ${i + 1}`}
@@ -146,6 +153,7 @@ export function AudioTab({
                 </button>
               </p>
             )}
+            {mainNote && <p className="settings-note">{mainNote}</p>}
             {outputPermErr && <p className="settings-note warn">{outputPermErr}</p>}
           </>
         ) : (
@@ -161,7 +169,7 @@ export function AudioTab({
           info="How late THIS output really sounds, beyond what it tells the browser. Only a shared session uses it: devices line up by what each one plays out, and a Bluetooth speaker or headset often reports no delay at all while sounding 150 to 250 ms late, so everyone else hears it trail. Leave it at 0 for a wired output. To set it, join a session with a second device on a wired output, play a track, and raise this until the two sound together. It is kept on this device, for this output only."
           hint={offsetMs === 0 ? "0 ms (wired, or reports its own)" : `${offsetMs} ms`}
           value={offsetMs}
-          onChange={(v) => setOffsetMs(saveOutputOffsetMs(settings.audioOutputId, v))}
+          onChange={(v) => setOffsetMs(saveOutputOffsetMs(mainId, v))}
           min={0}
           max={OUTPUT_OFFSET_MAX_MS}
           step={5}
@@ -216,7 +224,7 @@ export function AudioTab({
             {/* Exclude the main PA device — cueing to the SAME physical output double-plays the
                 master to it (the cue's master-tap + the main path), phasing/doubling the mix. */}
             {outputs
-              .filter((d) => !settings.audioOutputId || d.deviceId !== settings.audioOutputId)
+              .filter((d) => !mainId || d.deviceId !== mainId)
               .map((d, i) => (
                 <option key={d.deviceId || i} value={d.deviceId}>
                   {d.label || `Output ${i + 1}`}

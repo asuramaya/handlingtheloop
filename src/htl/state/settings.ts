@@ -89,7 +89,7 @@ export interface Settings {
   stretchAa: boolean; // WSOLA: anti-aliased windowed-sinc resampling when pitching up
   stretchTThresh: number; // WSOLA transient-detector threshold (flux/EMA ratio); lower = more sensitive
   stemQuality: StemQuality; // demucs-GPU separation quality (shift-TTA + overlap), desktop only
-  audioOutputId: string; // chosen audio output device (AudioContext.setSinkId); "" = system default
+  audioOutputId: string; // chosen audio output device (AudioContext.setSinkId); "" = automatic: a known controller, else the system default (cueJack.ts)
   audioCueOutputId: string; // where the headphones go (audio/cueJack.ts): "" = automatic (a known controller's own jack), CUE_NONE = nowhere, a device id, or a device's jack
   // ★ THE MIC IS A DEVICE YOU PLUG IN, exactly like the cue output above it. MIC_NONE is the
   // default and means there is no microphone — the whole talkover/monitor section of the board is

@@ -298,6 +298,19 @@ describe("DjRoom public lobby + stage gate", () => {
     return host;
   }
 
+  it("says a clip is on air only while public, and only one the board names", async () => {
+    const plays = async (id: string) => ((await (await h.room.fetch(new Request(`https://x/internal/plays-clip?id=${id}`))).json()) as { plays: boolean }).plays;
+    const host = await liveHost();
+    const board = (id: string) => ({ decks: { A: {}, B: {} }, song: { song: { kit: [[1, "h", { p0: { source: { videoId: `clip:${id}` } } }]] } } });
+    await h.send(host, { t: "state", snapshot: board("aaaa-1111") });
+    expect([await plays("aaaa-1111"), await plays("bbbb-2222"), await plays("aaaa"), await plays("")]).toEqual([true, false, false, false]);
+    // a pad loaded a moment ago, before the next board is published
+    await h.send(host, { t: "intent", intent: { kind: "board", deck: "A", id: "song", arg: '[["song","kit","p1",{"source":{"videoId":"clip:bbbb-2222"}},2,"h"]]' } });
+    expect(await plays("bbbb-2222")).toBe(true);
+    await h.send(host, { t: "public", on: false });
+    expect([await plays("aaaa-1111"), await plays("bbbb-2222")]).toEqual([false, false]);
+  });
+
   it("rejects a pub listener until the room is public (403), then admits it", async () => {
     await (await h.connect({ device: "host1", host: true })).ws!;
     const before = await h.connect({ device: "L1", pub: true });

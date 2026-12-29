@@ -57,8 +57,8 @@ let clipSet = "";
 export function setClipSet(id: string | null): void {
   clipSet = id ? `set=${encodeURIComponent(id)}` : "";
 }
-export function setClipScope(q: { jam?: string | null; join?: string | null } | null): void {
-  clipScope = q?.jam ? `jam=${encodeURIComponent(q.jam)}` : q?.join ? `join=${encodeURIComponent(q.join)}` : "";
+export function setClipScope(q: { jam?: string | null; join?: string | null; room?: string | null } | null): void {
+  clipScope = q?.room ? `room=${encodeURIComponent(q.room)}` : q?.jam ? `jam=${encodeURIComponent(q.jam)}` : q?.join ? `join=${encodeURIComponent(q.join)}` : "";
 }
 export const clipAudioUrl = (id: string): string => `/api/samples/${encodeURIComponent(id)}/audio${clipSet || clipScope ? `?${clipSet || clipScope}` : ""}`;
 

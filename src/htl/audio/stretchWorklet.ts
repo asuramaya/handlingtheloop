@@ -209,6 +209,24 @@ class Stretch extends AudioWorkletProcessor {
     this.monoBuf = new Float32Array(2 * this.SEARCH + this.HS + this.OVL + 8);
     if (this.loaded) this.refreshTarget();
   }
+  // ★ THE OLD PCM IS FREED ON THE MAIN THREAD, NOT HERE (thread 00a61245, fault 3). Dropping the
+  // previous track's arrays (up to ~324 MB with stems) left them to be collected inside the audio
+  // thread's isolate, which every deck renders on: a bare test page holding 128 MB and replacing it
+  // showed 13–16 ms render gaps against a flat 11 ms when the old arrays were transferred back
+  // instead. Call it BEFORE gL/gR are replaced, and only where __htlPcm is re-set (or deleted) in the
+  // same handler, so the scratch worklet, which refreshes its view once per block, never reads a
+  // detached array. Arrays shared with the incoming set are kept.
+  giveBack(nextL, nextR) {
+    const keep = new Set();
+    for (const a of nextL) if (a && a.buffer) keep.add(a.buffer);
+    for (const a of nextR) if (a && a.buffer) keep.add(a.buffer);
+    const out = [];
+    for (const a of this.gL.concat(this.gR)) {
+      const b = a && a.buffer;
+      if (b && b.byteLength > 0 && !keep.has(b) && out.indexOf(b) < 0) out.push(b);
+    }
+    if (out.length) { try { this.port.postMessage({ type: 'drop' }, out); } catch (e) { /* freed here then */ } }
+  }
   onMsg(d) {
     if (d.type === 'config') { this.applyConfig(d); return; }
     // A missing/NaN value means "no change → 1"; a real 0 is the slowest rate, NOT 1 (\`0 || 1\`
@@ -226,6 +244,7 @@ class Stretch extends AudioWorkletProcessor {
       // stay; the next grain simply reads the new arrays. Falls back to the full reset below when the
       // lengths disagree (then it is not the same audio).
       const swap = !!d.seamless && this.loaded && this.playing && Math.abs(d.length - this.length) < this.sr * 0.05;
+      this.giveBack(d.gL, d.gR);
       this.gL = d.gL; this.gR = d.gR; this.nG = d.gL.length; this.length = d.length;
       this.pcmScale = d.int16 === false ? 1 : INV16;
       for (let g = 0; g < 4; g++) this.gain_[g] = g < this.nG ? 1 : 0;
@@ -267,6 +286,7 @@ class Stretch extends AudioWorkletProcessor {
     } else if (d.type === 'stemGain') {
       if (d.index >= 0 && d.index < 4) this.gain_[d.index] = d.value;
     } else if (d.type === 'clear') {
+      this.giveBack([], []);
       this.loaded = false; this.playing = false; this.gL = []; this.gR = []; this.nG = 0;
       globalThis.__htlPcm.delete(this.deckId); // no stale PCM left for scratch to read after unload
     } else if (d.type === 'extractRegion') {

@@ -327,6 +327,17 @@ export class Deck {
   // Mobile DOES load stems (mixer works); the iPhone silent-playback bug was the
   // worklet's AudioParams, not memory — see stretchWorklet.
   private engineStems = false;
+  // ★ WHAT THE ENGINE HOLDS WHEN IT HOLDS THE PLAIN MIX: the node and the AudioBuffer last packed
+  // into it. A clear-to-mix (setStems(null)) on a deck whose engine already plays exactly this mix
+  // re-sent the whole track to the audio thread for nothing: the derive step's "no stems" verdict
+  // after every load posted the new track a second time (thread 00a61245, fault 2). null whenever the
+  // engine holds stems, a packed set, or nothing.
+  private engineMix: { node: AudioWorkletNode; buf: AudioBuffer } | null = null;
+  // A clear-to-mix whose engine reload was DEFERRED (setStems(null, …, { deferEngine: true })): the
+  // load path clears stems up front and then setBuffer replaces the PCM anyway, so reloading the OLD
+  // track's mix in between copied and posted ~50–100 MB to the audio thread right before it was
+  // thrown away (fault 1). settleEngine() pays the debt if no setBuffer came (an aborted load).
+  private engineReloadOwed = false;
   private stemMuted: Record<StemName, boolean> = { vocals: false, drums: false, bass: false, other: false };
   private stemGain: Record<StemName, number> = { vocals: 1, drums: 1, bass: 1, other: 1 }; // per-stem level (knob)
   // Per-stem waveform envelopes for the viewport (null until built off the hot
@@ -701,6 +712,7 @@ export class Deck {
     const node = this.stretchNode;
     const buf = this.buffer;
     const useStems = !!this.stems;
+    this.engineReloadOwed = false; // whatever was owed, this call is the reload
     // ★ A SET THAT NEVER ARRIVED. Checked BEFORE the early return, because the case that matters most
     // is exactly the one that returns early: on mobile the mix buffer can be gone too, and then this
     // function would load NOTHING and the deck would be silent under lit stem controls. See
@@ -840,6 +852,7 @@ export class Deck {
       pcmMark(`deck${this._meterId} stempack`, f32 + this._stemBytes + mixB);
     }
     node.port.postMessage({ type: "loadPcm", gL, gR, length, int16: packInt16, seamless }, transfer);
+    this.engineMix = useStems ? null : { node, buf: buf! };
     // Steady state after the handoff: int16 lives in the worklet, the float32 stems get freed next
     // (setStems). This is what each deck contributes to the resident total for the next load's peak.
     if (useStems) pcmResident(this._meterId, this._stemBytes);
@@ -1024,7 +1037,16 @@ export class Deck {
     this._loudness = null;
     if (this._stemBytes) pcmResident(this._meterId, 0); // nothing of this deck's is resident now
     this._stemBytes = 0;
+    this.engineMix = null;
+    this.engineReloadOwed = false;
     this.stretchNode?.port.postMessage({ type: "clear" });
+  }
+
+  /** Pay a deferred clear-to-mix reload (see engineReloadOwed): the load that cleared stems up front
+   *  ended without a setBuffer, so the engine still holds the old track's stems while the deck says
+   *  plain mix. No-op when nothing is owed. */
+  settleEngine(): void {
+    if (this.engineReloadOwed) this.loadEnginePcm(this._playing);
   }
 
   /** Release the decoded float32 mix buffer (~92 MB) — called on MOBILE once this deck's stems
@@ -1389,7 +1411,7 @@ export class Deck {
   /** Attach (or clear with null) the stem buffers. Swaps a live source group over
    *  seamlessly — all-on sums to the same mix, so there's no audible jump. Also
    *  builds the per-stem waveform envelopes so the viewport can render them. */
-  setStems(stems: Stems | null, neural = false, videoId?: string) {
+  setStems(stems: Stems | null, neural = false, videoId?: string, opts?: { deferEngine?: boolean }) {
     // ★ THE SAME SET, APPLIED AGAIN, IS A NO-OP. Applying stems is NOT cheap or idempotent: it
     // restarts the pyramid build, re-packs four stems to int16 on the MAIN THREAD, and re-seats
     // playback. When a remote stem request joins the host's own separation of a track (one shared
@@ -1440,7 +1462,15 @@ export class Deck {
     // to just after the landing, so it hit right as a transition finished. The set is the same audio
     // at the same position, so the engine swaps it in and carries on; no start.
     const seamless = this._playing;
-    this.loadEnginePcm(seamless);
+    // ★ A CLEAR THAT CHANGES NOTHING IN THE ENGINE DOES NOT REACH IT (thread 00a61245). Every post
+    // here copies the whole track on the main thread and lands a 50–300 MB message on the AUDIO
+    // thread, which every deck shares: measured, the playing deck's render gap went from 11 ms to
+    // 14–31 ms in the second each such post landed. Two clears were pure waste: the load path's
+    // up-front clear (setBuffer replaces the PCM moments later: deferred, see engineReloadOwed) and
+    // the derive step's "no stems" clear on an engine already holding this exact mix (skipped).
+    if (!stems && opts?.deferEngine && this.stretchNode) this.engineReloadOwed = true;
+    else if (!stems && this.engineHoldsCurrentMix()) this.engineReloadOwed = false;
+    else this.loadEnginePcm(seamless);
     for (const name of STEM_NAMES) this.rampStem(name); // re-assert current stem gains
     // Applying a set copies every stem to the engine on THIS thread (hundreds of MB on desktop):
     // time it, so a capture can tell a stem landing from anything else that stalls a frame.
@@ -1464,6 +1494,11 @@ export class Deck {
     } else if (stems) {
       void this.buildStemPyramidsLazy(stems, job); // desktop: async build, keep the buffers
     }
+  }
+  /** The engine is already playing exactly this deck's plain mix, on the current node. */
+  private engineHoldsCurrentMix(): boolean {
+    const m = this.engineMix;
+    return !this.engineStems && !!m && !!this.buffer && m.node === this.stretchNode && m.buf === this.buffer;
   }
   // Time-sliced min/max envelope build (yields ~every 1M samples) — never blocks,
   // and a newer setStems supersedes an in-flight build via the job token.
@@ -1600,6 +1635,10 @@ export class Deck {
     // silently drops the stems when no node is attached yet — so a hardcoded `true` here claimed the
     // engine held a set it never received, and releaseMixBuffer then trusted that claim.
     this.engineStems = !!this.stretchNode;
+    if (this.stretchNode) {
+      this.engineMix = null; // the engine is about to hold this packed set, not a mix
+      this.engineReloadOwed = false;
+    }
     this.stemPyramids = null;
     const job = ++this.stemPyramidJob;
     const transfer: ArrayBuffer[] = [];

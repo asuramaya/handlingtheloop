@@ -87,16 +87,23 @@ export {
   keyBindingCount,
 } from "./keyProfiles";
 export {
-  type AudioProfile,
-  type AudioSetup,
-  AUDIO_SETUP_KEYS,
-  snapshotAudio,
-  createAudioProfile,
-  duplicateAudioProfile,
-  exportAudioProfile,
-  parseAudioProfile,
-  audioSetupCount,
-} from "./audioProfiles";
+  type FeelProfile,
+  type SettingsPatch,
+  type Unsaved,
+  LOOK_KEYS,
+  FEEL_KEYS,
+  CONTROLS_KEYS,
+  pick,
+  defaultsOf,
+  holds,
+  sameValue,
+  createFeelProfile,
+  duplicateFeelProfile,
+  exportFeelProfile,
+  parseFeelProfile,
+  loadUnsaved,
+  saveUnsaved,
+} from "./settingsProfiles";
 export { uid, exportEnvelope, parseEnvelope } from "./profiles";
 export {
   type PanelPlacement,

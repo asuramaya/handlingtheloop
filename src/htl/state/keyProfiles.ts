@@ -5,20 +5,25 @@
 // dispatch and an old / partial profile still resolves every action.
 
 import type { KeyBinding, KeyBindings } from "./keybinds";
+import { CONTROLS_KEYS, pick, type SettingsPatch } from "./settingsProfiles";
 import { uid, exportEnvelope, parseEnvelope } from "./profiles";
 
 export interface KeyProfile {
   id: string;
   name: string;
   bindings: KeyBindings; // sparse override map (same shape as settings.keyBindings)
+  /** The rest of the Controls tab (wheel, key hints, AUTO). Absent in one saved before 2026-12-29. */
+  controls?: SettingsPatch;
   updatedAt: number;
 }
 
 const EXPORT_KIND = "htl-key-profile";
 const EXPORT_VERSION = 1;
 
-export function createKeyProfile(name: string, bindings: KeyBindings): KeyProfile {
-  return { id: uid("k"), name: name.trim() || "Untitled keys", bindings: { ...bindings }, updatedAt: Date.now() };
+const REST = CONTROLS_KEYS.filter((k) => k !== "keyBindings");
+
+export function createKeyProfile(name: string, bindings: KeyBindings, controls?: SettingsPatch): KeyProfile {
+  return { id: uid("k"), name: name.trim() || "Untitled keys", bindings: { ...bindings }, ...(controls && { controls: pick(controls, REST) }), updatedAt: Date.now() };
 }
 
 export function duplicateKeyProfile(p: KeyProfile): KeyProfile {
@@ -49,6 +54,7 @@ export function parseKeyProfile(text: string): KeyProfile | null {
       id: uid("k"),
       name: typeof p.name === "string" && p.name.trim() ? p.name : "Imported keys",
       bindings,
+      ...(p.controls && typeof p.controls === "object" && { controls: pick(p.controls, REST) }),
       updatedAt: Date.now(),
     };
   });

@@ -24,26 +24,28 @@ const PANEL_DOCK_FIELD: Record<PanelKey, "libraryDock" | "settingsDock" | "peopl
   session: "sessionDock",
 };
 
-// A switch row in the shared grammar. Every toggle on this tab was the same nine lines of JSX
-// with three words changed; the repetition is what let their labels and titles drift apart.
+// A switch row in the shared grammar, for every tab. A press anywhere on the row flips it, as a press on a
+// colour's row opens its wheel: the switch alone is 24 px high.
 export function ToggleRow({
   label,
   info,
   on,
   onToggle,
+  disabled,
 }: {
   label: string;
-  info: string;
+  info?: string;
   on: boolean;
   onToggle: () => void;
+  disabled?: boolean;
 }) {
   return (
-    <div className="settings-row">
+    <div className={`settings-row toggle-row ${disabled ? "off" : ""}`} onClick={(e) => !disabled && !(e.target as Element).closest(".info-wrap, .toggle") && onToggle()}>
       <span className="settings-label">
         {label}
-        <InfoDot text={info} label={label} />
+        {info && <InfoDot text={info} label={label} />}
       </span>
-      <button className={`toggle ${on ? "on" : ""}`} onClick={onToggle} role="switch" aria-checked={on} aria-label={label}>
+      <button className={`toggle ${on ? "on" : ""}`} onClick={onToggle} role="switch" aria-checked={on} aria-label={label} disabled={disabled}>
         <span className="toggle-knob" />
       </button>
     </div>

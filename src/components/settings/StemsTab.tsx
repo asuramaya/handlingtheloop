@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ToggleRow } from "./ControlsTab";
 import { InfoDot } from "./InfoDot";
 import { OptionRow } from "./OptionRow";
 import {
@@ -219,7 +220,7 @@ export function StemsTab({
           is either a control or a report on right now. */}
       <div className="settings-section">
         <div className="settings-section-head">
-          <span className="settings-label">{isMobileDevice() ? "Stems" : "Stem separation"}</span>
+          <span className="settings-label">Stems</span>
           {!isMobileDevice() && gpuNote}
         </div>
 
@@ -231,24 +232,12 @@ export function StemsTab({
               it looks at anything else, and the pipeline's own mobile branch is labelled FETCH +
               RENDER ONLY: it probes the shared cache and, finding nothing, stays on the plain mix.
               It is a DOWNLOAD switch, so it says so. */}
-          <div className="settings-row">
-            <span className="settings-label">
-              Use shared stems
-              <InfoDot
-                text="Phones never separate a track themselves: the neural model needs a desktop GPU, and loading it here would crash the tab. What a phone can do is download a set someone's desktop already made and shared. On, a loaded deck checks the shared cache and takes the stems if they are there. Off, it stays on the plain mix, which is the lightest thing to play. Auto-DJ turns this on while it runs, because a stem transition needs both decks. A track only has stems once someone has separated it on a desktop with Demucs; until then the deck plays the mix."
-                label="Use shared stems"
-              />
-            </span>
-            <button
-              className={`toggle ${settings.mobileStems ? "on" : ""}`}
-              onClick={() => set({ mobileStems: !settings.mobileStems })}
-              role="switch"
-              aria-checked={settings.mobileStems}
-              aria-label="Use shared stems"
-            >
-              <span className="toggle-knob" />
-            </button>
-          </div>
+          <ToggleRow
+            label="Use shared stems"
+            info="Phones never separate a track themselves: the neural model needs a desktop GPU, and loading it here would crash the tab. What a phone can do is download a set someone's desktop already made and shared. On, a loaded deck checks the shared cache and takes the stems if they are there. Off, it stays on the plain mix, which is the lightest thing to play. Auto-DJ turns this on while it runs, because a stem transition needs both decks. A track only has stems once someone has separated it on a desktop with Demucs; until then the deck plays the mix."
+            on={settings.mobileStems}
+            onToggle={() => set({ mobileStems: !settings.mobileStems })}
+          />
           {/* The crash guard says WHICH rung you are on — a report on right now, so it stays visible. */}
           {stemFailLevel() > 0 && (
             <p className="settings-note warn">
@@ -300,24 +289,12 @@ export function StemsTab({
         )}
 
         {!isMobileDevice() && (
-          <div className="settings-row stem-autoenhance">
-            <span className="settings-label">
-              Auto-enhance
-              <InfoDot
-                text="When a track already has a neural stem set in the shared cache, use it instead of separating again. Costs a download rather than a GPU run, and the result is identical because it is the same model. Turn it off to stay on whatever model you picked above."
-                label="Auto-enhance"
-              />
-            </span>
-            <button
-              className={`toggle ${settings.autoEnhance ? "on" : ""}`}
-              onClick={() => set({ autoEnhance: !settings.autoEnhance })}
-              role="switch"
-              aria-checked={settings.autoEnhance}
-              aria-label="Auto-enhance"
-            >
-              <span className="toggle-knob" />
-            </button>
-          </div>
+          <ToggleRow
+            label="Auto-enhance"
+            info="When a track already has a neural stem set in the shared cache, use it instead of separating again. Costs a download rather than a GPU run, and the result is identical because it is the same model. Turn it off to stay on whatever model you picked above."
+            on={settings.autoEnhance}
+            onToggle={() => set({ autoEnhance: !settings.autoEnhance })}
+          />
         )}
 
         {!isMobileDevice() && getStemModel(settings.stemModel).tier === "gpu" && (

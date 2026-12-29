@@ -1762,10 +1762,7 @@ body.no-glow .stem-btn.on {
   flex: 1 1 auto;
   min-width: 0;
   font-size: 12px;
-  color: var(--text-dim, #aaa);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  color: var(--text-dim, #aaa); /* wraps: a status cut short said nothing */
 }
 /* A deck row carrying a live stem status is coloured by its phase (the old Stem status card's
    colours, now on the row itself). */

@@ -57,8 +57,8 @@ export const KEY_ACTIONS: KeyAction[] = [
   { id: "pitchDown", label: "Key down a semitone", group: "Pitch", defaultKey: "Minus", shiftLabel: "Nudge tempo down" },
   { id: "pitchUp", label: "Key up a semitone", group: "Pitch", defaultKey: "Equal", shiftLabel: "Nudge tempo up" },
 
-  { id: "loopIn", label: "Loop In", group: "Loops", defaultKey: "KeyQ", shiftLabel: "Adjust loop-in (drag / scroll / arrows)" },
-  { id: "loopOut", label: "Loop Out", group: "Loops", defaultKey: "KeyW", shiftLabel: "Adjust loop-out (drag / scroll / arrows)" },
+  { id: "loopIn", label: "Loop In", group: "Loops", defaultKey: "KeyQ", shiftLabel: "Move loop-in to the playhead" },
+  { id: "loopOut", label: "Loop Out", group: "Loops", defaultKey: "KeyW", shiftLabel: "Move loop-out to the playhead" },
   { id: "loopExit", label: "Loop Exit / Reloop", group: "Loops", defaultKey: "KeyE", shiftLabel: "Clear loop" },
 
   // Pad-mode selectors: switch what the 8 pads (and the keyboard 1-8) do. U=cue, I=loop.
@@ -72,7 +72,7 @@ export const KEY_ACTIONS: KeyAction[] = [
   { id: "padModeCue", label: "Pad mode: Hot Cue", group: "Pads", defaultKey: "KeyU", shiftLabel: "Pad mode: Hot Cue 2 (cues 9–16)" },
   { id: "padModeFx", label: "Pad mode: FX", group: "Pads", defaultKey: "KeyI", shiftLabel: "Pad mode: FX2 (key / tempo, stems)" },
   { id: "padModeLoop", label: "Pad mode: Loop", group: "Pads", defaultKey: "KeyO", shiftLabel: "Pad mode: Roll" },
-  { id: "padModeSampler", label: "Pad mode: Sampler (local)", group: "Pads", defaultKey: "KeyP", shiftLabel: "Pad mode: Global" },
+  { id: "padModeSampler", label: "Pad mode: Sampler", group: "Pads", defaultKey: "KeyP" },
   // The 8 beat-loop sizes still exist as actions (MIDI / rebindable), but their dedicated
   // keys are FREED — 1-8 now fire them when the pad bank is in Loop mode.
   { id: "beatLoop0", label: "Beat loop 1/16", group: "Pads", defaultKey: "" },

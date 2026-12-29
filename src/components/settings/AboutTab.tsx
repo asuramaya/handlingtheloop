@@ -22,7 +22,7 @@ export function AboutTab() {
       </p>
       <ul className="info-list">
         <li>Search YouTube or paste a video / playlist link to pull tracks in.</li>
-        <li>Drag the waveform to scrub; the jog feel is tunable in the Deck tab.</li>
+        <li>Drag the waveform to scrub; the jog feel is tunable in Settings, Turntable.</li>
         <li>Audio, stems, and analysis are cached and shared, so a track is fetched and separated once.</li>
       </ul>
 
@@ -49,7 +49,7 @@ export function AboutTab() {
             <strong>htl account (optional).</strong> If you sign in to sync playlists, your session is an
             httpOnly cookie and your Google / Spotify tokens are <strong>encrypted at rest</strong> in our
             database, used only to read and write the playlists you choose to sync. Disconnect any service from
-            the Accounts tab.
+            your Profile.
           </li>
         </ul>
       </details>
@@ -111,8 +111,8 @@ export function AboutTab() {
       </Faq>
       <Faq q="What does the account see?">
         While connected, YouTube sees your playlist-browse requests as your account, from the Worker's IP. Treat
-        it like signing in elsewhere — use an account you're comfortable with, and disconnect anytime from the
-        Accounts tab.
+        it like signing in elsewhere — use an account you're comfortable with, and disconnect anytime from
+        your Profile.
       </Faq>
       <Faq q="Is the cached audio shared?">
         Yes — audio, stems, and analysis are cached by video id and shared across users so nothing is fetched or

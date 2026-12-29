@@ -4,23 +4,15 @@
 // ★ A HAND-KEPT MAP, AND THE TEST KEEPS IT HONEST. settingsSections.test.ts fails if any key of
 // DEFAULT_SETTINGS belongs to no section and is not on HIDDEN, or belongs to two — so adding a
 // setting without deciding where it lives is a failing build, not a silently missing dot.
-import { DEFAULT_SETTINGS, type Settings } from "@htl";
+import { CONTROLS_KEYS, DEFAULT_SETTINGS, FEEL_KEYS, LOOK_KEYS, type Settings } from "@htl";
 
 export type SectionKey = "interface" | "controls" | "turntable" | "midi" | "audio" | "stems" | "lyrics";
 
 export const SECTION_KEYS: Record<SectionKey, (keyof Settings)[]> = {
-  interface: [
-    "accentA", "accentB", "bgColor", "textColor", "borderColor", "selectorColor", "loopColor", "markerColor", "shiftColor", "slipMoveColor",
-    "stripColor", "stemDrumsColor", "stemBassColor", "stemVocalsColor", "stemOtherColor", "freqLowColor", "freqMidColor",
-    "freqHighColor", "glow", "freqColors", "freqVividness", "bandLayers", "bandFromDeck", "stemsFollowDeck", "stemsOneLane", "waveformDebrick",
-    "markerThickness", "playheadWidth", "gridWeight", "markerOutline", "overviewMarkerScale", "lanesMeet", "uiContrast", "inheritRoomColor", "deckArtAccent",
-    "libraryDock", "settingsDock", "peopleDock", "sessionDock", "panelOrder", "panelDim",
-  ],
-  controls: ["wheelSeeks", "keyHints", "keyBindings", "autoPerformance", "beatlockRangePct"],
-  turntable: [
-    "jogWeight", "jogSensitivity", "jogBendStrength", "quantizeMode", "gridLockCues", "vinylBrakeTime", "vinylStartTime", "backSpinLength", "slip",
-    "stretchEngine", "stretchQuality", "stretchTransient", "stretchAa", "stretchTThresh", "syncPhaseGain",
-  ],
+  // Interface, Controls and Turntable are also what their saved profiles hold (state/settingsProfiles.ts).
+  interface: [...LOOK_KEYS],
+  controls: [...CONTROLS_KEYS],
+  turntable: [...FEEL_KEYS],
   midi: ["midiEnabled", "midiBindings", "gamepadEnabled"],
   audio: ["audioOutputId", "audioCueOutputId", "audioInputId", "wirelessOutput", "masterHeadroomDb", "perDeckLimiter"],
   stems: ["stemModel", "stemQuality", "autoEnhance", "mobileStems"],
@@ -32,7 +24,7 @@ export const SECTION_KEYS: Record<SectionKey, (keyof Settings)[]> = {
  *  bookkeeping. Not dotted, never reset from here. */
 export const HIDDEN_KEYS: (keyof Settings)[] = [
   "tempoRange", "pitchRange", "jumpBeats", "streamSource", "keyProfiles", "activeKeyProfileId", "audioProfiles",
-  "activeAudioProfileId", "midiMaps", "activeMidiMapId", "colorProfiles", "fxBanks", "activeColorProfileId", "autoFx",
+  "activeAudioProfileId", "feelProfiles", "activeFeelProfileId", "midiMaps", "activeMidiMapId", "colorProfiles", "fxBanks", "activeColorProfileId", "autoFx",
   "micFxSeeded",
   "gridEdits", // per-track grid corrections, edited on the lane (GRID EDIT), never from a settings page
 ];

@@ -8,7 +8,7 @@ import { readSessionId } from "./session";
 import { userBySession, type D1Database, type User } from "./db";
 import { json } from "./http";
 import { inviteOwner } from "./db/rooms";
-import { ensureSetsTable, getSet } from "./db/sets";
+import { ensureSetsTable, getSet, setIdsSince } from "./db/sets";
 import { ensureIdentityColumns, userByHandle } from "./db/identity";
 import { foldHandle } from "./security";
 import { STEM_DOWNLOAD_CONTENT_TYPE, DOWNLOAD_SAFE_HEADERS } from "./security";
@@ -123,9 +123,44 @@ async function setUsesClip(env: SampleEnv, setId: string, clipId: string, reques
   if (!set || (set.status !== "published" && set.hostId !== requesterId)) return false;
   const log = await env.AUDIO.get(`sets/${set.id}.json`);
   if (!log) return false;
-  const text = await new Response(log.body).text();
-  // A kit pad's source, or (sets recorded before the sampler merge) a press of a GLBL pad.
-  return text.includes(`"clip:${clipId}"`) || text.includes(`"sampleId":"${clipId}"`);
+  return namesClip(await new Response(log.body).text(), clipId);
+}
+
+/** Does a recorded log use this clip? A kit pad's source, or (sets from before the sampler merge) a press of a GLBL pad. */
+const namesClip = (log: string, clipId: string): boolean => log.includes(`"clip:${clipId}"`) || log.includes(`"sampleId":"${clipId}"`);
+
+/**
+ * ★ A RECORDED SET KEEPS ITS SOUNDS (operator, 2026-12-22). Removing a clip erased its audio at once, and every
+ * set that played it went silent there for good (a June set's air horn). So a clip a set names is not erased:
+ * its row leaves its slot and stays a library clip. Any host's set counts (a guest's clip is on the room's
+ * pads), but only one recorded after the clip was made. Unsure (unreadable, or too many to read) = in use.
+ * Deleting the account still erases everything (purgeAccount).
+ */
+const MAX_SETS_READ = 100;
+async function usedByASet(env: SampleEnv, clip: Pick<SampleRow, "id" | "created_at">): Promise<boolean> {
+  if (!env.DB || !env.AUDIO) return true;
+  try {
+    await ensureSetsTable(env.DB);
+    const ids = await setIdsSince(env.DB, clip.created_at, MAX_SETS_READ + 1);
+    for (const id of ids.slice(0, MAX_SETS_READ)) {
+      const log = await env.AUDIO.get(`sets/${id}.json`);
+      if (log && namesClip(await new Response(log.body).text(), clip.id)) return true;
+    }
+    return ids.length > MAX_SETS_READ;
+  } catch {
+    return true;
+  }
+}
+
+/** Remove a clip: its audio and row, or only its slot when a set still plays it. Returns whether it was kept. */
+async function removeClip(env: SampleEnv, db: D1Database, bucket: SampleBucket, clip: Pick<SampleRow, "id" | "user_id" | "r2_key" | "created_at">): Promise<boolean> {
+  if (await usedByASet(env, clip)) {
+    await db.prepare("UPDATE user_samples SET pad = ? WHERE id = ? AND user_id = ?").bind(`c:${clip.id}`, clip.id, clip.user_id).run();
+    return true;
+  }
+  await bucket.delete(clip.r2_key).catch(() => {});
+  await db.prepare("DELETE FROM user_samples WHERE id = ? AND user_id = ?").bind(clip.id, clip.user_id).run();
+  return false;
 }
 
 /** Routes under /api/samples (all account-gated, but for a published set's clips). Returns null if the path isn't ours.
@@ -135,7 +170,7 @@ async function setUsesClip(env: SampleEnv, setId: string, clipId: string, reques
  *   GET    /api/samples/:id/audio[?jam|join|set]  → the clip's bytes (owner, a member of the room it's used in,
  *                                            or a viewer of the published set that plays it)
  *   PATCH  /api/samples/:id        → a GLBL slot's clip becomes a library clip (pad g<n> → c:<id>)
- *   DELETE /api/samples/:id        → remove the clip (R2 + index) */
+ *   DELETE /api/samples/:id        → remove the clip (R2 + index); kept, off its slot, while a set plays it */
 export async function handleSampleRoute(url: URL, req: Request, env: SampleEnv): Promise<Response | null> {
   if (url.pathname !== "/api/samples" && !url.pathname.startsWith("/api/samples/")) return null;
   if (!env.DB || !env.AUDIO) return json(503, { error: "storage unavailable" });
@@ -202,9 +237,8 @@ export async function handleSampleRoute(url: URL, req: Request, env: SampleEnv):
       return json(200, { ...dto(row), pad: `c:${id}` });
     }
     if (req.method === "DELETE") {
-      await bucket.delete(row.r2_key).catch(() => {});
-      await db.prepare("DELETE FROM user_samples WHERE id = ? AND user_id = ?").bind(id, user.id).run();
-      return json(200, { ok: true });
+      const kept = await removeClip(env, db, bucket, row);
+      return json(200, { ok: true, ...(kept ? { kept: true } : {}) });
     }
     return json(405, { error: "method not allowed" });
   }
@@ -237,12 +271,9 @@ export async function handleSampleRoute(url: URL, req: Request, env: SampleEnv):
     if (buf.byteLength > MAX_SAMPLE_BYTES) return json(413, { error: `sample must be ≤ ${Math.round(MAX_SAMPLE_BYTES / 1024 / 1024)} MB` });
     const contentType = req.headers.get("content-type") || "audio/wav";
 
-    // Replace whatever was on this pad (delete its R2 object + row first). A library clip has none.
-    const prev = await db.prepare("SELECT r2_key FROM user_samples WHERE user_id = ? AND pad = ?").bind(user.id, pad).first<{ r2_key: string }>();
-    if (prev) {
-      await bucket.delete(prev.r2_key).catch(() => {});
-      await db.prepare("DELETE FROM user_samples WHERE user_id = ? AND pad = ?").bind(user.id, pad).run();
-    }
+    // Replace whatever was on this pad. A library clip has none.
+    const prev = await db.prepare("SELECT id, user_id, r2_key, created_at FROM user_samples WHERE user_id = ? AND pad = ?").bind(user.id, pad).first<SampleRow>();
+    if (prev) await removeClip(env, db, bucket, prev);
 
     const r2Key = `samples/${user.id}/${id}`;
     const createdAt = Date.now();

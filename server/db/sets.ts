@@ -195,3 +195,9 @@ export async function setSetTrim(db: D1Database, id: string, hostId: string, sta
 export async function deleteSet(db: D1Database, id: string, hostId: string): Promise<void> {
   await db.prepare("DELETE FROM sets WHERE id = ? AND host_id = ?").bind(id, hostId).run();
 }
+
+/** The ids of every set, any host's, recorded at or after `since` (newest first). */
+export async function setIdsSince(db: D1Database, since: number, limit: number): Promise<string[]> {
+  const r = await db.prepare("SELECT id FROM sets WHERE created_at >= ? ORDER BY created_at DESC, id DESC LIMIT ?").bind(since, limit).all<{ id: string }>();
+  return (r.results ?? []).map((x) => x.id);
+}

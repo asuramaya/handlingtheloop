@@ -828,7 +828,9 @@ export function useSampler(
         const gi = globalSlot(i);
         const g = globals[gi];
         fileBuffers.current[gi] = null;
-        if (g.sampleId) void deleteSample(g.sampleId);
+        // ★ Only our own hand deletes our audio. This also runs for a peer's or a RECORDED SET's clear
+        // (applyRemote, emit muted): replaying an old set could erase the viewer's own upload.
+        if (g.sampleId && !muteEmit.current) void deleteSample(g.sampleId);
         setGlobals((prev) => {
           const next = [...prev];
           next[gi] = { name: "", mode: globalMeta.current[GLOBAL_PADS[gi]]?.mode ?? "oneshot", gain: globalMeta.current[GLOBAL_PADS[gi]]?.gain ?? 1, pitch: globalMeta.current[GLOBAL_PADS[gi]]?.pitch ?? 0, ready: false };

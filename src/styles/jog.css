@@ -32,21 +32,19 @@
   cursor: pointer;
   transition: border-color 0.1s, background 0.1s, color 0.1s, transform 0.04s;
 }
-.jog-btn:active {
-  transform: translateY(1px);
-  background: var(--panel);
-}
-.jog-btn:hover {
-  border-color: var(--accent);
-  color: var(--text);
+@media (hover: hover) {
+  .jog-btn:hover {
+    border-color: var(--act, var(--accent));
+    color: var(--text);
+  }
 }
 .jog-btn.mag {
   letter-spacing: 1px;
 }
 .jog-btn.mag.on {
-  background: color-mix(in srgb, var(--shift) 16%, transparent);
-  border-color: var(--shift);
-  color: var(--shift);
+  background: color-mix(in srgb, var(--accent) 24%, var(--panel));
+  border-color: var(--accent);
+  color: #fff;
 }
 /* In SHIFT the ⌗ becomes the skip-size selector — keep its label inside the
    same flex:1 cell (no widening, no wrap) so the jog row stays even at any size. */

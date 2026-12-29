@@ -41,7 +41,7 @@ closures + `useCallback` dep arrays are byte-identical. Type-only imports from `
 | `useSessionSync` | inbound deck-state engine: reconcile / runRoomLoad / applyRoomSnapshot / applyIntent / onRoomIntent / onRoomTick + post-decode reconcile | `useRoom` callbacks, replay, boot-restore |
 | `useStemViewSync` | inbound host-streamed 4-lane envelopes + the host streamers (sendHostStemView / handleStemRequest) | `useRoom.onStemView`, onStemsReady effect, stemReqRef |
 | `useLyricsSync` | inbound onRoomLyrics + sendHostLyrics + reprocessLyrics | `useRoom.onLyrics`, broadcast effects, a deck's onReprocessLyrics |
-| `useReplay` | G1c recorded-set replay (local-clock playback of a saved set) | follow/lock gates, ReplayBar, Profile/Discover |
+| `useReplay` | G1c recorded-set replay (local-clock playback of a saved set) | follow/lock gates, ReplayBar (its own row under the chin), Profile/Discover |
 | `useJoinHealth` | arms the join-health check (`htl/debug/joinHealth.ts`) once per follower join, disarms on leave | App (`room.enabled && !room.isAnchor && !replay.active`) |
 
 The session region splits **by concern** (each = an inbound handler + its paired outbound streamer +

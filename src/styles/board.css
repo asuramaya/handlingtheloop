@@ -703,7 +703,7 @@
        needs (below) and this grows into whatever is left, with the old figure kept as a FLOOR
        so a tall control stack can still never crush the signal to a sliver. */
     flex: 1 1 0;
-    min-height: min(290px, 34vh);
+    min-height: calc(min(290px, 34vh) - var(--replay-row, 0px)); /* a set's transport row (social.css) */
   }
   .stage .lanes {
     flex: 1 1 0; /* WIDTH between the two overview rails — see above */
@@ -852,7 +852,7 @@
      the flank's ROW, it set the wrong axis and could only spill (squeezed, the lanes overflowed down over
      the deck controls). Same fix the phone rules already carry (above). */
   .stage .lanes-flank {
-    min-height: min(30vh, 380px);
+    min-height: calc(min(30vh, 380px) - var(--replay-row, 0px));
   }
   .stage .lanes {
     min-height: 0;

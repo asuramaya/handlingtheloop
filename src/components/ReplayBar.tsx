@@ -15,6 +15,8 @@ export interface TrimEdit {
 // G1c — the recorded-set replay transport: play/pause, a seekable progress bar, stop. TRIM mode
 // (owner only) adds [Set start]/[Set end] (to the playhead) + Save, and shades the kept range —
 // the curated [in,out] is what everyone then replays.
+// ★ ITS OWN ROW UNDER THE CHIN, NEVER OVER THE BOARD (operator, 2026-12-24). It floated over the bottom of
+// the board, on the EQ and the levels, which can be played during a replay since 2026-12-22.
 // EXPORT mode (owner only, see App/useReplay): the replay is being recorded to a file. A seek would
 // cut the file, so the track takes no seeks; pause holds the recording, ✕ abandons it.
 export function ReplayBar({ replay, trim, exporting = null }: { replay: ReplayState; trim?: TrimEdit | null; exporting?: "recording" | "saving" | null }) {
@@ -62,43 +64,20 @@ export function ReplayBar({ replay, trim, exporting = null }: { replay: ReplaySt
 
   const dur = replay.duration || 1;
 
+  // One line of news at most, over the rail, so nothing beside it moves when it comes and goes.
+  const status =
+    exporting === "saving" ? "Saving the file…" : replay.buffering ? "Loading the next track…" : exporting ? "● Recording to file" : replay.engineStale && !trim ? "⚠ Different version" : null;
+
   return (
     <div className="replay-bar">
-      <div className="replay-row">
-        <span className={`replay-tag ${exporting ? "exporting" : ""}`}>
-          {exporting === "saving" ? "Saving the file…" : replay.buffering ? "Loading the next track…" : exporting ? "● Recording to file" : trim ? "✂ Trim your set" : "▶ Replaying a set"}
-        </span>
-        {replay.engineStale && (
-          <span className="replay-stale">
-            ⚠ different version
-          </span>
-        )}
-        {shareable && !trim && !exporting && (
-          <button className="replay-link" onClick={copyLink}>
-            {copied ? "Copied" : "Copy link"}
-          </button>
-        )}
-        {trim ? (
-          <>
-            <button className="replay-trim-save" disabled={tout <= tin} onClick={() => trim.onSave(Math.round(tin), Math.round(tout))}>
-              Save {fmtTime(Math.round((tout - tin) / 1000))}
-            </button>
-            <button className="replay-stop" onClick={trim.onClear} aria-label="Cancel trimming">
-              ✕
-            </button>
-          </>
-        ) : (
-          <button className="replay-stop" onClick={replay.stop} aria-label={exporting ? "Cancel export" : "Stop replay"}>
-            ✕
-          </button>
-        )}
-      </div>
-      <div className="replay-controls">
-        <button className="replay-toggle" onClick={replay.toggle} disabled={replay.loading} aria-label={replay.playing ? "Pause" : "Play"}>
-          {replay.loading ? "…" : replay.playing ? "❚❚" : "▶"}
-        </button>
-        <span className="replay-time">{fmtTime(Math.round(replay.position / 1000))}</span>
-        <div className={`replay-track ${trim ? "trimming" : ""} ${exporting ? "locked" : ""}`} onClick={onScrub} role="slider" aria-label="Seek" aria-valuenow={Math.round(pct)}>
+      <button className="replay-toggle" onClick={replay.toggle} disabled={replay.loading} aria-label={replay.playing ? "Pause" : "Play"}>
+        {replay.loading ? "…" : replay.playing ? "❚❚" : "▶"}
+      </button>
+      <span className="replay-time">{fmtTime(Math.round(replay.position / 1000))}</span>
+      <div className={`replay-track ${trim ? "trimming" : ""} ${exporting ? "locked" : ""}`} onClick={onScrub} role="slider" aria-label="Seek" aria-valuenow={Math.round(pct)}>
+        {status && <span className={`replay-status ${exporting ? "exporting" : ""}`}>{status}</span>}
+        <div className="replay-rail">
+          <div className="replay-fill" style={{ width: `${pct}%` }} />
           {trim && (
             <>
               <div className="replay-trim-shade" style={{ left: `${(tin / dur) * 100}%`, width: `${((tout - tin) / dur) * 100}%` }} />
@@ -106,16 +85,28 @@ export function ReplayBar({ replay, trim, exporting = null }: { replay: ReplaySt
               <div className="replay-trim-mark out" style={{ left: `${(tout / dur) * 100}%` }} data-label="OUT" />
             </>
           )}
-          <div className="replay-fill" style={{ width: `${pct}%` }} />
         </div>
-        <span className="replay-time">{fmtTime(Math.round(replay.duration / 1000))}</span>
       </div>
+      <span className="replay-time">{fmtTime(Math.round(replay.duration / 1000))}</span>
+      {trim ? (
+        <button className="replay-trim-save" disabled={tout <= tin} onClick={() => trim.onSave(Math.round(tin), Math.round(tout))}>
+          Save {fmtTime(Math.round((tout - tin) / 1000))}
+        </button>
+      ) : (
+        shareable && !exporting && (
+          <button className="replay-link" onClick={copyLink} aria-label="Copy the link to this set">
+            {copied ? "Copied" : "Copy link"}
+          </button>
+        )
+      )}
+      <button className="replay-stop" onClick={trim ? trim.onClear : replay.stop} aria-label={trim ? "Cancel trimming" : exporting ? "Cancel export" : "Stop replay"}>
+        ✕
+      </button>
       {trim && (
         <div className="replay-trim-row">
           <button className="replay-trim-set" onClick={() => setTin(replay.position)}>
             ⟦ Start here ({fmtTime(Math.round(tin / 1000))})
           </button>
-          <span className="replay-trim-hint">scrub to the in/out, then Save</span>
           <button className="replay-trim-set" onClick={() => setTout(replay.position)}>
             End here ({fmtTime(Math.round(tout / 1000))}) ⟧
           </button>

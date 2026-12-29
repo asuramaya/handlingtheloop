@@ -69,7 +69,7 @@ describe("the phone board's vertical split never depends on control-stack conten
     // is waveform height sitting empty inside the controls. It grows now, with the old figure
     // demoted to a floor.
     expect(flexBasis(d!)).toBe("0");
-    expect(d!).toMatch(/min-height:\s*min\(290px,\s*34vh\)/);
+    expect(d!).toMatch(/min-height:\s*(calc\()?min\(290px,\s*34vh\)/); // less a set's transport row while one plays
   });
 
   it("sizes the control third to its CONTENT, so there is no dead space to reclaim", () => {

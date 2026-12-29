@@ -422,6 +422,12 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
     fn();
     refresh();
   };
+  // SHIFT on KEY / SYNC: back to 0, the same as the keys and the controller (App's keyMatch / sync).
+  const zero = (param: "tempo" | "pitch") => {
+    if (param === "tempo") deck.setTempo(0);
+    else deck.setPitch(0);
+    emit({ kind: "control", deck: id, param, value: 0 });
+  };
   // Broadcast the deck's current playhead as a seek (after a jump/cue) so co-DJs follow.
   const emitSeek = () => emit({ kind: "transport", deck: id, action: "seek", position: deck.position() });
   // Loop-boundary adjust mode (Shift-IN / Shift-OUT armed) takes priority: the jog
@@ -621,10 +627,10 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
                 }}
                 onPointerUp={endRoll}
                 onPointerCancel={endRoll}
-                onClick={(e) => {
+                // SHIFT makes no difference here, as on the keys and the controller.
+                onClick={() => {
                   if (locked) return; // watch-only
                   if (deck.padMode === "roll") return; // ROLL handled by the pointer events above
-                  if (shift || e.shiftKey) return; // LOOP-mode pad+shift is freed (was roll) — no-op
                   // Re-clicking the ACTIVE size exits; a different size resizes; else set.
                   if (active) deck.exitLoop();
                   else deck.setBeatLoop(s.n);
@@ -962,7 +968,9 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             data-hw={hw(id, "keyMatch")}
             className={`hw-btn key ${deck.keyRole !== "off" || deck.pitch !== 0 ? "on" : ""} ${deck.keyRole === "master" ? "master" : ""} ${clash ? "suggest" : ""}`}
             title={
-              clash
+              shift
+                ? "Key back to the original"
+                : clash
                 ? `Key lock is off, so the key rides the tempo: this deck sounds in ${deck.liveKey?.camelot}, which clashes with ${otherLiveKey?.camelot} on the other deck. KEY matches them`
                 : deck.keyRole === "master"
                 ? "KEY MASTER — the other deck matches this one's key (tap to follow it instead)"
@@ -975,17 +983,18 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             // knob and release the lock it just took (operator, 2026-11-11: session sync audit).
             disabled={roleLocked}
             style={roleLocked ? { opacity: 0.35, cursor: "not-allowed" } : undefined}
-            onClick={act(() => {
+            onClick={(e) => act(() => {
               if (roleLocked) return;
-              onKey();
-            })}
+              if (shift || e.shiftKey) zero("pitch"); // as SHIFT + A
+              else onKey();
+            })()}
           >
             {/* Very narrow phones (same 380px breakpoint the chin already uses to drop its
                 label text): the full word doesn't fit next to TEMPO/KEY/SYNC any more —
                 fall back to the bare initial rather than let it clip mid-word. Role state
                 (master/slave/on) still reads from colour, so the letter alone is enough. */}
-            <span className="btn-label-full">{deck.keyRole === "master" ? "KMST" : "KEY"}</span>
-            <span className="btn-label-short">K</span>
+            <span className="btn-label-full">{shift ? "KEY 0" : deck.keyRole === "master" ? "KMST" : "KEY"}</span>
+            <span className="btn-label-short">{shift ? "0" : "K"}</span>
             <span className="kbd">A</span>
           </button>
           <ValueCell
@@ -1078,7 +1087,9 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             data-hw={hw(id, "sync")}
             className={`hw-btn sync ${deck.syncRole !== "off" ? "on" : ""} ${deck.syncRole === "master" ? "master" : ""}`}
             title={
-              deck.syncRole === "master"
+              shift
+                ? "Tempo back to the original"
+                : deck.syncRole === "master"
                 ? "MASTER — the other deck follows this one (tap to follow it instead)"
                 : deck.syncRole === "slave" && deck.syncPhaseFree
                   ? "Tempo synced — your jog nudge holds the beat where you put it (tap to re-lock the beat to the grid)"
@@ -1091,13 +1102,14 @@ export function DeckControls({ id, deck, accent, otherDeck, otherAccent, focused
             // strip after it put an unmarked tempo on the far follower, which released the lock.
             disabled={roleLocked}
             style={roleLocked ? { opacity: 0.35, cursor: "not-allowed" } : undefined}
-            onClick={act(() => {
+            onClick={(e) => act(() => {
               if (roleLocked) return;
-              onSync();
-            })}
+              if (shift || e.shiftKey) zero("tempo"); // as SHIFT + F
+              else onSync();
+            })()}
           >
-            <span className="btn-label-full">{deck.syncRole === "master" ? "MASTER" : deck.syncRole === "slave" && deck.syncPhaseFree ? "BPM" : "SYNC"}</span>
-            <span className="btn-label-short">{deck.syncRole === "master" ? "M" : "S"}</span>
+            <span className="btn-label-full">{shift ? "TEMPO 0" : deck.syncRole === "master" ? "MASTER" : deck.syncRole === "slave" && deck.syncPhaseFree ? "BPM" : "SYNC"}</span>
+            <span className="btn-label-short">{shift ? "0" : deck.syncRole === "master" ? "M" : "S"}</span>
             <span className="kbd">F</span>
           </button>
         </div>

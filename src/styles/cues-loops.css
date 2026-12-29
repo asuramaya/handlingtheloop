@@ -36,9 +36,11 @@
   letter-spacing: 1px;
   cursor: pointer;
 }
-.pad-mode button:hover {
-  border-color: var(--accent);
-  color: var(--text);
+@media (hover: hover) {
+  .pad-mode button:hover {
+    border-color: var(--act, var(--accent));
+    color: var(--text);
+  }
 }
 .pad-mode button.on {
   background: color-mix(in srgb, var(--accent) 24%, var(--panel));
@@ -93,11 +95,11 @@
 /* Parked on a SHIFTED layer (ROLL / GLOBAL / …) — the PADS THEMSELVES take the shift colour so the
    whole bank reads as the second layer at a glance (no stripe, no extra chrome). */
 .bank.in-shifted-mode .pad,
-.bank.in-shifted-mode .loop-btn:not(.on) {
+.bank.in-shifted-mode .loop-sizes .loop-btn:not(.on) {
   border-color: color-mix(in srgb, var(--shift, #fc6) 50%, var(--btn-border, var(--line)));
 }
 .bank.in-shifted-mode .pad:not(.set):not(.playing),
-.bank.in-shifted-mode .loop-btn:not(.on) {
+.bank.in-shifted-mode .loop-sizes .loop-btn:not(.on) {
   background: color-mix(in srgb, var(--shift, #fc6) 9%, var(--panel-2));
   color: color-mix(in srgb, var(--shift, #fc6) 75%, var(--muted));
 }
@@ -240,9 +242,11 @@ body:not(.no-glow) .pad.fx2.latched {
   font-weight: 700;
   cursor: pointer;
 }
-.loop-btn:hover {
-  border-color: var(--accent);
-  color: var(--text);
+@media (hover: hover) {
+  .loop-btn:hover {
+    border-color: var(--act, var(--accent));
+    color: var(--text);
+  }
 }
 /* An active loop is your LOOP colour (Settings ▸ Colours), as the loop is on the waveform. */
 .loop-btn.on {

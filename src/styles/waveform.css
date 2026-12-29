@@ -47,9 +47,10 @@
   flex: 1 1 auto;
   min-width: 0;
 }
+/* IN is down, waiting for OUT: the loop colour. SHIFT's would say "this does something else". */
 .loop-btn.armed {
-  border-color: var(--shift);
-  color: var(--shift);
+  border-color: var(--wv-loop, #6ee7a8);
+  color: var(--wv-loop, #6ee7a8);
 }
 /* Every beat-loop size at once, half-width: fractions 1/2…1/16 then whole 1…8 */
 .loop-sizes {

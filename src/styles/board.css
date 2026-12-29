@@ -1710,13 +1710,12 @@
   touch-action: pan-x pan-y;
   transition: border-color 0.12s, box-shadow 0.12s, color 0.12s;
 }
-.hw-btn:hover {
-  border-color: var(--accent);
-  color: #fff;
-  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 45%, transparent);
-}
-.hw-btn:active {
-  transform: translateY(1px);
+@media (hover: hover) {
+  .hw-btn:hover {
+    border-color: var(--act, var(--accent));
+    color: #fff;
+    box-shadow: 0 0 10px color-mix(in srgb, var(--act, var(--accent)) 45%, transparent);
+  }
 }
 .hw-btn.play {
   background: var(--accent);
@@ -1740,14 +1739,16 @@
   font-size: 12px;
   letter-spacing: 1px;
 }
+.hw-btn.sync,
 .hw-btn.key,
 .hw-btn.fx {
   color: var(--muted);
 }
+.hw-btn.sync.on,
 .hw-btn.key.on {
-  background: color-mix(in srgb, var(--shift) 18%, transparent);
-  border-color: var(--shift);
-  color: var(--shift);
+  background: color-mix(in srgb, var(--accent) 24%, var(--panel));
+  border-color: var(--accent);
+  color: #fff;
 }
 /* FX master — lit when the color filter is engaged, dim when bypassed. */
 .hw-btn.fx.on {
@@ -1835,6 +1836,30 @@ body.no-glow .hw-btn.shift.on {
   box-shadow: 0 0 6px color-mix(in srgb, var(--shift) 25%, transparent);
   text-shadow: none;
 }
+/* ★ ONE MEANING PER COLOUR (operator, 2026-12-29: "color discrepancies in shifting and pressing").
+     SHIFT colour ...... this button does something ELSE right now. Never "on".
+     deck colour ....... on (a pad mode, ⌗, KEY, SYNC), and the ring of a press.
+     dimmed ............ under SHIFT, a press here does nothing (an empty cue / sample / FX slot).
+     unchanged ......... SHIFT makes no difference here (beat-loop sizes, FX 2 pads, SMP, the lock).
+   --act is the colour a hover or a press answers in: the deck's, or SHIFT's while SHIFT is on. */
+.bank {
+  --act: var(--accent);
+}
+.bank.shifted,
+.hw-btn.shift {
+  --act: var(--shift);
+}
+/* The controls whose SHIFT action has no tint of its own: START, KEY and SYNC back to 0, stem solo. */
+.bank.shifted .hw-btn:is(.cue, .key, .sync):not(:disabled),
+.bank.shifted .hw-btn:is(.key, .sync).on:not(:disabled) {
+  background: var(--panel);
+  border-color: color-mix(in srgb, var(--shift) 55%, var(--line));
+  color: var(--shift);
+}
+.bank.shifted .vcell.cue-fader .vcell-label,
+.bank.shifted .stems-row .vcell .vcell-label {
+  color: var(--shift);
+}
 /* While shifted, the jog row signals it's in loop-move mode */
 .bank.shifted .jog-btn {
   border-color: color-mix(in srgb, var(--shift) 45%, var(--line));
@@ -1848,17 +1873,11 @@ body.no-glow .hw-btn.shift.on {
   color: var(--shift);
   box-shadow: inset 0 0 9px color-mix(in srgb, var(--shift) 22%, transparent);
 }
-/* …and the available pads take the SHIFT colour while shift is held, so the alt action (clear)
-   reads as one consistent grammar — not the old random cyan/green from retired roll/save-loop hints.
-   A pad mid-roll (.on) or already-set (.set) keeps its own lit colour. */
-.bank.shifted .loop-sizes .loop-btn:not(.on),
-.bank.shifted .hotcues .pad:not(.set) {
+/* …and an FX pad that holds an effect: SHIFT latches it. */
+.bank.shifted .hotcues .pad.fx:not(.fx2):not(.playing):not(:disabled) {
   border-color: color-mix(in srgb, var(--shift) 65%, var(--line));
   color: var(--shift);
   box-shadow: inset 0 0 9px color-mix(in srgb, var(--shift) 20%, transparent);
-}
-.bank.shifted .loop-sizes .loop-btn:not(.on):hover {
-  background: color-mix(in srgb, var(--shift) 16%, transparent);
 }
 /* The IN / OUT / EXIT loop buttons keep their label when shifted (unlike CUE→START /
    PLAY→RESET), so they'd give no hint of their alt mode. Mark them with the same yellow
@@ -2041,11 +2060,11 @@ body.no-glow .hw-btn.shift.on {
 /* HELD — the cell has your pointer (a tap in progress, or a value drag). Reads as pushed-in:
    darker face, no lift. Deliberately quieter than :focus, which means SELECTED, not pressed. */
 .vcell.pressing {
-  background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+  background: color-mix(in srgb, var(--act, var(--accent)) 14%, var(--bg));
   transform: translateY(0.5px);
 }
 .vcell.pressing .vcell-knob-track {
-  stroke: color-mix(in srgb, var(--accent) 50%, transparent);
+  stroke: color-mix(in srgb, var(--act, var(--accent)) 50%, transparent);
 }
 /* HOLDS A TAP — the quiet at-rest advertisement that there's a second control in here (RATE's tap
    flips SYNC, a stem cell's tap mutes). The label leaves grey on hover; nothing moves, nothing
@@ -2172,8 +2191,10 @@ body.no-glow .hw-btn.shift.on {
   align-items: center;
   justify-content: center;
 }
-.keylock-btn:hover {
-  border-color: var(--accent);
+@media (hover: hover) {
+  .keylock-btn:hover {
+    border-color: var(--act, var(--accent));
+  }
 }
 .keylock-icon rect {
   fill: none;
@@ -2688,13 +2709,22 @@ body.no-glow .hw-btn.shift.on {
    plus an accent ring and a light glow: a controller tap is ~100 ms long and the eye is on the
    hardware, so it has to read from the corner of the eye, and on a guest's screen it is the only
    sign the host's hand moved. */
-[data-hw-down] {
+/* ★ A FINGER, THE MOUSE, A KEY, THE CONTROLLER AND THE OTHER DJ ALL PRESS THE SAME (operator, 2026-12-29).
+   The loop buttons, pads, pad modes, lock and FX tabs had no look under a finger at all, and a
+   controller press with SHIFT held still answered in the deck colour (--act, above). The EQ handles
+   and the wide bars are drags with a look of their own. */
+[data-hw-down],
+.bank button:active:not(:disabled):not(.eq-node):not(.eq-width) {
   transform: translateY(1px);
   box-shadow:
-    inset 0 0 0 2px var(--accent),
-    0 0 12px color-mix(in srgb, var(--accent) 55%, transparent) !important;
+    inset 0 0 0 2px var(--act, var(--accent)),
+    0 0 12px color-mix(in srgb, var(--act, var(--accent)) 55%, transparent) !important;
   filter: brightness(1.35);
   transition: none !important;
+}
+body.no-glow [data-hw-down],
+body.no-glow .bank button:active:not(:disabled):not(.eq-node):not(.eq-width) {
+  box-shadow: inset 0 0 0 2px var(--act, var(--accent)) !important;
 }
 
 /* ★ THE CHAIN, SHOWN (DeckControls, operator 2026-11-16: "when syncing tempo/pitch in z chained mode,
@@ -2812,7 +2842,7 @@ body.no-glow .hw-btn.shift.on {
    board at a glance and remove the pads that are lit that I don't want"). SHIFT turned every EMPTY cue
    pad shift-coloured and glowing, so the pads with nothing to clear looked as lit as the ones with a
    cue. Now an empty cue pad dims under SHIFT and a set one keeps its light with CLR on it. */
-.bank.shifted .hotcues .pad:not(.set) {
+.bank.shifted .hotcues .pad:not(.set):not(.fx) {
   border-color: var(--btn-border, var(--line));
   color: color-mix(in srgb, var(--muted) 60%, transparent);
   box-shadow: none;
